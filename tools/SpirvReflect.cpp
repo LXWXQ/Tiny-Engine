@@ -103,6 +103,221 @@ std::string readString(const uint32_t* words, uint32_t wordCount)
     return s;
 }
 
+// 指令分发：parse() 只负责取指与边界检查，每种指令的处理放在独立函数里，
+// 新增一条指令 = 加一个表项，解析器本身的复杂度不随指令种类增长。
+void handleDebug(Module& m, uint32_t op, const uint32_t* p, uint32_t n)
+{
+    if (op == 15)  // OpEntryPoint
+    {
+        if (n >= 3)
+        {
+            m.executionModel = p[0];
+            m.entryPoint = readString(p + 2, n - 2);
+        }
+        return;
+    }
+    if (op == 5)  // OpName
+    {
+        if (n >= 1)
+            m.names[p[0]] = readString(p + 1, n - 1);
+        return;
+    }
+    if (op == 6 && n >= 3)  // OpMemberName
+        m.memberNames[std::make_pair(p[0], p[1])] = readString(p + 2, n - 2);
+}
+
+void handleDecoration(Module& m, uint32_t, const uint32_t* p, uint32_t n)
+{
+    if (n < 2)  // OpDecorate
+        return;
+    const uint32_t target = p[0];
+    switch (p[1])
+    {
+    case 33:  // Binding
+        if (n >= 3) m.bindingOf[target] = p[2];
+        break;
+    case 34:  // DescriptorSet
+        if (n >= 3) m.setOf[target] = p[2];
+        break;
+    case 6:  // ArrayStride
+        if (n >= 3) m.arrayStride[target] = p[2];
+        break;
+    case 7:  // MatrixStride
+        if (n >= 3) m.matrixStride[target] = p[2];
+        break;
+    case 2:  // Block
+        m.isUniformBlock[target] = true;
+        break;
+    case 3:  // BufferBlock
+        m.isStorageBlock[target] = true;
+        break;
+    default:
+        break;
+    }
+}
+void handleMemberDecoration(Module& m, uint32_t, const uint32_t* p, uint32_t n)
+{
+    if (n < 4)  // OpMemberDecorate：只有 Offset 有用
+        return;
+    if (p[2] != 35)
+        return;
+    m.memberOffset[(p[0] << 16) | (p[1] & 0xFFFFu)] = p[3];
+}
+
+void handleScalarType(Module& m, uint32_t op, const uint32_t* p, uint32_t n)
+{
+    switch (op)
+    {
+    case 20:  // OpTypeBool（没有额外操作数，n 可以是 0）
+        m.types[p[0]].kind = Kind::Bool;
+        break;
+    case 22:  // OpTypeFloat
+        if (n >= 2)
+        {
+            m.types[p[0]].kind = Kind::Float;
+            m.types[p[0]].b = p[1];
+        }
+        break;
+    case 25:  // OpTypeImage
+        m.types[p[0]].kind = Kind::Image;
+        break;
+    case 26:  // OpTypeSampler
+        m.types[p[0]].kind = Kind::Sampler;
+        break;
+    default:
+        break;
+    }
+}
+void handleTypeStruct(Module& m, uint32_t, const uint32_t* p, uint32_t n)
+{
+    if (n < 1)
+        return;
+    TypeInfo& t = m.types[p[0]];
+    t.kind = Kind::Struct;
+    for (uint32_t k = 1; k < n; ++k)
+        t.members.push_back(p[k]);
+}
+
+void handleCompositeType(Module& m, uint32_t op, const uint32_t* p, uint32_t n)
+{
+    switch (op)
+    {
+    case 21:  // OpTypeInt
+        if (n >= 3)
+        {
+            m.types[p[0]].kind = Kind::Int;
+            m.types[p[0]].b = p[1];
+        }
+        break;
+    case 23:  // OpTypeVector
+        if (n >= 3)
+        {
+            m.types[p[0]].kind = Kind::Vector;
+            m.types[p[0]].a = p[1];
+            m.types[p[0]].b = p[2];
+        }
+        break;
+    case 24:  // OpTypeMatrix
+        if (n >= 3)
+        {
+            m.types[p[0]].kind = Kind::Matrix;
+            m.types[p[0]].a = p[1];
+            m.types[p[0]].b = p[2];
+        }
+        break;
+    case 27:  // OpTypeSampledImage
+        if (n >= 2)
+        {
+            m.types[p[0]].kind = Kind::SampledImage;
+            m.types[p[0]].a = p[1];
+        }
+        break;
+    case 28:  // OpTypeArray
+        if (n >= 3)
+        {
+            m.types[p[0]].kind = Kind::Array;
+            m.types[p[0]].a = p[1];
+            m.types[p[0]].lengthId = p[2];
+        }
+        break;
+    case 29:  // OpTypeRuntimeArray
+        if (n >= 2)
+        {
+            m.types[p[0]].kind = Kind::RuntimeArray;
+            m.types[p[0]].a = p[1];
+        }
+        break;
+    case 32:  // OpTypePointer
+        if (n >= 3)
+        {
+            m.types[p[0]].kind = Kind::Pointer;
+            m.types[p[0]].storageClass = p[1];
+            m.types[p[0]].a = p[2];
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void handleConstant(Module& m, uint32_t, const uint32_t* p, uint32_t n)
+{
+    // 注意操作数顺序：OpConstant 是「结果类型、结果 id、字面量」，
+    // 与其它类型指令（只有结果 id）不同 —— 按 p[0] 存会存成类型 id 的键，
+    // 于是数组长度查不着，最终在生成的头文件里显示成 [ ? ]。
+    if (n >= 3)
+        m.constants[p[1]] = p[2];
+}
+void handleVariable(Module& m, uint32_t, const uint32_t* p, uint32_t n)
+{
+    if (n < 3)
+        return;
+    Variable v;
+    v.typeId = p[0];
+    v.id = p[1];
+    v.storageClass = p[2];
+    m.variables.push_back(v);
+}
+
+using OpHandler = void (*)(Module&, uint32_t, const uint32_t*, uint32_t);
+struct OpRoute
+{
+    uint32_t op;
+    OpHandler handler;
+};
+const OpRoute kOpRoutes[] = {
+    {15, handleDebug},             // OpEntryPoint
+    {5, handleDebug},              // OpName
+    {6, handleDebug},              // OpMemberName
+    {71, handleDecoration},        // OpDecorate
+    {72, handleMemberDecoration},  // OpMemberDecorate
+    {20, handleScalarType},        // OpTypeBool
+    {22, handleScalarType},        // OpTypeFloat
+    {25, handleScalarType},        // OpTypeImage
+    {26, handleScalarType},        // OpTypeSampler
+    {21, handleCompositeType},     // OpTypeInt
+    {23, handleCompositeType},     // OpTypeVector
+    {24, handleCompositeType},     // OpTypeMatrix
+    {27, handleCompositeType},     // OpTypeSampledImage
+    {28, handleCompositeType},     // OpTypeArray
+    {29, handleCompositeType},     // OpTypeRuntimeArray
+    {32, handleCompositeType},     // OpTypePointer
+    {30, handleTypeStruct},        // OpTypeStruct
+    {43, handleConstant},          // OpConstant
+    {59, handleVariable},          // OpVariable
+};
+void routeInstruction(Module& m, uint32_t op, const uint32_t* p, uint32_t n)
+{
+    for (const OpRoute& route : kOpRoutes)
+    {
+        if (route.op == op)
+        {
+            route.handler(m, op, p, n);
+            return;
+        }
+    }
+}
+
 bool parse(Module& m, const std::string& path)
 {
     std::ifstream in(path, std::ios::binary);
@@ -135,151 +350,8 @@ bool parse(Module& m, const std::string& path)
         const uint32_t* p = m.words.data() + i + 1;
         const uint32_t n = wc - 1;
 
-        switch (op)
-        {
-        case 15:  // OpEntryPoint
-            if (n >= 3)
-            {
-                m.executionModel = p[0];
-                m.entryPoint = readString(p + 2, n - 2);
-            }
-            break;
-        case 5:  // OpName
-            if (n >= 1)
-                m.names[p[0]] = readString(p + 1, n - 1);
-            break;
-        case 6:  // OpMemberName
-            if (n >= 3)
-                m.memberNames[std::make_pair(p[0], p[1])] = readString(p + 2, n - 2);
-            break;
-        case 71:  // OpDecorate
-            if (n >= 2)
-            {
-                const uint32_t target = p[0];
-                const uint32_t decoration = p[1];
-                if (decoration == 33 && n >= 3)  // Binding
-                    m.bindingOf[target] = p[2];
-                else if (decoration == 34 && n >= 3)  // DescriptorSet
-                    m.setOf[target] = p[2];
-                else if (decoration == 6 && n >= 3)  // ArrayStride
-                    m.arrayStride[target] = p[2];
-                else if (decoration == 7 && n >= 3)  // MatrixStride
-                    m.matrixStride[target] = p[2];
-                else if (decoration == 2)  // Block
-                    m.isUniformBlock[target] = true;
-                else if (decoration == 3)  // BufferBlock
-                    m.isStorageBlock[target] = true;
-            }
-            break;
-        case 72:  // OpMemberDecorate
-            if (n >= 3)
-            {
-                const uint32_t type = p[0];
-                const uint32_t index = p[1];
-                const uint32_t decoration = p[2];
-                if (decoration == 35 && n >= 4)  // Offset
-                    m.memberOffset[(type << 16) | (index & 0xFFFFu)] = p[3];
-            }
-            break;
-        case 20:  // OpTypeBool
-            m.types[p[0]].kind = Kind::Bool;
-            break;
-        case 21:  // OpTypeInt
-            if (n >= 3)
-            {
-                m.types[p[0]].kind = Kind::Int;
-                m.types[p[0]].b = p[1];
-            }
-            break;
-        case 22:  // OpTypeFloat
-            if (n >= 2)
-            {
-                m.types[p[0]].kind = Kind::Float;
-                m.types[p[0]].b = p[1];
-            }
-            break;
-        case 23:  // OpTypeVector
-            if (n >= 3)
-            {
-                m.types[p[0]].kind = Kind::Vector;
-                m.types[p[0]].a = p[1];
-                m.types[p[0]].b = p[2];
-            }
-            break;
-        case 24:  // OpTypeMatrix
-            if (n >= 3)
-            {
-                m.types[p[0]].kind = Kind::Matrix;
-                m.types[p[0]].a = p[1];
-                m.types[p[0]].b = p[2];
-            }
-            break;
-        case 28:  // OpTypeArray
-            if (n >= 3)
-            {
-                m.types[p[0]].kind = Kind::Array;
-                m.types[p[0]].a = p[1];
-                m.types[p[0]].lengthId = p[2];
-            }
-            break;
-        case 29:  // OpTypeRuntimeArray
-            if (n >= 2)
-            {
-                m.types[p[0]].kind = Kind::RuntimeArray;
-                m.types[p[0]].a = p[1];
-            }
-            break;
-        case 30:  // OpTypeStruct
-        {
-            if (n < 1)
-                break;
-            TypeInfo& t = m.types[p[0]];
-            t.kind = Kind::Struct;
-            for (uint32_t k = 1; k < n; ++k)
-                t.members.push_back(p[k]);
-            break;
-        }
-        case 32:  // OpTypePointer
-            if (n >= 3)
-            {
-                m.types[p[0]].kind = Kind::Pointer;
-                m.types[p[0]].storageClass = p[1];
-                m.types[p[0]].a = p[2];
-            }
-            break;
-        case 25:  // OpTypeImage
-            m.types[p[0]].kind = Kind::Image;
-            break;
-        case 26:  // OpTypeSampler
-            m.types[p[0]].kind = Kind::Sampler;
-            break;
-        case 27:  // OpTypeSampledImage
-            if (n >= 2)
-            {
-                m.types[p[0]].kind = Kind::SampledImage;
-                m.types[p[0]].a = p[1];
-            }
-            break;
-        case 43:  // OpConstant
-            // 注意操作数顺序：OpConstant 是「结果类型、结果 id、字面量」，
-            // 与其它类型指令（只有结果 id）不同 —— 按 p[0] 存会存成类型 id 的键，
-            // 于是数组长度查不着，最终在生成的头文件里显示成 [ ? ]。
-            if (n >= 3)
-                m.constants[p[1]] = p[2];
-            break;
-        case 59:  // OpVariable
-            if (n >= 3)
-            {
-                Variable v;
-                v.typeId = p[0];
-                v.id = p[1];
-                v.storageClass = p[2];
-                m.variables.push_back(v);
-            }
-            break;
-        default:
-            break;
-        }
+        routeInstruction(m, op, p, n);
+
 
         i += wc;
     }

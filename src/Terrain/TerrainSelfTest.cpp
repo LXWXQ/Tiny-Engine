@@ -115,83 +115,19 @@ bool windingFacesPositiveY(const TerrainMeshData& mesh)
 }
 } // namespace
 
-bool selfTest()
+namespace
 {
-    bool ok = true;
-    const auto fail = [&ok](const char* message)
-    {
-        std::cerr << "[Terrain] selfTest FAIL: " << message << "\n";
-        ok = false;
-    };
+void reportFailure(bool& ok, const char* message)
+{
+    std::cerr << "[Terrain] selfTest FAIL: " << message << "\n";
+    ok = false;
+}
+} // namespace
 
-    TerrainConfig config;
-    config.resolutionX = 65;
-    config.resolutionZ = 65;
-
-    std::string error;
-    if (!config.validate(error))
-        fail("default config rejected");
-
-    // Determinism: the same params/seed must produce identical height values.
-    HeightField first;
-    HeightField second;
-    if (!first.build(config, error) || !second.build(config, error))
-        fail("height-field generation failed");
-    else
-    {
-        if (first.heights.size() != second.heights.size())
-            fail("deterministic height-field size mismatch");
-        else
-        {
-            for (size_t i = 0; i < first.heights.size(); ++i)
-            {
-                if (first.heights[i] != second.heights[i])
-                {
-                    fail("same seed produced different heights");
-                    break;
-                }
-            }
-        }
-
-        bool allFinite = true;
-        bool allNormalized = true;
-        for (float h : first.heights)
-        {
-            allFinite = allFinite && std::isfinite(h);
-            allNormalized = allNormalized && h >= 0.0f && h <= 1.0f;
-        }
-        if (!allFinite) fail("height field contains NaN/Inf");
-        if (!allNormalized) fail("height field outside [0, 1]");
-    }
-
-    // Cooperative cancellation must be observed before heavy work starts.
-    {
-        std::atomic<bool> cancel{ true };
-        HeightField cancelledHeight;
-        error.clear();
-        if (cancelledHeight.build(config, error, &cancel))
-            fail("cancelled height-field build was not rejected");
-        if (error.find("cancelled") == std::string::npos)
-            fail("cancelled height-field build missed cancellation error");
-
-        TerrainMeshData cancelledMesh;
-        error.clear();
-        if (TerrainMeshBuilder::build(config, first, cancelledMesh, error, &cancel))
-            fail("cancelled mesh build was not rejected");
-        if (error.find("cancelled") == std::string::npos)
-            fail("cancelled mesh build missed cancellation error");
-    }
-
-    TerrainConfig otherSeed = config;
-    otherSeed.seed = config.seed + 1u;
-    HeightField different;
-    if (!different.build(otherSeed, error))
-        fail("different-seed generation failed");
-    else if (first.heights == different.heights)
-        fail("different seeds produced identical height fields");
-
-    // Reject all out-of-range values relevant to generation.
-    {
+// Reject every out-of-range field that generation depends on.
+void checkInvalidConfig(const TerrainConfig& config, std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         TerrainConfig invalid = config;
         invalid.resolutionX = 1;
         if (invalid.validate(error)) fail("resolutionX=1 was accepted");
@@ -251,11 +187,12 @@ bool selfTest()
         invalid = config;
         invalid.lodDistanceScale = 0.1f;
         if (invalid.validate(error)) fail("lodDistanceScale below min was accepted");
-    }
+}
 
-    // Stage 6 shape controls: height curve + island mask must stay bounded
-    // and push the corners toward zero while leaving the centre raised.
-    {
+// Stage 6 shape controls: height curve + island mask stay bounded and push the corners toward zero.
+void checkShapeControls(const TerrainConfig& config, std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         TerrainConfig shapedConfig = config;
         shapedConfig.seed = 4242u;
         shapedConfig.heightCurve = 1.7f;
@@ -282,10 +219,12 @@ bool selfTest()
             if (!(center > corner + 0.05f))
                 fail("island mask did not suppress the terrain corner");
         }
-    }
+}
 
-    // Shader-only material detail must not force geometry regeneration.
-    {
+// Shader-only material detail must not force geometry regeneration.
+void checkShaderOnlyFields(const TerrainConfig& config, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         TerrainConfig materialOnly = config;
         materialOnly.materialDetailStrength = 0.2f;
         materialOnly.uvTiling = 2.5f;
@@ -298,10 +237,12 @@ bool selfTest()
         geometryOnly.lodLevelCount = 2;
         if (geometryOnly.geometryEquals(config))
             fail("LOD level count did not affect geometry equality");
-    }
+}
 
-    // Stage 6 material textures: deterministic, tileable-sized RGBA buffers.
-    {
+// Stage 6 material textures: deterministic, tileable-sized RGBA buffers.
+void checkMaterialTextures(std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         TerrainTextureSet firstTextures;
         TerrainTextureSet secondTextures;
         if (!generateTerrainTextureSet(firstTextures, 64u, error) ||
@@ -357,22 +298,12 @@ bool selfTest()
                     fail("terrain height/roughness texture is constant");
             }
         }
-    }
+}
 
-    // Mesh topology and normals on a non-square grid.
-    TerrainConfig meshConfig = config;
-    meshConfig.resolutionX = 65;
-    meshConfig.resolutionZ = 49;
-    meshConfig.sizeX = 40.0f;
-    meshConfig.sizeZ = 60.0f;
-    meshConfig.chunkGridX = 3;
-    meshConfig.chunkGridZ = 2;
-    meshConfig.lodLevelCount = 3;
-    meshConfig.lodDistanceScale = 1.0f;
-    meshConfig.skirtsEnabled = false;
-
-    HeightField meshHeight;
-    TerrainMeshData mesh;
+// Mesh topology and normals on a non-square grid.
+void checkMeshTopology(TerrainConfig& meshConfig, HeightField& meshHeight, TerrainMeshData& mesh, std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
     if (!meshHeight.build(meshConfig, error) ||
         !TerrainMeshBuilder::build(meshConfig, meshHeight, mesh, error))
     {
@@ -440,10 +371,12 @@ bool selfTest()
         if (!normalsAreValid(mesh)) fail("normal is not finite/unit length");
         if (!windingFacesPositiveY(mesh)) fail("triangle winding is not +Y CCW");
     }
+}
 
-    // B-02: every LOD exposes the full-resolution chunk boundary. Adjacent
-    // chunks must match for every LOD pair, with skirts disabled.
-    {
+// B-02: every LOD exposes the full-resolution chunk boundary; adjacent chunks must match for every LOD pair with skirts disabled.
+void checkLodBoundary(TerrainConfig& meshConfig, const HeightField& meshHeight, std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         meshConfig.localColorRange = false;
         TerrainMeshData stitched;
         if (!TerrainMeshBuilder::build(meshConfig, meshHeight, stitched, error))
@@ -545,10 +478,12 @@ bool selfTest()
                           << seamLodPairsTested << " edges=" << seamEdgesTested
                           << " skirts=off boundary=full-res\n";
         }
-    }
+}
 
-    // A flat height field must produce exactly +Y normals.
-    {
+// A flat height field must produce exactly +Y normals.
+void checkFlatNormals(const TerrainConfig& config, std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         TerrainConfig flatConfig = config;
         flatConfig.resolutionX = 7;
         flatConfig.resolutionZ = 5;
@@ -582,11 +517,12 @@ bool selfTest()
                 }
             }
         }
-    }
+}
 
-    // Non-square world spacing: h(x)=x/(resX-1). At the centre the X
-    // derivative must use sizeX, not sizeZ or an index-space delta.
-    {
+// Non-square world spacing: h(x)=x/(resX-1); the centre derivative must use sizeX, not sizeZ.
+void checkNonSquareSpacing(const TerrainConfig& config, std::string& error, bool& ok)
+{
+    const auto fail = [&ok](const char* message) { reportFailure(ok, message); };
         TerrainConfig slopeConfig = config;
         slopeConfig.resolutionX = 3;
         slopeConfig.resolutionZ = 3;
@@ -622,7 +558,105 @@ bool selfTest()
             if (glm::length(center.normal - expected) > 1e-5f)
                 fail("non-square derivative did not use world spacing");
         }
+}
+
+bool selfTest()
+{
+    bool ok = true;
+    const auto fail = [&ok](const char* message)
+    {
+        std::cerr << "[Terrain] selfTest FAIL: " << message << "\n";
+        ok = false;
+    };
+
+    TerrainConfig config;
+    config.resolutionX = 65;
+    config.resolutionZ = 65;
+
+    std::string error;
+    if (!config.validate(error))
+        fail("default config rejected");
+
+    // Determinism: the same params/seed must produce identical height values.
+    HeightField first;
+    HeightField second;
+    if (!first.build(config, error) || !second.build(config, error))
+        fail("height-field generation failed");
+    else
+    {
+        if (first.heights.size() != second.heights.size())
+            fail("deterministic height-field size mismatch");
+        else
+        {
+            for (size_t i = 0; i < first.heights.size(); ++i)
+            {
+                if (first.heights[i] != second.heights[i])
+                {
+                    fail("same seed produced different heights");
+                    break;
+                }
+            }
+        }
+
+        bool allFinite = true;
+        bool allNormalized = true;
+        for (float h : first.heights)
+        {
+            allFinite = allFinite && std::isfinite(h);
+            allNormalized = allNormalized && h >= 0.0f && h <= 1.0f;
+        }
+        if (!allFinite) fail("height field contains NaN/Inf");
+        if (!allNormalized) fail("height field outside [0, 1]");
     }
+
+    // Cooperative cancellation must be observed before heavy work starts.
+    {
+        std::atomic<bool> cancel{ true };
+        HeightField cancelledHeight;
+        error.clear();
+        if (cancelledHeight.build(config, error, &cancel))
+            fail("cancelled height-field build was not rejected");
+        if (error.find("cancelled") == std::string::npos)
+            fail("cancelled height-field build missed cancellation error");
+
+        TerrainMeshData cancelledMesh;
+        error.clear();
+        if (TerrainMeshBuilder::build(config, first, cancelledMesh, error, &cancel))
+            fail("cancelled mesh build was not rejected");
+        if (error.find("cancelled") == std::string::npos)
+            fail("cancelled mesh build missed cancellation error");
+    }
+
+    TerrainConfig otherSeed = config;
+    otherSeed.seed = config.seed + 1u;
+    HeightField different;
+    if (!different.build(otherSeed, error))
+        fail("different-seed generation failed");
+    else if (first.heights == different.heights)
+        fail("different seeds produced identical height fields");
+    checkInvalidConfig(config, error, ok);
+    checkShapeControls(config, error, ok);
+    checkShaderOnlyFields(config, ok);
+    checkMaterialTextures(error, ok);
+
+    // Mesh topology and normals on a non-square grid.
+    TerrainConfig meshConfig = config;
+    meshConfig.resolutionX = 65;
+    meshConfig.resolutionZ = 49;
+    meshConfig.sizeX = 40.0f;
+    meshConfig.sizeZ = 60.0f;
+    meshConfig.chunkGridX = 3;
+    meshConfig.chunkGridZ = 2;
+    meshConfig.lodLevelCount = 3;
+    meshConfig.lodDistanceScale = 1.0f;
+    meshConfig.skirtsEnabled = false;
+
+    HeightField meshHeight;
+    TerrainMeshData mesh;
+    checkMeshTopology(meshConfig, meshHeight, mesh, error, ok);
+    checkLodBoundary(meshConfig, meshHeight, error, ok);
+    checkFlatNormals(config, error, ok);
+    checkNonSquareSpacing(config, error, ok);
 
     const uint32_t vertexCount = mesh.vertices.empty()
         ? 0u : static_cast<uint32_t>(mesh.vertices.size());
