@@ -63,14 +63,21 @@ $exe = Join-Path $buildRoot (Join-Path $Config "TinyEngine.exe")
 if (-not (Test-Path -LiteralPath $exe)) { throw "Executable not found: $exe (build first)" }
 
 # Scenario table. Order is fixed so baseline.md rows are comparable across runs.
+# P6 denominator asset is local (build/ is git-ignored); regenerate with tools/GenerateLargeScene.py.
+$largeScene = Join-Path $repoRoot "build\assets\p6-2m.scene.json"
 $scenarios = [ordered]@{
     "default"    = @()
     "voxel-world" = @("--voxel-world", "1")
     "lights-512" = @("--voxel-world", "1", "--light-stress", "512", "--clustered-lighting", "--clustered-gpu-build")
     "cube-field" = @("--cube-field", "10000")
+    "p6-2m"      = @("--scene", $largeScene)
+}
+if ($Scenario -eq "all" -and -not (Test-Path -LiteralPath $largeScene)) {
+    $scenarios.Remove("p6-2m")
+    Write-Host "[bench] skip p6-2m: missing $largeScene (run: python tools/GenerateLargeScene.py)"
 }
 if ($Scenario -ne "all") {
-    if (-not $scenarios.Contains($Scenario)) { throw "unknown scenario '$Scenario' (default / voxel-world / lights-512 / cube-field / all)" }
+    if (-not $scenarios.Contains($Scenario)) { throw "unknown scenario '$Scenario' (default / voxel-world / lights-512 / cube-field / p6-2m / all)" }
     $only = [ordered]@{}
     $only[$Scenario] = $scenarios[$Scenario]
     $scenarios = $only
@@ -229,8 +236,9 @@ if ($problems.Count -eq 0 -and $warnings.Count -eq 0) {
 
 $mdPath = Join-Path $OutDir "baseline.md"
 [IO.File]::WriteAllText($mdPath, (($md -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
-Set-Content -LiteralPath (Join-Path $buildRoot "bench\latest.txt") -Value $mdPath -Encoding ASCII
-
+$latestDir = Join-Path $buildRoot "bench"
+New-Item -ItemType Directory -Force -Path $latestDir | Out-Null
+Set-Content -LiteralPath (Join-Path $latestDir "latest.txt") -Value $mdPath -Encoding ASCII
 Write-Host ""
 Write-Host ("{0,-13} {1,10} {2,9} {3,8} {4,7} {5,8} {6,9} {7,8} {8,10}" -f "scenario", "FPS", "spread%", "frame ms", "passes", "barriers", "p95 ms", "max ms", "flattenUs")
 foreach ($s in $summary) {
