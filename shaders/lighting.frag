@@ -26,9 +26,9 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
     vec4 shadowFilterParams;    // x = 0 PCF / 1 PCSS, yzw 保留
     // TM-13：x = 是否按簇取灯（0 = 逐灯遍历）, y = near, z = far, w 保留
     vec4 clusterParams;
-    // P4-6：虚拟阴影图三级 clipmap —— 顺序必须和 C++ 的 GlobalUbo 一致。
-    mat4 vsmMatrices[3];
-    vec4 vsmLevels[3];   // xyz = 级中心, w = halfExtent
+    // P4-6：虚拟阴影图四级 clipmap —— 顺序必须和 C++ 的 GlobalUbo 一致。
+    mat4 vsmMatrices[4];
+    vec4 vsmLevels[4];   // xyz = 级中心, w = halfExtent
     vec4 vsmParams;      // x = 启用, y = 页边长纹素, z = 图集分辨率, w = 每边页数
 } ubo;
 
@@ -222,8 +222,9 @@ float SampleShadow(vec3 fragPosWorld, float viewDepth, vec3 N, float NdotL) {
 }
 
 // P4-6：虚拟阴影图的页表采样。返回负数表示「这一点不在任何一级的覆盖内」，
-// 调用方保留 CSM 的结果 —— 三级 clipmap 只到 76.8 m，CSM 的 90 m 上限里
-// 那一段仍然由它兜底，所以两条路径不是二选一，而是「近处精细 + 远处兜底」。
+// 调用方保留 CSM 的结果 —— P4-4d 之后四级 clipmap 到 307.2 m（覆盖 ±153.6 m），
+// 已经把 CSM 的 90 m 阴影距离整个包住，「远场兜底」不再是必须项，只剩
+// --no-vsm 的回退与页表项为 0xFFFFFFFF 的边界。
 float SampleVirtualShadow(vec3 fragPosWorld, vec3 N, float NdotL) {
     if (ubo.vsmParams.x < 0.5)
         return -1.0;
@@ -244,7 +245,7 @@ float SampleVirtualShadow(vec3 fragPosWorld, vec3 N, float NdotL) {
     vec2 uv = vec2(0.0);
     float compare = 0.0;
     float bestHalf = 1e30;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         float halfExtent = ubo.vsmLevels[i].w;
         if (halfExtent >= bestHalf)
             continue;

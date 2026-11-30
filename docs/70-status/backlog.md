@@ -4,8 +4,8 @@ title: 后续任务台账
 type: status
 scope: 空
 read-when: 准备开始下一项地形/规模化工作，或需要确认剩余任务顺序
-size: ~267 行
-updated: 2026-11-27
+size: ~270 行
+updated: 2026-11-30
 ---
 
 # 后续任务台账
@@ -238,6 +238,7 @@ P2-5 退役组级遮挡后，`scene_cull.comp` 不再声明 `hizPyramid`，但 `
 - [x] P4-4c 把外部实例纳入页标记与绘制：`--cube-field` / 粒子 / `setExternalInstances` 不在 `MeshComponent` 里，这一版标不到也画不到（实测 `--cube-field 4000 --cube-field-motion 200` 是 `draws=0`）。已修：`SceneGpuBatch::getExternalInstances()` 供 `ShadowPass` 在 ECS 循环之后追加一遍外部实例（实例矩阵乘节点变换、投影者 id 用 `kExternalCasterIdBase` 分家、`PageCaster::model` 改 `const Model*`）；4000 立方体 `draws=0 → 15,020`，qa 场景 800 立方体 `draws=1216`。CSM 侧仍只覆盖少量外部实例（粗图 + 归一化 bias），不属 P4-4c（决策 87）
 - [x] P4-6 `shaders/lighting.frag` 页表采样 + `--no-vsm` 回退：`SampleVirtualShadow()` 按「能覆盖且最细」选级、查页表 entry、3 x 3 tap 返回 `lit / 9.0`，`vsmParams.x < 0.5` 或未覆盖返回 -1 回退 CSM；`GlobalUbo` 尾部加 `vsmMatrices[3]` / `vsmLevels[3]` / `vsmParams`（`sizeof == 736`，四条 `static_assert`），set 0 新增 binding 20（图集）/ 21（页表）。顺手修三层：构造期建描述符早于 `setVsmEnabled` 导致 binding 20 绑成 CSM 比较采样器（整幅无阴影）、回退路径把 `2D_ARRAY` 视图写进 sampler2D（`viewType-07752`）、`ReflectionPass` 自建 global set 漏写 20/21（`None-08114`）。图集内容、覆盖 96.2%、VSM 与 CSM 分类 1,619,707 px 全等；七组 + 全量回归 97 项 + DocCheck 全绿（决策 84）
 - [x] 验收②（静态场景阴影 Pass GPU 时间下降 ≥ 60%）：加 `--no-csm` 计时开关把「VSM 替代 CSM」单独量出来。绘制口径 0.070 → 0.000 ms（约 −100%）；整条 pass 地形 0.2090 → 0.0727 ms（−65.2%）达标、静态 Sponza 0.1316 → 0.0693 ms（−47.3%）未达 —— 缺口是 pass 边界上约 0.069 ms 的固定开销（理论上限 −47.6%）。`--vsm` 目前是叠加不是替换，退役 CSM 卡在 P4-4c 与 76.8 m 外远场（决策 86）
+- [x] P4-4d 第 4 级 clipmap 接住远场：`kClipmapLevels` 3 → 4，第 4 级 307.2 米（±153.6 米）把 CSM 的 90 米阴影距离整个包住 —— 三级只到 76.8 米、比 CSM 短 13.2 米这条挂账就此闭合。图集不扩建（8192² 的第四块本来就空着，显存仍 512.0 MiB），页表 12 → 16 KiB/帧槽、`sizeof(GlobalUbo)` 736 → 816，自检从「3072 用 + 1024 空」改成「4096 全填满」；`[VSM] pages` / `clipmap` / `draw` 三行改成按级循环打印。`--vsm` 与 `--vsm --no-csm` 逐像素只差左上 FPS 数字框的 222 px；三面墙场景（距机位 70 / 103 / 158 米）VSM 三块影子都在、CSM 在 90 米外一块都画不出（决策 88）
 
 **待决（动 P4-2 之前要定）**：
 1. 页表放哪个描述符集：`lighting.frag` 的 set 0 binding 11 现在是 `sampler2DArray shadowMaps`，而页表要「SSBO + 图集采样器」两个绑定 —— 加进 set 0 会改全局布局（`DescriptorManager::createGlobalLayout()` 与反射头），加 set 1 会碰 bindless 材质数组。**P4-2 已把这边的形状定死**：页表是每帧槽 12 KiB 的 `STORAGE_BUFFER`（`VirtualShadowMap::getPageTableBuffers()`），图集是单张 8192²（depth D32 + hzb RG16F），所以两种方案要加的绑定数与类型都已经确定，剩下的是选集。

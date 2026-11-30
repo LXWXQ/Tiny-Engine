@@ -4,8 +4,8 @@ title: 命令行参数全表
 type: validation
 scope: main.cpp、src/Core/CliCatalog.cpp
 read-when: 加/改命令行参数、写自动化脚本、或不确定某个 flag 的行为
-size: ~196 行
-updated: 2026-11-24
+size: ~200 行
+updated: 2026-11-30
 ---
 
 # 命令行参数全表
@@ -53,7 +53,7 @@ updated: 2026-11-24
 | `--no-bloom` | 关闭 Bloom（自检与普通运行均可） |
 | `--no-ssao` | 关闭 SSAO |
 | `--no-shadows` | 关闭方向光级联阴影（排查 / 对比用；默认开，强度见 `lighting.shadows.strength`） |
-| `--no-csm` | 停掉方向光级联的绘制、只留 VSM，用于量「VSM 替代 CSM 后」的阴影 Pass 时间（配合 `--gpu-timing-csv` 或 `--stats-shadow-timing`）。**只用于计时，画面不正确**：76.8 米外与外部实例没有阴影 |
+| `--no-csm` | 停掉方向光级联的绘制、只留 VSM，用于量「VSM 替代 CSM 后」的阴影 Pass 时间（配合 `--gpu-timing-csv` 或 `--stats-shadow-timing`）。**只用于计时**：P4-4c / P4-4d 之后 VSM 已覆盖外部实例与 ±153.6 米，画面差异只剩更远处与 CSM 多级联的软化细节 |
 | `--no-water` | 关闭水面；Water / PlanarReflection / SSR Pass 都不注册（只在场景有地形/体素块时才可能注册） |
 | `--no-ssr` | 关闭水面近场屏幕空间反射；SSR Pass 不注册，水面回退平面反射/环境图，日志 `ssr=0` |
 | `--voxel-world [r]` | 启动时生成方块体素世界（32³ chunk，半径 r = 1..12，默认 1（异步构建，逐帧上传）），相机自动摆到上方 |
@@ -97,7 +97,7 @@ updated: 2026-11-24
 | `--screenshot-frame <n>` | 指定帧号（隐含 `--screenshot`） | 同上 |
 | `--screenshot-viewport` | 截图拍编辑器离屏视口（纯 3D，不含 UI）；需配合 `--editor` | 0 |
 | `--empty-scene` | 不加载 Sponza / 天空盒，只留相机（调试单物体交互） | 0 |
-| `--scene <path>` | 用 `.scene.json` 替换默认内容（与编辑器里打开场景同一套 `SceneSerializer`）。阴影 / 材质这类需要“看得见受光面”的画质验证靠它造可控场景；路径相对仓库根或绝对路径均可 | 0（不传时行为不变） |
+| `--scene <path>` | 用 `.scene.json` 替换默认内容（与编辑器里打开场景同一套 `SceneSerializer`）。阴影 / 材质这类需要“看得见受光面”的画质验证靠它造可控场景；路径相对仓库根或绝对路径均可 | 0（不传时行为不变）；仓库自带 `Resources/Scenes/qa-shadow.scene.json`（刀片阵列）与 `Resources/Scenes/qa-farfield.scene.json`（远场三面墙）可直接用 |
 | `--camera <px,py,pz,pitch,yaw>` | 覆盖 `config/engine.json` 里保存的相机位姿。基准场景与截图金标必须用固定机位：不加这个开关时相机来自"上次谁动过"，同一份代码两次跑出的画面与剔除读数都不同。注意 **pitch / yaw 单位是弧度**（直接喂 `CameraController::cameraForward`），不是角度：朝 -z 略低头写 `0,4,14,0.16,3.1416` | 0 |
 | `--terrain-test` | 启动时在相机前方创建一块持久地形，用于端到端渲染/截图回归；常与 `--empty-scene --selftest` 配合 | 0（不传时不生成、不分摊） |
 | `--capture-frame <n>` | RenderDoc 在第 n 帧抓帧（需注入） | 0（不调 `RENDERDOC_GetAPI`） |

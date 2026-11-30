@@ -485,10 +485,16 @@ void VirtualShadowMap::markPages(const glm::vec3& lightDirection, const std::vec
 
     if (pageMarkFrames % 60ull == 1ull)
     {
-        std::printf("[VSM] pages | frame=%llu dirty=%u/%u clean=%u | level0=%u level1=%u level2=%u | light=%u scroll=%u casters=%u\n",
+        std::string perLevel;
+        for (uint32_t level = 0; level < kClipmapLevels; ++level)
+        {
+            char item[32] = {};
+            std::snprintf(item, sizeof(item), " level%u=%u", level, pageMarkStats.dirtyByLevel[level]);
+            perLevel += item;
+        }
+        std::printf("[VSM] pages | frame=%llu dirty=%u/%u clean=%u |%s | light=%u scroll=%u casters=%u\n",
                     static_cast<unsigned long long>(pageMarkFrames), pageMarkStats.dirtyPages,
-                    pageMarkStats.livePages, pageMarkStats.cleanPages, pageMarkStats.dirtyByLevel[0],
-                    pageMarkStats.dirtyByLevel[1], pageMarkStats.dirtyByLevel[2],
+                    pageMarkStats.livePages, pageMarkStats.cleanPages, perLevel.c_str(),
                     pageMarkStats.lightEvents, pageMarkStats.scrollEvents, pageMarkStats.casterEvents);
     }
 }
@@ -603,12 +609,14 @@ void VirtualShadowMap::updateClipmaps(const glm::vec3& cameraPosition, const glm
         std::printf("[VSM] clipmap | frame=%llu scrolls=%llu aligned=%d | "
                     "level0 extent=%.2fm texel=%.3fmm page=%.3f m | "
                     "level1 extent=%.2fm page=%.2f m | level2 extent=%.2fm page=%.2f m | "
+                    "level3 extent=%.2fm page=%.2f m | "
                     "density=%.1f texel/m (CSM %.1f, ratio %.2fx) | center0=(%.3f, %.3f, %.3f)\n",
                     static_cast<unsigned long long>(clipmapFrame),
                     static_cast<unsigned long long>(clipmapScrolls), clipmapAligned ? 1 : 0,
                     clipmaps[0].worldExtent, clipmaps[0].texelWorldSize * 1000.0f,
                     clipmaps[0].pageWorldSize, clipmaps[1].worldExtent,
                     clipmaps[1].pageWorldSize, clipmaps[2].worldExtent, clipmaps[2].pageWorldSize,
+                    clipmaps[3].worldExtent, clipmaps[3].pageWorldSize,
                     1.0f / clipmaps[0].texelWorldSize,
                     static_cast<float>(kClipmapTexelsPerAxis) / 39.6632f,
                     39.6632f / clipmaps[0].worldExtent,
@@ -704,9 +712,9 @@ bool VirtualShadowMap::selfTest()
     if (hzbOffsetX(kHzbLevels) + hzbTileSize(kHzbLevels) != kPageSize - 1)
         return false;
 
-    // 4) 页表覆盖率：3 级 x 1024 项 = 3072 <= 4096，余 1024。
+    // 4) 页表覆盖率：4 级 x 1024 项 = 4096，正好把图集的 4 块填满（P4-4d 之前余 1024）。
     const uint32_t used = kClipmapLevels * kPageTableEntries;
-    if (used > kPageCount || kPageCount - used != 1024)
+    if (used != kPageCount)
         return false;
 
     // 5) 页表下标与字节步长。
@@ -715,7 +723,7 @@ bool VirtualShadowMap::selfTest()
     if (pageTableIndex(31, 31) != kPageTableEntries - 1)
         return false;
     const uint64_t stride = static_cast<uint64_t>(kClipmapLevels) * kPageTableEntries * sizeof(uint32_t);
-    if (stride != 12ull * 1024ull)
+    if (stride != 16ull * 1024ull)
         return false;
 
     // 6) P4-3：一级的 texel 数 = 32 页 x 128 texel，三级页表装得进物理页。
@@ -724,19 +732,22 @@ bool VirtualShadowMap::selfTest()
     if (kClipmapLevels * kPageTableEntries > kPageCount)
         return false;
 
-    // 7) 级比 4：4.8 / 19.2 / 76.8 米；每级 texel 尺寸 = 边长 / 4096；页边长 = 128 texel。
+    // 7) 级比 4：4.8 / 19.2 / 76.8 / 307.2 米；每级 texel 尺寸 = 边长 / 4096；页边长 = 128 texel。
     const glm::vec3 lightDirection(0.3f, -0.8f, 0.5f);
     const glm::vec3 cameraPosition(12.3456f, 3.21f, -7.77f);
     const ClipmapLevel level0 = computeClipmapLevel(0u, cameraPosition, lightDirection);
     const ClipmapLevel level1 = computeClipmapLevel(1u, cameraPosition, lightDirection);
     const ClipmapLevel level2 = computeClipmapLevel(2u, cameraPosition, lightDirection);
+    const ClipmapLevel level3 = computeClipmapLevel(3u, cameraPosition, lightDirection);
     if (std::abs(level0.worldExtent - 4.8f) > 1.0e-4f)
         return false;
     if (std::abs(level1.worldExtent - 19.2f) > 1.0e-3f)
         return false;
     if (std::abs(level2.worldExtent - 76.8f) > 1.0e-2f)
         return false;
-    const ClipmapLevel levels[3] = { level0, level1, level2 };
+    if (std::abs(level3.worldExtent - 307.2f) > 1.0e-1f)
+        return false;
+    const ClipmapLevel levels[4] = { level0, level1, level2, level3 };
     for (const ClipmapLevel& level : levels)
     {
         if (std::abs(level.texelWorldSize * static_cast<float>(kClipmapTexelsPerAxis) - level.worldExtent) > 1.0e-4f)
@@ -755,6 +766,8 @@ bool VirtualShadowMap::selfTest()
     if (std::abs(level1.worldExtent / level0.worldExtent - kClipmapLevelRatio) > 1.0e-4f)
         return false;
     if (std::abs(level2.worldExtent / level1.worldExtent - kClipmapLevelRatio) > 1.0e-4f)
+        return false;
+    if (std::abs(level3.worldExtent / level2.worldExtent - kClipmapLevelRatio) > 1.0e-4f)
         return false;
 
     // 8) 验收①的分母：第 0 级的 texel 密度必须 >= CSM 的 8 倍。
@@ -775,7 +788,7 @@ bool VirtualShadowMap::selfTest()
     // P4-4：脏页位图的字长与页范围换算。
     if (kDirtyWordsPerLevel * 64u != kPageTableEntries)
         return false;
-    if (kClipmapLevels * kPageTableEntries != 3072u)
+    if (kClipmapLevels * kPageTableEntries != 4096u)
         return false;
 
     const glm::vec3 probeLight(0.0f, -1.0f, 0.0f);

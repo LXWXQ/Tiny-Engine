@@ -4,8 +4,8 @@ title: UE 借鉴改造总纲（分层 / 分类 / 分阶段）
 type: roadmap
 scope: 空（跨代码库的改造规划；候选落点覆盖 src/RHI、src/Render、src/Core、src/Scene、shaders、tools）
 read-when: 决定下一项引擎基础改造做什么、判断某个 UE 子系统值不值得引入、或给某个 F 阶段排期之前
-size: ~1040 行
-updated: 2026-11-27
+size: ~1043 行
+updated: 2026-11-30
 ---
 
 # UE 借鉴改造总纲
@@ -1026,7 +1026,7 @@ CSM 基线（Release，300 帧，三次重复一致）：静态 Sponza `total=0.
 103.3 texel/m 是 8.26 倍，验收①的分母到这里才有数。中心按光空间两条轴吸附到页网格
 （0.150 / 0.60 / 2.40 m），滚动只整页跳：静态场景 130 帧 `scrolls=0`，飞行场景每 60 帧
 `scrolls` 增 180 且 `aligned=1`。三级覆盖 76.8 米，比 CSM 的 90 米阴影距离短 13.2 米，
-远场归属要在 P4-6 之前定（CSM 兜底 / 加第 4 级 / 按距离淡出）。读数不变。
+远场归属要在 P4-6 之前定（CSM 兜底 / 加第 4 级 / 按距离淡出）—— 2026-11-30 由 P4-4d 取「加第 4 级」闭合。读数不变。
 
 **P4-4（2026-11-26，页标记）**：三条失效条件（光源方向 / 级中心整页滚动 / 投影者 `version`）换一张每级 16 个 `uint64` 的脏页位图，三级共 384 B；投影者由 `ShadowPass` 逐子网格取世界 AABB（过节点矩阵）后交给 `VirtualShadowMap::markPages()`。静态 130 帧稳态 `dirty=0/3072`，小投影者动起来只有 6~8 页脏，光方向动则整张 3072 页脏。滚动取「整级置脏」的保守解（搬页的代价与整级重画同量级）。外部实例这一版标记不到，留给 P4-4b 接绘制路径时从 `SceneGpuBatch` 实例表补齐。
 
@@ -1039,3 +1039,5 @@ CSM 基线（Release，300 帧，三次重复一致）：静态 Sponza `total=0.
 **P4-4c（2026-11-30，外部实例进图集）**：`SceneGpuBatch` 暴露实例表，`ShadowPass` 在 ECS 循环之后追加一遍外部实例（实例矩阵乘节点变换、投影者 id 用 `0x80000000u` 分家），`--cube-field 4000` 的页绘制从 `draws=0` 变成 15,020 条、脏页 259/3072。上面那条缺口就此闭合；CSM 侧仍只覆盖少量外部实例（粗图 + 归一化 bias），单独留在后续（决策 87）。
 
 **P4-6（2026-11-27，页表采样）**：`SampleVirtualShadow` 接进 `CalcDirectionalLight`，与 CSM 的 `SampleShadow` 同签名、同深度约定 —— `vsmParams.x < 0.5` 或没有一级覆盖（或页表项是 `0xFFFFFFFF`）就返回 -1，由调用方回退 CSM。选级取「能覆盖该点且最细」的一级，`vsmPageTable[级号 * 1024 + page.y * 32 + page.x]` 给出块内偏移，3 x 3 tap 投 9 票。`GlobalUbo` 尾部加 `vsmMatrices[3]` / `vsmLevels[3]` / `vsmParams`（`sizeof == 736`，四条 `static_assert`），set 0 新增 binding 20（8192^2 图集）与 21（页表 SSBO）。
+
+**P4-4d（2026-11-30，第 4 级 clipmap 接住远场）**：`kClipmapLevels` 3 改 4，第 4 级 `4.8 * 4^3 = 307.2` 米、覆盖 ±153.6 米，把 CSM 的 90 米阴影距离整个包住 —— 三级覆盖只有 76.8 米、比 CSM 短 13.2 米这条挂账就此闭合。图集不扩建（8192² 的第四块本来就空着），显存仍 512.0 MiB；页表 12 KiB → 16 KiB / 帧槽，`sizeof(GlobalUbo)` 736 → 816（`vsmLevels@736`、`vsmParams@800`），自检从「3072 用 + 1024 空」改成「4096 全填满」。远场等价读数：`--vsm` 与 `--vsm --no-csm` 逐像素只差 FPS 数字框的 222 px；三面墙场景（距机位 70 / 103 / 158 米）里 VSM 三块影子都在，CSM 在 90 米外一块都画不出（决策 88）。

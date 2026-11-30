@@ -954,7 +954,7 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
 
     pipeline->bind(cmd);
 
-    uint32_t levelDrawnPages[VirtualShadowMap::kClipmapLevels] = { 0u, 0u, 0u };
+    uint32_t levelDrawnPages[VirtualShadowMap::kClipmapLevels] = { 0u, 0u, 0u, 0u };
     uint64_t drawnPages = 0;
     uint64_t drawCalls = 0;
 
@@ -1080,12 +1080,17 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
 
     if ((vsmDrawFrames % 60ull) == 1ull)
     {
-        std::printf("[VSM] draw | frame=%llu dirty=%u/%u fullClear=%d pages=%llu draws=%llu fast=%u | "
-                    "level0=%u level1=%u level2=%u | skippedFrames=%llu\n",
+        std::string perLevel;
+        for (uint32_t level = 0; level < VirtualShadowMap::kClipmapLevels; ++level)
+        {
+            char item[32] = {};
+            std::snprintf(item, sizeof(item), " level%u=%u", level, levelDrawnPages[level]);
+            perLevel += item;
+        }
+        std::printf("[VSM] draw | frame=%llu dirty=%u/%u fullClear=%d pages=%llu draws=%llu fast=%u |%s | skippedFrames=%llu\n",
                     static_cast<unsigned long long>(vsmDrawFrames), marks.dirtyPages, marks.livePages,
                     fullClear ? 1 : 0, static_cast<unsigned long long>(drawnPages),
-                    static_cast<unsigned long long>(drawCalls), fastLevels, levelDrawnPages[0],
-                    levelDrawnPages[1], levelDrawnPages[2],
+                    static_cast<unsigned long long>(drawCalls), fastLevels, perLevel.c_str(),
                     static_cast<unsigned long long>(vsmSkipFrames));
     }
 }

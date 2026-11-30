@@ -3425,13 +3425,13 @@ if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 			if (vsmActive)
 			{
 				const auto& vsmLevels = virtualShadowMap->getClipmaps();
-				for (uint32_t level = 0; level < vsmLevels.size() && level < 3u; ++level)
+				for (uint32_t level = 0; level < vsmLevels.size() && level < 4u; ++level)
 				{
 					ubo.vsmMatrices[level] = vsmLevels[level].lightViewProjection;
 					ubo.vsmLevels[level] = glm::vec4(vsmLevels[level].center,
 						vsmLevels[level].worldExtent * 0.5f);
 				}
-				// 三级整级都渲染，所以页 -> 级内瓦片是恒等映射。
+				// 四级整级都渲染，所以页 -> 级内瓦片是恒等映射。
 				virtualShadowMap->updatePageTable(frameInFlight);
 			}
 		}

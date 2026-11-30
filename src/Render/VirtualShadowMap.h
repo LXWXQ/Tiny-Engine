@@ -38,7 +38,10 @@ public:
     static constexpr uint32_t kAtlasPagesPerAxis = 64;
     static constexpr uint32_t kPageCount = kAtlasPagesPerAxis * kAtlasPagesPerAxis;      // 4096
     static constexpr uint32_t kAtlasResolution = kAtlasPagesPerAxis * kPageSize;         // 8192
-    static constexpr uint32_t kClipmapLevels = 3;
+    // P4-4d：第 4 级接远场。三级只到 76.8 米，比 CSM 的 90 米阴影距离短 13.2 米，
+    // 退役 CSM 之前必须有人接住那一段。图集本来就留着第 4 块 4096² 空块，加这一级
+    // 不占显存，只多 1024 条页表项（页表 12 KiB -> 16 KiB）。
+    static constexpr uint32_t kClipmapLevels = 4;
     static constexpr uint32_t kPageTableAxis = 32;
     static constexpr uint32_t kPageTableEntries = kPageTableAxis * kPageTableAxis;        // 1024
     static constexpr uint32_t kHzbLevels = 7;                                             // log2(128)
@@ -62,8 +65,8 @@ public:
     };
 
     // 页 -> 图集瓦片左上角（同一套坐标，深度图集与 HZB 图集共用）。
-    // 图集按 clipmap 分级切成 4096x4096 的区块（8192 / 4096 = 2 x 2，共 4 块：前 3 块给 3 级，
-    // 第 4 块空着）。一整级因此是图上的一块连续矩形，重画整级时一条全级绘制就够，
+    // 图集按 clipmap 分级切成 4096x4096 的区块（8192 / 4096 = 2 x 2，共 4 块，四级各占一块）。
+    // 一整级因此是图上的一块连续矩形，重画整级时一条全级绘制就够，
     // 不必逐页发。全局页号 = 级号 * 1024 + 级内页号。
     static constexpr uint32_t kAtlasBlockSize = kPageTableAxis * kPageSize;            // 4096
     static constexpr uint32_t kAtlasBlocksPerAxis = kAtlasResolution / kAtlasBlockSize; // 2
@@ -85,7 +88,7 @@ public:
     // 页表项在「一级 clipmap 的 32x32 页表」里的下标。
     static uint32_t pageTableIndex(uint32_t x, uint32_t y) { return y * kPageTableAxis + x; }
 
-    // P4-3：三级 clipmap 的世界尺度。级比固定 4：4.8 / 19.2 / 76.8 米。
+    // P4-3 / P4-4d：四级 clipmap 的世界尺度。级比固定 4：4.8 / 19.2 / 76.8 / 307.2 米。
     // 第 0 级 4096 texel 铺 4.8 米 = 853 texel/m，而 CSM 的 4096 texel 铺
     // 2 x 19.83 = 39.66 米 = 103 texel/m，正好是 8.3 倍 —— 这就是验收①
     // 「同显存下近处 texel 密度 >= CSM 8 倍」的那个分母。
@@ -159,10 +162,10 @@ public:
 
     struct PageMarkStats
     {
-        uint32_t livePages = 0;        // 本帧参与的页数 = 3 级 x 1024
+        uint32_t livePages = 0;        // 本帧参与的页数 = 4 级 x 1024
         uint32_t dirtyPages = 0;
         uint32_t cleanPages = 0;
-        uint32_t dirtyByLevel[kClipmapLevels] = { 0u, 0u, 0u };
+        uint32_t dirtyByLevel[kClipmapLevels] = { 0u, 0u, 0u, 0u };
         uint32_t lightEvents = 0;      // 光源变换导致整张重画的次数
         uint32_t scrollEvents = 0;     // 某一级整页滚动导致整级重画的次数
         uint32_t casterEvents = 0;     // 投影者变了导致局部重画的次数
@@ -239,7 +242,7 @@ private:
     std::vector<CasterBounds> lastCasters;
     glm::vec3 lastMarkLightDirection{ 0.0f };
     bool hasMarkLight = false;
-    glm::vec3 lastMarkCenters[kClipmapLevels] = { glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f) };
+    glm::vec3 lastMarkCenters[kClipmapLevels] = { glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f) };
     bool hasMarkCenters = false;
     PageMarkStats pageMarkStats{};
     uint64_t pageMarkFrames = 0;

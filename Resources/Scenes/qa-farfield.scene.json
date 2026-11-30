@@ -1,0 +1,8 @@
+{
+  "entities": [
+    { "name": "Ground", "parent": -1, "mesh": "Models/debug_cube.obj", "translation": [0.0, -0.25, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [400.0, 0.5, 400.0], "material": { "name": "__EngineDefault", "baseColorFactor": [0.7, 0.7, 0.72, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.95 } },
+    { "name": "WallNear", "parent": -1, "mesh": "Models/debug_cube.obj", "translation": [-10.0, 4.0, -25.0], "rotation": [0.0, 0.0, 0.0], "scale": [8.0, 8.0, 0.5], "material": { "name": "__EngineDefault", "baseColorFactor": [0.9, 0.9, 0.9, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.5 } },
+    { "name": "WallMid", "parent": -1, "mesh": "Models/debug_cube.obj", "translation": [-10.0, 5.0, -60.0], "rotation": [0.0, 0.0, 0.0], "scale": [10.0, 10.0, 0.5], "material": { "name": "__EngineDefault", "baseColorFactor": [0.9, 0.9, 0.9, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.5 } },
+    { "name": "WallFar", "parent": -1, "mesh": "Models/debug_cube.obj", "translation": [-10.0, 10.0, -115.0], "rotation": [0.0, 0.0, 0.0], "scale": [20.0, 20.0, 0.5], "material": { "name": "__EngineDefault", "baseColorFactor": [0.9, 0.9, 0.9, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.5 } }
+  ]
+}

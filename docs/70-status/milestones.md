@@ -4,8 +4,8 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~692 行
-updated: 2026-11-27
+size: ~715 行
+updated: 2026-11-30
 ---
 
 # 里程碑与实测基线
@@ -705,3 +705,11 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - 读数：4000 立方体从 `casters=103 draws=0` 变成 `casters=4000 dirty=259/3072 draws=15020`（`frame=121` 是 15,102、`fast=0`）；qa 场景 + 800 立方体 `casters=800 dirty=12/3072 draws=1216`。
 - 覆盖：VSM 的阴影像素随立方体数从 7,536 px 增到 53,011 px，CSM 停在 19,269 px；CSM 逐模型慢路径只有 3,557 px，说明缺口在 CSM 的粗图与 bias，不在 P4-5 的合并批次。
 - 验证：八组全部 `errors=0 warnings=0`、全量回归 96 项全过（`build/validation/20261130-102845`）、DocCheck PASS（决策 87）。
+
+## P4-4d：第 4 级 clipmap 接住远场（P4-4d，2026-11-30）
+
+- 三级 clipmap 只到 76.8 米，比 CSM 的 90 米阴影距离短 13.2 米，远场归属一直是 CSM 退役不了的原因。这一步把 `kClipmapLevels` 从 3 改成 4，第 4 级 307.2 米（±153.6 米）把 CSM 的整个距离包住。
+- 图集不扩建：8192² 的 2 x 2 块里第 4 块本来就空着，这一级正好落进去，显存仍是 512.0 MiB；页表从 12 KiB 涨到 16 KiB / 帧槽，`sizeof(GlobalUbo)` 736 → 816。
+- 自检从「3072 用 + 1024 空」改成「4096 全填满」，新增 307.2 米与级比断言；`[VSM] pages` / `clipmap` / `draw` 三行改成按级循环打印，`clipmap=4 levels x 32x32 pages = 4096 used / 0 spare`。
+- 远场等价：`--vsm` 与 `--vsm --no-csm` 在 7 块板与三面墙两个场景里只差 FPS 数字框的 222 px；三面墙场景里 CSM 在 90 米外一块影子都画不出（0 块，而 VSM 有 3 块）。
+- Debug 九组 + 全量回归 + DocCheck 全绿（决策 88）。
