@@ -11,6 +11,7 @@
 #include "src/RHI/PipelineStats.h"
 #include "src/RHI/RenderGraphAlias.h"
 #include "src/Render/Meshlet.h"
+#include "src/Render/MeshletAsset.h"
 #include "src/Render/MeshDrawCommandList.h"
 #include "src/Render/MeshletCullPass.h"
 #include "src/Editor/SceneSerializer.h"
@@ -206,6 +207,7 @@ bool audioSpatialTest = false;
     bool drawCommandListSelfTest = false;
     bool meshletCull = false;
     bool meshletCullSelfTest = false;
+    std::string meshletAssetPath;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -257,6 +259,13 @@ bool audioSpatialTest = false;
             std::isdigit(static_cast<unsigned char>(arg[0])) != 0)
         {
             selfTestFramesPending = false;
+            continue;
+        }
+        // P6-3 运行时：--meshlet-asset <clusters.idx> 只装载并打印统计，用于验证装载器；
+        // 真接线由 GeometrySystem 读同一个开关（第三波）。
+        if (arg == "--meshlet-asset" && i + 1 < argc)
+        {
+            meshletAssetPath = argv[++i];
             continue;
         }
         // P6-2：同样走早退块 —— 那条 else-if 链再加分支就是 C1061。
@@ -624,6 +633,29 @@ diagOptions.cubeField = value;
         }
         std::cerr << "[meshlet] FAIL" << std::endl;
         return 1;
+    }
+
+    // P6-3 运行时装载器自检：--meshlet-asset <path> 读真实 clusters.idx 并打印统计。
+    if (!meshletAssetPath.empty())
+    {
+        tiny::meshlet::MeshletAsset meshletAsset;
+        std::string assetError;
+        if (!tiny::meshlet::loadMeshletAsset(meshletAssetPath.c_str(), meshletAsset, assetError))
+        {
+            std::cerr << "[meshlet-asset] FAIL " << assetError << std::endl;
+            return 1;
+        }
+        std::cout << "[meshlet-asset] clusters=" << meshletAsset.clusters.size()
+                  << " vertices=" << meshletAsset.vertexCount()
+                  << " indices=" << meshletAsset.indexCount()
+                  << " lods=" << meshletAsset.lodCount
+                  << " sourceTriangles=" << meshletAsset.sourceTriangles << std::endl;
+        std::string assetReport;
+        const bool assetOk = tiny::meshlet::selfTestAsset(assetReport);
+        if (!assetReport.empty()) { std::cout << assetReport << std::endl; }
+        if (!assetOk) { std::cerr << "[meshlet-asset] FAIL" << std::endl; return 1; }
+        std::cout << "[meshlet-asset] PASS" << std::endl;
+        return EXIT_SUCCESS;
     }
 
     // P6-3 自检：纯 CPU，不建窗口、不建设备；退出码就是判据。
