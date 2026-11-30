@@ -1,0 +1,1613 @@
+// tools/meshlet/meshlet_split.cpp
+// Offline meshlet splitter for clusters.idx v1 (P6-1, owner W-1).
+// C++17, standard library only. ASCII-only source.
+//
+// Format authority is src/Render/Meshlet.h (frozen seam). This tool reads the
+// constants and MeshletClusterPacked layout from that header only; it does not
+// include or copy logic from src/Render/MeshletPacking.cpp (owned by W-2).
+//
+// File layout written by this tool (clusters.idx v1):
+//   header 32B: magic, version, clusterCount, vertexCount, indexCount,
+//               lodCount, sourceTriangles, fileFlags
+//   clusterCount * 48B MeshletClusterPacked
+//   vertexCount * 12B float3 (global vertex table)
+//   indexCount  * 1B u8  (cluster-local index; resolves as
+//                         globalVertex[vertexOffset + localIndex])
+//
+// Hierarchy convention (not encoded in v1 fields, documented here and in
+// tools/meshlet/README.md): clusters are stored level-major, level 0 first.
+// Level L+1 cluster i owns level L clusters [4*i, min(4*i+4, N_L)) and is the
+// deterministic edge-collapse simplification of their union. N_{L+1} is
+// ceil(N_L / 4); the chain stops at one cluster or at --lod-levels.
+//
+// Determinism: no randomness, no timestamps, no unordered_map iteration. All
+// decisions use ordered containers and total-order tie-breaks.
+
+#define _CRT_SECURE_NO_WARNINGS
+
+#include "Render/Meshlet.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+namespace msh = tiny::meshlet;
+
+constexpr uint32_t kGroupSize = 4u;
+constexpr uint32_t kIndexBits = 8u;
+
+struct Vec3
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+struct Tri
+{
+    uint32_t a = 0;
+    uint32_t b = 0;
+    uint32_t c = 0;
+};
+
+struct PosKey
+{
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t z = 0;
+
+    bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; }
+    bool operator<(const PosKey& o) const
+    {
+        if (x != o.x) { return x < o.x; }
+        if (y != o.y) { return y < o.y; }
+        return z < o.z;
+    }
+};
+
+uint32_t bitsOf(float v)
+{
+    uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+float floatOf(uint32_t u)
+{
+    float v = 0.0f;
+    std::memcpy(&v, &u, sizeof(v));
+    return v;
+}
+
+// -0.0f and +0.0f are the same position; canonicalize so welding and the
+// bit-identical sharing check compare one representation.
+uint32_t canonBits(float v)
+{
+    return (v == 0.0f) ? 0u : bitsOf(v);
+}
+
+PosKey keyOf(const Vec3& p)
+{
+    PosKey k;
+    k.x = canonBits(p.x);
+    k.y = canonBits(p.y);
+    k.z = canonBits(p.z);
+    return k;
+}
+
+Vec3 sub3(const Vec3& a, const Vec3& b)
+{
+    return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+Vec3 cross3(const Vec3& a, const Vec3& b)
+{
+    return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+double dot3(const Vec3& a, const Vec3& b)
+{
+    return static_cast<double>(a.x) * a.x + static_cast<double>(a.y) * a.y +
+           static_cast<double>(a.z) * b.z;
+}
+
+// Squared length of (b-a) x (c-a); > 0 means non-degenerate.
+double triArea2(const Vec3& a, const Vec3& b, const Vec3& c)
+{
+    const Vec3 cr = cross3(sub3(b, a), sub3(c, a));
+    return dot3(cr, cr);
+}
+
+struct Bounds
+{
+    float center[3] = {0.0f, 0.0f, 0.0f};
+    float radius = 0.0f;
+};
+
+Bounds computeBounds(const std::vector<Vec3>& pos)
+{
+    Bounds b;
+    if (pos.empty()) { return b; }
+    double mn[3] = {1e300, 1e300, 1e300};
+    double mx[3] = {-1e300, -1e300, -1e300};
+    for (const Vec3& p : pos)
+    {
+        const double v[3] = {p.x, p.y, p.z};
+        for (int i = 0; i < 3; ++i)
+        {
+            if (v[i] < mn[i]) { mn[i] = v[i]; }
+            if (v[i] > mx[i]) { mx[i] = v[i]; }
+        }
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        b.center[i] = static_cast<float>((mn[i] + mx[i]) * 0.5);
+    }
+    double r2max = 0.0;
+    for (const Vec3& p : pos)
+    {
+        const double dx = static_cast<double>(p.x) - b.center[0];
+        const double dy = static_cast<double>(p.y) - b.center[1];
+        const double dz = static_cast<double>(p.z) - b.center[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (r2 > r2max) { r2max = r2; }
+    }
+    b.radius = static_cast<float>(std::sqrt(r2max));
+    return b;
+}
+
+struct ObjMesh
+{
+    std::vector<Vec3> positions;   // welded positions; index = weld id
+    std::vector<Tri> triangles;    // weld ids
+    uint32_t rawTriangles = 0;     // fan triangles emitted by f lines
+    uint32_t droppedTriangles = 0; // repeated index or zero area after welding
+};
+
+bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
+{
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file)
+    {
+        error = "cannot open input: " + path;
+        return false;
+    }
+    std::map<PosKey, uint32_t> weld;
+    std::vector<uint32_t> weldOfVertex;
+    std::vector<uint32_t> face;
+    char line[4096];
+    while (std::fgets(line, static_cast<int>(sizeof(line)), file))
+    {
+        size_t len = std::strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+        {
+            line[--len] = '\0';
+        }
+        const char* p = line;
+        while (*p == ' ' || *p == '\t') { ++p; }
+        if (p[0] == 'v' && (p[1] == ' ' || p[1] == '\t'))
+        {
+            char* end = nullptr;
+            const char* q = p + 1;
+            const float x = std::strtof(q, &end);
+            if (end == q) { error = "bad v line in input"; std::fclose(file); return false; }
+            q = end;
+            const float y = std::strtof(q, &end);
+            if (end == q) { error = "bad v line in input"; std::fclose(file); return false; }
+            q = end;
+            const float z = std::strtof(q, &end);
+            if (end == q) { error = "bad v line in input"; std::fclose(file); return false; }
+            const Vec3 v{x, y, z};
+            const PosKey k = keyOf(v);
+            const auto it = weld.find(k);
+            uint32_t id = 0;
+            if (it == weld.end())
+            {
+                id = static_cast<uint32_t>(mesh.positions.size());
+                mesh.positions.push_back(v);
+                weld.emplace(k, id);
+            }
+            else
+            {
+                id = it->second;
+            }
+            weldOfVertex.push_back(id);
+        }
+        else if (p[0] == 'f' && (p[1] == ' ' || p[1] == '\t'))
+        {
+            face.clear();
+            const char* q = p + 1;
+            while (*q)
+            {
+                while (*q == ' ' || *q == '\t') { ++q; }
+                if (!*q) { break; }
+                char* end = nullptr;
+                const long idx = std::strtol(q, &end, 10);
+                if (end == q)
+                {
+                    error = "bad f token in input";
+                    std::fclose(file);
+                    return false;
+                }
+                if (idx == 0)
+                {
+                    error = "OBJ index 0 is invalid";
+                    std::fclose(file);
+                    return false;
+                }
+                const long resolved = (idx > 0) ? (idx - 1)
+                                                : (static_cast<long>(weldOfVertex.size()) + idx);
+                if (resolved < 0 || resolved >= static_cast<long>(weldOfVertex.size()))
+                {
+                    error = "OBJ face index out of range";
+                    std::fclose(file);
+                    return false;
+                }
+                face.push_back(weldOfVertex[static_cast<size_t>(resolved)]);
+                q = end;
+                while (*q && *q != ' ' && *q != '\t') { ++q; }
+            }
+            if (face.size() < 3)
+            {
+                error = "f line with fewer than 3 vertices";
+                std::fclose(file);
+                return false;
+            }
+            for (size_t i = 1; i + 1 < face.size(); ++i)
+            {
+                ++mesh.rawTriangles;
+                const Tri t{face[0], face[i], face[i + 1]};
+                if (t.a == t.b || t.b == t.c || t.a == t.c)
+                {
+                    ++mesh.droppedTriangles;
+                    continue;
+                }
+                const double area2 = triArea2(mesh.positions[t.a], mesh.positions[t.b], mesh.positions[t.c]);
+                if (!(area2 > 0.0))
+                {
+                    ++mesh.droppedTriangles;
+                    continue;
+                }
+                mesh.triangles.push_back(t);
+            }
+        }
+    }
+    std::fclose(file);
+    if (mesh.positions.empty())
+    {
+        error = "input has no vertices";
+        return false;
+    }
+    if (mesh.triangles.empty())
+    {
+        error = "input has no non-degenerate triangles";
+        return false;
+    }
+    return true;
+}
+struct RawCluster
+{
+    uint32_t level = 0;
+    std::vector<Vec3> pos;   // cluster-local vertex table
+    std::vector<Tri> tris;   // indices into pos
+    float lodError = 0.0f;   // world-unit error bound; 0 for leaves
+};
+
+// Sort a cluster's vertices by position bits and remap its triangles. This is
+// the canonical form both the writer and --verify consume, so parent building
+// never depends on in-memory order that the file would not preserve.
+void canonicalizeCluster(RawCluster& c)
+{
+    const size_t n = c.pos.size();
+    std::vector<uint32_t> order(n);
+    for (size_t i = 0; i < n; ++i) { order[i] = static_cast<uint32_t>(i); }
+    std::sort(order.begin(), order.end(), [&c](uint32_t a, uint32_t b) {
+        return keyOf(c.pos[a]) < keyOf(c.pos[b]);
+    });
+    std::vector<uint32_t> remap(n);
+    std::vector<Vec3> sorted(n);
+    for (size_t k = 0; k < n; ++k)
+    {
+        remap[order[k]] = static_cast<uint32_t>(k);
+        sorted[k] = c.pos[order[k]];
+    }
+    for (Tri& t : c.tris)
+    {
+        t.a = remap[t.a];
+        t.b = remap[t.b];
+        t.c = remap[t.c];
+    }
+    c.pos.swap(sorted);
+}
+
+// Greedy connected clustering: seed = lowest unassigned triangle, grow through
+// edge-adjacent triangles in ascending triangle-index order while the vertex
+// and triangle caps hold. Deterministic by construction.
+bool buildLeaves(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris,
+                 std::vector<RawCluster>& out, std::string& error)
+{
+    const uint32_t triCount = static_cast<uint32_t>(mesh.triangles.size());
+    auto edgeKey = [](uint32_t a, uint32_t b) -> uint64_t {
+        if (a > b) { std::swap(a, b); }
+        return (static_cast<uint64_t>(a) << 32) | b;
+    };
+
+    std::map<uint64_t, std::vector<uint32_t>> edgeTris;
+    for (uint32_t t = 0; t < triCount; ++t)
+    {
+        const Tri& tr = mesh.triangles[t];
+        edgeTris[edgeKey(tr.a, tr.b)].push_back(t);
+        edgeTris[edgeKey(tr.b, tr.c)].push_back(t);
+        edgeTris[edgeKey(tr.a, tr.c)].push_back(t);
+    }
+
+    std::vector<uint8_t> assigned(triCount, 0);
+    std::vector<int32_t> localOf(mesh.positions.size(), -1);
+
+    for (uint32_t seed = 0; seed < triCount; ++seed)
+    {
+        if (assigned[seed]) { continue; }
+        RawCluster cluster;
+        cluster.level = 0;
+        std::vector<uint32_t> used;
+        std::vector<uint32_t> triList;
+        std::set<uint32_t> frontier;
+        uint32_t triIn = 0;
+
+        auto tryAdd = [&](uint32_t t) -> bool {
+            const Tri& tr = mesh.triangles[t];
+            uint32_t add = 0;
+            if (localOf[tr.a] < 0) { ++add; }
+            if (localOf[tr.b] < 0 && tr.b != tr.a) { ++add; }
+            if (localOf[tr.c] < 0 && tr.c != tr.a && tr.c != tr.b) { ++add; }
+            if (static_cast<uint32_t>(used.size()) + add > maxVerts) { return false; }
+            if (triIn + 1 > maxTris) { return false; }
+            if (localOf[tr.a] < 0) { localOf[tr.a] = static_cast<int32_t>(used.size()); used.push_back(tr.a); }
+            if (localOf[tr.b] < 0) { localOf[tr.b] = static_cast<int32_t>(used.size()); used.push_back(tr.b); }
+            if (localOf[tr.c] < 0) { localOf[tr.c] = static_cast<int32_t>(used.size()); used.push_back(tr.c); }
+            ++triIn;
+            triList.push_back(t);
+            assigned[t] = 1;
+            return true;
+        };
+
+        auto pushNeighbors = [&](uint32_t t) {
+            const Tri& tr = mesh.triangles[t];
+            const uint64_t keys[3] = {edgeKey(tr.a, tr.b), edgeKey(tr.b, tr.c), edgeKey(tr.a, tr.c)};
+            for (uint64_t k : keys)
+            {
+                for (uint32_t nt : edgeTris[k])
+                {
+                    if (!assigned[nt]) { frontier.insert(nt); }
+                }
+            }
+        };
+
+        if (!tryAdd(seed))
+        {
+            error = "seed triangle does not fit the caps";
+            return false;
+        }
+        pushNeighbors(seed);
+
+        while (!frontier.empty())
+        {
+            const uint32_t t = *frontier.begin();
+            frontier.erase(frontier.begin());
+            if (assigned[t]) { continue; }
+            // A triangle rejected for caps can never fit later in this cluster
+            // (caps only shrink), so it is not re-queued.
+            if (!tryAdd(t)) { continue; }
+            pushNeighbors(t);
+        }
+
+        std::vector<uint32_t> sortedUsed = used;
+        std::sort(sortedUsed.begin(), sortedUsed.end());
+        std::vector<uint32_t> newLocalOf(mesh.positions.size(), UINT32_MAX);
+        cluster.pos.resize(sortedUsed.size());
+        for (size_t k = 0; k < sortedUsed.size(); ++k)
+        {
+            newLocalOf[sortedUsed[k]] = static_cast<uint32_t>(k);
+            cluster.pos[k] = mesh.positions[sortedUsed[k]];
+        }
+        cluster.tris.reserve(triList.size());
+        for (uint32_t t : triList)
+        {
+            const Tri& tr = mesh.triangles[t];
+            cluster.tris.push_back(Tri{newLocalOf[tr.a], newLocalOf[tr.b], newLocalOf[tr.c]});
+        }
+        for (uint32_t id : used) { localOf[id] = -1; }
+
+        canonicalizeCluster(cluster);
+        out.push_back(std::move(cluster));
+    }
+    if (out.empty())
+    {
+        error = "no clusters produced";
+        return false;
+    }
+    return true;
+}
+struct SimResult
+{
+    std::vector<Vec3> pos;
+    std::vector<Tri> tris;
+    float error = 0.0f;
+};
+
+struct EdgeRec
+{
+    double len2 = 0.0;
+    uint32_t a = 0;
+    uint32_t b = 0;
+
+    bool operator<(const EdgeRec& o) const
+    {
+        if (len2 != o.len2) { return len2 < o.len2; }
+        if (a != o.a) { return a < o.a; }
+        return b < o.b;
+    }
+};
+
+std::array<uint32_t, 3> canonTri(const Tri& t)
+{
+    uint32_t v[3] = {t.a, t.b, t.c};
+    std::sort(v, v + 3);
+    return std::array<uint32_t, 3>{v[0], v[1], v[2]};
+}
+
+// Deterministic half-edge-collapse simplification of a union triangle set.
+// Collapses shortest live edges first (ties by vertex ids), keeps the lower id
+// endpoint, drops degenerate/duplicate results, and accumulates a conservative
+// world-unit error bound. Stops when both caps hold or no edge remains.
+SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vector<float> verr,
+                        uint32_t maxVerts, uint32_t maxTris)
+{
+    const uint32_t nv = static_cast<uint32_t>(pos.size());
+    const uint32_t nt = static_cast<uint32_t>(tris.size());
+    std::vector<uint8_t> alive(nv, 1);
+    std::vector<uint8_t> triAlive(nt, 0);
+    std::set<std::array<uint32_t, 3>> triSet;
+    std::vector<std::vector<uint32_t>> trisOfVert(nv);
+    uint32_t aliveTris = 0;
+
+    for (uint32_t t = 0; t < nt; ++t)
+    {
+        const Tri& tr = tris[t];
+        if (tr.a == tr.b || tr.b == tr.c || tr.a == tr.c) { continue; }
+        if (!(triArea2(pos[tr.a], pos[tr.b], pos[tr.c]) > 0.0)) { continue; }
+        if (!triSet.insert(canonTri(tr)).second) { continue; }
+        triAlive[t] = 1;
+        ++aliveTris;
+        trisOfVert[tr.a].push_back(t);
+        trisOfVert[tr.b].push_back(t);
+        trisOfVert[tr.c].push_back(t);
+    }
+
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> edgeRef;
+    std::set<EdgeRec> queue;
+    auto pairKey = [](uint32_t a, uint32_t b) {
+        if (a > b) { std::swap(a, b); }
+        return std::make_pair(a, b);
+    };
+    auto len2Of = [&pos](uint32_t a, uint32_t b) {
+        const double dx = static_cast<double>(pos[a].x) - pos[b].x;
+        const double dy = static_cast<double>(pos[a].y) - pos[b].y;
+        const double dz = static_cast<double>(pos[a].z) - pos[b].z;
+        return dx * dx + dy * dy + dz * dz;
+    };
+    auto incEdge = [&](uint32_t a, uint32_t b) {
+        const auto k = pairKey(a, b);
+        const auto it = edgeRef.find(k);
+        if (it == edgeRef.end())
+        {
+            edgeRef.emplace(k, 1u);
+            queue.insert(EdgeRec{len2Of(k.first, k.second), k.first, k.second});
+        }
+        else
+        {
+            ++it->second;
+        }
+    };
+    auto decEdge = [&](uint32_t a, uint32_t b) {
+        const auto k = pairKey(a, b);
+        const auto it = edgeRef.find(k);
+        if (it == edgeRef.end()) { return; }
+        if (it->second > 1) { --it->second; }
+        else { edgeRef.erase(it); }
+    };
+
+    for (uint32_t t = 0; t < nt; ++t)
+    {
+        if (!triAlive[t]) { continue; }
+        incEdge(tris[t].a, tris[t].b);
+        incEdge(tris[t].b, tris[t].c);
+        incEdge(tris[t].a, tris[t].c);
+    }
+
+    float globalErr = 0.0f;
+    for (float e : verr) { globalErr = std::max(globalErr, e); }
+
+    uint32_t targetTris = (aliveTris > 1) ? (aliveTris / 2u) : 1u;
+    if (targetTris > maxTris) { targetTris = maxTris; }
+    if (targetTris < 1u) { targetTris = 1u; }
+
+    std::vector<uint32_t> stamp(nv, 0u);
+    uint32_t stampCounter = 0u;
+    auto usedVertexCount = [&]() -> uint32_t {
+        ++stampCounter;
+        uint32_t c = 0;
+        for (uint32_t t = 0; t < nt; ++t)
+        {
+            if (!triAlive[t]) { continue; }
+            const Tri& tr = tris[t];
+            const uint32_t ids[3] = {tr.a, tr.b, tr.c};
+            for (uint32_t id : ids)
+            {
+                if (stamp[id] != stampCounter) { stamp[id] = stampCounter; ++c; }
+            }
+        }
+        return c;
+    };
+
+    while (!queue.empty())
+    {
+        if (aliveTris <= targetTris && usedVertexCount() <= maxVerts) { break; }
+        if (aliveTris <= 1u) { break; }
+        const EdgeRec e = *queue.begin();
+        queue.erase(queue.begin());
+        const uint32_t keep = e.a;
+        const uint32_t rem = e.b;
+        if (keep >= nv || rem >= nv) { continue; }
+        if (!alive[keep] || !alive[rem]) { continue; }
+        const auto it = edgeRef.find(std::make_pair(keep, rem));
+        if (it == edgeRef.end()) { continue; } // stale entry
+
+        std::vector<uint32_t> affected;
+        for (uint32_t t : trisOfVert[rem])
+        {
+            if (!triAlive[t]) { continue; }
+            const Tri& tr = tris[t];
+            if (tr.a != rem && tr.b != rem && tr.c != rem) { continue; }
+            affected.push_back(t);
+        }
+        if (affected.empty()) { continue; }
+        std::sort(affected.begin(), affected.end());
+        affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
+
+        for (uint32_t t : affected)
+        {
+            const Tri& tr = tris[t];
+            decEdge(tr.a, tr.b);
+            decEdge(tr.b, tr.c);
+            decEdge(tr.a, tr.c);
+        }
+
+        const double dist = std::sqrt(e.len2);
+        for (uint32_t t : affected)
+        {
+            Tri& tr = tris[t];
+            triSet.erase(canonTri(tr));
+            if (tr.a == rem) { tr.a = keep; }
+            else if (tr.b == rem) { tr.b = keep; }
+            else { tr.c = keep; }
+
+            bool ok = true;
+            if (tr.a == tr.b || tr.b == tr.c || tr.a == tr.c) { ok = false; }
+            else if (!(triArea2(pos[tr.a], pos[tr.b], pos[tr.c]) > 0.0)) { ok = false; }
+            else if (triSet.find(canonTri(tr)) != triSet.end()) { ok = false; }
+            else { triSet.insert(canonTri(tr)); }
+
+            if (!ok)
+            {
+                triAlive[t] = 0;
+                --aliveTris;
+                continue;
+            }
+            trisOfVert[keep].push_back(t);
+            incEdge(tr.a, tr.b);
+            incEdge(tr.b, tr.c);
+            incEdge(tr.a, tr.c);
+        }
+        alive[rem] = 0;
+        verr[keep] = std::max(std::max(verr[keep], verr[rem]), static_cast<float>(dist));
+        globalErr = std::max(globalErr, verr[keep]);
+    }
+
+    std::vector<uint8_t> used(nv, 0);
+    for (uint32_t t = 0; t < nt; ++t)
+    {
+        if (!triAlive[t]) { continue; }
+        used[tris[t].a] = 1;
+        used[tris[t].b] = 1;
+        used[tris[t].c] = 1;
+    }
+    std::vector<uint32_t> usedList;
+    for (uint32_t i = 0; i < nv; ++i)
+    {
+        if (used[i]) { usedList.push_back(i); }
+    }
+    std::sort(usedList.begin(), usedList.end(), [&pos](uint32_t a, uint32_t b) {
+        return keyOf(pos[a]) < keyOf(pos[b]);
+    });
+    std::vector<uint32_t> remap(nv, UINT32_MAX);
+    SimResult result;
+    result.pos.resize(usedList.size());
+    for (size_t k = 0; k < usedList.size(); ++k)
+    {
+        remap[usedList[k]] = static_cast<uint32_t>(k);
+        result.pos[k] = pos[usedList[k]];
+    }
+    for (uint32_t t = 0; t < nt; ++t)
+    {
+        if (!triAlive[t]) { continue; }
+        result.tris.push_back(Tri{remap[tris[t].a], remap[tris[t].b], remap[tris[t].c]});
+    }
+    result.error = globalErr;
+    return result;
+}
+struct BuildResult
+{
+    std::vector<RawCluster> clusters;   // level-major, level 0 first
+    std::vector<uint32_t> levelStart;   // size lodCount + 1
+    uint32_t sourceTriangles = 0;
+};
+
+uint32_t indexBitsFor(uint32_t vertexCount)
+{
+    uint32_t bits = 1;
+    while ((1u << bits) < vertexCount) { ++bits; }
+    return bits;
+}
+
+// Builds level 0 greedily, then folds each level into groups of kGroupSize
+// children. Parent error is clamped up to the previous level's maximum so the
+// per-level error bound never decreases down the hierarchy.
+bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t lodLevels,
+              BuildResult& build, std::string& error)
+{
+    build.clusters.clear();
+    build.levelStart.clear();
+    if (!buildLeaves(mesh, maxVerts, maxTris, build.clusters, error)) { return false; }
+    build.sourceTriangles = static_cast<uint32_t>(mesh.triangles.size());
+    build.levelStart.push_back(0u);
+    build.levelStart.push_back(static_cast<uint32_t>(build.clusters.size()));
+
+    while (true)
+    {
+        const uint32_t level = static_cast<uint32_t>(build.levelStart.size()) - 2u;
+        if (level + 1u >= lodLevels) { break; }
+        const uint32_t begin = build.levelStart[level];
+        const uint32_t end = build.levelStart[level + 1];
+        const uint32_t count = end - begin;
+        if (count <= 1u) { break; }
+
+        float prevMax = 0.0f;
+        for (uint32_t i = begin; i < end; ++i)
+        {
+            prevMax = std::max(prevMax, build.clusters[i].lodError);
+        }
+
+        std::vector<RawCluster> parents;
+        parents.reserve((count + kGroupSize - 1u) / kGroupSize);
+        for (uint32_t groupBegin = 0; groupBegin < count; groupBegin += kGroupSize)
+        {
+            const uint32_t groupEnd = std::min(groupBegin + kGroupSize, count);
+            std::vector<Vec3> pos;
+            std::vector<Tri> tris;
+            std::vector<float> verr;
+            for (uint32_t c = groupBegin; c < groupEnd; ++c)
+            {
+                const RawCluster& child = build.clusters[begin + c];
+                const uint32_t base = static_cast<uint32_t>(pos.size());
+                for (const Vec3& p : child.pos) { pos.push_back(p); }
+                for (const Tri& t : child.tris)
+                {
+                    tris.push_back(Tri{t.a + base, t.b + base, t.c + base});
+                }
+                for (size_t i = 0; i < child.pos.size(); ++i) { verr.push_back(child.lodError); }
+            }
+            const SimResult sim = simplifyUnion(pos, tris, verr, maxVerts, maxTris);
+            if (sim.pos.empty() || sim.tris.empty())
+            {
+                error = "simplification produced an empty parent cluster";
+                return false;
+            }
+            RawCluster parent;
+            parent.level = level + 1u;
+            parent.pos = sim.pos;
+            parent.tris = sim.tris;
+            parent.lodError = std::max(sim.error, prevMax);
+            canonicalizeCluster(parent);
+            parents.push_back(std::move(parent));
+        }
+
+        for (RawCluster& p : parents) { build.clusters.push_back(std::move(p)); }
+        build.levelStart.push_back(static_cast<uint32_t>(build.clusters.size()));
+    }
+
+    if (build.levelStart.size() < 3u)
+    {
+        error = "hierarchy has fewer than 2 LOD levels";
+        return false;
+    }
+    return true;
+}
+
+struct IdxHeader
+{
+    uint32_t magic = msh::kFileMagic;
+    uint32_t version = msh::kFileVersion;
+    uint32_t clusterCount = 0;
+    uint32_t vertexCount = 0;
+    uint32_t indexCount = 0;
+    uint32_t lodCount = 0;
+    uint32_t sourceTriangles = 0;
+    uint32_t fileFlags = 0;
+};
+
+void putU32(std::vector<uint8_t>& out, uint32_t v)
+{
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void putF32(std::vector<uint8_t>& out, float f)
+{
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    putU32(out, u);
+}
+
+uint32_t getU32(const uint8_t* p)
+{
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+float getF32(const uint8_t* p)
+{
+    const uint32_t u = getU32(p);
+    float f = 0.0f;
+    std::memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+// Serializes the build result to the v1 byte layout. Offsets are emitted in
+// file order: cluster slices are concatenated into the global vertex table and
+// the global u8 index array.
+bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string& error)
+{
+    IdxHeader header;
+    header.clusterCount = static_cast<uint32_t>(build.clusters.size());
+    header.lodCount = static_cast<uint32_t>(build.levelStart.size()) - 1u;
+    header.sourceTriangles = build.sourceTriangles;
+    header.fileFlags = 0u;
+
+    std::vector<msh::MeshletClusterPacked> packed(header.clusterCount);
+    std::vector<uint32_t> vertOffsets(header.clusterCount, 0u);
+    std::vector<uint32_t> idxOffsets(header.clusterCount, 0u);
+
+    uint32_t vertexCount = 0;
+    uint32_t indexCount = 0;
+    for (uint32_t i = 0; i < header.clusterCount; ++i)
+    {
+        const RawCluster& c = build.clusters[i];
+        vertOffsets[i] = vertexCount;
+        idxOffsets[i] = indexCount;
+        vertexCount += static_cast<uint32_t>(c.pos.size());
+        indexCount += static_cast<uint32_t>(c.tris.size() * 3u);
+    }
+    header.vertexCount = vertexCount;
+    header.indexCount = indexCount;
+
+    if (vertexCount > (1u << msh::kVertexCountBits))
+    {
+        error = "global vertex count exceeds the 14-bit vertexCount field";
+        return false;
+    }
+
+    for (uint32_t i = 0; i < header.clusterCount; ++i)
+    {
+        const RawCluster& c = build.clusters[i];
+        const uint32_t vb = indexBitsFor(static_cast<uint32_t>(c.pos.size()));
+        if (vb > msh::kDefaultIndexBits)
+        {
+            error = "cluster needs more than 8 index bits";
+            return false;
+        }
+        const Bounds b = computeBounds(c.pos);
+        msh::MeshletClusterPacked p{};
+        p.word0 = msh::packWord0(static_cast<uint32_t>(c.pos.size()), 0u);
+        p.word1 = msh::packWord1(static_cast<uint32_t>(c.tris.size()), vb, c.level, 0u);
+        p.vertexOffset = vertOffsets[i];
+        p.indexOffset = idxOffsets[i];
+        p.boundsCenter[0] = b.center[0];
+        p.boundsCenter[1] = b.center[1];
+        p.boundsCenter[2] = b.center[2];
+        p.boundsRadius = b.radius;
+        p.lodError = c.lodError;
+        p.reserved[0] = 0u;
+        p.reserved[1] = 0u;
+        p.reserved[2] = 0u;
+        packed[i] = p;
+    }
+
+    // Flags: level 0 clusters are leaves; every non-leaf level carries
+    // kClusterFlagHasParent (v1 hierarchy convention, see tools/meshlet/README.md).
+    for (uint32_t level = 0; level < header.lodCount; ++level)
+    {
+        const uint32_t begin = build.levelStart[level];
+        const uint32_t end = build.levelStart[level + 1u];
+        const uint32_t flags = (level == 0u) ? msh::kClusterFlagLeaf : msh::kClusterFlagHasParent;
+        for (uint32_t i = begin; i < end; ++i)
+        {
+            packed[i].word1 = msh::packWord1(msh::unpackTriangleCount(packed[i].word1),
+                                             msh::unpackIndexBits(packed[i].word1), level, flags);
+        }
+    }
+
+    out.clear();
+    out.reserve(msh::kFileHeaderBytes + static_cast<size_t>(header.clusterCount) * msh::kClusterBytes +
+                static_cast<size_t>(vertexCount) * 12u + indexCount);
+    putU32(out, header.magic);
+    putU32(out, header.version);
+    putU32(out, header.clusterCount);
+    putU32(out, header.vertexCount);
+    putU32(out, header.indexCount);
+    putU32(out, header.lodCount);
+    putU32(out, header.sourceTriangles);
+    putU32(out, header.fileFlags);
+    for (const msh::MeshletClusterPacked& p : packed)
+    {
+        putU32(out, p.word0);
+        putU32(out, p.word1);
+        putU32(out, p.vertexOffset);
+        putU32(out, p.indexOffset);
+        putF32(out, p.boundsCenter[0]);
+        putF32(out, p.boundsCenter[1]);
+        putF32(out, p.boundsCenter[2]);
+        putF32(out, p.boundsRadius);
+        putF32(out, p.lodError);
+        putU32(out, p.reserved[0]);
+        putU32(out, p.reserved[1]);
+        putU32(out, p.reserved[2]);
+    }
+    for (const RawCluster& c : build.clusters)
+    {
+        for (const Vec3& p : c.pos)
+        {
+            putF32(out, p.x);
+            putF32(out, p.y);
+            putF32(out, p.z);
+        }
+    }
+    for (const RawCluster& c : build.clusters)
+    {
+        for (const Tri& t : c.tris)
+        {
+            out.push_back(static_cast<uint8_t>(t.a));
+            out.push_back(static_cast<uint8_t>(t.b));
+            out.push_back(static_cast<uint8_t>(t.c));
+        }
+    }
+    return true;
+}
+
+bool writeFile(const std::string& path, const std::vector<uint8_t>& bytes, std::string& error)
+{
+    FILE* file = std::fopen(path.c_str(), "wb");
+    if (!file)
+    {
+        error = "cannot open output: " + path;
+        return false;
+    }
+    size_t written = 0;
+    if (!bytes.empty())
+    {
+        written = std::fwrite(bytes.data(), 1, bytes.size(), file);
+    }
+    const bool ok = (written == bytes.size());
+    if (std::fclose(file) != 0) { return false; }
+    if (!ok)
+    {
+        error = "short write to output";
+        return false;
+    }
+    return true;
+}
+struct LoadedIdx
+{
+    IdxHeader header;
+    std::vector<msh::MeshletClusterPacked> clusters;
+    std::vector<float> verts;     // 3 floats per global vertex
+    std::vector<uint8_t> indices; // global u8 index array
+    std::vector<uint8_t> raw;     // exact file bytes, for determinism compare
+    uint64_t bytes = 0;
+    std::vector<uint32_t> levelStart; // derived from lodLevel fields
+};
+
+bool loadIdx(const std::string& path, LoadedIdx& idx, std::string& error)
+{
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file)
+    {
+        error = "cannot open for verify: " + path;
+        return false;
+    }
+    if (std::fseek(file, 0, SEEK_END) != 0)
+    {
+        std::fclose(file);
+        error = "cannot size output file";
+        return false;
+    }
+    const long size = std::ftell(file);
+    std::rewind(file);
+    if (size < static_cast<long>(msh::kFileHeaderBytes))
+    {
+        std::fclose(file);
+        error = "output file shorter than the 32-byte header";
+        return false;
+    }
+    std::vector<uint8_t> raw(static_cast<size_t>(size));
+    const size_t got = std::fread(raw.data(), 1, raw.size(), file);
+    std::fclose(file);
+    if (got != raw.size())
+    {
+        error = "short read of output file";
+        return false;
+    }
+    idx.bytes = static_cast<uint64_t>(raw.size());
+    idx.raw = raw;
+
+    const uint8_t* p = raw.data();
+    idx.header.magic = getU32(p + 0);
+    idx.header.version = getU32(p + 4);
+    idx.header.clusterCount = getU32(p + 8);
+    idx.header.vertexCount = getU32(p + 12);
+    idx.header.indexCount = getU32(p + 16);
+    idx.header.lodCount = getU32(p + 20);
+    idx.header.sourceTriangles = getU32(p + 24);
+    idx.header.fileFlags = getU32(p + 28);
+
+    const uint64_t expected = static_cast<uint64_t>(msh::kFileHeaderBytes) +
+                              static_cast<uint64_t>(idx.header.clusterCount) * msh::kClusterBytes +
+                              static_cast<uint64_t>(idx.header.vertexCount) * 12u +
+                              static_cast<uint64_t>(idx.header.indexCount);
+    if (expected != idx.bytes)
+    {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "file size %llu does not match 32+48*%u+12*%u+1*%u = %llu",
+                      static_cast<unsigned long long>(idx.bytes), idx.header.clusterCount,
+                      idx.header.vertexCount, idx.header.indexCount,
+                      static_cast<unsigned long long>(expected));
+        error = buf;
+        return false;
+    }
+
+    idx.clusters.resize(idx.header.clusterCount);
+    size_t cursor = msh::kFileHeaderBytes;
+    for (uint32_t i = 0; i < idx.header.clusterCount; ++i)
+    {
+        std::memcpy(&idx.clusters[i], raw.data() + cursor, msh::kClusterBytes);
+        cursor += msh::kClusterBytes;
+    }
+    idx.verts.resize(static_cast<size_t>(idx.header.vertexCount) * 3u);
+    for (uint32_t i = 0; i < idx.header.vertexCount; ++i)
+    {
+        idx.verts[static_cast<size_t>(i) * 3u + 0u] = getF32(raw.data() + cursor + 0);
+        idx.verts[static_cast<size_t>(i) * 3u + 1u] = getF32(raw.data() + cursor + 4);
+        idx.verts[static_cast<size_t>(i) * 3u + 2u] = getF32(raw.data() + cursor + 8);
+        cursor += 12u;
+    }
+    idx.indices.assign(raw.begin() + static_cast<long>(cursor), raw.end());
+    return true;
+}
+
+struct TriKey
+{
+    PosKey p[3];
+
+    bool operator<(const TriKey& o) const
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            if (p[i] < o.p[i]) { return true; }
+            if (o.p[i] < p[i]) { return false; }
+        }
+        return false;
+    }
+};
+
+TriKey makeTriKey(const Vec3& a, const Vec3& b, const Vec3& c)
+{
+    PosKey k[3] = {keyOf(a), keyOf(b), keyOf(c)};
+    std::sort(k, k + 3);
+    TriKey out;
+    out.p[0] = k[0];
+    out.p[1] = k[1];
+    out.p[2] = k[2];
+    return out;
+}
+
+Vec3 vertexAt(const std::vector<float>& verts, uint32_t i)
+{
+    const size_t o = static_cast<size_t>(i) * 3u;
+    return Vec3{verts[o + 0u], verts[o + 1u], verts[o + 2u]};
+}
+
+bool fail(std::string& error, const std::string& message)
+{
+    error = message;
+    return false;
+}
+struct VerifyParams
+{
+    uint32_t maxVertices = msh::kMaxClusterVertices;
+    uint32_t maxTriangles = msh::kMaxClusterTriangles;
+    uint32_t lodLevels = 3u;
+};
+
+// Reads back the file and asserts acceptance items 1-7. Every check prints its
+// own line; any violation stores the first failure message and returns false.
+bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp,
+               std::string& error)
+{
+    const IdxHeader& h = idx.header;
+    const uint32_t clusterCount = h.clusterCount;
+
+    // ---- item 7: header self-consistency --------------------------------
+    if (h.magic != msh::kFileMagic)
+    {
+        return fail(error, "check 7: magic is not 0x4C43534D");
+    }
+    if (h.version != msh::kFileVersion)
+    {
+        return fail(error, "check 7: version is not 1");
+    }
+    if (clusterCount == 0u)
+    {
+        return fail(error, "check 7: clusterCount is zero");
+    }
+    if (h.vertexCount == 0u || h.indexCount == 0u)
+    {
+        return fail(error, "check 7: empty vertex or index array");
+    }
+    if (h.lodCount < 2u)
+    {
+        return fail(error, "check 5/7: lodCount < 2");
+    }
+    if (h.fileFlags != 0u)
+    {
+        return fail(error, "check 7: fileFlags must be 0 for v1 output");
+    }
+    std::printf("[meshlet-split] check 7 header: ok (clusters=%u vertices=%u indices=%u lod=%u tris=%u bytes=%llu)\n",
+                h.clusterCount, h.vertexCount, h.indexCount, h.lodCount, h.sourceTriangles,
+                static_cast<unsigned long long>(idx.bytes));
+
+    // ---- level bands (level-major, contiguous) ---------------------------
+    std::vector<uint32_t> perLevel(h.lodCount, 0u);
+    for (uint32_t i = 0; i < clusterCount; ++i)
+    {
+        const uint32_t level = msh::unpackLodLevel(idx.clusters[i].word1);
+        if (level >= h.lodCount)
+        {
+            return fail(error, "check 5: cluster lodLevel exceeds lodCount");
+        }
+        ++perLevel[level];
+    }
+    std::vector<uint32_t> levelStart(h.lodCount + 1u, 0u);
+    for (uint32_t l = 0; l < h.lodCount; ++l)
+    {
+        if (perLevel[l] == 0u)
+        {
+            return fail(error, "check 5: lod level has no clusters");
+        }
+        levelStart[l + 1u] = levelStart[l] + perLevel[l];
+    }
+    for (uint32_t i = 0; i < clusterCount; ++i)
+    {
+        const uint32_t level = msh::unpackLodLevel(idx.clusters[i].word1);
+        if (i < levelStart[level] || i >= levelStart[level + 1u])
+        {
+            return fail(error, "check 5: clusters are not stored level-major");
+        }
+    }
+    for (uint32_t l = 0; l + 1u < h.lodCount; ++l)
+    {
+        const uint32_t n = levelStart[l + 1u] - levelStart[l];
+        const uint32_t expect = (n + kGroupSize - 1u) / kGroupSize;
+        const uint32_t got = levelStart[l + 2u] - levelStart[l + 1u];
+        if (got != expect)
+        {
+            return fail(error, "check 5: level size does not follow the groups-of-4 convention");
+        }
+    }
+    if (levelStart[h.lodCount] != clusterCount)
+    {
+        return fail(error, "check 5: level bands do not cover every cluster");
+    }
+
+    // ---- items 1, 3, 4: per-cluster structure ----------------------------
+    uint32_t maxVertsSeen = 0;
+    uint32_t maxTrisSeen = 0;
+    uint64_t indexSum = 0;
+    std::set<TriKey> level0Tris;
+    uint32_t level0TriCount = 0;
+    std::map<PosKey, std::vector<uint32_t>> posClusters;
+    uint32_t runningVertOffset = 0u;
+    uint32_t runningIndexOffset = 0u;
+
+    for (uint32_t i = 0; i < clusterCount; ++i)
+    {
+        const msh::MeshletClusterPacked& c = idx.clusters[i];
+        const uint32_t level = msh::unpackLodLevel(c.word1);
+        const uint32_t vc = msh::unpackVertexCount(c.word0);
+        const uint32_t tc = msh::unpackTriangleCount(c.word1);
+        const uint32_t bits = msh::unpackIndexBits(c.word1);
+        const uint32_t flags = msh::unpackClusterFlags(c.word1);
+
+        if (vc > vp.maxVertices || vc > msh::kMaxClusterVertices)
+        {
+            return fail(error, "check 1: cluster vertexCount exceeds the cap");
+        }
+        if (tc > vp.maxTriangles || tc > msh::kMaxClusterTriangles)
+        {
+            return fail(error, "check 1: cluster triangleCount exceeds the cap");
+        }
+        if (vc == 0u)
+        {
+            return fail(error, "check 1: cluster has no vertices");
+        }
+        maxVertsSeen = std::max(maxVertsSeen, vc);
+        maxTrisSeen = std::max(maxTrisSeen, tc);
+
+        if (c.vertexOffset > h.vertexCount || c.vertexOffset + vc > h.vertexCount)
+        {
+            return fail(error, "check 2: cluster vertex slice is outside the global vertex table");
+        }
+        if (c.indexOffset > h.indexCount || c.indexOffset + tc * 3u > h.indexCount)
+        {
+            return fail(error, "check 2: cluster index slice is outside the global index array");
+        }
+        indexSum += static_cast<uint64_t>(tc) * 3u;
+
+        if (bits == 0u || bits > msh::kDefaultIndexBits || bits > msh::kIndexBitsMask)
+        {
+            return fail(error, "check 4: indexBits is out of the 1..8 range");
+        }
+        if (c.reserved[0] != 0u || c.reserved[1] != 0u || c.reserved[2] != 0u)
+        {
+            return fail(error, "check 7: reserved words must be zero");
+        }
+        if (!(c.lodError >= 0.0f) || !(c.boundsRadius >= 0.0f))
+        {
+            return fail(error, "check 7: negative lodError or boundsRadius");
+        }
+
+        uint32_t maxIndex = 0;
+        for (uint32_t k = 0; k < tc; ++k)
+        {
+            const size_t base = static_cast<size_t>(c.indexOffset) + static_cast<size_t>(k) * 3u;
+            const uint32_t ia = idx.indices[base + 0u];
+            const uint32_t ib = idx.indices[base + 1u];
+            const uint32_t ic = idx.indices[base + 2u];
+            maxIndex = std::max(maxIndex, std::max(ia, std::max(ib, ic)));
+            if (ia >= vc || ib >= vc || ic >= vc)
+            {
+                return fail(error, "check 2: local index exceeds cluster vertexCount");
+            }
+            if (ia == ib || ib == ic || ia == ic)
+            {
+                return fail(error, "check 3: triangle repeats a vertex index");
+            }
+            const Vec3 pa = vertexAt(idx.verts, c.vertexOffset + ia);
+            const Vec3 pb = vertexAt(idx.verts, c.vertexOffset + ib);
+            const Vec3 pc = vertexAt(idx.verts, c.vertexOffset + ic);
+            if (!(triArea2(pa, pb, pc) > 0.0))
+            {
+                return fail(error, "check 3: degenerate (zero area) triangle");
+            }
+            if (level == 0u)
+            {
+                level0Tris.insert(makeTriKey(pa, pb, pc));
+                ++level0TriCount;
+            }
+        }
+        if (maxIndex >= (1u << bits))
+        {
+            return fail(error, "check 4: max local index does not fit indexBits");
+        }
+
+        // Bounds must describe exactly this cluster's vertex slice.
+        std::vector<Vec3> slice;
+        slice.reserve(vc);
+        for (uint32_t k = 0; k < vc; ++k) { slice.push_back(vertexAt(idx.verts, c.vertexOffset + k)); }
+        const Bounds b = computeBounds(slice);
+        if (b.center[0] != c.boundsCenter[0] || b.center[1] != c.boundsCenter[1] ||
+            b.center[2] != c.boundsCenter[2] || b.radius != c.boundsRadius)
+        {
+            return fail(error, "check 7: cluster bounds do not match its vertex slice");
+        }
+
+        // Slice tables must be packed in file order (global table = concat).
+        if (c.vertexOffset != runningVertOffset || c.indexOffset != runningIndexOffset)
+        {
+            return fail(error, "check 7: cluster slices are not packed consecutively");
+        }
+
+        // item 5 flags (checked per level bands below as well).
+        if (level == 0u && (flags & msh::kClusterFlagLeaf) == 0u)
+        {
+            return fail(error, "check 5: level 0 cluster is missing kClusterFlagLeaf");
+        }
+        if (level > 0u && (flags & msh::kClusterFlagHasParent) == 0u)
+        {
+            return fail(error, "check 5: non-leaf cluster is missing kClusterFlagHasParent");
+        }
+
+        std::printf("[meshlet-split] cluster %u level=%u verts=%u tris=%u err=%.6f bits=%u flags=0x%04X\n",
+                    i, level, vc, tc, static_cast<double>(c.lodError), bits, flags);
+
+        std::set<PosKey> local;
+        for (uint32_t k = 0; k < vc; ++k)
+        {
+            local.insert(keyOf(vertexAt(idx.verts, c.vertexOffset + k)));
+        }
+        for (const PosKey& k : local) { posClusters[k].push_back(i); }
+        runningVertOffset += vc;
+        runningIndexOffset += tc * 3u;
+    }
+
+    uint32_t vertexSum = 0;
+    for (const msh::MeshletClusterPacked& c : idx.clusters)
+    {
+        vertexSum += msh::unpackVertexCount(c.word0);
+    }
+    if (vertexSum != h.vertexCount)
+    {
+        return fail(error, "check 7: vertexCount is not the sum of cluster vertex counts");
+    }
+    if (indexSum != h.indexCount)
+    {
+        return fail(error, "check 7: indexCount is not 3x the sum of cluster triangle counts");
+    }
+    if (h.sourceTriangles != static_cast<uint32_t>(mesh.triangles.size()))
+    {
+        return fail(error, "check 7: sourceTriangles does not match the welded input");
+    }
+    std::printf("[meshlet-split] check 1 caps: ok (max verts=%u, max tris=%u)\n", maxVertsSeen, maxTrisSeen);
+    std::printf("[meshlet-split] check 4 index width: ok (indexBits <= 8, max index < 2^bits)\n");
+
+    // ---- item 2: boundary sharing against the welded input --------------
+    if (level0TriCount != static_cast<uint32_t>(mesh.triangles.size()))
+    {
+        return fail(error, "check 2: level 0 triangles do not partition the input");
+    }
+    std::set<TriKey> inputTris;
+    for (const Tri& t : mesh.triangles)
+    {
+        inputTris.insert(makeTriKey(mesh.positions[t.a], mesh.positions[t.b], mesh.positions[t.c]));
+    }
+    if (inputTris.size() != level0Tris.size() || !std::equal(inputTris.begin(), inputTris.end(), level0Tris.begin(), [](const TriKey& x, const TriKey& y) { return !(x < y) && !(y < x); }))
+    {
+        return fail(error, "check 2: level 0 triangle positions differ from the welded input");
+    }
+
+    uint64_t sharedAny = 0;
+    uint64_t sharedLevel0 = 0;
+    uint64_t sharedCrossLevel = 0;
+    for (const auto& entry : posClusters)
+    {
+        const std::vector<uint32_t>& owners = entry.second;
+        if (owners.size() < 2u) { continue; }
+        ++sharedAny;
+        uint32_t level0Owners = 0;
+        uint32_t otherOwners = 0;
+        for (uint32_t cid : owners)
+        {
+            if (msh::unpackLodLevel(idx.clusters[cid].word1) == 0u) { ++level0Owners; }
+            else { ++otherOwners; }
+        }
+        if (level0Owners >= 2u) { ++sharedLevel0; }
+        if (level0Owners >= 1u && otherOwners >= 1u) { ++sharedCrossLevel; }
+    }
+    std::printf("[meshlet-split] boundary sharing: positions in >1 cluster = %llu (level0 = %llu, cross-level = %llu)\n",
+                static_cast<unsigned long long>(sharedAny),
+                static_cast<unsigned long long>(sharedLevel0),
+                static_cast<unsigned long long>(sharedCrossLevel));
+    if (sharedLevel0 == 0u && sharedAny == 0u)
+    {
+        return fail(error, "check 2: no boundary vertex is shared between clusters");
+    }
+    std::printf("[meshlet-split] check 2 sharing: ok (bit-identical positions, shared count > 0)\n");
+    // ---- item 3 summary line --------------------------------------------
+    std::printf("[meshlet-split] check 3 degeneracy: ok (all triangles have 3 distinct vertices, area > 0)\n");
+
+    // ---- item 5: error monotonicity along levels ------------------------
+    float previousMaxError = 0.0f;
+    for (uint32_t level = 0; level < h.lodCount; ++level)
+    {
+        const uint32_t begin = levelStart[level];
+        const uint32_t end = levelStart[level + 1u];
+        float levelMin = 1e30f;
+        float levelMax = -1e30f;
+        for (uint32_t i = begin; i < end; ++i)
+        {
+            const float e = idx.clusters[i].lodError;
+            levelMin = std::min(levelMin, e);
+            levelMax = std::max(levelMax, e);
+        }
+        if (level > 0u && levelMin < previousMaxError - 1e-6f)
+        {
+            return fail(error, "check 5: lodError is not monotonic non-decreasing along levels");
+        }
+        previousMaxError = levelMax;
+        std::printf("[meshlet-split] level %u: clusters=%u err[min=%.6f max=%.6f]\n", level, end - begin,
+                    static_cast<double>(levelMin), static_cast<double>(levelMax));
+    }
+
+    // ---- item 5: parent triangle set = simplification of the children ---
+    for (uint32_t level = 1; level < h.lodCount; ++level)
+    {
+        const uint32_t childBegin = levelStart[level - 1u];
+        const uint32_t childEnd = levelStart[level];
+        const uint32_t parentBegin = levelStart[level];
+        const uint32_t parentEnd = levelStart[level + 1u];
+        float prevMax = 0.0f;
+        for (uint32_t c = childBegin; c < childEnd; ++c)
+        {
+            prevMax = std::max(prevMax, idx.clusters[c].lodError);
+        }
+        for (uint32_t p = 0; p < parentEnd - parentBegin; ++p)
+        {
+            const uint32_t groupBegin = childBegin + p * kGroupSize;
+            const uint32_t groupEnd = std::min(groupBegin + kGroupSize, childEnd);
+
+            std::vector<Vec3> pos;
+            std::vector<Tri> tris;
+            std::vector<float> verr;
+            for (uint32_t g = groupBegin; g < groupEnd; ++g)
+            {
+                const msh::MeshletClusterPacked& child = idx.clusters[g];
+                const uint32_t vc = msh::unpackVertexCount(child.word0);
+                const uint32_t tc = msh::unpackTriangleCount(child.word1);
+                const uint32_t base = static_cast<uint32_t>(pos.size());
+                for (uint32_t k = 0; k < vc; ++k)
+                {
+                    pos.push_back(vertexAt(idx.verts, child.vertexOffset + k));
+                    verr.push_back(child.lodError);
+                }
+                for (uint32_t k = 0; k < tc; ++k)
+                {
+                    const size_t o = static_cast<size_t>(child.indexOffset) + static_cast<size_t>(k) * 3u;
+                    tris.push_back(Tri{static_cast<uint32_t>(idx.indices[o + 0u]) + base,
+                                       static_cast<uint32_t>(idx.indices[o + 1u]) + base,
+                                       static_cast<uint32_t>(idx.indices[o + 2u]) + base});
+                }
+            }
+
+            const SimResult sim = simplifyUnion(pos, tris, verr, vp.maxVertices, vp.maxTriangles);
+            const msh::MeshletClusterPacked& parent = idx.clusters[parentBegin + p];
+            const uint32_t pvc = msh::unpackVertexCount(parent.word0);
+            const uint32_t ptc = msh::unpackTriangleCount(parent.word1);
+
+            if (pvc != static_cast<uint32_t>(sim.pos.size()) ||
+                ptc != static_cast<uint32_t>(sim.tris.size()))
+            {
+                return fail(error, "check 5: parent cluster size is not the simplified union size");
+            }
+
+            std::vector<PosKey> wantPos;
+            wantPos.reserve(sim.pos.size());
+            for (const Vec3& v : sim.pos) { wantPos.push_back(keyOf(v)); }
+            std::vector<PosKey> gotPos;
+            gotPos.reserve(pvc);
+            for (uint32_t k = 0; k < pvc; ++k)
+            {
+                gotPos.push_back(keyOf(vertexAt(idx.verts, parent.vertexOffset + k)));
+            }
+            if (wantPos != gotPos)
+            {
+                return fail(error, "check 5: parent vertex table is not the simplified union table");
+            }
+
+            std::multiset<TriKey> wantTris;
+            for (const Tri& t : sim.tris)
+            {
+                wantTris.insert(makeTriKey(sim.pos[t.a], sim.pos[t.b], sim.pos[t.c]));
+            }
+            std::multiset<TriKey> gotTris;
+            for (uint32_t k = 0; k < ptc; ++k)
+            {
+                const size_t o = static_cast<size_t>(parent.indexOffset) + static_cast<size_t>(k) * 3u;
+                gotTris.insert(makeTriKey(vertexAt(idx.verts, parent.vertexOffset + idx.indices[o + 0u]),
+                                          vertexAt(idx.verts, parent.vertexOffset + idx.indices[o + 1u]),
+                                          vertexAt(idx.verts, parent.vertexOffset + idx.indices[o + 2u])));
+            }
+            if (wantTris.size() != gotTris.size() || !std::equal(wantTris.begin(), wantTris.end(), gotTris.begin(), [](const TriKey& x, const TriKey& y) { return !(x < y) && !(y < x); }))
+            {
+                return fail(error, "check 5: parent triangle set is not the simplification of its children");
+            }
+
+            const float expectErr = std::max(sim.error, prevMax);
+            const float tolerance = 1e-6f * std::max(1.0f, expectErr);
+            if (std::fabs(parent.lodError - expectErr) > tolerance)
+            {
+                return fail(error, "check 5: parent lodError is not max(child errors, collapse error)");
+            }
+        }
+    }
+    std::printf("[meshlet-split] check 5 hierarchy: ok (levels=%u, parents = groups-of-%u simplification, lodError monotonic)\n",
+                h.lodCount, kGroupSize);
+
+    // ---- item 6: determinism -------------------------------------------
+    {
+        std::vector<uint8_t> firstPass;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            BuildResult rebuilt;
+            if (!buildAll(mesh, vp.maxVertices, vp.maxTriangles, vp.lodLevels, rebuilt, error)) { return false; }
+            std::vector<uint8_t> bytes;
+            if (!serialize(rebuilt, bytes, error)) { return false; }
+            if (pass == 0) { firstPass.swap(bytes); }
+            else if (firstPass != bytes)
+            {
+                return fail(error, "check 6: two runs on the same input differ");
+            }
+        }
+        if (firstPass != idx.raw)
+        {
+            return fail(error, "check 6: rebuilt bytes differ from the file on disk");
+        }
+    }
+    std::printf("[meshlet-split] check 6 determinism: ok (two rebuilds byte-identical to the file)\n");
+
+    std::printf("[meshlet-split] PASS\n");
+    return true;
+}
+
+struct Options
+{
+    std::string input;
+    std::string output;
+    VerifyParams vp;
+    bool verify = false;
+};
+
+int printUsage()
+{
+    std::printf(
+        "usage: meshlet_split --input <obj> --output <idx> [--max-vertices 64] "
+        "[--max-triangles 124] [--lod-levels 3] [--verify]\n");
+    return 2;
+}
+
+int failOut(const std::string& message)
+{
+    std::printf("[meshlet-split] FAIL: %s\n", message.c_str());
+    return 1;
+}
+bool parseU32(const std::string& text, uint32_t& out)
+{
+    if (text.empty()) { return false; }
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(text.c_str(), &end, 10);
+    if (end != text.c_str() + text.size()) { return false; }
+    if (value > 0xFFFFFFFFul) { return false; }
+    out = static_cast<uint32_t>(value);
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Options opts;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        auto takeValue = [&](const char* name) -> std::string {
+            if (i + 1 >= argc)
+            {
+                std::printf("[meshlet-split] FAIL: %s requires a value\n", name);
+                std::exit(2);
+            }
+            return std::string(argv[++i]);
+        };
+        if (arg == "--input")
+        {
+            opts.input = takeValue("--input");
+        }
+        else if (arg == "--output")
+        {
+            opts.output = takeValue("--output");
+        }
+        else if (arg == "--max-vertices")
+        {
+            if (!parseU32(takeValue("--max-vertices"), opts.vp.maxVertices)) { return failOut("bad --max-vertices"); }
+        }
+        else if (arg == "--max-triangles")
+        {
+            if (!parseU32(takeValue("--max-triangles"), opts.vp.maxTriangles)) { return failOut("bad --max-triangles"); }
+        }
+        else if (arg == "--lod-levels")
+        {
+            if (!parseU32(takeValue("--lod-levels"), opts.vp.lodLevels)) { return failOut("bad --lod-levels"); }
+        }
+        else if (arg == "--verify")
+        {
+            opts.verify = true;
+        }
+        else if (arg == "--help" || arg == "-h")
+        {
+            return printUsage();
+        }
+        else
+        {
+            std::printf("[meshlet-split] FAIL: unknown option %s\n", arg.c_str());
+            return printUsage();
+        }
+    }
+
+    if (opts.input.empty() || opts.output.empty())
+    {
+        std::printf("[meshlet-split] FAIL: --input and --output are required\n");
+        return printUsage();
+    }
+    if (opts.vp.maxVertices < 3u || opts.vp.maxVertices > msh::kMaxClusterVertices)
+    {
+        return failOut("--max-vertices must be within 3..64 (frozen format cap)");
+    }
+    if (opts.vp.maxTriangles < 1u || opts.vp.maxTriangles > msh::kMaxClusterTriangles)
+    {
+        return failOut("--max-triangles must be within 1..124 (frozen format cap)");
+    }
+    if (opts.vp.lodLevels < 2u || opts.vp.lodLevels > msh::kLodLevelMask)
+    {
+        return failOut("--lod-levels must be within 2..15 (4-bit lodLevel field)");
+    }
+
+    ObjMesh mesh;
+    std::string error;
+    if (!loadObj(opts.input, mesh, error)) { return failOut(error); }
+    std::printf("[meshlet-split] mesh: welded vertices=%zu triangles=%zu (fan=%u dropped=%u)\n",
+                mesh.positions.size(), mesh.triangles.size(), mesh.rawTriangles, mesh.droppedTriangles);
+
+    BuildResult build;
+    if (!buildAll(mesh, opts.vp.maxVertices, opts.vp.maxTriangles, opts.vp.lodLevels, build, error))
+    {
+        return failOut(error);
+    }
+    std::vector<uint8_t> bytes;
+    if (!serialize(build, bytes, error)) { return failOut(error); }
+    if (!writeFile(opts.output, bytes, error)) { return failOut(error); }
+    std::printf("[meshlet-split] wrote %zu bytes: clusters=%zu lodLevels=%zu -> %s\n", bytes.size(),
+                build.clusters.size(), build.levelStart.size() - 1u, opts.output.c_str());
+
+    if (!opts.verify)
+    {
+        std::printf("[meshlet-split] OK (pass --verify to self-check the file)\n");
+        return 0;
+    }
+
+    LoadedIdx idx;
+    if (!loadIdx(opts.output, idx, error)) { return failOut(error); }
+    if (!verifyAll(idx, mesh, opts.vp, error)) { return failOut(error); }
+    return 0;
+}
