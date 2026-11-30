@@ -12,6 +12,7 @@
 #include "src/RHI/RenderGraphAlias.h"
 #include "src/Render/Meshlet.h"
 #include "src/Render/MeshDrawCommandList.h"
+#include "src/Render/MeshletCullPass.h"
 #include "src/Editor/SceneSerializer.h"
 #include "src/Terrain/TerrainSculptDelta.h"
 #include "src/Scene/SimulationClock.h"
@@ -203,6 +204,8 @@ bool audioSpatialTest = false;
     bool selfTestFramesPending = false;
     bool meshletSelfTest = false;
     bool drawCommandListSelfTest = false;
+    bool meshletCull = false;
+    bool meshletCullSelfTest = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -262,6 +265,17 @@ bool audioSpatialTest = false;
             meshletSelfTest = true;
             continue;
         }
+    // P6-3：簇剔除走早退块，运行时开关与 CPU 自检各一个。
+    if (arg == "--meshlet-cull")
+    {
+        meshletCull = true;
+        continue;
+    }
+    if (arg == "--meshlet-cull-selftest")
+    {
+        meshletCullSelfTest = true;
+        continue;
+    }
     // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
     if (arg == "--draw-command-list-selftest")
     {
@@ -612,6 +626,23 @@ diagOptions.cubeField = value;
         return 1;
     }
 
+    // P6-3 自检：纯 CPU，不建窗口、不建设备；退出码就是判据。
+    if (meshletCullSelfTest)
+    {
+        tiny::meshlet::MeshletCullPass cullPass;
+        bool cullOk = cullPass.init(nullptr, 0);
+        std::string cullReport;
+        cullOk = cullPass.selfTest(cullReport) && cullOk;
+        if (!cullReport.empty()) { std::cout << cullReport << std::endl; }
+        if (cullOk)
+        {
+            std::cout << "[meshlet-cull] PASS" << std::endl;
+            return EXIT_SUCCESS;
+        }
+        std::cerr << "[meshlet-cull] FAIL" << std::endl;
+        return 1;
+    }
+
     // P3 命令表（S-M3）：同样走早退块，且纯 CPU —— 不建窗口，退出码就是判据。
     if (drawCommandListSelfTest)
     {
@@ -831,6 +862,7 @@ diagOptions.cubeField = value;
         if (forceGpuScene) app.setGpuSceneForced(true);
         if (noMergedBuffers) app.setGpuMergedBuffers(false);
         if (noHiZ) app.setHiZEnabled(false);
+    if (meshletCull) app.setMeshletCullEnabled(true);
         if (noShadows) app.setShadowsEnabled(false);
         // 必须在 initialize 之前：它决定启动时要不要建 512 MiB 的图集。
         app.setVsmEnabled(vsmEnabled);

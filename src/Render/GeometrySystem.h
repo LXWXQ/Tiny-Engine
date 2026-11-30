@@ -31,6 +31,10 @@ public:
 
     void prepareTerrainGpuSelection(VkCommandBuffer commandBuffer, FrameInfo& frameInfo);
 
+    // P6-3（S-M2 注入）：簇剔除总开关。默认关；打开后由 render() 走剔除路径。
+    void setMeshletCullEnabled(bool enabled) { meshletCullEnabled = enabled; }
+    bool meshletCullEnabled = false;
+
     // C1：第二遍（平面反射）用。覆盖 global set / 视图投影 / 相机位置，
     // 并开启水面以下的片元裁剪；主视角调用传 nullptr，行为完全不变。
     struct GeometryViewOverride

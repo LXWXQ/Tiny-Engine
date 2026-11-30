@@ -1069,6 +1069,9 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
         // 必须放在 initAll 之后：管线布局要按 set 3 = 实例表重建一次。
         if (shadowPassPtr != nullptr)
             shadowPassPtr->setSceneGpuBatch(geometryPassPtr->getSceneGpuBatch());
+        // P6-3（S-M2）：簇剔除总开关，必须在 initAll 之后注入（GeometrySystem 是 Pass::init 里建的）。
+        if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+            geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);
 
 	// TM-17：交换链/渲染目标尺寸变化改成事件通知。必须在 initAll 之后订阅：
 	// Pass 的 resize 会重建附件与导入视图，早于 init 调等于拿半初始化的对象干活。
@@ -2208,6 +2211,11 @@ void FirstApp::setGpuSceneForced(bool forced)
 void FirstApp::setGpuMergedBuffers(bool enabled)
 {
 	scene->getSettings().gpuMergedBuffers = enabled;
+}
+
+void FirstApp::setMeshletCullEnabled(bool enabled)
+{
+    meshletCullRequested = enabled;
 }
 
 void FirstApp::setHiZEnabled(bool enabled)
