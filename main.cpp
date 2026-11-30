@@ -11,6 +11,7 @@
 #include "src/RHI/PipelineStats.h"
 #include "src/RHI/RenderGraphAlias.h"
 #include "src/Render/Meshlet.h"
+#include "src/Render/MeshDrawCommandList.h"
 #include "src/Editor/SceneSerializer.h"
 #include "src/Terrain/TerrainSculptDelta.h"
 #include "src/Scene/SimulationClock.h"
@@ -201,6 +202,7 @@ bool audioSpatialTest = false;
     std::vector<std::string> unknownArgs;
     bool selfTestFramesPending = false;
     bool meshletSelfTest = false;
+    bool drawCommandListSelfTest = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -260,6 +262,12 @@ bool audioSpatialTest = false;
             meshletSelfTest = true;
             continue;
         }
+    // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
+    if (arg == "--draw-command-list-selftest")
+    {
+        drawCommandListSelfTest = true;
+        continue;
+    }
         if (arg == "--selftest")
         {
             selfTest = true;
@@ -601,6 +609,21 @@ diagOptions.cubeField = value;
             return EXIT_SUCCESS;
         }
         std::cerr << "[meshlet] FAIL" << std::endl;
+        return 1;
+    }
+
+    // P3 命令表（S-M3）：同样走早退块，且纯 CPU —— 不建窗口，退出码就是判据。
+    if (drawCommandListSelfTest)
+    {
+        std::string drawListReport;
+        const bool drawListOk = tiny::mesh::selfTest(drawListReport);
+        if (!drawListReport.empty()) { std::cout << drawListReport << std::endl; }
+        if (drawListOk)
+        {
+            std::cout << "[draw-command-list] PASS" << std::endl;
+            return EXIT_SUCCESS;
+        }
+        std::cerr << "[draw-command-list] FAIL" << std::endl;
         return 1;
     }
 
