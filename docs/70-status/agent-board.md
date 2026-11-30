@@ -39,11 +39,11 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
-| P6-3 | idle | W-3 | — | — | — | — | 第二波候选：P7-1 距离场（有 GPU 活）或 P6-3 簇剔除 | 等 I 定第二波 | 2026-11-30 |
-
-> 接缝 S-M1 = `5aa0612ba1648ccc919bd6e3e9b4ea9783546e3c`，由三个提交组成：
-> `a48e1c5` 冻结 `src/Render/Meshlet.h` 与 `clusters.idx` v1 格式、`eb80354` 加 `src/Render/MeshletPacking.cpp` 桩与 `--meshlet-selftest`、`5aa0612` 给 `tools/meshlet/**` 开 ownership 例外（v2）。
-> W-1/W-2 都从 `5aa0612` 开分支；`base` 列填的就是它。
+| P6-3 | seam | W-1（一号） | — | `a6653ca` | `a6653ca` | `src/Render/MeshletCullPass.*`、`src/Render/GeometrySystem.{h,cpp}`、`shaders/cluster_cull.comp` | 簇剔除：视锥 + Hi-Z + LOD 三级否决，CPU 参考与 GPU 逐字段一致 | `--meshlet-cull-selftest` 已绿，等 W-1 进场 | 2026-11-30 |
+| P3-命令表 | seam | W-2（二号） | — | `a6653ca` | `a6653ca` | `src/Render/MeshDrawCommandList.*`、`src/Render/GeometryPass.{h,cpp}` | 命令表稳定桶排序 + pipeline/material 切换统计；本波只做数据层，GPU 接线下一波 | `--draw-command-list-selftest` 已绿，等 W-2 进场 | 2026-11-30 |
+> 第二波接缝（2026-11-30）：`c333c9d` 冻结 `src/Render/MeshDrawCommandList.h` 与 `--draw-command-list-selftest`（S-M3）；
+> `a6653ca` 冻结 `src/Render/MeshletCullPass.h`、`src/Render/GeometrySystem.h` 的 `setMeshletCullEnabled` 与 `--meshlet-cull` / `--meshlet-cull-selftest`（S-M2）。
+> 两条轨道都从 `a6653ca` 开分支；`base` 列填的就是它。第二波只开这两条（A 方案），W-3 空转。
 
 ## 4. 已完成（最近 20 条）
 
@@ -56,7 +56,9 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | blocked on | owner | since | next action |
 |---|---|---|---|---|
-| P6-3 | 第一波已合并（`74d338f`、`b74725a`），缺 GPU 空档 | I | 2026-11-30 | 定第二波：P7-1 距离场（GPU）或 P6-3 簇剔除（先补 Hi-Z 消费者） |
+| P6-3 GPU 接线 | 缺 GPU 空档；`src/Render/GeometrySystem.cpp` 那 6 处 vkCmdDraw\* 本波归 W-1，接 indirect 要独占 GPU | W-1 | 2026-11-30 | 等 W-1 把 CPU 参考与自检做完，再排 GPU 接线 |
+| P6-4 | 依赖 P6-3 落地（每簇 indirect draw），且 P3 命令表要先有 GPU 侧消费端 | I | 2026-11-30 | 第三波：命令表接进 GeometrySystem，与簇剔除同帧切换 |
+| P6 验收分母 | 缺 200 万三角形场景 —— `tools/bench.ps1` 没有，−40% / −60% 判据无分母 | V | 2026-11-30 | V 生成本地大场景 obj 并补 bench 场景，先跑出改造前读数 |
 | V0 | 与 P6-1/P6-2 无冲突，可并行 | V | 2026-11-30 | 用 `--velocity-probe` 裁定 P5 两条判据；`tools/bench.ps1` 建 P6 分母 |
 
 ## 6. 协议版本

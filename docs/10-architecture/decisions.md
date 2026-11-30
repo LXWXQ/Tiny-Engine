@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3065 行
+size: ~3095 行
 updated: 2026-11-30
 ---
 
@@ -3063,3 +3063,33 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 - 冻结的 `src/Render/Meshlet.h` 里没有 `alignas`，`alignof(MeshletClusterPacked)` 实测是 4 —— `48 % 16 == 0` 只让数组元素跨 16 字节边界，不构成对齐要求；早先写的「16 字节对齐」是笔误。
 - `tools/AgentGuard.ps1` 用 `$PSScriptRoot\..` 当仓库根，所以在 W 的 worktree 里调用 main 的那份脚本，审计对象其实是 main —— 会把 main 上别人的 `docs/**` 提交误报成 `LOCKED`。必须在自己的 worktree 里跑 `.\tools\AgentGuard.ps1`。
 - `tools/Validate.ps1` 的 configure 步固定用 Visual Studio 17 2022 生成器，所以 `-BuildDir build-ninja`（Ninja Multi-Config 缓存）会在 configure 阶段炸：`CMake Error: ... Does not match the generator used previously: Ninja Multi-Config`。要么用 `build` 目录，要么加 `-NoBuild` 只跑用例（本次用后者）。
+## 决策 92：第二波只开 P6-3 与 P3 命令表，按 vkCmdDraw* 位置分家（2026-11-30）
+
+### 背景
+
+第一波（P6-1 离线切分 + P6-2 打包往返）以 I+2W 合并完成、96 项回归全过。用户选 A：第二波同时推 P6-3（簇剔除）与 P3 命令表。难点不在两件事各自，而在它们**都想去改同一处**：全工程 6 处 `vkCmdDraw*` 集中在 `src/Render/GeometrySystem.cpp`（下一篇是 `VegetationPass.cpp` 5 处），簇剔除要在这里换 indirect，命令表也要在这里被消费。
+
+### 结论
+
+1. 归属按「谁拥有那 6 处 draw」切开：W-1 拥有 `src/Render/MeshletCullPass.{h,cpp}` + `src/Render/GeometrySystem.{h,cpp}` + `shaders/cluster_cull.comp`；W-2 拥有 `src/Render/MeshDrawCommandList.{h,cpp}` + `src/Render/GeometryPass.{h,cpp}`。两条轨道文件面不相交。
+2. W-2 本波**只交付数据层**：稳定桶排序（`pipelineKey` 升序 → `materialId` 升序 → `depthKey` 降序，同键保序）+ `sortKey` 写回 + `summarizeMeshDrawCommands` 的切换统计，出口是 `--draw-command-list-selftest`。GPU 侧消费推到第三波 —— 那时 W-1 的 `GeometrySystem.cpp` 已经让出来。
+3. 两个接缝都沿用 P6-2 验证过的套路：冻结头 + 桩 `.cpp` + `main.cpp` 链前早退开关 + 「纯 CPU 自检，退出码即判据」。S-M3 = `c333c9d`（`MeshDrawCommandList.h`、`--draw-command-list-selftest`，桩打 `draw command list: sizeof=56 stub (P3 pending)`）；S-M2 = `a6653ca`（`MeshletCullPass.h` 里的 `MeshletCullView` / `MeshletCullStats` / `MeshletDrawCommand`（`static_assert(sizeof == 20)` 对齐 `VkDrawIndexedIndirectCommand`）、`GeometrySystem.h` 的 `setMeshletCullEnabled` 内联开关、`--meshlet-cull` 与 `--meshlet-cull-selftest`、`Application` 的 `meshletCullRequested` 注入位）。
+4. 两条轨道都从 `a6653ca` 开分支；W-3 本波空转（P6-4 依赖 P6-3 落地 + 命令表有 GPU 消费端，硬凑会撞同一批文件）。
+5. 开关口径不变：默认关、行为不变；`--meshlet-cull` 只在 `initAll()` 之后注入 `GeometrySystem`，`--draw-command-list-selftest` 在建窗之前早退。
+
+### 验证
+
+- 主树 `build-ninja` Debug：`[9/10] Linking TinyEngine.exe` / `[10/10] TinyEditor.exe`，无 FAILED/`: error`/LNK。
+- 三个自检开关全绿：`--meshlet-cull-selftest` → `[meshlet-cull] PASS`、`--draw-command-list-selftest` → `[draw-command-list] PASS`、`--meshlet-selftest`（第一波）仍 `[meshlet] PASS`，exit 全 0。
+- 跑完三个开关后 `git status` 只有接缝本体的改动，`config/engine.json` 与 `Resources/Scenes/main.scene.json` 没被写脏（早退在建窗之前）。
+
+### 代价与边界
+
+- `MeshletCullPass` 本波是空壳：`init()` 只接管簇记录、`cullCpu()` 只报 `clustersTotal`、`selfTest()` 只断言间接命令 20 字节。簇剔除的任何判据都要等 W-1 落地才算数 —— 这是刻意的，接缝不许写实现主体。
+- 命令表的名字里带 `sortKey` 字段但排序口径由 W-2 落实；接缝只冻结字段与签名，不冻结算法实现细节。
+- 两条轨道都不能证明「无裂缝」与「GPU 一致」：那要等 P6-4 的 indirect 真正跑起来，且需要 200 万三角形场景做分母（已作为阻塞行记进台账 §5）。
+
+### 踩到的坑
+
+- **`tools\AgentWorktree.ps1 -Action Remove` 把主仓的 `3rdParty` 清空了**：两个 worktree 里的 `3rdParty` 是指向主仓的 junction，回收时跟着删了目标内容。表现为下一次 `cmake --build build-ninja` 在 reconfigure 步炸：`CMake Error at CMakeLists.txt:96 (message): 缺少第三方依赖文件：.../3rdParty/glfw/CMakeLists.txt`。`3rdParty` 是 untracked，`git status` 一句话都不报。修复：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\SetupDependencies.ps1` 重下（缓存 `3rdParty\.cache` 也一起没了，8 个包全走网络，本次约 4 分钟，`SETUP_EXIT=0`）。**以后回收 worktree 之后，先跑一次 SetupDependencies 再信构建。**
+- 本 harness 前台跑会 300 s 超时：`setup-deps-launch.cmd`（`start "" /b cmd /c ...`）用同步 `& cmd /c` 调用时，父进程仍挂在那 300 s 上，最终是 shell 被重置、日志却写成功了 —— 长任务（依赖下载/全量回归）要看日志判成败，不要依赖调用返回值。
