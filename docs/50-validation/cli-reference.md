@@ -53,6 +53,7 @@ updated: 2026-11-24
 | `--no-bloom` | 关闭 Bloom（自检与普通运行均可） |
 | `--no-ssao` | 关闭 SSAO |
 | `--no-shadows` | 关闭方向光级联阴影（排查 / 对比用；默认开，强度见 `lighting.shadows.strength`） |
+| `--no-csm` | 停掉方向光级联的绘制、只留 VSM，用于量「VSM 替代 CSM 后」的阴影 Pass 时间（配合 `--gpu-timing-csv` 或 `--stats-shadow-timing`）。**只用于计时，画面不正确**：76.8 米外与外部实例没有阴影 |
 | `--no-water` | 关闭水面；Water / PlanarReflection / SSR Pass 都不注册（只在场景有地形/体素块时才可能注册） |
 | `--no-ssr` | 关闭水面近场屏幕空间反射；SSR Pass 不注册，水面回退平面反射/环境图，日志 `ssr=0` |
 | `--voxel-world [r]` | 启动时生成方块体素世界（32³ chunk，半径 r = 1..12，默认 1（异步构建，逐帧上传）），相机自动摆到上方 |

@@ -137,6 +137,8 @@ int main(int argc, char** argv)
     bool vsmEnabled = false;
     bool noShadowBatch = false;
     bool noTerrainBatch = false;
+    // P4 验收②：只关 CSM 级联绘制，用来量「VSM 替代 CSM 后」的阴影 Pass 时间。
+    bool noCsm = false;
     // F2-a：流送世界。radius 默认 3（7x7=49 个 chunk 实体，低于地形 GPU 选择的 64 个 slot 上限）。
     bool streamingWorld = false;
     int32_t streamingRadius = 3;
@@ -225,6 +227,12 @@ bool audioSpatialTest = false;
         if (arg == "--scene" && i + 1 < argc)
         {
             diagOptions.scenePath = argv[++i];
+            continue;
+        }
+        // --no-csm：只用于计时实验，远场阴影会消失（VSM 只覆盖 76.8 米内）。
+        if (arg == "--no-csm")
+        {
+            noCsm = true;
             continue;
         }
         if (arg == "--help" || arg == "-h")
@@ -776,6 +784,7 @@ diagOptions.cubeField = value;
         // 必须在 initialize 之前：它决定启动时要不要建 512 MiB 的图集。
         app.setVsmEnabled(vsmEnabled);
         if (noShadowBatch) app.setShadowGpuBatchEnabled(false);
+        if (noCsm) app.setCsmEnabled(false);
         if (noTerrainBatch) app.setTerrainBatchEnabled(false);
         if (gpuSceneMinPixels > 0.0f) app.setGpuSceneMinScreenPixels(gpuSceneMinPixels);
         if (gpuSceneExternal > 0u) app.setGpuSceneExternalDebugCount(gpuSceneExternal);

@@ -270,6 +270,9 @@ struct EngineSettings
 	// 关掉退回「CPU 逐实体逐子网格」的旧提交（排查 / A-B 对比用）。阴影故意不看
 	// gpuSceneMinInstances 阈值：主视图在小场景上逐子网格更省，阴影却要每级联重画一遍。
 	bool shadowGpuBatch = true;
+// CSM 级联是否绘制。--no-csm 只用于量「VSM 替代 CSM 后」的阴影 Pass 时间，
+// 关掉之后 76.8 米外的远场与外部实例没有阴影（VSM 只覆盖 clipmap 三级）。
+bool csmEnabled = true;
 	// B-03: compare GPU-selected LOD/visibility against a CPU mirror. Enabled
 	// only by --terrain-test; production frames skip the mirror entirely.
 	bool terrainGpuSelectionSelfTest = false;

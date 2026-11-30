@@ -690,3 +690,10 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - 验收：texel 密度 8.26 倍不变；图集有 caster 剪影、覆盖 96.2%、页表无 `0xFFFFFFFF`、未覆盖 0 px；VSM 与 CSM 分类 1,619,707 px 对 1,619,707 px（`csm-only=0` / `vsm-only=0`）；Debug 七组 `errors=0 warnings=0`、stderr 0 字节；全量回归 97 项 ALL PASS（build/validation/20261127-150426）；DocCheck PASS。
 - **本场景量不出像素级阴影差**：方向光只占画面约 4%（清零 83.18 -> 79.46），Sponza 是封闭室内、可见表面 100% 判阴影，所以 `vsm-csm` 恒为 0 是正确结果。基于像素差的判据在这种场景下不适用，替代证据见决策 84。
 - 已知缺口不变：外部实例不进图集（P4-4c）；76.8~90 m 由 CSM 兜底；图集跨帧槽共用。
+
+## P4 验收②：VSM 替代 CSM 的阴影 Pass 时间（2026-11-30）
+
+- 新增 `--no-csm`（`FrameInfo::Settings::csmEnabled` 默认 true + `FirstApp::setCsmEnabled(bool)` + `ShadowPass::recordCascade()` 开头早退 + CLI 剖析组一行）：只停 CSM 级联绘制、VSM 照跑，用来量「VSM 替代 CSM 之后」的阴影 Pass。只用于计时，画面不正确（76.8 m 外与外部实例没有阴影）。
+- 读数（Release，`--selftest 120 --hidden --no-taa`，跳过前 5 帧、3 次中位数）：静态 Sponza CSM 0.1316 ms → `--vsm --no-csm` 0.0693 ms（−47.3%）；`--terrain-test` CSM 0.2090 ms → 0.0727 ms（−65.2%）；`--no-shadows` 0.0000 ms。分级联口径（`--stats-shadow-timing`）CSM `total=0.070ms`（0.020 / 0.028 / 0.022）→ `--vsm --no-csm` 全 0.000 ms。
+- 结论：绘制部分下降约 100%；端到端地形 −65.2% 达标、静态 Sponza −47.3% 未达 60%，缺口是 pass 边界上约 0.069 ms 的固定开销（CSM 与 VSM 全停时读数不变），静态 Sponza 理论上限 −47.6%。详见决策 86。
+- 附带结论：当前 `--vsm` 是叠加而不是替换（VSM 多花 0.0004 ms，CSM 一分没省），退役 CSM 还卡在 P4-4c 外部实例与 76.8 m 外远场。

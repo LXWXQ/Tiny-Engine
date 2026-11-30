@@ -83,6 +83,7 @@ const std::vector<UsageLine> kCatalog = {
     { "音频", "--audio-spatial-test", "3D 音源空间参数（衰减/声像/低通）契约自检（不需要声卡）" },
     { "剖析", "--build-info", "打印本二进制的调试能力后退出" },
     { "剖析", "--gpu-timing", "每 pass GPU 计时，退出时写 gpu_timing.csv" },
+    { "剖析", "--no-csm", "只停 CSM 级联绘制，用来量「VSM 替代 CSM 后」的阴影 Pass 时间；76.8 米外会没阴影，不用于出图" },
     { "剖析", "--gpu-timing-csv <path>", "指定计时 CSV 路径（隐含 --gpu-timing）" },
     { "剖析", "--validation-features <list>", "验证层增强：bp / sync / all" },
     { "剖析", "--validation-jsonl <path>", "验证层消息写 JSONL" },

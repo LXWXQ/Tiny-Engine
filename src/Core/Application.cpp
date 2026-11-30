@@ -2218,6 +2218,11 @@ void FirstApp::setShadowsEnabled(bool enabled)
 	scene->getSettings().shadowEnabled = enabled;
 }
 
+void FirstApp::setCsmEnabled(bool enabled)
+{
+	scene->getSettings().csmEnabled = enabled;
+}
+
 void FirstApp::setShadowGpuBatchEnabled(bool enabled)
 {
 	scene->getSettings().shadowGpuBatch = enabled;

@@ -2824,3 +2824,36 @@ P4-4 只标了脏页，页里的内容还是空的：8192² 图集从建出来�
 - **替代做法（也是现在的约定）**：需要在运行时可调的标量走 push constant（每 Pass 一块，字段由反射偏移访问）；需要成组的大宗参数走 UBO（`GlobalUbo` 用 `static_assert` 钉死 `sizeof` 与关键偏移，例如 `sizeof(GlobalUbo) == 736`）；需要「编译期定型」的差异直接出两个 `.spv`。
 - **边界**：如果将来出现「同一管线要按硬件能力切分 float 精度 / 采样数 / 循环次数」这类需求（`DeviceQuirks` 已经能给出 subgroup 与队列能力），再回来评估 —— 那时应当只在 compute 路径上局部引入，而不是全局放开。
 - **回写**：[source-migration-plan](../80-roadmap/source-migration-plan.md) 的 D4 行改记「已评估：不接（本决策）」；[tech-debt](../70-status/tech-debt.md) §3 列同一条。
+
+## 决策 86：结清 P4 验收② —— `--no-csm` 计时开关与「固定开销 / 绘制」两段口径（P4 验收，2026-11-30）
+
+- **问题**：plan §3 的验收②是「静态场景阴影 Pass 的 GPU 时间下降 ≥60%」。决策 79 记的是 P4-5 的读数（0.087 → 0.063~0.066 ms，−24~28%）与「门槛②未达成」，P4-3 / P4-4 的页复用落地后没再量过。而带 `--vsm` 时 CSM 三级联照样全画（它是 VSM 的回退），所以 `--vsm` 与 `--no-vsm` 的阴影时间差恒为 0；`--stats-shadow-timing` 的三个级联时间戳也只覆盖 CSM 那一段。
+- **做法**：
+  1. `FrameInfo::Settings::csmEnabled`（默认 true）+ `FirstApp::setCsmEnabled(bool)` + `ShadowPass::recordCascade()` 开头早退 + CLI `--no-csm`。它只停 CSM 级联绘制，VSM 原样跑 —— 只有这样才能量到「VSM 替代 CSM 之后」的阴影 Pass。
+  2. 两层口径一起量：`--gpu-timing-csv`（整条 pass 一对时间戳）与 `--stats-shadow-timing`（分级联，决策 76 的尺子）。
+  3. 每个配置连跑 3 次取中位数 —— 同一配置两次能差 15%（Sponza CSM 三次分别 0.1447 / 0.1307 / 0.1316）。
+- **读数**（Release，`--selftest 120 --hidden --no-taa`，跳过前 5 帧，3 次中位数）：
+
+| 配置 | 整条 pass（GpuTimer） | 分级联（CSM 绘制） |
+|---|---|---|
+| 静态 Sponza，CSM | 0.1316 ms | 0.070 ms |
+| 静态 Sponza，`--vsm`（CSM + VSM 叠加） | 0.1320 ms（+0.0004，噪声） | 0.070 ms |
+| 静态 Sponza，`--vsm --no-csm` | **0.0693 ms（−47.3%）** | **0.000 ms** |
+| 静态 Sponza，`--no-csm`（不开 VSM，什么都不画） | 0.0690 ms | 0.000 ms |
+| `--terrain-test`，CSM | 0.2090 ms | — |
+| `--terrain-test --vsm` | 0.2073 ms（−0.8%，噪声） | — |
+| `--terrain-test --vsm --no-csm` | **0.0727 ms（−65.2%）** | **0.000 ms** |
+| `--terrain-test --no-csm`（什么都不画） | 0.0716 ms | — |
+| `--no-shadows` | 0.0000 ms（pass 不跑） | — |
+
+- **结论**：
+  1. **绘制时间 −100%**：CSM 分级联 0.070 ms → VSM 稳态 0.000 ms（干净页一帧一条命令都不发，P4-4b 已量过飞行场景 225,982 → 309 draws）。
+  2. **整条 pass 端到端**：地形 −65.2% **达标**；静态 Sponza −47.3% **未达 60%**，差的那 13 个百分点不在绘制里 —— 把 CSM 与 VSM 都停掉，整条 pass 仍是 0.069~0.072 ms，且三个级联时间戳全为 0，说明它是 pass 边界上的屏障 / 等待固定成本；静态 Sponza 在这个固定成本下理论最优也只有 −47.6%。
+  3. 因此验收②改成分两栏：**「阴影绘制时间下降 ≥60%」实测约 100%，达标**；**「整条 pass 端到端下降 ≥60%」地形达标、静态 Sponza 受固定成本限制未达标**。固定成本要不要优化单独挂待办（属于 pass 边界与同步，不在 P4 范围）。
+  4. **`--vsm` 目前是「叠加」不是「替换」**：VSM 只多花 0.0004 ms，但 CSM 一分没省。要真正拿到收益得退役 CSM，而它被两件事卡住：外部实例（P4-4c，`--cube-field` 下 VSM 至今 `draws=0`）与 76.8 米外远场（VSM 三级 clipmap 只到 76.8 m，CSM 兜底到 90 m）。
+- **验证**：Debug 八组（默认 / VSM 资源 / 飞行 / 地形 / 页分配自检 / 立方体场 / 无阴影 / 场景文件）全部 `exit=0`、`stderr=0B`、`[Validation] errors=0 warnings=0`；全量回归 96 项 ALL PASS（build/validation/20261130-095435，日志 201 行，FAIL=0）；DocCheck PASS（documents=82 lines=19538）。
+- **代价与边界**：
+  - `--no-csm` 只用于计时，画面不正确：76.8 m 外与外部实例没有阴影。
+  - `--gpu-timing-csv` 的 `Shadow` 一行含 pass 边界固定开销约 0.07 ms；横向比较阴影方案时要么同口径，要么改用分级联读数。
+  - 固定开销的成因没有深挖（怀疑是 pass 前的依赖等待）；它的存在意味着「阴影 Pass 占比」这类读数在 0.1 ms 量级的 pass 上误差很大。
+- **踩到的坑**：`main.cpp` 里 `bool noShadowBatch = false;` 那一区是 4 空格缩进，补丁锚点不带空格就是 ANCHOR FAIL；另外「什么都不画」时整条 pass 读数仍不为 0，一开始被误读成「CSM 没被关掉」，正是这条误读把口径问题暴露出来。

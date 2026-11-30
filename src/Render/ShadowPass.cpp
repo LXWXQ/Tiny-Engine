@@ -1019,6 +1019,12 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
 void ShadowPass::recordCascade(VkCommandBuffer cmd, uint32_t cascadeIndex, uint32_t frameIndex,
                                FrameInfo& frameInfo, bool gpuBatch)
 {
+    // P4 验收②的计时实验：--no-csm 时这一级联一条命令都不发，留下的时间戳读数
+    // 就是「VSM 替代 CSM 后」阴影 Pass 里 CSM 那部分归零后的结果。
+    // 画面不正确（76.8 米外没有阴影），只用来取数。
+    if (!frameInfo.settings.csmEnabled)
+        return;
+
     Frame& slot = frames[frameIndex];
     const Cascade& cascade = cascades[cascadeIndex];
 
