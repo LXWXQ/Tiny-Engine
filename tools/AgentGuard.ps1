@@ -60,6 +60,8 @@ try {
 
     $cfg = Get-Content -Raw -LiteralPath $Ownership | ConvertFrom-Json
     $locked = @($cfg.locked)
+    $exceptions = @()
+    if ($cfg.PSObject.Properties.Name -contains "exceptions") { $exceptions = @($cfg.exceptions | Where-Object { $_ }) }
 
     $allowPatterns = @()
     foreach ($a in $Allow) {
@@ -91,6 +93,7 @@ try {
     $files = @($changed | Sort-Object -Unique)
     $lockedRx = @($locked | ForEach-Object { ConvertTo-PathRegex $_ })
     $allowRx = @($allowPatterns | ForEach-Object { ConvertTo-PathRegex $_ })
+    $exceptionRx = @($exceptions | ForEach-Object { ConvertTo-PathRegex $_ })
 
     $violations = New-Object System.Collections.Generic.List[string]
     foreach ($f in $files) {
@@ -99,7 +102,11 @@ try {
         foreach ($rx in $lockedRx) {
             if ($norm -match $rx) { $hitLocked = $true; break }
         }
-        if ($hitLocked) { $violations.Add("LOCKED  $norm"); continue }
+        if ($hitLocked) {
+            $exempt = $false
+            foreach ($rx in $exceptionRx) { if ($norm -match $rx) { $exempt = $true; break } }
+            if (-not $exempt) { $violations.Add("LOCKED  $norm"); continue }
+        }
 
         $allowed = $false
         foreach ($rx in $allowRx) {
@@ -116,6 +123,7 @@ try {
     }
 
     Write-Host "[guard] PASS $($files.Count) changed file(s) vs $Base" -ForegroundColor Green
+    if ($exceptions.Count -gt 0) { Write-Host "[guard] exceptions: $($exceptions -join ', ')" }
     if (-not $Quiet) { $files | ForEach-Object { Write-Host "  $_" } }
     exit 0
 }
