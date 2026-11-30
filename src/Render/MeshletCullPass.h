@@ -7,6 +7,7 @@
 #include <vulkan/vulkan.h>
 
 #include "Render/Meshlet.h"
+#include "Render/MeshletAsset.h"
 
 // P6-3（S-M2 于 2026-11-30 冻结）：簇剔除。输入是 P6-1 切好的顶点/索引表与簇记录，
 // 输出每簇一条 VkDrawIndexedIndirectCommand。GPU 版与 CPU 参考实现都由 W-1 在
@@ -51,6 +52,24 @@ namespace tiny::meshlet
     };
     static_assert(sizeof(MeshletDrawCommand) == 20, "MeshletDrawCommand 必须与 VkDrawIndexedIndirectCommand 同布局");
 
+
+    // GPU 剔除的输入契约（S-M4 于 2026-11-30 冻结）：W-1 只填实现，不要改字段语义。
+    // 所有缓冲都是 device local、已经绑好；本接口只负责「读簇表 -> 写命令表 + 计数」。
+    // 一个视图一条命令表切片（views[viewIndex] 对应 commandBuffer 里第 viewIndex 段），
+    // 段的步长是 maxCommands；counterBuffer 里每个视图一个 uint32 计数。
+    struct MeshletCullInputs
+    {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkBuffer clusterBuffer = VK_NULL_HANDLE;  // MeshletClusterPacked[]
+        VkBuffer vertexBuffer = VK_NULL_HANDLE;   // float3[]
+        VkBuffer indexBuffer = VK_NULL_HANDLE;    // uint8[]
+        VkBuffer commandBuffer = VK_NULL_HANDLE;  // 输出 VkDrawIndexedIndirectCommand[]，每视图一段
+        VkBuffer counterBuffer = VK_NULL_HANDLE;  // 输出 uint32 计数，每视图一个
+        VkBuffer hzbBuffer = VK_NULL_HANDLE;      // 可选；VK_NULL_HANDLE 时整段跳过遮挡否决
+        const MeshletCullView* views = nullptr;
+        uint32_t viewCount = 0;
+        uint32_t maxCommands = 0;                 // 每视图段长，必须 >= clusterCount
+    };
     class MeshletCullPass
     {
     public:
@@ -64,11 +83,18 @@ namespace tiny::meshlet
                      std::vector<MeshletDrawCommand>& outCommands,
                      MeshletCullStats& outStats) const;
 
+        // GPU 路径（S-M4 冻结）：接缝桩一律返回 false（未接线），W-1 填实现。
+        // initGpu 建命令/计数/簇缓冲与剔除 pipeline；device/physicalDevice 由集成者给。
+        bool initGpu(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset);
+        void shutdownGpu();
+        bool recordCull(const MeshletCullInputs& inputs);
+        bool gpuReady() const { return gpuReady_; }
         // 纯 CPU 自检，不建窗口、不建设备；退出码就是判据。
         bool selfTest(std::string& report) const;
 
     private:
         std::vector<MeshletClusterPacked> clusters_;
         bool ready_ = false;
+        bool gpuReady_ = false;
     };
 }

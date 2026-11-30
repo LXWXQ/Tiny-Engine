@@ -1064,4 +1064,22 @@ bool MeshletCullPass::selfTest(std::string& report) const
     return true;
 }
 
+    // ---- S-M4：GPU 路径的接缝桩（第三波由 W-1 填实现）----
+    bool MeshletCullPass::initGpu(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset)
+    {
+        (void)device;
+        (void)physicalDevice;
+        (void)asset;
+        return false;
+    }
+
+    void MeshletCullPass::shutdownGpu()
+    {
+    }
+
+    bool MeshletCullPass::recordCull(const MeshletCullInputs& inputs)
+    {
+        (void)inputs;
+        return false;
+    }
 } // namespace tiny::meshlet
