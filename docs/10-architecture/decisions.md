@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3095 行
+size: ~3119 行
 updated: 2026-11-30
 ---
 
@@ -3093,3 +3093,27 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 - **`tools\AgentWorktree.ps1 -Action Remove` 把主仓的 `3rdParty` 清空了**：两个 worktree 里的 `3rdParty` 是指向主仓的 junction，回收时跟着删了目标内容。表现为下一次 `cmake --build build-ninja` 在 reconfigure 步炸：`CMake Error at CMakeLists.txt:96 (message): 缺少第三方依赖文件：.../3rdParty/glfw/CMakeLists.txt`。`3rdParty` 是 untracked，`git status` 一句话都不报。修复：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\SetupDependencies.ps1` 重下（缓存 `3rdParty\.cache` 也一起没了，8 个包全走网络，本次约 4 分钟，`SETUP_EXIT=0`）。**以后回收 worktree 之后，先跑一次 SetupDependencies 再信构建。**
 - 本 harness 前台跑会 300 s 超时：`setup-deps-launch.cmd`（`start "" /b cmd /c ...`）用同步 `& cmd /c` 调用时，父进程仍挂在那 300 s 上，最终是 shell 被重置、日志却写成功了 —— 长任务（依赖下载/全量回归）要看日志判成败，不要依赖调用返回值。
+## 决策 93：第二波交付是「可测的 CPU 参考实现」，运行时接线留给第三波（2026-11-30）
+
+### 背景
+
+第二波按 A 方案开了两条轨道（P6-3 簇剔除、P3 命令表），接缝 `c333c9d` / `a6653ca` 冻结了接口与开关。两条都回来了，但交付物的性质不一样：**能自证的只有 CPU 参考路径，不是运行时路径**。这一条必须写死在决策里，否则第三波容易误以为「开关打开就生效」。
+
+### 结论
+
+1. P6-3 合并为 `dfe4711`（源 `wt/p6-3 @ 3e9fe166d4ed10339687105978e2b1a9e9e49f5a`），只改 `src/Render/MeshletCullPass.cpp`（+1051/−19）：视锥 6 平面（从列主序 `viewProjection` 反推）、CPU 端保守 Hi-Z 金字塔（取矩形内最大深度做否决，`hzbTexelX/Y` 为 0 或 `kCullViewFlagHzb` 未置就整段跳过）、LOD 层级带（`kLodBaseRadiusPixels = 64`、`lodBias` 只许变粗）；`--meshlet-cull-selftest` 打 `18 checks passed (CPU reference path)`。
+2. P3 命令表合并为 `5247c6d`（源 `wt/p3-draw-list @ ee13e70c1e88f73a7b75983f63dfc5bac1c7d644`），只改 `src/Render/MeshDrawCommandList.cpp`（+433/−18）：`static_assert(sizeof(MeshDrawCommand) == 56)` 与 `offsetof(sortKey) == 52` 保证记录无填充字节（`memcmp` 判据才可信）、桶排序分两段（pipeline/material 升序稳定分桶 + depth 降序 `stable_sort`）、`sortKey = (pipelineKey << 16) | (materialId & 0xFFFF)` 只截断诊断键不改本体；自检 50 checks，fixture 的 `pipelineSwitches` 从 6 降到 2。
+3. **运行时仍未接线**：`GeometrySystem::meshletCullEnabled` 只有写入没有读取，`MeshletCullPass` 只在 `main.cpp` 的自检块里被构造一次。所以 `--meshlet-cull` 目前是空开关，打开它和不开机一样 —— 这不是缺陷，是接缝的边界。
+4. 合并门前置：两个 worktree 里各自跑 `.\tools\AgentGuard.ps1` 都 `PASS 1 changed file(s) vs a6653ca`；主树 `build-ninja` Debug 链接通过；三条自检（P6-3 18 / P3 50 / P6-2 9861）全绿、exit 0；跑完 `git status` 只剩 V 的 `tools/**` 改动。
+
+### 代价与边界
+
+- 视锥平面从 `viewProjection` 反推，用的是 `makePlane(..., secondarySign)` 那一套（行主序/列主序的符号一旦写错，整个剔除会变成「全可见」——所以自检里第 4 组专测「眼后几何必须一条都不发」）。
+- Hi-Z 只在 CPU 上有金字塔；`MeshletCullView` 里没有深度图绑定（头注释已写明），所以 GPU 端要另开一个深度采样参数——第三波改头文件时必须走 SEAM REQUEST，不能就地加字段。
+- 命令表的 `materialId` 超过 `0xFFFF` 时 `sortKey` 会截断（排序仍用本体）。这是已知边界，`sortKey` 在真接 GPU 之前只作诊断，不作排序依据。
+- 两条轨道都没碰 `GeometrySystem.cpp`：那 6 处 `vkCmdDraw*` 依旧走原来的路径，所以第二波对帧时间的影响应当是 0（这一点只能靠 L2 全量回归与 bench 事后证明，本次未跑 —— GPU 被 V 占着）。
+
+### 踩到的坑
+
+- 本轮开始时主仓 `3rdParty` 是被上一次 worktree 回收清空的（见决策 92 最后一条），所以两个 W 的 worktree 里 `3rdParty` junction 也指向空目录 —— 他们能自己跑通构建说明依赖已经补回来了，但我接手时仍应确认一遍，`SetupDependencies.ps1` 跑完会打 `[deps] All required dependencies are present.` 与 `SETUP_EXIT=0`。
+- V 在任务包里被要求「补一个 200 万三角形的大场景生成脚本」，于是直接改了主工作区的 `tools/bench.ps1` 并新增 `tools/GenerateLargeScene.py` —— 这两处都是 locked 路径，且 V 本该只读。以后给 V 派写活必须单开 `wt/v-*/` worktree，否则合并不了、`git status` 也会长期脏。

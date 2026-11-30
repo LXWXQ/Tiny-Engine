@@ -39,16 +39,18 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
-| P6-3 | seam | W-1（一号） | — | `a6653ca` | `a6653ca` | `src/Render/MeshletCullPass.*`、`src/Render/GeometrySystem.{h,cpp}`、`shaders/cluster_cull.comp` | 簇剔除：视锥 + Hi-Z + LOD 三级否决，CPU 参考与 GPU 逐字段一致 | `--meshlet-cull-selftest` 已绿，等 W-1 进场 | 2026-11-30 |
-| P3-命令表 | seam | W-2（二号） | — | `a6653ca` | `a6653ca` | `src/Render/MeshDrawCommandList.*`、`src/Render/GeometryPass.{h,cpp}` | 命令表稳定桶排序 + pipeline/material 切换统计；本波只做数据层，GPU 接线下一波 | `--draw-command-list-selftest` 已绿，等 W-2 进场 | 2026-11-30 |
-> 第二波接缝（2026-11-30）：`c333c9d` 冻结 `src/Render/MeshDrawCommandList.h` 与 `--draw-command-list-selftest`（S-M3）；
-> `a6653ca` 冻结 `src/Render/MeshletCullPass.h`、`src/Render/GeometrySystem.h` 的 `setMeshletCullEnabled` 与 `--meshlet-cull` / `--meshlet-cull-selftest`（S-M2）。
-> 两条轨道都从 `a6653ca` 开分支；`base` 列填的就是它。第二波只开这两条（A 方案），W-3 空转。
+| V0 | verify | V | — | — | — | `tools/bench.ps1`、`tools/GenerateLargeScene.py`（未提交） | P5 两条判据裁定 + P6 的 −40%/−60% 分母 | 跑大场景基线，交原始输出 | 2026-11-30 |
+
+> 第二波两条实现轨道已于 2026-11-30 合并（`dfe4711` P6-3、`5247c6d` P3 命令表），接缝为 `c333c9d`（S-M3）与 `a6653ca`（S-M2）。
+> 两条轨道都只改了 ALLOW 里的一个 `.cpp`：`src/Render/MeshletCullPass.cpp`（+1051/−19）、`src/Render/MeshDrawCommandList.cpp`（+433/−18）；Guard 在各自 worktree 里 PASS。
+> **P6-3 本波只交 CPU 参考实现**：`GeometrySystem::meshletCullEnabled` 目前写入后无人读取，`MeshletCullPass` 只在 `--meshlet-cull-selftest` 里被构造 —— 运行时还没接上，第三波第一件事就是接这条线。
 
 ## 4. 已完成（最近 20 条）
 
 | id | merged at | main commit | source branch @ sha | note |
 |---|---|---|---|---|
+| P6-3 | 2026-11-30 | `dfe4711` | `wt/p6-3 @ 3e9fe166d4ed10339687105978e2b1a9e9e49f5a` | 簇剔除 CPU 参考：视锥（6 平面）/ Hi-Z（CPU 金字塔 + 保守矩形）/ LOD（层级带 + 单调）；`--meshlet-cull-selftest` 18 checks / exit 0 |
+| P3-命令表 | 2026-11-30 | `5247c6d` | `wt/p3-draw-list @ ee13e70c1e88f73a7b75983f63dfc5bac1c7d644` | 稳定桶排序（pipeline↑→material↑→depth↓）+ sortKey 写回 + 切换统计；fixture pipelineSwitches 6 → 2；自检 50 checks / exit 0 |
 | P6-1 | 2026-11-30 | `74d338f` | `wt/p6-1 @ e4f98c9288afe92b39afb7ff68b7ffac086a6962` | 离线切分 `tools/meshlet/`；teapot 21 簇（16/4/1）、sphere 168 簇；两次运行 SHA256 相同；I 侧逐簇审计 BAD=0 |
 | P6-2 | 2026-11-30 | `b74725a` | `wt/p6-2 @ 6bfd2ada6bb015432e2ef21196489ecd499c2414` | 打包往返 `src/Render/MeshletPacking.cpp`；576 往返 + 20 拒绝 = 9861 断言全过；跨轨集成 `ok=21/168 fail=0` |
 
@@ -56,10 +58,12 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | blocked on | owner | since | next action |
 |---|---|---|---|---|
-| P6-3 GPU 接线 | 缺 GPU 空档；`src/Render/GeometrySystem.cpp` 那 6 处 vkCmdDraw\* 本波归 W-1，接 indirect 要独占 GPU | W-1 | 2026-11-30 | 等 W-1 把 CPU 参考与自检做完，再排 GPU 接线 |
-| P6-4 | 依赖 P6-3 落地（每簇 indirect draw），且 P3 命令表要先有 GPU 侧消费端 | I | 2026-11-30 | 第三波：命令表接进 GeometrySystem，与簇剔除同帧切换 |
-| P6 验收分母 | 缺 200 万三角形场景 —— `tools/bench.ps1` 没有，−40% / −60% 判据无分母 | V | 2026-11-30 | V 生成本地大场景 obj 并补 bench 场景，先跑出改造前读数 |
-| V0 | 与 P6-1/P6-2 无冲突，可并行 | V | 2026-11-30 | 用 `--velocity-probe` 裁定 P5 两条判据；`tools/bench.ps1` 建 P6 分母 |
+| P6-3 运行时接线 | `meshletCullEnabled` 无消费者；`MeshletCullPass` 没有 GPU 资源与 `GeometrySystem.cpp` 的吊销点 | I | 2026-11-30 | 第三波：先在 `GeometrySystem::render` 里读这个开关 + 每簇间接命令，再谈 `shaders/cluster_cull.comp` |
+| P3 GPU 消费端 | 命令表还没有 `GeometrySystem` 里的提交点；本波刻意只做数据层 | I | 2026-11-30 | 第三波：把 `vector<MeshDrawCommand>` 落到间接命令缓冲，与 P6-3 同帧切换 |
+| P6-4 | 依赖 P6-3 运行时接线 + 命令表消费端 | I | 2026-11-30 | 第三波之后 |
+| P6 验收分母 | 缺 200 万三角形场景；V 的 `tools/GenerateLargeScene.py` 还在工作区未提交 | V | 2026-11-30 | V 跑完交原始读数，我审过再合并 `tools/**`（locked） |
+| V0 | 进行中，尚未 handoff | V | 2026-11-30 | 交 `--velocity-probe` 两行原始输出 + bench 三档中位数 |
+
 
 ## 6. 协议版本
 
