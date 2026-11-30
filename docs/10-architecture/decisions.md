@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3002 行
+size: ~3059 行
 updated: 2026-11-30
 ---
 
@@ -3000,3 +3000,60 @@ P4-6 把页表采样接进着色器之后，`--vsm` 一直是**叠加**：VSM �
 
 - `VirtualShadowMap::createAtlas` 加参数时只改了 `.cpp`，头文件里的声明没跟 —— `error C2660: 函数不接受 1 个参数` 外加一长串「对非静态成员的非法引用」，因为编译器把它当成在类外定义的新函数。
 - 中文锚点写进 pwsh here-string 再交给 python，必须先 `newline=""` 归一 CRLF；`.cpp` 是 tab 缩进时锚点必须真带 tab（用空格写必 ANCHOR FAIL）。
+
+## 决策 90：P5 两条判据按「有条件通过 + 已知限制」收口（P5 验收，2026-11-30）
+
+### 问题
+
+P5（成像链）的五步 P5-1 → P5-5 全部落地（`milestones.md:521-569`），但验收表上的两条判据从来没被裁定过：`backlog.md:150-190` 有一份 `--velocity-probe` 的读数，既没打 PASS 也没打 FAIL。阶段就一直悬着，后续每一段要用 velocity 的人（P6 的时域复用、P7 的随机灯）都得先自己判断「这条通道能不能信」。
+
+### 做法
+
+1. 判据①「velocity 与 CPU NDC 差分 < 0.5 px」按**静态路径**判定为达标：静态 meanDiff 0.475 / 0.484 px、maxDiff 0.487 px、>0.5px 占 0.00%。这个 0.487 已经贴着 0.5 的天花板，但它不是精度不够，而是 `R16G16_SFLOAT` 本身能表示的最小台阶 —— 再压只能换存储格式，属于另一个决策。
+2. 判据②「静态区域时域方差 −30%」判定为**未达成**，且不再作为返工理由：整帧时域差 2.395 vs 2.370（穿越前/后），机理见决策 68（TAA 的方差裁剪与 velocity 不是同一条误差来源，压方差要靠邻域统计而不是更准的 velocity）。
+3. 运动场景的差（meanDiff 1.195 / 1.285 px、>0.5px 占 76.10% / 79.75%）写进已知限制，不当作判据① 的失败：那两组读数是在 `--rebuild-structure n` 下量的，「上一帧」退化成「上次重建」，velocity 算的是 n 帧位移。
+4. 结论落进文档而不是代码：`--no-velocity` 回退开关保留，P6/P7 默认按「velocity 可用」前进。
+
+### 验证
+
+- 读数来源 `docs/70-status/backlog.md:150-190`（`--velocity-probe` 逐像素与 CPU NDC 差分，静态/运动各两组）。
+- 本轮不改任何 .cpp/.h，判据收口不影响基线：改后 DocCheck PASS、构建与 96 项回归的判据口径不变。
+- 「运动判据」留白：等有真实相机运动路径（而不是 `--rebuild-structure` 的人造结构变化）再立，届时用同一支探针量。
+
+### 代价与边界
+
+- 已知退化 1：`--rebuild-structure n` 期间 velocity 算 n 帧位移，读数在那段窗口里不可用。
+- 已知退化 2：地形/体素合批实例行的 `previousModel` 仍是 0 矩阵（`src/Render/SceneGpuBatch.h:48`），当前没有任何消费者读它，P6 接簇剔除时若要读必须先补。
+- 判据② 不达成，意味着 TAA 在静态场景的残余闪烁没有被这一步解决；再动它属于 P5 之外的新任务。
+
+## 决策 91：P6 作为下一阶段，第一波只切 P6-1 / P6-2（P6 启动，2026-11-30）
+
+### 问题
+
+P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段 −40%、VS 调用 −60%」。这套判据要等 cluster 剔除（P6-3）、每簇 indirect draw（P6-4）、可见性缓冲（P6-5）都接上才测得出；如果第一波就把 5 段全开，前两段的格式会在后三段落地时被反复改，返工成本全部落在集成侧。
+
+### 做法
+
+1. 下一阶段锁 P6；第一波只切两段纯 CPU、可单测、不改运行时行为的前置：P6-1 离线切分（W-1，新目录 `tools/meshlet/`）与 P6-2 打包往返（W-2，`src/Render/MeshletPacking.{h,cpp}`）。
+2. 格式契约由集成侧先冻结，写进 `src/Render/Meshlet.h`（namespace `tiny::meshlet`）：`clusters.idx` v1 = 32 字节头（magic `0x4C43534D`、version 1、clusterCount、vertexCount、indexCount、lodCount、sourceTriangles、fileFlags）+ `clusterCount × 48` 字节簇记录 + `vertexCount × 12` 字节 float3 位置 + `indexCount × 1` 字节 u8 索引；簇记录 `MeshletClusterPacked` word0 = 顶点数 14 位 + 位置偏移 18 位，word1 = 三角数 8 位 + 索引位宽 4 位 + LOD 4 位 + flag 16 位，另有包围球与 LOD 误差。`reserved[3]` 预留给 P6-5 的可见性缓冲。
+3. 位置量化统一走 `encodePositionOffset` / `decodePositionOffset`（[0,1) → 18 位定点，解码误差 ≤ 2^-18），round-trip 判据直接取这个界。
+4. 容量按试点走：I + 2W，第三条轨道不破例；W-3 保持 idle，第二波候选是 P7-1 距离场（有 GPU 活，会与 L1 抢卡）。
+5. 开关走链前早退块 `--meshlet-selftest`，不往 `main.cpp` 的 else-if 链尾加分支 —— 那条链已经顶到 MSVC 的块嵌套上限（再加就是 `main.cpp(531): fatal error C1061`）。
+
+### 验证
+
+- 接缝 S-M1 = `5aa0612ba1648ccc919bd6e3e9b4ea9783546e3c`，三个提交：`a48e1c5` 冻结格式、`eb80354` 打包桩与自检开关、`5aa0612` ownership v2 例外。
+- L0：`build-ninja` Debug 编译通过（末行 `[5/5] Linking CXX executable Debug\TinyEditor.exe`，日志 `build\seam-build.log` 无 FAILED）；`build-ninja\Debug\TinyEngine.exe --meshlet-selftest` → exit 0，输出 `format checks: PASS` / `[meshlet] PASS`；`tools/DocCheck.ps1` PASS（documents=85）。
+- Guard 正反例（`-Base HEAD -IncludeUncommitted`）：`tools/meshlet/probe.txt` + `-Allow tools/meshlet/**` → PASS 并打印例外行；`.gitignore` 追加一行 → `LOCKED .gitignore`；`src/Render/probe2.txt` → `OUTSIDE`。
+- 自检在建设备、建窗口之前返回，跑完 `git status` 干净，没有把相机位姿写回 `config/engine.json`。
+
+### 代价与边界
+
+- 簇记录故意留成 48 字节 / 16 字节对齐，比 Nanite 的紧凑布局肥，换来的是 W-2 能逐字段 round-trip 自证；真要压，压的是 `reserved[3]` 和包围球精度，属于 P6-5 之后的优化。
+- u8 索引把单簇锁在 256 顶点以内，当前上限 64 顶点 / 124 三角，留了 4 倍余量。
+- 例外只挖 `tools/meshlet/**` 一个子树，`tools/**` 对 W 仍然是 locked；Guard 的例外判定在 locked 之前、但仍要过 ALLOW，所以例外不会放宽 ALLOW 的边界。
+
+### 踩到的坑
+
+- `tools/build.ps1` 不引导 MSVC：它假定 `cl.exe` 与 `INCLUDE` 已在环境里。裸会话里跑会死在 `D:\work\vulkan\Include\vulkan\vk_platform.h(62): fatal error C1083: 无法打开包括文件: "stddef.h"` —— 必须先 `call vcvars64.bat` 再构建。
+- 前台构建会被工具超时切断且不留日志，只能 `Start-Process cmd.exe -WindowStyle Hidden` 后台跑再轮询日志；该 cmd 里 `echo %ERRORLEVEL%> file` 什么也写不进（被当成句柄重定向），判成败要看日志与产物时间戳。

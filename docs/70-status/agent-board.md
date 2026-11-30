@@ -4,7 +4,7 @@ title: 多角色活动轨道台账
 type: status
 scope: 空（协作台账，不对应 src/ 代码）
 read-when: 每次开工前看有哪些活动轨道；合并/打回前确认状态；每周复盘时统计
-size: ~66 行
+size: ~71 行
 updated: 2026-11-30
 ---
 
@@ -39,9 +39,13 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
-| — | — | — | — | — | — | — | 当前没有活动轨道 | 按 [agent-playbook](../00-meta/agent-playbook.md) §7 起第一个接缝 | 2026-11-30 |
+| P6-1 | dev | W-1 | wt/p6-1 | `5aa0612` | M1 | `tools/meshlet/**` | 离线切分：按索引贪心成 ≤64 顶点 / ≤124 三角，再聚成层级，写 `clusters.idx` v1 | 交 40 位 SHA + L1 证据 | 2026-11-30 |
+| P6-2 | dev | W-2 | wt/p6-2 | `5aa0612` | M1 | `src/Render/MeshletPacking.*` | 打包往返：pack → unpack 逐字段相等，位宽边界用例，`selfTest` 覆盖 | 交 40 位 SHA + L1 证据 | 2026-11-30 |
+| P6-3 | idle | W-3 | — | — | — | — | 第二波候选 P7-1 距离场（GPU 活，等第一波合并） | 暂不开工 | 2026-11-30 |
 
-> 起第一个任务时，把上面的占位行替换成真实行；不要保留 `—` 行。
+> 接缝 S-M1 = `5aa0612ba1648ccc919bd6e3e9b4ea9783546e3c`，由三个提交组成：
+> `a48e1c5` 冻结 `src/Render/Meshlet.h` 与 `clusters.idx` v1 格式、`eb80354` 加 `src/Render/MeshletPacking.cpp` 桩与 `--meshlet-selftest`、`5aa0612` 给 `tools/meshlet/**` 开 ownership 例外（v2）。
+> W-1/W-2 都从 `5aa0612` 开分支；`base` 列填的就是它。
 
 ## 4. 已完成（最近 20 条）
 
@@ -53,7 +57,8 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | blocked on | owner | since | next action |
 |---|---|---|---|---|
-| — | — | — | — | — |
+| P6-3 | 第一波（P6-1/P6-2）合并 + GPU 空档 | I | 2026-11-30 | 第一波合并后重评 P7-1 距离场是否开轨道 |
+| V0 | 与 P6-1/P6-2 无冲突，可并行 | V | 2026-11-30 | 用 `--velocity-probe` 裁定 P5 两条判据；`tools/bench.ps1` 建 P6 分母 |
 
 ## 6. 协议版本
 
