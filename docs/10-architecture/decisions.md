@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3059 行
+size: ~3065 行
 updated: 2026-11-30
 ---
 
@@ -3046,14 +3046,20 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 - L0：`build-ninja` Debug 编译通过（末行 `[5/5] Linking CXX executable Debug\TinyEditor.exe`，日志 `build\seam-build.log` 无 FAILED）；`build-ninja\Debug\TinyEngine.exe --meshlet-selftest` → exit 0，输出 `format checks: PASS` / `[meshlet] PASS`；`tools/DocCheck.ps1` PASS（documents=85）。
 - Guard 正反例（`-Base HEAD -IncludeUncommitted`）：`tools/meshlet/probe.txt` + `-Allow tools/meshlet/**` → PASS 并打印例外行；`.gitignore` 追加一行 → `LOCKED .gitignore`；`src/Render/probe2.txt` → `OUTSIDE`。
 - 自检在建设备、建窗口之前返回，跑完 `git status` 干净，没有把相机位姿写回 `config/engine.json`。
+- 合并与复核（I 侧独立跑，不转发 W 自测）：`74d338f` ← `wt/p6-1 @ e4f98c9288afe92b39afb7ff68b7ffac086a6962`、`b74725a` ← `wt/p6-2 @ 6bfd2ada6bb015432e2ef21196489ecd499c2414`；主树 `build-ninja` Debug 62/62 链接通过，`--meshlet-selftest` 打 `packing: v1 round-trip 576/576 cases pass, reject 13/13 pack + 7/7 unpack, checks 9861, failures 0` 并 exit 0。
+- 跨轨集成（两条轨道各自都没做）：用 W-2 的 `unpackCluster` 读 W-1 真实产出的 `i_teapot.idx`（17927 B、21 簇，`32 + 48×21 + 12×1073 + 4011 = 17927` 对得上）与 `i_sphere.idx`（168 簇），得到 `unpack: ok=21 fail=0` / `ok=168 fail=0`、`reserved nonzero words=0`、`per-lod` 分别为 16/4/1 与 128/32/8 —— 两轨产物在字段级互锁。
+- W-1 的 v1 约定（P6-3 读取时必须知道）：顶点表存原始 float32，`positionOffset` 恒写 `encodePositionOffset(0) == 0`（v1 不做位置量化）；`index` 是簇局部 u8，解引用要 `globalVertex[cluster.vertexOffset + index]`；同一位置的顶点在不同簇各存一份但逐位相同（「无裂缝」判据就落在这里）；`indexBits` 取该簇所需最小位宽（teapot 为 6）。
 
 ### 代价与边界
 
-- 簇记录故意留成 48 字节 / 16 字节对齐，比 Nanite 的紧凑布局肥，换来的是 W-2 能逐字段 round-trip 自证；真要压，压的是 `reserved[3]` 和包围球精度，属于 P6-5 之后的优化。
+- 簇记录故意留成 48 字节、自然对齐 4 字节（`sizeof` 与 `alignof` 都在 `src/Render/MeshletPacking.cpp` 里 `static_assert` 过），比 Nanite 的紧凑布局肥，换来的是 W-2 能逐字段 round-trip 自证；真要压，压的是 `reserved[3]` 和包围球精度，属于 P6-5 之后的优化。
 - u8 索引把单簇锁在 256 顶点以内，当前上限 64 顶点 / 124 三角，留了 4 倍余量。
 - 例外只挖 `tools/meshlet/**` 一个子树，`tools/**` 对 W 仍然是 locked；Guard 的例外判定在 locked 之前、但仍要过 ALLOW，所以例外不会放宽 ALLOW 的边界。
 
 ### 踩到的坑
 
 - `tools/build.ps1` 不引导 MSVC：它假定 `cl.exe` 与 `INCLUDE` 已在环境里。裸会话里跑会死在 `D:\work\vulkan\Include\vulkan\vk_platform.h(62): fatal error C1083: 无法打开包括文件: "stddef.h"` —— 必须先 `call vcvars64.bat` 再构建。
-- 前台构建会被工具超时切断且不留日志，只能 `Start-Process cmd.exe -WindowStyle Hidden` 后台跑再轮询日志；该 cmd 里 `echo %ERRORLEVEL%> file` 什么也写不进（被当成句柄重定向），判成败要看日志与产物时间戳。
+- 本 harness 里 `Start-Process cmd.exe` 不可用（带 `-Wait` 会挂到 300 s 超时，带 `-WindowStyle Hidden` 或 `-PassThru` 会静默失败、输出丢弃），`& cmd /c 'start "" /b "..."'` 的内嵌引号又会被二次转义打乱（cmd 回 `More? ^C` 卡死）。可靠写法只有两种：同步 `Set-Location <repo>; & cmd /c "<绝对路径 .cmd>"`（增量构建 3 秒就回），或者把 `start "" /b cmd /c "<run.cmd>"` 写进一个 .cmd 再由同步方式调用（本次全量回归就是这么起的）。
+- 冻结的 `src/Render/Meshlet.h` 里没有 `alignas`，`alignof(MeshletClusterPacked)` 实测是 4 —— `48 % 16 == 0` 只让数组元素跨 16 字节边界，不构成对齐要求；早先写的「16 字节对齐」是笔误。
+- `tools/AgentGuard.ps1` 用 `$PSScriptRoot\..` 当仓库根，所以在 W 的 worktree 里调用 main 的那份脚本，审计对象其实是 main —— 会把 main 上别人的 `docs/**` 提交误报成 `LOCKED`。必须在自己的 worktree 里跑 `.\tools\AgentGuard.ps1`。
+- `tools/Validate.ps1` 的 configure 步固定用 Visual Studio 17 2022 生成器，所以 `-BuildDir build-ninja`（Ninja Multi-Config 缓存）会在 configure 阶段炸：`CMake Error: ... Does not match the generator used previously: Ninja Multi-Config`。要么用 `build` 目录，要么加 `-NoBuild` 只跑用例（本次用后者）。

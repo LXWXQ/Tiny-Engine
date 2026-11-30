@@ -4,7 +4,7 @@ title: 多对话项目组运行手册
 type: meta
 scope: tools/AgentWorktree.ps1, tools/AgentGuard.ps1, tools/AgentHandoff.ps1, tools/agent-ownership.json, docs/70-status/agent-board.md
 read-when: 要开一组多角色对话、给某个对话分配角色、合并/打回一个工作分支，或调整协作规则时
-size: ~315 行
+size: ~316 行
 updated: 2026-11-30
 ---
 
@@ -128,6 +128,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/AgentGuard.ps1 `
 - 默认只检查 `main...HEAD` 的已提交改动；交付前加 `-IncludeUncommitted` 把工作区也算进去。
 - 判定顺序：先看 locked（`LOCKED`），再看 ALLOW（`OUTSIDE`）；两者都报时以 locked 为准。
 - Guard 看不到别的轨道；跨轨道冲突靠 board 的 owner 列和 I 的分配。
+- **在 worktree 里必须跑该 worktree 自己的 `tools/AgentGuard.ps1`。** 脚本用 `$PSScriptRoot\..` 定位仓库根，调用 main 的那份副本时审计的是 main，会把 main 上别人的 `docs/**` 提交误报成 `LOCKED`（W-1 交付时踩过）。
 
 ## 5. 工作树与分支
 
