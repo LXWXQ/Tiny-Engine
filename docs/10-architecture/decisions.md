@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3119 行
+size: ~3146 行
 updated: 2026-11-30
 ---
 
@@ -3117,3 +3117,31 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 - 本轮开始时主仓 `3rdParty` 是被上一次 worktree 回收清空的（见决策 92 最后一条），所以两个 W 的 worktree 里 `3rdParty` junction 也指向空目录 —— 他们能自己跑通构建说明依赖已经补回来了，但我接手时仍应确认一遍，`SetupDependencies.ps1` 跑完会打 `[deps] All required dependencies are present.` 与 `SETUP_EXIT=0`。
 - V 在任务包里被要求「补一个 200 万三角形的大场景生成脚本」，于是直接改了主工作区的 `tools/bench.ps1` 并新增 `tools/GenerateLargeScene.py` —— 这两处都是 locked 路径，且 V 本该只读。以后给 V 派写活必须单开 `wt/v-*/` worktree，否则合并不了、`git status` 也会长期脏。
+
+## 决策 94：V 复验裁定 —— P5 判据② 不可达、P6 分母建立、几何阶段是 draw-call 受限（2026-11-30）
+
+### 背景
+
+第二波合并到 `af834dd` 之后，V 交出复验报告 `build/verify-v0/report-06e2112.md`（9886 B，§7 追加复验到 `af834dd`），带三样东西：P5 两条判据的原始读数、P6 的 −40% 分母、200 万三角形场景。这份数据改变了第三波该先干什么，所以要单独裁定。
+
+### 结论
+
+1. **P5 判据① PASS**：`[Velocity] probe | pixels=939600 meanDiff=0.475px maxDiff=0.487px | sampled=1/64 >0.5px=0.00%`（exit 0 / stderr 0 / `[Validation] errors=0 warnings=0`）。判据② 未达成，实测方差比 **1.000000（−0.00%）** —— velocity 重投影在静止像素上与矩阵重投影逐字节等价，−30% 在现有 TAA 实现下不可达，按决策 90 收口为「有条件通过 + 已知限制」，不再返工。
+2. **P6 分母（Geometry pass，Debug / RTX 2070 / 1920×1080）**：default `1.389 ms`（104 draws / 270,459 tris）、voxel-world `0.574 ms`（106 / 336,889）、lights-512 `0.588 ms`（106 / 336,889）、p6-2m `0.650 ms`（1 draw / 2,000,000 tris）。−40% 门槛依次 **0.833 / 0.344 / 0.353 / 0.390 ms**。方法：`--selftest 120 --gpu-timing-csv <csv>`，每档 2 次，剔前 10 帧取 pass 中位数（两次相差 ≤0.008 ms）。
+3. **反直觉读数：几何阶段是 draw-call 受限，不是三角形数受限。** 104 draws 的 default 用 1.389 ms，而 1 draw、200 万三角形的 p6-2m 只用 0.650 ms。所以 P6 只做簇剔除在 default 上空间有限，必须同时压 draw 数与命令数（P3 命令表的方向）。
+4. **p6-2m 是 CPU 摊平受限**：`flattenUs` = 5559 µs/帧，而整帧 6.30 ms → 约 **88% 帧预算花在每帧重建实例/索引**。要在这档拿 −40%，先得消掉每帧摊平，再谈簇剔除。
+5. **200 万三角形场景已可复现**：`tools/GenerateLargeScene.py`（90 行、纯标准库、无随机、ASCII-only）生成 `build/assets/p6-2m.obj`（51.5 MB / 1002001 顶点 / 1000000 四边形，**不入库**，`.gitignore` 内）+ `.scene.json`；引擎装载 `顶点数: 1002001 索引数: 6000000 子网格数: 1`，`telemetry: draw calls 1 | triangles 2000000 | vertices 6000000`。`tools/bench.ps1` 新增 `p6-2m` 场景，资产缺失时 `-Scenario all` 自动跳过并提示。两文件均为 locked 的 `tools/**`，由 I 复核后落 main 为 `6116b24`（V 的报告数字正是基于这两个工作区文件跑出来的）。
+6. **测量口径三条硬规则**：① bench 必须 600 帧（300 帧档 133.95 FPS vs 600 帧 158.65 FPS，`flattenUs` 从 5559 涨到 10374 µs —— 短跑被启动成本污染）；② FPS 跨时段抖动 3~7%，`spread%` 在 2%~6% 波动属机器噪声，**不能当判据分母**，只有 GPU pass 中位数可用；③ 探针读数依赖机位（同一 SHA 教堂内部 0.000 px、配置机位 0.475 px），报判据① 必须固定机位。
+7. **L2 门禁（本人跑）**：`af834dd` 上 `tools\Validate.ps1 -SkipSetup -NoBuild -BuildDir build-ninja -Config Debug` → **96 PASS / 0 FAIL / `[validate] ALL PASS` / exit 0**，日志 `build-ninja\validation\20261130-175325`（200 行）。第二波合并门禁因此闭合。
+
+### 代价与边界
+
+- 判据② 不再作为 P5/P6 的门槛；TAA 的时域方差仍由既有 `--no-taa` 开关覆盖，视觉回归靠 `p3-baseline-diff` 与截图。
+- 分母只在 Debug 档成立。Release 档几何耗时与 draw 开销比例不同，P6 要对外报数前必须对 Release 重测一遍。
+- 0.650 ms 的 p6-2m 说明「三角形多」本身不是瓶颈；但这也意味着**簇剔除在 default 上很难量化**，只能靠 `--stats` 的剔除计数与命令数变化来证明行为正确，帧时间收益要等 P3 消费端上线后才谈得上。
+
+### 踩到的坑
+
+- `tools/build.ps1` 不 `call vcvars64.bat` 时 cmake 会报 `探测 cl 的 /showIncludes 前缀失败（rc=2）：Ninja 的头文件依赖可能失效，改头文件后不会重新编译`。本次两个提交只改 `.cpp`，所以二进制可信；但这是「改了头文件不重编」的隐患，应修在 `tools/build.ps1`（或至少在 L0 里断言这行不出现）。
+- 引擎退出会重写 tracked 的 `config/engine.json` 与 `Resources/Scenes/main.scene.json`，每次跑完必须 `git checkout --` 还原，否则下一次 L0 会把自己的镜像改动报成违规。
+- V 两次复验之间 HEAD 从 `06e2112` 前进到 `af834dd`，报告的 §7 用「二进制时间戳晚于两个 `.cpp` + `ninja: no work to do`」证明二进制与源码一致 —— 这个交叉验证习惯要保留。
