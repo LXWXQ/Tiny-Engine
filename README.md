@@ -142,14 +142,14 @@ cmake --build build --config Debug
 
 | 目录 | 内容 | 什么时候读 |
 |---|---|---|
-| [`docs/00-meta/`](docs/00-meta/README.md) | 文档规则、代码↔文档反查表、任务导向阅读路径 | **每次都建议先扫一眼 reading-paths** |
+| [`docs/00-meta/`](docs/00-meta/README.md) | 文档规则、代码↔文档反查表、任务导向阅读路径、**多角色协作手册/角色卡** | **每次都建议先扫一眼 reading-paths** |
 | [`docs/10-architecture/`](docs/10-architecture/README.md) | 分层、渲染图、资源生命周期、同步、描述符、设计决策 | 改 `src/RHI/` 或同步相关逻辑 |
 | [`docs/20-pipeline/`](docs/20-pipeline/README.md) | Pass 顺序、G-Buffer/中间目标、IBL、Shader 清单 | 改 `src/Render/` 或 `shaders/` |
 | [`docs/30-systems/`](docs/30-systems/README.md) | ECS/场景、JobSystem、配置、ImGui | 改 `src/Scene/`、`src/Core/` 对应模块 |
 | [`docs/40-build/`](docs/40-build/README.md) | 依赖版本、构建运行、排障 | 构建失败 / 换机器 |
 | [`docs/50-validation/`](docs/50-validation/README.md) | CLI 全量参数、96 项回归矩阵、验收标准 | 加测试 / 定位回归 |
 | [`docs/60-debug-profiling/`](docs/60-debug-profiling/README.md) | 零开销开关模型、工具速查、诊断实现、**坑清单** | 加调试能力 / **改任何代码前** |
-| [`docs/70-status/`](docs/70-status/README.md) | 里程碑、技术债、已知边界 | 决定"下一步做什么" |
+| [`docs/70-status/`](docs/70-status/README.md) | 里程碑、技术债、已知边界、**多角色活动轨道台账** | 决定"下一步做什么" |
 | [`docs/80-roadmap/`](docs/80-roadmap/README.md) | 主功能路线 F1~F7、可借鉴技术清单 TM、UE 借鉴改造总纲 | 开新主功能前 |
 | [`docs/90-editor/`](docs/90-editor/README.md) | 编辑器架构、撤销栈、场景序列化、面板布局、UX 判据与改造协议 | **改 `src/Editor/` 之前** |
 

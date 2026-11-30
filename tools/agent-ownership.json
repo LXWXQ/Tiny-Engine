@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "updated": "2026-11-30",
+  "locked": [
+    "main.cpp",
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "src/pch.h",
+    "src/Core/Application.cpp",
+    "src/Core/Application.h",
+    "src/RHI/**",
+    "docs/**",
+    "tools/**",
+    "config/engine.json",
+    "Resources/**",
+    ".gitignore",
+    ".gitattributes"
+  ],
+  "notes": [
+    "locked = integrator-only. Workers request a seam commit instead of editing these.",
+    "A worker may change a non-locked file only when it matches the task packet ALLOW list.",
+    "tools/AgentGuard.ps1 reads this file; keep it ASCII and valid JSON."
+  ]
+}

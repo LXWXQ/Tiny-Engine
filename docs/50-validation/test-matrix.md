@@ -155,3 +155,16 @@ updated: 2026-11-27
 3. 若它不创建 Vulkan 设备，要加进"跳过零验证层检查"的白名单；
 4. 在本文件 §2/§3 补一行；
 5. 跑一次 `tools/Validate.ps1` 确认全绿。
+
+## 6. 定向运行与复用构建
+
+调试单个用例时不要跑全量：
+
+```powershell
+tools\Validate.ps1 -Only jobtest -NoBuild -BuildDir build-ninja -Config Debug -SkipSetup
+```
+
+- `-Only` 只筛 `$tests`，TD-08、M1-A2、DocCheck 仍会跑；未知用例立即报错并列出合法名字。
+- `-NoBuild` 复用已有构建，不删除、不重配 `-BuildDir`；首次构建仍用 `tools\build.ps1`。
+- 定向运行跳过尾部 P3（baseline diff / debug bundle），不会产生性能对照。
+- 正式全量仍是 `tools\Validate.ps1 -Incremental -SkipSetup`。

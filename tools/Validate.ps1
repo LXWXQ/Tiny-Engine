@@ -6,6 +6,8 @@ param(
     [switch]$Incremental,
     [switch]$SkipSetup,
     [switch]$EnableProfiling,
+    [string[]]$Only = @(),
+    [switch]$NoBuild,
     [string]$VulkanSdk = $env:VULKAN_SDK,
     [string]$CMakePath = ""
 )
@@ -38,7 +40,7 @@ if (-not [string]::IsNullOrWhiteSpace($VulkanSdk)) {
 }
 
 $BuildDir = [IO.Path]::GetFullPath((Join-Path $repoRoot $BuildDir))
-if (-not $Incremental -and (Test-Path -LiteralPath $BuildDir)) {
+if (-not $Incremental -and -not $NoBuild -and (Test-Path -LiteralPath $BuildDir)) {
     Write-Host "[validate] Removing previous build directory: $BuildDir"
     Remove-Item -LiteralPath $BuildDir -Recurse -Force
 }
@@ -135,6 +137,7 @@ if ($docCheck.ExitCode -ne 0) {
 }
 Write-Host "[validate] DocCheck PASS"
 
+if (-not $NoBuild) {
 Write-Host "[validate] Configure ($Config)"
 $configureArgs = @(
     "-S", ".", "-B", $BuildDir, "-G", "Visual Studio 17 2022", "-A", "x64"
@@ -162,6 +165,8 @@ $buildText = [string]$build.Stdout + "`n" + [string]$build.Stderr
 if ($buildText -match '(?im)\bwarning\s+(C|LNK|MSB)\d+') {
     throw "Build emitted compiler/linker warnings. See $($build.StdoutPath)."
 }
+}
+
 
 $exeCandidates = @(
     (Join-Path $BuildDir "$Config\TinyEngine.exe"),
@@ -414,6 +419,20 @@ if ($EnableProfiling) {
         Args = @("--selftest", "20", "--capture-frame", "10");
         MustContain = @("[Diag] Tracy Vulkan context created", "[Diag] RenderDoc not injected") }
 }
+# -Only filters the case table for L1 runs. Build first, then reuse the binary:
+#   tools\build.ps1 -BuildDir build-wt-<name> -Config Debug
+#   tools\Validate.ps1 -Only <case> -NoBuild -BuildDir build-wt-<name> -Config Debug
+# Unknown names fail fast instead of silently running an empty suite.
+$targeted = $Only.Count -gt 0
+if ($targeted) {
+    $known = @($tests | ForEach-Object { $_.Name })
+    $unknown = @($Only | Where-Object { $known -notcontains $_ })
+    if ($unknown.Count -gt 0) {
+        throw ("Unknown -Only case(s): " + ($unknown -join ", ") + "`nKnown: " + ($known -join ", "))
+    }
+    $tests = @($tests | Where-Object { $Only -contains $_.Name })
+    Write-Host "[validate] Targeted run: $($Only -join ', ') ($($tests.Count) case(s))"
+}
 # 引擎退出时会把相机位姿、渲染设置写回这两个运行态文件，editor 用例的自检又依赖
 # 仓库里的默认场景。若不还原，先跑的用例会把状态改脏，后面的 editor 用例会因为
 # 「运行时角色找不到 / 相机位姿不同」假失败（现象：stderr 340 字节、
@@ -520,6 +539,7 @@ foreach ($test in $tests) {
     }
 }
 
+if (-not $targeted) {
 # P3-2: baseline + diff self-test (Save then Diff against itself).
 Write-Host "[validate] Test: p3-baseline-diff"
 $baselineScript = Join-Path $PSScriptRoot "Baseline.ps1"
@@ -549,6 +569,8 @@ $bundle = Start-Process -FilePath "powershell" -ArgumentList $bundleArgsQuoted `
     -RedirectStandardError (Join-Path $logDir "p3-debug-bundle.err") -Wait -PassThru -NoNewWindow
 if ($bundle.ExitCode -ne 0) { $failed += "p3-debug-bundle: exited $($bundle.ExitCode)" }
 else { Write-Host "[validate] PASS p3-debug-bundle (stderr=0 bytes)" -ForegroundColor Green }
+}
+
 if ($failed.Count -gt 0) {
     throw ("Validation failed:`n  " + ($failed -join "`n  ") + "`nLogs: $logDir")
 }

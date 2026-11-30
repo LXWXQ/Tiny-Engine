@@ -4,8 +4,8 @@ title: 代码与文档反查表
 type: meta
 scope: src/, shaders/, tools/, CMakeLists.txt, main.cpp
 read-when: 改动任何源文件 / shader / 脚本之前
-size: ~254 行
-updated: 2026-11-27
+size: ~256 行
+updated: 2026-11-30
 ---
 
 # 代码 <-> 文档反查表
@@ -193,7 +193,8 @@ updated: 2026-11-27
 | `CMakeLists.txt` | 依赖检查、shader 编译 + `spirv-val`、`TINY_ENABLE_*` 开关；三个目标（`tiny_core` 对象库 + `TinyEngine` / `TinyEditor`）+ `TinyShaders` | [build](../40-build/build.md)、[dependencies](../40-build/dependencies.md)、[compile-speed](../40-build/compile-speed.md) | build、dependencies、compile-speed |
 | `cmake/AssetPaths.h.in` | 资源绝对路径注入 | [build](../40-build/build.md) | build |
 | `main.cpp` | 唯一被编译两次的文件（`TinyEngine` / `TinyEditor`，`TINY_DEFAULT_EDITOR` 决定默认模式）；全部 CLI 参数解析 | [cli-reference](../50-validation/cli-reference.md)、[build](../40-build/build.md) | cli-reference、build |
-| `tools/Validate.ps1` | 主回归（96 项 + 文档检查） | [test-matrix](../50-validation/test-matrix.md) | test-matrix |
+| `tools/Validate.ps1` | 主回归（96 项 + 文档检查，可 `-Only` 定向） | [test-matrix](../50-validation/test-matrix.md) | test-matrix |
+| `tools/AgentWorktree.ps1` / `AgentGuard.ps1` / `AgentHandoff.ps1` / `agent-ownership.json` | 多角色 worktree 创建/清理、文件所有权守卫、交接报告 | [agent-playbook](agent-playbook.md)、[git-workflow](../40-build/git-workflow.md) 第 7 节 | agent-playbook、git-workflow |
 | `tools/SetupDependencies.ps1` | 8 个依赖的固定版本安装 | [dependencies](../40-build/dependencies.md) | dependencies |
 | `tools/DocCheck.ps1` | 本文档系统的自动校验 | [doc-rules](doc-rules.md) | doc-rules |
 | `tools/SpirvReflect.cpp` | 构建期解析 `.spv`，生成 `build/shaders/<name>.reflect.h`（set / binding / 块大小与成员偏移） | [shaders](../20-pipeline/shaders.md) 第 6 节 | shaders |
@@ -246,9 +247,10 @@ updated: 2026-11-27
 
 ## 10. 新会话最短路径
 
-1. 读根 [`README.md`](../../README.md)（186 行）——知道项目是什么、怎么跑。
+1. 读根 [`README.md`](../../README.md)（201 行）——知道项目是什么、怎么跑。
 2. 读 [`reading-paths.md`](reading-paths.md)，按任务选 1~3 篇。
-3. 只读选中那几篇的 front-matter + 正文，不要去读整个 `docs/`。
+3. 要在多个对话里并行推进时，再读 [agent-playbook](agent-playbook.md) + [agent-roles](agent-roles.md)，并看 [agent-board](../70-status/agent-board.md)。
+4. 只读选中那几篇的 front-matter + 正文，不要去读整个 `docs/`。
 
 **不要**在没有具体任务时通读 `10-architecture/` 全部文档——那是 4,100+ 行，
 只有做架构级改动时才需要。
