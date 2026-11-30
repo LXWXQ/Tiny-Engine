@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3146 行
+size: ~3172 行
 updated: 2026-11-30
 ---
 
@@ -3145,3 +3145,29 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 - `tools/build.ps1` 不 `call vcvars64.bat` 时 cmake 会报 `探测 cl 的 /showIncludes 前缀失败（rc=2）：Ninja 的头文件依赖可能失效，改头文件后不会重新编译`。本次两个提交只改 `.cpp`，所以二进制可信；但这是「改了头文件不重编」的隐患，应修在 `tools/build.ps1`（或至少在 L0 里断言这行不出现）。
 - 引擎退出会重写 tracked 的 `config/engine.json` 与 `Resources/Scenes/main.scene.json`，每次跑完必须 `git checkout --` 还原，否则下一次 L0 会把自己的镜像改动报成违规。
 - V 两次复验之间 HEAD 从 `06e2112` 前进到 `af834dd`，报告的 §7 用「二进制时间戳晚于两个 `.cpp` + `ninja: no work to do`」证明二进制与源码一致 —— 这个交叉验证习惯要保留。
+
+## 决策 95：第三波分工 —— 先砍每帧摊平，再接簇剔除的 GPU 路径（2026-11-30）
+
+### 背景
+
+决策 94 的两条读数决定了第三波不能顺着「P6-3 接线」单线走：p6-2m 档 88% 的帧预算花在每帧结构摊平（`flattenUs` 5559 µs / 整帧 6.30 ms），default 档几何耗时又主要来自 draw 数而不是三角形数。也就是说，**簇剔除做得再好，也压不动现在最贵的那两块**。
+
+### 结论
+
+1. W-1 = P6-3 运行时 GPU 剔除：只动 `src/Render/MeshletCullPass.{h,cpp}` 与新建 `shaders/cluster_cull.comp`，从 `cbd9a78` 开 `wt/p6-3-rt`。判据不是「帧时间下降」，而是 **CPU 参考实现与 GPU 路径逐命令一致**（`cullCpu` 已是既有事实标准，18 checks 不许删）。
+2. W-2 = 每帧摊平削减：只动 `src/Render/SceneGpuBatch.{h,cpp}`（热点文件，本波唯一 owner），从 `cbd9a78` 开 `wt/p2-flatten`。判据是 `flattenUs/frame` 从 5559 µs 降到 **<1000 µs**、`p3-baseline-diff` 逐像素不变、default 场景不许变差超过 10%。
+3. 两条轨道都不碰 `GeometrySystem.cpp`；**装配活由 I 做**：`GeometrySystem::render` 里读 `meshletCullEnabled`、把 `vector<MeshDrawCommand>` 落到 `vkCmdDrawIndexedIndirect`、以及 `clusters.idx` 的装载（`MeshletAsset`，见 `05f92f2`）都留在集成者手上。理由只有一条：这三处必须在同一帧内互锁，拆给两个 W 会互相踩。
+4. 第三波依然只开两条实现轨道 + 一条 V 复核轨道，不开 W-3（容量条件仍未满足：合并队列 0 天，但「连续两周」还没有数据）。
+5. `MeshletAsset` 装载器由 I 自己写（约 200 行）而不是当接缝派下去：格式是 I 冻结的，边界检查（簇切片越界、局部索引 ≥ 顶点数）属于格式契约的一部分，派出去只会变成两处事实。
+
+### 代价与边界
+
+- GPU 剔除的第一版**必须能退化**：`MeshletCullInputs::hzbBuffer` 为 `VK_NULL_HANDLE` 时整段跳过遮挡否决，`views[].flags` 未置位时同样跳过——这是 P6-3 的 CPU 版已有语义，GPU 版不许比它更严。
+- W-1 若发现 `MeshletCullInputs` 缺字段（例如需要簇的层次表），必须发 SEAM REQUEST 让 I 改头文件，不许就地加字段——`MeshletCullPass.h` 一旦被两条轨道同时改，`memcmp` 与 `static_assert` 那套判据就失效了。
+- 摊平的改造上限受 `--rebuild-structure n` 语义约束：结构变化帧必须完整重建，W-2 只能省「没变化的帧」，不能靠缓存旧表糊弄（否则 velocity 的「上一帧」会退化成「上次重建」，这是决策 68 记过的坑）。
+- 两条轨道的收益都不体现在 FPS 上（决策 94 第 6 条：FPS 抖动 3~7% 不可作判据）；对外只报 `flattenUs`、GPU pass 中位数、剔除计数三样。
+
+### 踩到的坑
+
+- 接缝的 150 行预算不适用于「I 自持的实现件」：`05f92f2` 的装载器约 290 行（含注释与防御式检查），它不是接缝，是集成者自己的装配件。这条要跟 playbook 的表述对齐，避免以后把「I 写实现」和「I 切接缝」混为一谈。
+- `MeshletAsset.cpp` 第一版把 `MeshletClusterPacked` 直接传给 `unpackVertexCount` 等 helper（它们收的是 `uint32_t` word），MSVC 报 `error C2664: 无法将参数 1 从 const MeshletClusterPacked 转换为 uint32_t` 八处；正确写法是 `unpackVertexCount(cluster.word0)` / `unpackTriangleCount(cluster.word1)`。冻结头把编码器做成「收 word」而不是「收结构体」，是为了让 `clusters.idx` 的字节布局与结构体内存布局解耦。

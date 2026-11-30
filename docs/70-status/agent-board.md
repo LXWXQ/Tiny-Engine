@@ -4,7 +4,7 @@ title: 多角色活动轨道台账
 type: status
 scope: 空（协作台账，不对应 src/ 代码）
 read-when: 每次开工前看有哪些活动轨道；合并/打回前确认状态；每周复盘时统计
-size: ~76 行
+size: ~78 行
 updated: 2026-11-30
 ---
 
@@ -39,8 +39,8 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
-| P6-3-运行时 | seam | W-1 | `wt/p6-3-rt` | `6116b24` | S-M4（待切） | `src/Render/MeshletCullPass.{h,cpp}`、`shaders/cluster_cull.comp` | 把簇剔除从 CPU 参考实现接到运行时：GPU 剔除 + 每簇间接命令，`--meshlet-cull` 真生效 | 等 S-M4 冻结 `MeshletCullInputs` | 2026-11-30 |
-| P2-摊平 | seam | W-2 | `wt/p2-flatten` | `6116b24` | S-M5（待切） | `src/Render/SceneGpuBatch.{h,cpp}` | 砍掉 p6-2m 每帧结构摊平（`flattenUs` 5559 µs → 目标 <1000 µs），画面逐像素不变 | 等 S-M5 冻结 breakdown 计数点 | 2026-11-30 |
+| P6-3-运行时 | dev | W-1 | `wt/p6-3-rt` | `cbd9a78` | S-M4 = `cbd9a78` | `src/Render/MeshletCullPass.{h,cpp}`、`shaders/cluster_cull.comp` | 把簇剔除从 CPU 参考实现接到运行时：GPU 剔除 + 每簇间接命令，`--meshlet-cull` 真生效 | 等 S-M4 冻结 `MeshletCullInputs` | 2026-11-30 |
+| P2-摊平 | dev | W-2 | `wt/p2-flatten` | `cbd9a78` | 无接缝（纯文件内优化，`SceneGpuBatch.cpp:1644` 已有 `flattenUs/frame` 判据） | `src/Render/SceneGpuBatch.{h,cpp}` | 砍掉 p6-2m 每帧结构摊平（`flattenUs` 5559 µs → 目标 <1000 µs），画面逐像素不变 | 等 S-M5 冻结 breakdown 计数点 | 2026-11-30 |
 | V0 | done | V | — | — | — | `tools/bench.ps1`、`tools/GenerateLargeScene.py` | P5 两条判据裁定 + P6 分母 + 200 万三角形场景 | 已交报告，数字进决策 94 | 2026-11-30 |
 
 > 第二波两条实现轨道已于 2026-11-30 合并（`dfe4711` P6-3、`5247c6d` P3 命令表），接缝为 `c333c9d`（S-M3）与 `a6653ca`（S-M2）；两条都只改了 ALLOW 里的一个 `.cpp`，Guard 在各自 worktree 里 PASS。
@@ -74,3 +74,5 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 | 角色卡 | [agent-roles](../00-meta/agent-roles.md) |
 | 所有权 | [`tools/agent-ownership.json`](../../tools/agent-ownership.json) |
 | 最近复盘 | 尚未开始（每 20 个合并任务或每月一次） |
+
+> 第三波接缝：`05f92f2`（I 自持 `MeshletAsset` 装载器 + `--meshlet-asset`）、`cbd9a78`（S-M4：冻结 `MeshletCullInputs` 与 `initGpu/recordCull` 签名，三个桩返回 false）。两条轨道都从 `cbd9a78` 开分支。
