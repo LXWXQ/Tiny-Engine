@@ -4,7 +4,7 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~715 行
+size: ~725 行
 updated: 2026-11-30
 ---
 
@@ -713,3 +713,13 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - 自检从「3072 用 + 1024 空」改成「4096 全填满」，新增 307.2 米与级比断言；`[VSM] pages` / `clipmap` / `draw` 三行改成按级循环打印，`clipmap=4 levels x 32x32 pages = 4096 used / 0 spare`。
 - 远场等价：`--vsm` 与 `--vsm --no-csm` 在 7 块板与三面墙两个场景里只差 FPS 数字框的 222 px；三面墙场景里 CSM 在 90 米外一块影子都画不出（0 块，而 VSM 有 3 块）。
 - Debug 九组 + 全量回归 + DocCheck 全绿（决策 88）。
+
+## P4-4e：VSM 接管方向光阴影（P4-4e，2026-11-30）
+
+- 默认值反转：`EngineSettings::vsmEnabled` 默认 `true`、`csmEnabled` 默认 `false`；`DiagnosticsOptions::vsm` 与 `main.cpp` 同步成默认真，`--no-vsm` 是回退。两者在 `FirstApp::setVsmEnabled` 里绑成互斥（`settings.csmEnabled = !enabled`），不会出现两条路径都不画、或都画一遍的中间态。
+- 着色器侧用 `shadowFilterParams.y`（原本的保留位）判定本帧是否画了 CSM：CSM 关掉时那三张级联图这一帧没有被渲染，`SampleShadow` 整条跳过、直接用 VSM 的结果。
+- HZB 图集默认不建（`VirtualShadowMap::init(bool allocateResources, bool allocateHzb = false)`，只有 `--dump-vsm-resources` 才分配）：它至今没有消费者，却一直占 256 MiB。默认显存 512.0 → 256.0 MiB。
+- 零开销守卫不再把 VSM 当调试资源：默认配置打出 `zero-overhead guard PASS` 与 `vsm=268468224B`；`--no-vsm` 下 `vsm=0B`。
+- 读数（Release，跳前 5 帧、三次取中位数）：阴影 Pass 静态 Sponza 0.1303 → **0.0677 ms（−48.1%）**、`--terrain-test` 0.2004 → **0.0683 ms（−65.9%）**；`--no-shadows` 0.0000 ms。
+- 画面等价：Sponza 中庭默认 vs `--no-vsm` 差 >8 只有 78 / 518400（0.015%）；`qa-farfield` 差 0.25%（掉的是 CSM 90 米外本来就没有的那部分影子）；`qa-shadow` 差 0.03%。
+- 十组验证全绿（新增第 10 组 `--no-vsm` 回退）+ 全量回归 96 项 ALL PASS + DocCheck PASS。见决策 89。

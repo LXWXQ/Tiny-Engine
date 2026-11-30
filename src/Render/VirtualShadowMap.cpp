@@ -62,7 +62,9 @@ VirtualShadowMap::VirtualShadowMap(Device& device)
 
     stats.depthBytes = static_cast<uint64_t>(kAtlasResolution) * kAtlasResolution * 4ull;
     // HZB 图集与深度图集同尺寸；RG16F 是 min/max 各一半，4 字节/texel。
-    stats.hzbBytes = static_cast<uint64_t>(kAtlasResolution) * kAtlasResolution * 4ull;
+    // P4-4e：默认不建。真正分配（--dump-vsm-resources）之后 createAtlas 里再补上
+    // 字节数并重算 totalBytes —— 默认 256 MiB 的占用不该被算进「常驻」。
+    stats.hzbBytes = 0;
     pageTableStride = static_cast<uint64_t>(kClipmapLevels) * kPageTableEntries * sizeof(uint32_t);
     stats.pageTableBytes = pageTableStride * kFramesInFlight;
     stats.totalBytes = stats.depthBytes + stats.hzbBytes + stats.pageTableBytes;
@@ -73,7 +75,7 @@ VirtualShadowMap::~VirtualShadowMap()
     destroy();
 }
 
-void VirtualShadowMap::init(bool allocateResources)
+void VirtualShadowMap::init(bool allocateResources, bool allocateHzb)
 {
     if (initialized)
         return;
@@ -84,7 +86,7 @@ void VirtualShadowMap::init(bool allocateResources)
     if (!allocateResources)
         return;
 
-    createAtlas();
+    createAtlas(allocateHzb);
     createPageTables();
     resetPageTable();
 }
@@ -98,7 +100,7 @@ void VirtualShadowMap::destroy()
     initialized = false;
 }
 
-void VirtualShadowMap::createAtlas()
+void VirtualShadowMap::createAtlas(bool allocateHzb)
 {
     if (depthAtlas != VK_NULL_HANDLE)
         return;
@@ -131,23 +133,29 @@ void VirtualShadowMap::createAtlas()
     if (vkCreateImageView(device.getDevice(), &viewInfo, nullptr, &depthView) != VK_SUCCESS)
         throw std::runtime_error("VirtualShadowMap: 深度图集视图创建失败");
 
-    VkImageCreateInfo hzbInfo = imageInfo;
-    hzbInfo.format = VK_FORMAT_R16G16_SFLOAT;
-    // 不留 mip：七级金字塔横排在每页瓦片里，见类头注释。
-    hzbInfo.mipLevels = 1;
-    hzbInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT
-                  | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (vmaCreateImage(device.getVmaAllocator(), &hzbInfo, &allocInfo,
-                       &hzbAtlas, &hzbAllocation, nullptr) != VK_SUCCESS)
-        throw std::runtime_error("VirtualShadowMap: HZB 图集创建失败");
-    tiny::resourcestats::countImage();
+    // P4-4e：HZB 图集默认不建（没有消费者，见构造函数里的说明）。
+    if (allocateHzb) {
+        VkImageCreateInfo hzbInfo = imageInfo;
+        hzbInfo.format = VK_FORMAT_R16G16_SFLOAT;
+        // 不留 mip：七级金字塔横排在每页瓦片里，见类头注释。
+        hzbInfo.mipLevels = 1;
+        hzbInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT
+                      | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (vmaCreateImage(device.getVmaAllocator(), &hzbInfo, &allocInfo,
+                           &hzbAtlas, &hzbAllocation, nullptr) != VK_SUCCESS)
+            throw std::runtime_error("VirtualShadowMap: HZB 图集创建失败");
+        tiny::resourcestats::countImage();
 
-    VkImageViewCreateInfo hzbViewInfo = viewInfo;
-    hzbViewInfo.image = hzbAtlas;
-    hzbViewInfo.format = VK_FORMAT_R16G16_SFLOAT;
-    hzbViewInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    if (vkCreateImageView(device.getDevice(), &hzbViewInfo, nullptr, &hzbView) != VK_SUCCESS)
-        throw std::runtime_error("VirtualShadowMap: HZB 图集视图创建失败");
+        VkImageViewCreateInfo hzbViewInfo = viewInfo;
+        hzbViewInfo.image = hzbAtlas;
+        hzbViewInfo.format = VK_FORMAT_R16G16_SFLOAT;
+        hzbViewInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        if (vkCreateImageView(device.getDevice(), &hzbViewInfo, nullptr, &hzbView) != VK_SUCCESS)
+            throw std::runtime_error("VirtualShadowMap: HZB 图集视图创建失败");
+
+        stats.hzbBytes = static_cast<uint64_t>(kAtlasResolution) * kAtlasResolution * 4ull;
+        stats.totalBytes = stats.depthBytes + stats.hzbBytes + stats.pageTableBytes;
+    }
 
     // P4-6：采样器。最近邻 + 边缘钳到 1.0：页是 128x128 的独立瓦片，
     // 线性过滤会把相邻页（页表是间接的，图上不一定相邻）混进同一个 tap。
@@ -626,14 +634,21 @@ void VirtualShadowMap::updateClipmaps(const glm::vec3& cameraPosition, const glm
 
 void VirtualShadowMap::reportResources() const
 {
+    // P4-4e：HZB 默认不建，别打印成 0.0MiB 让人以为是 bug。
+    char hzbText[96];
+    if (stats.hzbBytes > 0)
+        std::snprintf(hzbText, sizeof(hzbText), "%.1fMiB(%s, %u levels, rowUsage=%u/%u)",
+                      mib(stats.hzbBytes), formatName(VK_FORMAT_R16G16_SFLOAT),
+                      stats.hzbLevels, stats.hzbRowUsage, kPageSize);
+    else
+        std::snprintf(hzbText, sizeof(hzbText), "未分配(默认只建深度图集)");
     std::printf("[VSM] resources | pages=%u pageSize=%u atlas=%ux%u depth=%.1fMiB(%s) "
-                "hzb=%.1fMiB(%s, %u levels, rowUsage=%u/%u) "
+                "hzb=%s "
                 "pageTable=%.1fKiB (levels=%u x %u entries x %u slots) | total=%.1fMiB | "
                 "clipmap=%u levels x %ux%u pages = %u used / %u spare\n",
                 stats.pageCount, stats.pageSize, stats.atlasResolution, stats.atlasResolution,
                 mib(stats.depthBytes), formatName(VK_FORMAT_D32_SFLOAT),
-                mib(stats.hzbBytes), formatName(VK_FORMAT_R16G16_SFLOAT), stats.hzbLevels,
-                stats.hzbRowUsage, kPageSize,
+                hzbText,
                 static_cast<double>(stats.pageTableBytes) / 1024.0,
                 stats.clipmapLevels, stats.pageTableEntries, kFramesInFlight,
                 mib(stats.totalBytes),

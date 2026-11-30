@@ -4,7 +4,7 @@ title: UE 借鉴改造总纲（分层 / 分类 / 分阶段）
 type: roadmap
 scope: 空（跨代码库的改造规划；候选落点覆盖 src/RHI、src/Render、src/Core、src/Scene、shaders、tools）
 read-when: 决定下一项引擎基础改造做什么、判断某个 UE 子系统值不值得引入、或给某个 F 阶段排期之前
-size: ~1043 行
+size: ~1045 行
 updated: 2026-11-30
 ---
 
@@ -1041,3 +1041,5 @@ CSM 基线（Release，300 帧，三次重复一致）：静态 Sponza `total=0.
 **P4-6（2026-11-27，页表采样）**：`SampleVirtualShadow` 接进 `CalcDirectionalLight`，与 CSM 的 `SampleShadow` 同签名、同深度约定 —— `vsmParams.x < 0.5` 或没有一级覆盖（或页表项是 `0xFFFFFFFF`）就返回 -1，由调用方回退 CSM。选级取「能覆盖该点且最细」的一级，`vsmPageTable[级号 * 1024 + page.y * 32 + page.x]` 给出块内偏移，3 x 3 tap 投 9 票。`GlobalUbo` 尾部加 `vsmMatrices[3]` / `vsmLevels[3]` / `vsmParams`（`sizeof == 736`，四条 `static_assert`），set 0 新增 binding 20（8192^2 图集）与 21（页表 SSBO）。
 
 **P4-4d（2026-11-30，第 4 级 clipmap 接住远场）**：`kClipmapLevels` 3 改 4，第 4 级 `4.8 * 4^3 = 307.2` 米、覆盖 ±153.6 米，把 CSM 的 90 米阴影距离整个包住 —— 三级覆盖只有 76.8 米、比 CSM 短 13.2 米这条挂账就此闭合。图集不扩建（8192² 的第四块本来就空着），显存仍 512.0 MiB；页表 12 KiB → 16 KiB / 帧槽，`sizeof(GlobalUbo)` 736 → 816（`vsmLevels@736`、`vsmParams@800`），自检从「3072 用 + 1024 空」改成「4096 全填满」。远场等价读数：`--vsm` 与 `--vsm --no-csm` 逐像素只差 FPS 数字框的 222 px；三面墙场景（距机位 70 / 103 / 158 米）里 VSM 三块影子都在，CSM 在 90 米外一块都画不出（决策 88）。
+
+**P4-4e（2026-11-30，VSM 接管方向光阴影）**：默认 `vsmEnabled=true` / `csmEnabled=false`，`--no-vsm` 是回退；`FirstApp::setVsmEnabled` 把两者绑成互斥，着色器用 `shadowFilterParams.y` 跳过 CSM 采样（CSM 关掉时那三张级联图这一帧没有渲染）；HZB 图集默认不建，默认显存 512.0 → 256.0 MiB。阴影 Pass 静态 Sponza 0.1303 → 0.0677 ms（−48.1%）、`--terrain-test` 0.2004 → 0.0683 ms（−65.9%）—— 验收② 的真实收益由此到账（决策 89）。

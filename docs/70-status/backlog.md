@@ -239,6 +239,7 @@ P2-5 退役组级遮挡后，`scene_cull.comp` 不再声明 `hizPyramid`，但 `
 - [x] P4-6 `shaders/lighting.frag` 页表采样 + `--no-vsm` 回退：`SampleVirtualShadow()` 按「能覆盖且最细」选级、查页表 entry、3 x 3 tap 返回 `lit / 9.0`，`vsmParams.x < 0.5` 或未覆盖返回 -1 回退 CSM；`GlobalUbo` 尾部加 `vsmMatrices[3]` / `vsmLevels[3]` / `vsmParams`（`sizeof == 736`，四条 `static_assert`），set 0 新增 binding 20（图集）/ 21（页表）。顺手修三层：构造期建描述符早于 `setVsmEnabled` 导致 binding 20 绑成 CSM 比较采样器（整幅无阴影）、回退路径把 `2D_ARRAY` 视图写进 sampler2D（`viewType-07752`）、`ReflectionPass` 自建 global set 漏写 20/21（`None-08114`）。图集内容、覆盖 96.2%、VSM 与 CSM 分类 1,619,707 px 全等；七组 + 全量回归 97 项 + DocCheck 全绿（决策 84）
 - [x] 验收②（静态场景阴影 Pass GPU 时间下降 ≥ 60%）：加 `--no-csm` 计时开关把「VSM 替代 CSM」单独量出来。绘制口径 0.070 → 0.000 ms（约 −100%）；整条 pass 地形 0.2090 → 0.0727 ms（−65.2%）达标、静态 Sponza 0.1316 → 0.0693 ms（−47.3%）未达 —— 缺口是 pass 边界上约 0.069 ms 的固定开销（理论上限 −47.6%）。`--vsm` 目前是叠加不是替换，退役 CSM 卡在 P4-4c 与 76.8 m 外远场（决策 86）
 - [x] P4-4d 第 4 级 clipmap 接住远场：`kClipmapLevels` 3 → 4，第 4 级 307.2 米（±153.6 米）把 CSM 的 90 米阴影距离整个包住 —— 三级只到 76.8 米、比 CSM 短 13.2 米这条挂账就此闭合。图集不扩建（8192² 的第四块本来就空着，显存仍 512.0 MiB），页表 12 → 16 KiB/帧槽、`sizeof(GlobalUbo)` 736 → 816，自检从「3072 用 + 1024 空」改成「4096 全填满」；`[VSM] pages` / `clipmap` / `draw` 三行改成按级循环打印。`--vsm` 与 `--vsm --no-csm` 逐像素只差左上 FPS 数字框的 222 px；三面墙场景（距机位 70 / 103 / 158 米）VSM 三块影子都在、CSM 在 90 米外一块都画不出（决策 88）
+- [x] P4-4e 让 VSM 接管方向光阴影：默认 `vsmEnabled=true` / `csmEnabled=false`，`--no-vsm` 回退；`FirstApp::setVsmEnabled` 把两者绑成互斥，着色器用 `shadowFilterParams.y` 跳过 CSM 采样；HZB 图集默认不建（至今没有消费者）。阴影 Pass 静态 Sponza 0.1303 → 0.0677 ms（−48.1%）、`--terrain-test` 0.2004 → 0.0683 ms（−65.9%），默认显存 256.0 MiB。（决策 89）
 
 **待决（动 P4-2 之前要定）**：
 1. 页表放哪个描述符集：`lighting.frag` 的 set 0 binding 11 现在是 `sampler2DArray shadowMaps`，而页表要「SSBO + 图集采样器」两个绑定 —— 加进 set 0 会改全局布局（`DescriptorManager::createGlobalLayout()` 与反射头），加 set 1 会碰 bindless 材质数组。**P4-2 已把这边的形状定死**：页表是每帧槽 12 KiB 的 `STORAGE_BUFFER`（`VirtualShadowMap::getPageTableBuffers()`），图集是单张 8192²（depth D32 + hzb RG16F），所以两种方案要加的绑定数与类型都已经确定，剩下的是选集。
@@ -263,7 +264,7 @@ P2-5 退役组级遮挡后，`scene_cull.comp` 不再声明 `hizPyramid`，但 `
 - 默认 Sponza 场景的相机在 `(-182.5, 6.69, 52.63)`、模型世界中心在 `(-0.48, 5.21, -0.31)`，相距约 190 单位、远超 90 m 阴影距离 → 该场景的级联阴影本来就是空的。要么改场景默认相机，要么按场景尺度缩放 `kMaxShadowDistance`，这事与 P4 无关但会持续污染所有阴影相关 A/B。
 - `prepareView` 只在 `viewIndex == 0` 时上传实例表/组表，级联视图吃的是本帧上传之前的表（上一帧的结构）。结构变化的那一帧阴影可能用旧表，下一帧自愈；要消掉这个窗口得让首个级联也参与上传判定。
 - 销毁顺序：`Application::run()` 在 `src/Core/Application.cpp:1450` 就 `vulkanDevice.reset()`（连带 `vmaDestroyAllocator`），而成员析构在它之后 —— 任何自己持有 VMA 资源的新成员都必须在 `vulkanDevice.reset()` 之前显式销毁，否则带资源退出时以 `0xC0000005` 收场、日志却是干净的（P4-2 的 `virtualShadowMap` 就撞了一次）。
-- 页标记（P4-4）与页绘制（P4-4b）都只认 `MeshComponent` 里的投影者，外部实例（`--cube-field`、粒子、`setExternalInstances`）标不到也画不到 —— 实测 `--cube-field 4000 --cube-field-motion 200` 是 `draws=0`。要补得从 `SceneGpuBatch` 的实例表取包围盒（P4-4c），否则 VSM 上那些实例没有阴影而 CSM 有，A/B 会显示成「VSM 更省但不是等价画面」。
+- 页标记（P4-4）与页绘制（P4-4b）都只认 `MeshComponent` 里的投影者，外部实例（`--cube-field`、粒子、`setExternalInstances`）标不到也画不到 —— 实测 `--cube-field 4000 --cube-field-motion 200` 是 `draws=0`。要补得从 `SceneGpuBatch` 的实例表取包围盒（P4-4c），否则 VSM 上那些实例没有阴影而 CSM 有，A/B 会显示成「VSM 更省但不是等价画面」。**已闭合**：P4-4c 用 `kExternalCasterIdBase + 下标` 分出独立命名空间，`SceneGpuBatch::getExternalInstances()` 供包裹盒。
 - 三级 clipmap 覆盖 76.8 米，比 CSM 的 90 米阴影距离短 13.2 米。P4-6 换掉 CSM 之前必须定远场归属
-  （CSM 兜底 / 加第 4 级 / 按距离淡出），否则远处会出现一圈没有阴影。
+  （CSM 兜底 / 加第 4 级 / 按距离淡出），否则远处会出现一圈没有阴影。**已闭合**：P4-4d 取「加第 4 级」，307.2 米覆盖 ±153.6 米。
 - `main.cpp` 的参数解析是一条巨大的 `else if (arg == …)` 链，已经顶到 MSVC 的块嵌套上限：再加一条就 `main.cpp(531): fatal error C1061: 编译器限制: 块嵌套太深`。新增「只在启动阶段用一次」的开关要写成链前的早退块（`if (arg == …) { …; continue; }`），不要再往链尾塞。

@@ -899,10 +899,12 @@ streamingConfig.skirtsEnabled = false;
 	// P4-2：虚拟阴影图的资源骨架（深度图集 / 页表 / 每页 HZB）。它不参与帧循环，
 	// 只有 --dump-vsm-resources 才真的把 512 MiB 建出来，其余情况只建 CPU 侧状态。
 	virtualShadowMap = std::make_unique<VirtualShadowMap>(*vulkanDevice);
-	// P4-6：--vsm 也要真的建图（否则光照 Pass 没有可采样的图集）。
+	// P4-6 / P4-4e：VSM 是默认的方向光阴影路径，图集默认就建（深度图集 256 MiB +
+	// 页表 32 KiB）；HZB 图集没有消费者，只有 --dump-vsm-resources 才分配。
 	// 开关来自诊断选项而不是 scene 设置：这一段跑在 FirstApp 的构造函数里，
 	// 而 setVsmEnabled 要等 main 拿到 app 之后才调得到。
-	virtualShadowMap->init(diagnosticsOptions.dumpVsmResources || diagnosticsOptions.vsm);
+	virtualShadowMap->init(diagnosticsOptions.vsm || diagnosticsOptions.dumpVsmResources,
+		diagnosticsOptions.dumpVsmResources);
 	if (diagnosticsOptions.dumpVsmResources || diagnosticsOptions.vsm)
 		virtualShadowMap->reportResources();
 
@@ -2230,9 +2232,13 @@ void FirstApp::setShadowGpuBatchEnabled(bool enabled)
 
 void FirstApp::setVsmEnabled(bool enabled)
 {
-	if (scene->getSettings().vsmEnabled == enabled)
+	EngineSettings& settings = scene->getSettings();
+	// P4-4e：VSM 是默认路径，CSM 只在回退（--no-vsm）时重新打开。两条路都在这一处
+	// 对齐，免得出现「VSM 和 CSM 都不画」或「两个各画一遍」的中间态。
+	settings.csmEnabled = !enabled;
+	if (settings.vsmEnabled == enabled)
 		return;
-	scene->getSettings().vsmEnabled = enabled;
+	settings.vsmEnabled = enabled;
 	// P4-6：全局描述符在构造函数里就写好了（那时 main 还没调到这里），所以开关一变
 	// 就得重建一次 —— 否则 binding 20/21 还挂在 CSM 的比较采样器与材质 factor 缓冲上，
 	// 比较采样器喂给 sampler2D 的采样结果恒为 1.0，整片地都不带阴影。
@@ -3413,6 +3419,10 @@ if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 			ubo.shadowParams = glm::vec4(1.0f / static_cast<float>(ShadowPass::kResolution),
 				settings.shadowEnabled ? settings.shadowStrength : 0.0f, 1.5f,
 				settings.shadowEnabled ? 1.0f : 0.0f);
+			// P4-4e：CSM 退出默认路径之后，那三张级联深度图这一帧根本没被渲染过
+			// （布局仍是 SHADER_READ_ONLY，内容无意义），所以着色器要整条跳过 CSM
+			// 采样、直接用 VSM 的结果。y 是 shadowFilterParams 里一直空着的保留位。
+			ubo.shadowFilterParams.y = settings.csmEnabled ? 1.0f : 0.0f;
 
 			// P4-6：虚拟阴影图。只有建了图集、开关打开、且阴影本身没关时才把三级
 			// clipmap 搬进 UBO；否则 vsmParams.x = 0，着色器整条走 CSM（--no-vsm）。
@@ -3699,13 +3709,14 @@ geometryPassPtr->getSceneGpuBatch()->getGpuScene().report();
 
     // P0-6 零开销守卫：关闭时不应有任何调试用 GPU 资源 / 额外文件。
     const uint32_t shadowTimingQueries = (shadowPassPtr != nullptr) ? shadowPassPtr->timingQueryCount() : 0u;
-    // P4-2：虚拟阴影图的图集/页表也属于「只有开关打开才该存在」的调试资源，一并计入守卫。
+    // P4-2：虚拟阴影图的图集/页表曾经算「只有开关打开才该存在」的调试资源；P4-4e 起
+    // VSM 是默认阴影路径，图集常驻（256 MiB 深度图集 + 页表）不再进守卫判定，但仍然
+    // 打印出来 —— 它就是默认的显存占用读数。
     const uint64_t vsmBytes = (virtualShadowMap && virtualShadowMap->isAllocated())
         ? virtualShadowMap->getStats().totalBytes : 0ull;
     const bool anyDebugEnabled = gpuTimingWasEnabled || screenshotWasEnabled || shadowTimingQueries > 0
-        || diagnosticsOptions.dumpVsmResources || scene->getSettings().vsmEnabled;
-    const bool guardOk = (gpuTimingQueries == 0 && screenshotBytes == 0 && shadowTimingQueries == 0
-        && vsmBytes == 0);
+        || diagnosticsOptions.dumpVsmResources;
+    const bool guardOk = (gpuTimingQueries == 0 && screenshotBytes == 0 && shadowTimingQueries == 0);
     std::cout << "[Diag] zero-overhead guard "
               << (anyDebugEnabled ? "SKIP (debug capability on)" : (guardOk ? "PASS" : "FAIL"))
               << " | queryPool=" << gpuTimingQueries

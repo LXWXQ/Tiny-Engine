@@ -257,9 +257,10 @@ struct EngineSettings
 	// F6：方向光级联阴影（3 级 / 2048²）。默认开 —— 阴影是「画面像不像真的」里
 	// 性价比最高的一项，关掉只是排查用。
 	bool shadowEnabled = true;
-	// P4-6：虚拟阴影图（三级 clipmap + 页表采样）。默认关 —— CSM 是当前的
-	// 默认路径，--vsm 打开它，--no-vsm 显式关掉（A/B 与回退都用它）。
-	bool vsmEnabled = false;
+	// P4-6 / P4-4e：虚拟阴影图（四级 clipmap + 页表采样）。现在是**默认**的方向光
+	// 阴影路径 —— 它替代 CSM 之后阴影 Pass 的绘制开销归零（决策 89）；--no-vsm 显式
+	// 回到 CSM（回退与 A/B 都用它）。
+	bool vsmEnabled = true;
 	// 最远阴影距离（米）。越大覆盖越远，但同样的 2048² 摊到更大范围就更糊。
 	float shadowDistance = 90.0f;
 	// 阴影强度：0 = 完全不加暗，1 = 全黑遮挡。0.65 是不把暗部压死的经验值。
@@ -270,9 +271,10 @@ struct EngineSettings
 	// 关掉退回「CPU 逐实体逐子网格」的旧提交（排查 / A-B 对比用）。阴影故意不看
 	// gpuSceneMinInstances 阈值：主视图在小场景上逐子网格更省，阴影却要每级联重画一遍。
 	bool shadowGpuBatch = true;
-// CSM 级联是否绘制。--no-csm 只用于量「VSM 替代 CSM 后」的阴影 Pass 时间，
-// 关掉之后 76.8 米外的远场与外部实例没有阴影（VSM 只覆盖 clipmap 三级）。
-bool csmEnabled = true;
+	// CSM 级联是否绘制。默认关 —— P4-4e 起方向光阴影由 VSM 接管；--no-vsm 会把它
+	// 重新打开（回退路径）。--no-csm 仍留着，用来单独量「VSM 替代 CSM 后」的阴影
+	// Pass 时间：P4-4d 之后 VSM 已覆盖 ±153.6 米，画面上只剩更远处的差异。
+	bool csmEnabled = false;
 	// B-03: compare GPU-selected LOD/visibility against a CPU mirror. Enabled
 	// only by --terrain-test; production frames skip the mirror entirely.
 	bool terrainGpuSelectionSelfTest = false;

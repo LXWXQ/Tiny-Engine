@@ -31,8 +31,8 @@ $dependencies = @(
        Url = "https://github.com/nothings/stb/archive/f4a71b13373436a2866c5d68f8f80ac6f0bc1ffe.zip";
        SourceEntry = "stb_image.h";
        Files = @("stb_image.h") },
-    @{ Name = "tinyobjloader"; Version = "v2.0.0"; Target = "tinyobjloader";
-       Url = "https://github.com/tinyobjloader/tinyobjloader/archive/refs/tags/v2.0.0.zip";
+    @{ Name = "tinyobjloader"; Version = "v2.0.0rc13"; Target = "tinyobjloader";
+       Url = "https://github.com/tinyobjloader/tinyobjloader/archive/refs/tags/v2.0.0rc13.zip";
        SourceEntry = "tiny_obj_loader.h";
        Files = @("tiny_obj_loader.h") },
     @{ Name = "VulkanMemoryAllocator"; Version = "v3.4.0"; Target = "VulkanMemoryAllocator";

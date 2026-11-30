@@ -191,6 +191,11 @@ float SampleShadowPCSS(vec2 uv, uint cascade, float compare, float radiusTexels)
 float SampleShadow(vec3 fragPosWorld, float viewDepth, vec3 N, float NdotL) {
     if (ubo.shadowParams.w < 0.5)
         return 1.0;
+    // P4-4e：方向光阴影默认由 VSM 接管，那三张级联深度图这一帧没有被渲染（内容无意义）。
+    // shadowFilterParams.y 由 CPU 侧写成本帧是否画了 CSM；没画就整条跳过，让下面的
+    // VSM 结果说了算 —— VSM 覆盖不到的地方就是「没有阴影」。
+    if (ubo.shadowFilterParams.y < 0.5)
+        return 1.0;
 
     uint cascade = 0u;
     if (viewDepth <= ubo.shadowCascadeSplits.x)

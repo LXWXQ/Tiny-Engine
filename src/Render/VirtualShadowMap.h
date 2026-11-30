@@ -120,7 +120,10 @@ public:
 
     // allocateResources = false 时只建立 CPU 侧状态（页分配器、页表镜像）与自检，
     // 不碰显存 —— P4-2 阶段只有 --dump-vsm-resources 会要求真正建图。
-    void init(bool allocateResources);
+    // allocateResources = false 时只建 CPU 侧状态（页分配器、页表镜像）与自检；
+    // allocateHzb 只有 --dump-vsm-resources 才置真 —— HZB 图集目前没有消费者
+    // （页标记靠投影者 AABB 与 version 比对），建出来就是白占 256 MiB（P4-4e）。
+    void init(bool allocateResources, bool allocateHzb = false);
     void destroy();
 
     bool isAllocated() const { return depthAtlas != VK_NULL_HANDLE; }
@@ -213,7 +216,7 @@ public:
     static bool selfTest();
 
 private:
-    void createAtlas();
+    void createAtlas(bool allocateHzb);
     void createPageTables();
     void destroyResources();
 

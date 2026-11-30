@@ -4,7 +4,7 @@ title: 命令行参数全表
 type: validation
 scope: main.cpp、src/Core/CliCatalog.cpp
 read-when: 加/改命令行参数、写自动化脚本、或不确定某个 flag 的行为
-size: ~200 行
+size: ~201 行
 updated: 2026-11-30
 ---
 
@@ -52,8 +52,10 @@ updated: 2026-11-30
 |---|---|
 | `--no-bloom` | 关闭 Bloom（自检与普通运行均可） |
 | `--no-ssao` | 关闭 SSAO |
-| `--no-shadows` | 关闭方向光级联阴影（排查 / 对比用；默认开，强度见 `lighting.shadows.strength`） |
-| `--no-csm` | 停掉方向光级联的绘制、只留 VSM，用于量「VSM 替代 CSM 后」的阴影 Pass 时间（配合 `--gpu-timing-csv` 或 `--stats-shadow-timing`）。**只用于计时**：P4-4c / P4-4d 之后 VSM 已覆盖外部实例与 ±153.6 米，画面差异只剩更远处与 CSM 多级联的软化细节 |
+| `--vsm` | 方向光阴影走虚拟阴影图（P4-6；四级 clipmap 页表采样，覆盖 ±153.6 米）。P4-4e 起就是默认路径，显式传只是把意图写清楚 |
+| `--no-vsm` | 阴影回退到 CSM（VSM 关掉、CSM 自动重新打开）；P4 验收后保留 3 个版本的回退通道 |
+| `--no-shadows` | 关闭方向光阴影（P4-4e 起默认由 VSM 承担；传这个连图集都不建、阴影 Pass 不跑，排查 / 对比用。强度见 `lighting.shadows.strength`） |
+| `--no-csm` | 停掉方向光级联的绘制（P4-4e 起默认就不画了），用于单独量 CSM 那一段的阴影 Pass 时间（配合 `--gpu-timing-csv` 或 `--stats-shadow-timing`）。**只用于计时**：P4-4c / P4-4d 之后 VSM 已覆盖外部实例与 ±153.6 米，画面差异只剩更远处与 CSM 多级联的软化细节 |
 | `--no-water` | 关闭水面；Water / PlanarReflection / SSR Pass 都不注册（只在场景有地形/体素块时才可能注册） |
 | `--no-ssr` | 关闭水面近场屏幕空间反射；SSR Pass 不注册，水面回退平面反射/环境图，日志 `ssr=0` |
 | `--voxel-world [r]` | 启动时生成方块体素世界（32³ chunk，半径 r = 1..12，默认 1（异步构建，逐帧上传）），相机自动摆到上方 |

@@ -134,7 +134,7 @@ int main(int argc, char** argv)
     bool noShadows = false;
     // P4-6：虚拟阴影图。默认关（CSM 仍是默认路径），--vsm 开、--no-vsm 显式关，
     // 后者是验收之后的回退开关。
-    bool vsmEnabled = false;
+    bool vsmEnabled = true;
     bool noShadowBatch = false;
     bool noTerrainBatch = false;
     // P4 验收②：只关 CSM 级联绘制，用来量「VSM 替代 CSM 后」的阴影 Pass 时间。
@@ -229,7 +229,8 @@ bool audioSpatialTest = false;
             diagOptions.scenePath = argv[++i];
             continue;
         }
-        // --no-csm：只用于计时实验，远场阴影会消失（VSM 只覆盖 76.8 米内）。
+        // --no-csm：只用于计时实验。P4-4e 起 CSM 默认就不画了，这条留下来是为了
+        // 「VSM 打开 + 单独量 CSM 那部分」的对照。
         if (arg == "--no-csm")
         {
             noCsm = true;
@@ -763,6 +764,10 @@ diagOptions.cubeField = value;
         // 让引擎知道是否编辑器模式：编辑器默认不加载 Sponza
         diagOptions.editorMode = editorMode;
 
+        // P4-4e：--no-shadows 时方向光阴影整条不跑，VSM 图集也不该建（256 MiB）。
+        // 图集是在 FirstApp 构造里按 diagOptions.vsm 决定的，所以必须在这里改。
+        if (noShadows && !diagOptions.dumpVsmResources)
+            diagOptions.vsm = false;
         FirstApp app(diagOptions);
 
         if (editorMode) app.setEditorEnabled(true);
