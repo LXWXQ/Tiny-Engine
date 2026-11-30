@@ -678,6 +678,10 @@ namespace
 {
     // 投影者身份：变换的 16 个 float 逐位混进一个 64 位哈希，再叠上 alpha 模式。
     // 任何一个变了就说明这个投影者这一帧的阴影内容可能变了。
+    // P4-4c：外部实例的投影者身份与 ECS 分两个命名空间 —— ECS 用「实体号 x 64 + 子网格号」，
+    // 外部实例用最高位打底 + 实例下标，两者不会撞。
+    constexpr uint32_t kExternalCasterIdBase = 0x80000000u;
+
     uint64_t casterVersionHash(const glm::mat4& matrix, bool alphaMasked, float alphaCutoff)
     {
         uint64_t hash = 1469598103934665603ull;
@@ -703,7 +707,7 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
     // 一个投影者的一次绘制需要的东西：模型（顶点/索引缓冲）、子网格、实例矩阵。
     struct PageCaster
     {
-        Model* model = nullptr;
+        const Model* model = nullptr;
         const SubMesh* subMesh = nullptr;
         glm::mat4 instanceMatrix{ 1.0f };
     };
@@ -772,6 +776,76 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
 
             PageCaster draw;
             draw.model = mesh.model.get();
+            draw.subMesh = &subMesh;
+            draw.instanceMatrix = instanceMatrix;
+            pageCasters.push_back(draw);
+        }
+    }
+
+    // P4-4c：外部实例（--cube-field / 粒子 / 体素块）没有 ECS 实体，页标记与图集绘制只能从
+    // SceneGpuBatch 的实例表取。它们的变换每帧都可能不同，版本哈希自然跟着变 —— 立方体阵列
+    // 一动画就把覆盖到的页全部标脏，这正是页失效判据「投影者变了」的预期行为。
+    if (sceneGpuBatch != nullptr)
+    {
+        const std::vector<SceneGpuBatch::ExternalInstance>& externals = sceneGpuBatch->getExternalInstances();
+        for (uint32_t externalIndex = 0; externalIndex < static_cast<uint32_t>(externals.size()); ++externalIndex)
+        {
+            const SceneGpuBatch::ExternalInstance& external = externals[externalIndex];
+            const Model* model = external.model;
+            if (model == nullptr || model->getIndexCount() == 0u)
+                continue;
+            const std::vector<SubMesh>& subMeshes = model->getSubMeshes();
+            if (external.subMeshIndex >= static_cast<uint32_t>(subMeshes.size()))
+                continue;
+            const SubMesh& subMesh = subMeshes[external.subMeshIndex];
+            if (subMesh.indexCount == 0u || subMesh.isTerrainChunk)
+                continue;
+
+            glm::vec3 localMin = model->getBoundsMin();
+            glm::vec3 localMax = model->getBoundsMax();
+            if (subMesh.hasBounds)
+            {
+                localMin = subMesh.boundsMin;
+                localMax = subMesh.boundsMax;
+            }
+            else if (subMesh.node != kNoModelNode)
+            {
+                glm::vec3 nodeMin(0.0f);
+                glm::vec3 nodeMax(0.0f);
+                if (model->getNodeBounds(subMesh.node, nodeMin, nodeMax))
+                {
+                    localMin = nodeMin;
+                    localMax = nodeMax;
+                }
+            }
+
+            // 这条路径绑的是模型自己的顶点/索引缓冲，节点局部变换必须乘进实例矩阵；
+            // SceneGpuBatch 的合并批次则是把节点变换烘进合并顶点、实例矩阵只放外部变换。
+            const glm::mat4 instanceMatrix = (subMesh.node == kNoModelNode)
+                ? external.transform
+                : external.transform * model->getNodeWorldMatrix(subMesh.node);
+
+            glm::vec3 worldMin(std::numeric_limits<float>::max());
+            glm::vec3 worldMax(std::numeric_limits<float>::lowest());
+            for (int corner = 0; corner < 8; ++corner)
+            {
+                const glm::vec3 local((corner & 1) != 0 ? localMax.x : localMin.x,
+                                      (corner & 2) != 0 ? localMax.y : localMin.y,
+                                      (corner & 4) != 0 ? localMax.z : localMin.z);
+                const glm::vec3 world = glm::vec3(instanceMatrix * glm::vec4(local, 1.0f));
+                worldMin = glm::min(worldMin, world);
+                worldMax = glm::max(worldMax, world);
+            }
+
+            VirtualShadowMap::CasterBounds caster;
+            caster.id = kExternalCasterIdBase + externalIndex;
+            caster.version = casterVersionHash(instanceMatrix, subMesh.alphaMasked, subMesh.alphaCutoff);
+            caster.center = (worldMin + worldMax) * 0.5f;
+            caster.halfExtent = (worldMax - worldMin) * 0.5f;
+            bounds.push_back(caster);
+
+            PageCaster draw;
+            draw.model = model;
             draw.subMesh = &subMesh;
             draw.instanceMatrix = instanceMatrix;
             pageCasters.push_back(draw);
@@ -908,7 +982,7 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-            Model* boundModel = nullptr;
+            const Model* boundModel = nullptr;
             for (size_t caster = 0; caster < bounds.size(); ++caster)
             {
                 uint32_t minX = 0, minY = 0, maxX = 0, maxY = 0;
@@ -961,7 +1035,7 @@ void ShadowPass::recordVirtualShadowPages(VkCommandBuffer cmd, FrameInfo& frameI
                 const glm::mat4 pageViewProjection =
                     VirtualShadowMap::pageViewProjection(clipmap, pageX, pageY);
 
-                Model* boundModel = nullptr;
+                const Model* boundModel = nullptr;
                 for (uint32_t i = 0; i < count; ++i)
                 {
                     const PageCaster& caster = pageCasters[pageCellItems[begin + i]];

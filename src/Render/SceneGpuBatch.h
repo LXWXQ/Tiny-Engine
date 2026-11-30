@@ -228,6 +228,13 @@ cubeFieldBuilt = 0;
         return static_cast<uint32_t>(externalInstances.size());
     }
 
+    // P4-4c：VSM 的页标记与图集绘制要按实例表取投影者 —— 外部实例（立方体阵列 / 粒子 /
+    // 体素块）没有 ECS 实体，走不到 MeshComponent 那条循环。
+    const std::vector<ExternalInstance>& getExternalInstances() const
+    {
+        return externalInstances;
+    }
+
     // 模型被销毁后释放缓存的子网格 AABB，避免指针复用带来的错配。
     void forgetModel(const Model* model);
 

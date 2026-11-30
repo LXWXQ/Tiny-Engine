@@ -1036,4 +1036,6 @@ CSM 基线（Release，300 帧，三次重复一致）：静态 Sponza `total=0.
 
 缺口：外部实例（`--cube-field`、粒子、`setExternalInstances`）不在 `MeshComponent` 里，标记与绘制都覆盖不到；图集内容还没有采样者，正确性要等 P4-6 的页表采样才能逐像素验。
 
+**P4-4c（2026-11-30，外部实例进图集）**：`SceneGpuBatch` 暴露实例表，`ShadowPass` 在 ECS 循环之后追加一遍外部实例（实例矩阵乘节点变换、投影者 id 用 `0x80000000u` 分家），`--cube-field 4000` 的页绘制从 `draws=0` 变成 15,020 条、脏页 259/3072。上面那条缺口就此闭合；CSM 侧仍只覆盖少量外部实例（粗图 + 归一化 bias），单独留在后续（决策 87）。
+
 **P4-6（2026-11-27，页表采样）**：`SampleVirtualShadow` 接进 `CalcDirectionalLight`，与 CSM 的 `SampleShadow` 同签名、同深度约定 —— `vsmParams.x < 0.5` 或没有一级覆盖（或页表项是 `0xFFFFFFFF`）就返回 -1，由调用方回退 CSM。选级取「能覆盖该点且最细」的一级，`vsmPageTable[级号 * 1024 + page.y * 32 + page.x]` 给出块内偏移，3 x 3 tap 投 9 票。`GlobalUbo` 尾部加 `vsmMatrices[3]` / `vsmLevels[3]` / `vsmParams`（`sizeof == 736`，四条 `static_assert`），set 0 新增 binding 20（8192^2 图集）与 21（页表 SSBO）。

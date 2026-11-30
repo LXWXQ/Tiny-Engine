@@ -697,3 +697,11 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - 读数（Release，`--selftest 120 --hidden --no-taa`，跳过前 5 帧、3 次中位数）：静态 Sponza CSM 0.1316 ms → `--vsm --no-csm` 0.0693 ms（−47.3%）；`--terrain-test` CSM 0.2090 ms → 0.0727 ms（−65.2%）；`--no-shadows` 0.0000 ms。分级联口径（`--stats-shadow-timing`）CSM `total=0.070ms`（0.020 / 0.028 / 0.022）→ `--vsm --no-csm` 全 0.000 ms。
 - 结论：绘制部分下降约 100%；端到端地形 −65.2% 达标、静态 Sponza −47.3% 未达 60%，缺口是 pass 边界上约 0.069 ms 的固定开销（CSM 与 VSM 全停时读数不变），静态 Sponza 理论上限 −47.6%。详见决策 86。
 - 附带结论：当前 `--vsm` 是叠加而不是替换（VSM 多花 0.0004 ms，CSM 一分没省），退役 CSM 还卡在 P4-4c 外部实例与 76.8 m 外远场。
+
+## P4-4c：外部实例进入 VSM 页标记与绘制（P4-4c，2026-11-30）
+
+- 现象：`--cube-field 4000 --cube-field-motion 200 --vsm` 的页绘制计数是 `draws=0` —— `SceneGpuBatch` 的外部实例不在实体树里，页标记与页绘制都遍历不到；CSM 却能画出它们的阴影，A/B 于是不是「等价画面更省」。
+- 做法：`SceneGpuBatch` 暴露 `getExternalInstances()`；`ShadowPass` 在 ECS 循环之后追加一遍外部实例（跳过空模型 / 空子网格 / 地形块，包围盒按模型级或节点级取，实例矩阵乘节点变换），投影者 id 用 `kExternalCasterIdBase = 0x80000000u` + 实例下标，与 ECS 的「实体号 x 64 + 子网格号」分家；`PageCaster::model` 改 `const Model*`。
+- 读数：4000 立方体从 `casters=103 draws=0` 变成 `casters=4000 dirty=259/3072 draws=15020`（`frame=121` 是 15,102、`fast=0`）；qa 场景 + 800 立方体 `casters=800 dirty=12/3072 draws=1216`。
+- 覆盖：VSM 的阴影像素随立方体数从 7,536 px 增到 53,011 px，CSM 停在 19,269 px；CSM 逐模型慢路径只有 3,557 px，说明缺口在 CSM 的粗图与 bias，不在 P4-5 的合并批次。
+- 验证：八组全部 `errors=0 warnings=0`、全量回归 96 项全过（`build/validation/20261130-102845`）、DocCheck PASS（决策 87）。

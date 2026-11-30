@@ -2857,3 +2857,53 @@ P4-4 只标了脏页，页里的内容还是空的：8192² 图集从建出来�
   - `--gpu-timing-csv` 的 `Shadow` 一行含 pass 边界固定开销约 0.07 ms；横向比较阴影方案时要么同口径，要么改用分级联读数。
   - 固定开销的成因没有深挖（怀疑是 pass 前的依赖等待）；它的存在意味着「阴影 Pass 占比」这类读数在 0.1 ms 量级的 pass 上误差很大。
 - **踩到的坑**：`main.cpp` 里 `bool noShadowBatch = false;` 那一区是 4 空格缩进，补丁锚点不带空格就是 ANCHOR FAIL；另外「什么都不画」时整条 pass 读数仍不为 0，一开始被误读成「CSM 没被关掉」，正是这条误读把口径问题暴露出来。
+
+## 决策 87：把外部实例纳入 VSM 页标记与图集绘制（P4-4c，2026-11-30）
+
+### 问题
+
+页标记与页绘制（决策 83）都只遍历 `MeshComponent` 里的投影者。`--cube-field`、粒子、`setExternalInstances` 走 `SceneGpuBatch` 的实例表，不在实体树里，于是这两级都标不到也画不到 —— `--cube-field 4000 --cube-field-motion 200 --vsm` 的页绘制计数是 `draws=0`，而 CSM 画得出这些立方体的阴影。A/B 对比因此不是「等价画面更省」，而是「VSM 少画了一批投影者」。
+
+### 做法
+
+1. `SceneGpuBatch` 开一个只读口子：`const std::vector<ExternalInstance>& getExternalInstances() const`，不复制、不动布局。
+2. `ShadowPass` 在 ECS 循环之后追加一遍外部实例：跳过空模型、`getIndexCount() == 0`、子网格越界、`indexCount == 0` 与地形块；局部包围盒取 `model->getBoundsMin/Max`，子网格自带 `hasBounds` 时用它，否则按 `getNodeBounds(subMesh.node)`；八点求世界 AABB。
+3. 实例矩阵 `external.transform * model->getNodeWorldMatrix(subMesh.node)`：这条路径绑模型自己的顶点缓冲，节点变换不会被烘进顶点（只有合并批次是烘好的），`subMesh.node == kNoModelNode` 时只用实例矩阵。与 P4-5 那个「漏乘节点矩阵」的老 bug 同源 —— 漏了不报错，只画出一张位置与尺度都错的地图。
+4. 投影者 id 分两套命名空间：ECS 是「实体号 x 64 + 子网格号」，外部实例是 `kExternalCasterIdBase = 0x80000000u` + 实例下标，`version` 缓存不会把两者混为一谈。
+5. `PageCaster::model` 与页绘制里的 `boundModel` 从 `Model*` 改成 `const Model*`（`bind` / `drawSubMesh` 本来就是 const），省掉一圈 `const_cast`。
+
+### 读数（Release，`Resources/Scenes/qa-shadow.scene.json`，机位 `--camera 1,3,10,0.40,3.1416`）
+
+| 配置 | 修改前 | 修改后 |
+| --- | --- | --- |
+| `--cube-field 4000 --cube-field-motion 200 --vsm` | `frame=61 casters=103 draws=0` | `frame=61 casters=4000 dirty=259/3072 draws=15020`、`frame=121 draws=15102 fast=0` |
+| qa 场景 + `--cube-field 800` | — | `frame=61 casters=800 dirty=12/3072 draws=1216` |
+
+阴影覆盖（`(nosh - img) > 8` 的像素数，同一机位）：
+
+| 外部实例 | VSM | CSM（合并批次） | 重合 | 仅 VSM |
+| --- | --- | --- | --- | --- |
+| 0 | 7,536 px | — | — | — |
+| 1（调试注入） | 7,543 px | 3,545 px | 3,457 px | 4,092 px |
+| 100 立方体 | 22,215 px | 10,144 px | 10,018 px | 12,201 px |
+| 800 立方体 | 53,011 px | 19,269 px | 19,095 px | 41,281 px |
+
+VSM 的阴影随立方体数量单调增长，CSM 基本停在「刀片与石子那一档」：同一机位把 CSM 换成逐模型慢路径（`--no-vsm --no-shadow-batch`）只拿到 3,557 px、与 VSM 重合 3,479 px —— 缺口不是 P4-5 的合并批次漏实例，而是 CSM 自己（90 m / 4096 的粗图加归一化 bias）吃掉了 0.35 m 的立方体。3 个调试实例那一档，VSM 与 CSM 在地面裁剪区的均值完全相同（148.86），说明外部实例这条通路本身没有系统性错位。
+
+### 验证
+
+- Debug 构建：`ninja -C build-ninja -f build-Debug.ninja` 通过。
+- 八组验证（默认 / `--dump-vsm-resources` / 飞行 / `--terrain-test` / `--page-alloc-selftest` / `--cube-field 4000 --cube-field-motion 200` / `--no-shadows` / `--scene`）：八组全部 `exit=0`、stderr 0 字节、`[Validation] errors=0 warnings=0`。
+- 全量回归：`ALL PASS`，96 项全过，日志 201 行、stderr 0 字节，`build/validation/20261130-102845`。
+- DocCheck：`PASS | documents=82 lines=19599`。
+
+### 代价与边界
+
+- 每帧多一遍外部实例的包围盒与 `version` 计算（4000 个立方体：脏页 259/3072、页绘制 15,020~15,102 条、`fast=0` 走逐页路径）。这是外部实例第一次真正进图集，代价落在 VSM 侧，不碰主通道。
+- 粒度与合并批次一致：一条外部实例 = 一条子网格绘制条目，不做实例级 LOD，一万个立方体会给出同样多的条目。
+- 76.8 米外的远场仍归 CSM，与决策 84 的边界相同。
+
+### 踩到的坑
+
+- 外部实例的 `subMesh.node` 在生产路径上通常是 `kNoModelNode`，一旦某个模型带节点变换，漏乘就是「数量对、位置错」，比完全不画更难看出来。判断办法：探针同时打印 `node`、`halfExtent`（立方体应为 0.175）与实例矩阵三轴长度（应为 0.35）。
+- `[VSM] pages` / `[VSM] draw` 只在 `vsmDrawFrames % 60 == 1` 时打印，要看到「外部实例进了图集」必须跑到第 130 帧以上，否则只看到帧 1 的 `draws=0` 就以为没生效。
