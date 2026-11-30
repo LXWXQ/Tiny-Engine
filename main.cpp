@@ -10,6 +10,7 @@
 #include "src/RHI/TextureBudget.h"
 #include "src/RHI/PipelineStats.h"
 #include "src/RHI/RenderGraphAlias.h"
+#include "src/Render/Meshlet.h"
 #include "src/Editor/SceneSerializer.h"
 #include "src/Terrain/TerrainSculptDelta.h"
 #include "src/Scene/SimulationClock.h"
@@ -199,6 +200,7 @@ bool audioSpatialTest = false;
     // 分支，所以用一个一次性标志把它放过去，别的多余 token 一律记进 unknownArgs。
     std::vector<std::string> unknownArgs;
     bool selfTestFramesPending = false;
+    bool meshletSelfTest = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -250,6 +252,12 @@ bool audioSpatialTest = false;
             std::isdigit(static_cast<unsigned char>(arg[0])) != 0)
         {
             selfTestFramesPending = false;
+            continue;
+        }
+        // P6-2：同样走早退块 —— 那条 else-if 链再加分支就是 C1061。
+        if (arg == "--meshlet-selftest")
+        {
+            meshletSelfTest = true;
             continue;
         }
         if (arg == "--selftest")
@@ -579,6 +587,21 @@ diagOptions.cubeField = value;
         {
             unknownArgs.push_back(arg);
         }
+    }
+
+    // P6-2 自检：纯 CPU，不建窗口、不建设备；退出码就是判据（--meshlet-selftest 的 L1 用）。
+    if (meshletSelfTest)
+    {
+        std::string meshletReport;
+        const bool meshletOk = tiny::meshlet::selfTest(meshletReport);
+        if (!meshletReport.empty()) { std::cout << meshletReport << std::endl; }
+        if (meshletOk)
+        {
+            std::cout << "[meshlet] PASS" << std::endl;
+            return EXIT_SUCCESS;
+        }
+        std::cerr << "[meshlet] FAIL" << std::endl;
+        return 1;
     }
 
     // 管线状态判重表只在 --stats-pipelines 下维护：关掉时 recordGraphics 只做加减，
