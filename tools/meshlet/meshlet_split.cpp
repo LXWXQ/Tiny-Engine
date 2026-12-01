@@ -802,24 +802,28 @@ bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string&
     std::vector<uint32_t> vertOffsets(header.clusterCount, 0u);
     std::vector<uint32_t> idxOffsets(header.clusterCount, 0u);
 
-    uint32_t vertexCount = 0;
-    uint32_t indexCount = 0;
+    // v1 的 14 位 vertexCount 只存在于簇内 word0（src/Render/Meshlet.h:50、
+    // MeshletPacking.cpp:63），文件头 [12] vertexCount 是完整 u32（Meshlet.h:7 的布局注释、
+    // MeshletAsset.cpp:68 直接读 header[3]，并在 MeshletAsset.cpp:111 用 u64 校验
+    // vertexOffset + vertices）。因此全局顶点表只受 u32 约束；P6-1 初版在这里误用了
+    // 14 位上限，200 万三角形（全局表约 100 万项）会被误判，现改为 u32 溢出检查。
+    uint64_t vertexCount64 = 0;
+    uint64_t indexCount64 = 0;
     for (uint32_t i = 0; i < header.clusterCount; ++i)
     {
         const RawCluster& c = build.clusters[i];
-        vertOffsets[i] = vertexCount;
-        idxOffsets[i] = indexCount;
-        vertexCount += static_cast<uint32_t>(c.pos.size());
-        indexCount += static_cast<uint32_t>(c.tris.size() * 3u);
+        vertOffsets[i] = static_cast<uint32_t>(vertexCount64);
+        idxOffsets[i] = static_cast<uint32_t>(indexCount64);
+        vertexCount64 += static_cast<uint64_t>(c.pos.size());
+        indexCount64 += static_cast<uint64_t>(c.tris.size()) * 3u;
     }
-    header.vertexCount = vertexCount;
-    header.indexCount = indexCount;
-
-    if (vertexCount > (1u << msh::kVertexCountBits))
+    if (vertexCount64 > 0xFFFFFFFFull || indexCount64 > 0xFFFFFFFFull)
     {
-        error = "global vertex count exceeds the 14-bit vertexCount field";
+        error = "global vertex/index count exceeds the 32-bit header field";
         return false;
     }
+    header.vertexCount = static_cast<uint32_t>(vertexCount64);
+    header.indexCount = static_cast<uint32_t>(indexCount64);
 
     for (uint32_t i = 0; i < header.clusterCount; ++i)
     {
@@ -863,7 +867,7 @@ bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string&
 
     out.clear();
     out.reserve(msh::kFileHeaderBytes + static_cast<size_t>(header.clusterCount) * msh::kClusterBytes +
-                static_cast<size_t>(vertexCount) * 12u + indexCount);
+                static_cast<size_t>(vertexCount64) * 12u + static_cast<size_t>(indexCount64));
     putU32(out, header.magic);
     putU32(out, header.version);
     putU32(out, header.clusterCount);

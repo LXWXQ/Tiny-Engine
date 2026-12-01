@@ -90,3 +90,35 @@ build\meshlet\meshlet_split.exe --input Resources\Models\teapot.obj ^
 | 6 确定性 | 两次重建字节一致且与磁盘文件一致 |
 | 7 头字段自洽 | magic/version/count 求和/文件大小公式/切片首尾相接/reserved=0 |
 | 8 PASS 条件 | verifyAll 返回 true 才打印 [meshlet-split] PASS |
+
+## 规模用例（200 万三角形）
+
+输入 uild/assets/p6-2m.obj（51.5 MB，1,002,001 顶点 / 1,000,000 四边形 = 2,000,000 三角形，
+由 	ools/GenerateLargeScene.py 确定性生成）。命令：
+
+    meshlet_split --input build/assets/p6-2m.obj --output build/meshlet/p6-2m.idx --max-vertices 64 --max-triangles 124 --lod-levels 3 --verify
+
+读数（本机、单线程、Debug 工具链）：
+
+| 项 | 值 |
+| --- | --- |
+| 顶点数（全局表） | 2,705,313 |
+| 索引数 | 7,489,971 |
+| 总簇数 | 42,347 |
+| 每级簇数（lod 0/1/2） | 32,264 / 8,066 / 2,017 |
+| 文件字节数 | 41,986,415 |
+| 切分墙钟（不带 --verify） | 27.0 s |
+| 切分墙钟（带 --verify） | 84.2 s |
+| 峰值内存（不带 / 带 --verify） | 377 MB / 1,007 MB |
+
+恒等式：32 + 48×42,347 + 12×2,705,313 + 7,489,971 = 41,986,415。
+确定性：同一输入两次运行 SHA256 相同（5FBC5470…）。
+teapot / sphere 的读数在本次改动前后逐字节不变（17927 B / 165797 B）。
+
+簇数由顶点上限而不是三角形上限决定：level 0 平均 62 三角/簇（上限 124），
+因为 64 顶点装不下 124 个独立三角形；2M 三角形因此落到 42,347 簇。
+
+> 规模运行暴露过一个 P6-1 遗留的过严检查：serialize() 曾用 14 位上限卡全局顶点表
+> （if (vertexCount > (1u << kVertexCountBits))），而 v1 的 14 位 vertexCount 只在簇内
+> word0，文件头这一项是完整 u32（src/Render/Meshlet.h:7、MeshletAsset.cpp:68）。
+> 已改为 u32 溢出检查，断言标准未降低。
