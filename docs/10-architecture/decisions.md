@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3492 行
+size: ~3483 行
 updated: 2026-12-01
 ---
 
@@ -15,7 +15,7 @@ updated: 2026-12-01
 > 顺序按引入时间。标"已修"的是被后续阶段推翻或改进过的；被推翻的条目保留原文，方便判断「为什么当初那样想」。
 ## 怎么读这篇（按主题查，不必通读）
 
-89 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
+104 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
 `决策 N`，编辑器里搜 `## 决策 N` 直达）。只关心「现在为什么这样」的读者读最近 10 条即可；
 要推翻某条设计前，先读它原文里的「放弃 / 代价」两段。
 
@@ -25,9 +25,10 @@ updated: 2026-12-01
 | 渲染图、屏障与帧结构 | 2, 3, 4, 5, 20, 44, 45, 47, 49, 50, 51, 73 |
 | 描述符、材质与绑定 | 12, 21, 31, 62 |
 | IBL、光照与灯 | 10, 32, 33, 40, 43, 62 |
-| 后处理、时域与色调映射 | 6, 7, 8, 9, 35, 42, 67, 68, 69, 70, 71 |
+| 后处理、时域与色调映射 | 6, 7, 8, 9, 35, 42, 67, 68, 69, 70, 71, 90 |
 | 几何、实例化与 CPU 侧数据 | 13, 14, 25, 26, 41, 48, 52, 53, 54, 55, 56, 57, 58, 59, 60, 63, 64, 65 |
 | 阴影与虚拟阴影图 | 66, 76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89 |
+| meshlet 几何与可见性缓冲 | 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104 |
 | 资源池、别名化与跨队列 | 27, 28, 46, 78 |
 | 应用骨架、场景与数学约定 | 15, 16, 19, 22, 23, 29, 34, 39 |
 | 明确否决 / 已推翻（别照着做） | 17（已推翻）、27、28、35、41、46、49、54、61、85 |
@@ -3344,7 +3345,9 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 ### 遗留
 
 - `--verify` 的 1 GB 峰值来自「两次重建 + 磁盘字节比对」。工作线 A 提醒：谁把它当浪费删掉一次重建，断言 6（确定性）就会空转。这条写进 README，也在这里记一笔。
-- 42 MB 的 p6-2m.idx 在 `build/` 里（gitignore），别人要复现就得跑 27 s 切分。这是有意的：二进制资产不入库。## 决策 101：可见性缓冲位宽 15/16 + present 位 —— 审查者提出的三条硬问题（2026-12-01）
+- 42 MB 的 p6-2m.idx 在 `build/` 里（gitignore），别人要复现就得跑 27 s 切分。这是有意的：二进制资产不入库。
+
+## 决策 101：可见性缓冲位宽 15/16 + present 位 —— 审查者提出的三条硬问题（2026-12-01）
 
 ### 结论
 
@@ -3442,3 +3445,39 @@ P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没�
   前者出画说明深度挡了，后者出画说明矩阵错了 —— 本次是后者（洋红方块铺满屏幕）。
 - 只改 `shaders/*.vert|*.frag` 时，`ninja` 可能因为时间戳判定"无事可做"，要显式
   `(Get-Item shaders\meshlet.vert).LastWriteTime = Get-Date` 再构建。
+
+## 决策 104：把簇剔除的 GPU 命令表接进帧里 —— 剔除只能录在无渲染作用域，每帧资源一律按帧分槽（P6-3 装配第二步，2026-12-01）
+
+**背景**：决策 102/103 让茶壶在帧里出现了，但帧里画的是「构造期在 CPU 侧拼好的整批簇命令」，`MeshletCullPass::recordCull` 产出的 GPU 命令表没有消费者 —— 剔除开着和关着一个样。`c2db8df` 把它接上，`bab88a8` 修掉接线后暴露的视口尺寸为 0。
+
+**结论**：
+
+1. **剔除的 dispatch 与屏障不能录在 dynamic-rendering 作用域里。** 首版把 `recordCull` 留在 `GeometrySystem::render` 的作用域内（决策 102 的装配位置），帧内报 720 条 VVL 错误。现在它移到 `SceneGpuCull` 阶段（无渲染作用域），`GeometrySystem::render` 只消费命令表。
+2. **消费者换 `vkCmdDrawIndexedIndirectCount`**（`src/Render/MeshletRenderPath.cpp:490`）：`maxCommands = indirectCommandCount() = clusterCount`，真正画几条由 GPU 侧计数缓冲决定，CPU 不回读。屏障是 `COMPUTE_SHADER_WRITE → DRAW_INDIRECT | INDIRECT_COMMAND_READ`。
+3. **描述符集与命令/计数输出按 `kFramesInFlight` 分槽。** 单套 set 在上一帧还 pending 时被下一帧更新，40 帧产生 120 条 `VUID-vkUpdateDescriptorSets-None-03047`；单套输出缓冲还有跨帧覆盖风险（不报错，只是上一帧的命令被这一帧改掉）。
+4. **尺寸参数必须来自实际帧的附件。** `GeometrySystem::recordMeshletCull(VkCommandBuffer, FrameInfo&, VkExtent2D viewportExtent)`，由 `GeometryPass.cpp:114` 传 `gBuffers[frameInfo.frameInFlightIndex]->getExtent()`。此前 `cullView.viewportWidth/Height` 恒为 0，屏幕覆盖判据与 LOD 带一起退化 —— 剔除「在跑」，实际只做视锥。
+5. **构造后调用的 setter 自己负责转发**（决策 102 教训 1 的同类）：`setMeshletCullEnabled` 在 `Application` 构造之后调用，必须转发到 `GeometrySystem`，否则 `--meshlet-cull` 是空开关。
+
+**口径澄清（P6-4 到哪一步了）**：`shaders/cluster_cull.comp` 本来就按簇写命令 —— 命中判定的簇用无原子、确定性的紧凑追加写进 `commands[base + count]`（`base = viewIndex * maxCommands`），最后写 `counters[]` 的计数。也就是说**「每簇一条 indirect draw」这一层在 `c2db8df` 就成立了**，剩下的不是形态问题：遮挡否决没有生产者（`MeshletCullView` 不带深度金字塔）、可见性缓冲还没接进 G-Buffer、以及 Release 分母。
+
+**验证**（Debug，同一次构建）：
+
+- `--selftest 40 --meshlet-cull --meshlet-render build\meshlet\teapot.idx --screenshot build\p63-cull.png --validation-jsonl build\vvl-p63.jsonl`：exit 0、`[Validation] errors=0 warnings=0`、截图茶壶可见。
+- CPU/GPU 同机构图 parity：mean abs diff 0.038171/255，目标 ROI mean 0.004660。
+- 60 帧帧内 descriptor 错误 120 → 0；draw calls 2 → 3。
+- 五个自检全 exit 0：`--meshlet-render` 9 checks、`--meshlet-selftest` 9861、`--meshlet-cull` 26、`--visibility-buffer` 15、`--draw-command-list` 50。
+- `bab88a8` 之后重新全量重建（7 步）并复跑五个自检，仍全 exit 0。
+
+**代价与边界**：
+
+- **`[SelfTest] telemetry` 的 `triangles` 不再包含 meshlet 的贡献**：GPU 命令表驱动的那一笔在 CPU 侧没有对应计数，读数从决策 103 的 `50068` 回落到 `48731`（差正好是 teapot 的 4011/3）。P6 验收的「提交给 GPU 的三角形数」必须取自剔除 pass 自己的计数，不能取 telemetry —— 这件事不修，验收会拿错分母。
+- 剔除实际只跑视锥 + LOD 两级；HZB 级在 `hzbBuffer == VK_NULL_HANDLE` 时整段跳过（决策 98 已记，`MeshletCullPass.cpp:1329` 的自检摘要也印这句）。
+- 命令表仍是 P6 自建的第二条流，与 `MeshDrawCommandList` 互不认识；计划书里「与 P3 命令表同帧可切」没达成。
+- `previewDistance = 50` / `fillRatio = 0.8` 仍是硬编码取证参数（决策 103），换场景要参数化。
+
+**教训**：
+
+1. **校验层能告诉你「屏障位置错」，不会告诉你「计数/尺寸语义错」。** 作用域错报 720 条；接上之后画面照出、退出码 0、errors=0，而视口尺寸是 0 这件事没有任何一层会报 —— 只有拿 GPU 命令表逐命令比 CPU 参考才看得见。
+2. **出画 ≠ 剔除生效。** 决策 101/102 的坑在「画出来了」，这一条的坑在「剔除没生效」；两种都只能靠 parity 判据抓，不能靠肉眼。
+3. **每帧触达的资源（含只读描述符集）都要按 `kFramesInFlight` 分槽**，否则错误以「N 帧后开始报 120 条」的形式出现，很容易被误判成驱动问题。
+4. **telemetry 口径会跟着实现悄悄变。** 同一句 `triangles` 在决策 103 与 104 里的含义已经不同；凡拿它当分母的判据，都要在接线当天重测一遍。

@@ -4,8 +4,8 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~725 行
-updated: 2026-11-30
+size: ~769 行
+updated: 2026-12-01
 ---
 
 # 里程碑与实测基线
@@ -31,6 +31,7 @@ updated: 2026-11-30
 | D-7 | EnTT ECS + Transform 层级 + 空间索引 | 视锥剔除接入渲染 |
 | TD-01~10 | 技术债清理 | 见 [tech-debt](tech-debt.md) |
 | P0~P3 | 调试/剖析基础设施 | 验证层结构化、GPU 计时、截图、深度校验、基线 diff、证据包 |
+| P4~P6 | 虚拟阴影图 / 成像链 / meshlet 几何 | 阴影 Pass −48~66%；速度缓冲 + TAA（有条件通过）；簇切分/剔除/可见性缓冲已通，Release 分母待建 |
 ## 2. 当前实测基线
 环境：Windows / RTX 2070 / Vulkan 1.4 驱动 / Debug 构建 / Sponza 场景。
 **只适合同机相对比较，不可跨机对比。**
@@ -49,6 +50,7 @@ updated: 2026-11-30
 | 流送世界 | 半径 2 -> `chunks=25`、`maxUpdateMs≈0.7`；`--streaming-fly 60` 飞 150 帧 -> `loaded=54 unloaded=19`；Release 半径 24（2401 块）= 208 FPS、`Scene::update()` 约 62 µs/帧（Debug 17 FPS） | `--streaming-world` 自检输出 |
 | 地形合批 | arena 半径 12 约 46+22 MB、半径 24 约 171+82 MB；`--streaming-world 2` 的 draw calls 13 -> 2 | F2-b/F2-d/F2-g 记录 |
 | GPU 批 | 实例数 ≥ 256 才走 GPU 提交（103 实例默认 CPU 路径）；稳定帧 439µs -> 9µs；当前场景 `hizCulled=0` | F1-a~e / P2 记录 |
+| meshlet | `--meshlet-render` 帧内 +1 draw；`--meshlet-cull` 走 GPU 计数（`vkCmdDrawIndexedIndirectCount`）；自检 9 / 9861 / 26 / 15 / 50 checks 全绿；`telemetry.triangles` 不含 meshlet 贡献 | 决策 100~104 |
 ## 3. 关键性能对照（同机 Debug）
 | 对照 | 数字 | 结论 |
 |---|---|---|
@@ -723,3 +725,47 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - 读数（Release，跳前 5 帧、三次取中位数）：阴影 Pass 静态 Sponza 0.1303 → **0.0677 ms（−48.1%）**、`--terrain-test` 0.2004 → **0.0683 ms（−65.9%）**；`--no-shadows` 0.0000 ms。
 - 画面等价：Sponza 中庭默认 vs `--no-vsm` 差 >8 只有 78 / 518400（0.015%）；`qa-farfield` 差 0.25%（掉的是 CSM 90 米外本来就没有的那部分影子）；`qa-shadow` 差 0.03%。
 - 十组验证全绿（新增第 10 组 `--no-vsm` 回退）+ 全量回归 96 项 ALL PASS + DocCheck PASS。见决策 89。
+
+## P6 启动：先冻结格式，再谈几何（P6，2026-11-30，决策 91~93）
+
+- P6 拆三波：第一波只交 P6-1（离线切分）+ P6-2（打包往返）；第二波同时开 P6-3（簇剔除）与 P3 命令表；第三波才接运行时。理由是格式是别人写代码的依据，先改格式后改消费端，返工成本全落在集成侧。
+- 交付物：`tools/meshlet/`（切分）与 `src/Render/Meshlet.{h}`、`MeshletAsset.{h,cpp}`、`MeshletPacking.cpp`（格式与往返）。`clusters.idx` v1 冻结为 32 B 文件头（magic `0x4C43534D` / version 1 / clusterCount / vertexCount / indexCount / lodCount / sourceTriangles / fileFlags）+ 48 B x 簇 + 12 B x 顶点 + u8 x 索引。
+- teapot 资产 21 簇 / 17,927 B；`--meshlet-asset` 打印装载统计（clusters / vertices / indices / lods / sourceTriangles）。
+
+## P6-2：打包位域往返 9861 条断言（P6-2，2026-11-30）
+
+- `--meshlet-selftest`：v1 往返 576/576 用例通过、拒绝路径 13/13 pack + 7/7 unpack，checks 9861 failures 0（纯 CPU，不建设备）。
+- 位域口径是这一阶段最容易错的一处：14 位是**簇内**顶点数/三角形数的宽度，文件头的 `vertexCount` 是 u32。把两者当同一件事，teapot（21 簇）与 sphere（268 簇）上永远正确，只有规模化输入才暴露（决策 100 的「同名不同宽度」）。
+
+## P6-1 规模化：200 万三角形切得动（2026-12-01，决策 100）
+
+- 输入 200 万三角形：切分 27.0 s、峰值 377 MB，产物 `build/meshlet/p6-2m.idx` 41,986,415 B（42,347 簇 / 2,705,313 顶点 / 7,489,971 索引 / 3 级 LOD）。
+- 这一项的价值不只是「切得动」，而是它成为唯一能抓「小用例全绿」类 bug 的测试面；P6 后面的每一个判据都要在这个输入上复测一遍。
+- 产物不入库（在 `build/` 下且被 gitignore），复现要跑一次切分。
+
+## P6-3：簇剔除（CPU 参考 -> GPU 路径）（P6-3，2026-12-01，决策 93/96/98/99）
+
+- `src/Render/MeshletCullPass.{h,cpp}`（95 KB）+ `shaders/cluster_cull.comp`：视锥 6 平面、屏幕覆盖判据、LOD 带（`kLodBaseRadiusPixels = 64`）、Hi-Z 遮挡否决（`hzbBuffer == VK_NULL_HANDLE` 时整段跳过）、无原子确定性紧凑追加。
+- `--meshlet-cull-selftest`：26 checks（CPU 参考 + 活设备上的 GPU parity）；第 26 条依赖本机 `build/meshlet/teapot.idx`，CI 退回 25，欠账是「clusters.idx 作 fixture 或回归脚本现场切分」。
+- 第三波的判据不是「帧时间下降」，而是 **GPU/CPU 逐命令一致** —— 这是后面所有接线步骤唯一能用的判据，理由见决策 104 教训 2。
+- 口径纠偏两次：`flattenUs` 的 5559 µs 是 60 帧累计不是单帧（决策 96），「p6-2m 是 CPU 摊平受限」作废；随后决策 99 又把「draw 数是瓶颈」否掉 —— default 0.3184 -> 0.3152 ms（-1.0%），而提交三角形数 270459 -> 48731。**P6 的收益在三角形数，不在 draw 数。**
+
+## P6-5：可见性缓冲（15 位簇 + 16 位三角形 + present 位）（P6-5，2026-12-01，决策 101）
+
+- `src/Render/VisibilityBuffer.{h,cpp}`（50 KB）+ `shaders/meshlet_visibility.comp`：15 位簇索引 + 16 位三角形索引 + bit31 present，空像素写 0。
+- `--visibility-buffer-selftest`：15 checks、0 failures（CPU resolve + GPU round trip，含「resolve 失败时统计字节不变」的哨兵检查）。
+- 位宽改过一次：12 位在 teapot / sphere 上永远正确，只有规模化资产才暴露（与 P6-2 同一类错误）。
+
+## P6-3 装配：茶壶第一次在帧里出现（2026-12-01，决策 102/103）
+
+- `src/Render/MeshletRenderPath.{h,cpp}` + `MeshletRenderPathBuffers.cpp` / `Headless.cpp` / `Internal.h` / `SelfTest.cpp`：顶点 float3、索引 u8 -> u16、每簇一条 `VkDrawIndexedIndirectCommand`；不依赖 `drawIndirectFirstInstance` 与 `VK_EXT_index_type_uint8`。
+- 装配没有自己的渲染目标：它画在几何 pass 的 dynamic-rendering 作用域里，管线必须与 `GeometrySystem::createPipelines` 的 5 个颜色附件逐项对齐（`Position` RGBA32F / `Normal` RGBA16F / `Albedo` RGBA16F / `Pbr` RGBA8 / `Velocity` RG16F + D32）。附件数不一致时 VVL 只报 `VUID-vkCmdDrawIndexedIndirect-colorAttachmentCount-06179`，画面空而退出码正常。
+- 摆位三条：视图空间是 **+Z 朝前**（`clip.w = z_view`，取相机朝向不能加负号，否则整颗几何落到相机背后被裁剪器整批丢弃）；资产顶点是原始模型坐标，模型矩阵必须是 `T(placement) · S(scale) · T(-boundsCenter)`；取证参数 `previewDistance = 50`、`fillRatio = 0.8`（`previewScale = 0.8 · tan(30°) · 50 / radius`）。
+- 读数：`--meshlet-render-selftest` 9 checks / 0 failures，`pixels covered=35828 exact=35828 of 65536 (54.7%)`；帧内 draw calls 2 -> 3、triangles 48731 -> 50068、vertices 146193 -> 147266；`errors=0 warnings=0`。
+
+## P6-3 装配第二步：GPU 命令表真正进帧（2026-12-01，决策 104）
+
+- `recordCull` 移到 `SceneGpuCull`（无渲染作用域）—— 录在 dynamic-rendering 里报 720 条 VVL。消费者换 `vkCmdDrawIndexedIndirectCount`（`maxCommands = clusterCount`），计数由 GPU 写、CPU 不回读；屏障 `COMPUTE_SHADER_WRITE -> DRAW_INDIRECT | INDIRECT_COMMAND_READ`；描述符集与命令/计数缓冲按 `kFramesInFlight` 分槽（单套时 40 帧 120 条 `VUID-vkUpdateDescriptorSets-None-03047`）。
+- `bab88a8`：`GeometrySystem::recordMeshletCull(VkCommandBuffer, FrameInfo&, VkExtent2D viewportExtent)`，由 `GeometryPass.cpp:114` 传当前 G-Buffer 的 extent —— 此前 `cullView.viewportWidth/Height` 恒为 0，剔除「在跑」但只做视锥。
+- 验证：40 帧 exit 0、`errors=0 warnings=0`、截图 `build/p63-cull.png` 茶壶可见；CPU/GPU parity mean abs diff 0.038171/255、ROI 0.004660；五个自检（9 / 9861 / 26 / 15 / 50 checks）全 exit 0。
+- 待办：`[SelfTest] telemetry` 的 `triangles` 已不含 meshlet 贡献（50068 -> 48731）；HZB 级仍空转；Release 分母未建。

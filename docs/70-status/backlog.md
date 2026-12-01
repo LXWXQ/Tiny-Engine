@@ -4,7 +4,7 @@ title: 后续任务台账
 type: status
 scope: 空
 read-when: 准备开始下一项地形/规模化工作，或需要确认剩余任务顺序
-size: ~287 行
+size: ~289 行
 updated: 2026-12-01
 ---
 
@@ -25,17 +25,19 @@ updated: 2026-12-01
 
 | 任务 | 当前进展 | 下一步 |
 |---|---|---|
-| P6-3 装配 | `61df1d2` 自检通过、帧内 draw+1、VVL 0；帧内取证 `build\meshlet-on4.png` | 把 `MeshletCullPass::recordCull` 命令表接进 `vkCmdDrawIndexedIndirect` |
+| P6 验收分母（Release） | P6-1/2/3/5 已接通；Debug 下 `--meshlet-cull` 走 GPU 命令表（决策 104），draw calls 2 → 3 | 建 Release 分母，同机同构建 A/B 判「几何阶段 −40%、VS 调用 −60%」；三角形分母取自剔除 pass 计数，不取 telemetry |
+| P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 合并批回归 | 合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%） | 定位归因，使 default 不慢于 `7e7bdd2` |
 
 **已知阻塞**
 
-- P6-4 需要 `recordCull` 命令表消费 + `COMPUTE → DRAW_INDIRECT` barrier。
+- P6 验收分母（Release）尚未测：Debug 与 Release 可差 ~100 倍，现有 P6 数字全部不作数（决策 94 的测时口径）。
+- `[SelfTest] telemetry` 的 `triangles` 不含 GPU 命令表驱动的 meshlet 三角形（决策 104），拿它当分母会漏掉被剔除的那部分。
+- Hi-Z 金字塔没有生产者：`MeshletCullView` 不带深度内容，生产帧遮挡否决恒跳过，剔除只有视锥 + LOD 两级。
+- 「与 P3 命令表同帧可切」未达成：P6 走自建命令表，`MeshDrawCommandList` 仍无 GPU 消费端。
 - draw 数判据需要同机同构建的 telemetry。
-- P6 验收分母（Release）尚未测。
 - `kMergedBatchMinGroups` 以 `modelGroups.size()` 判断，模型分组变化时会误判。
-- Hi-Z 金字塔目前没有消费者。
 - P6 第三波复测待做。
 
 ## 队列
