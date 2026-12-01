@@ -21,7 +21,6 @@ SceneGpuCull        F1：无附件 pass；摊平实例 + 逐实例视锥/屏率�
    |
 GeometryPass      写 G-Buffer 5 张附件（4 颜色 + 深度，全部 CLEAR），消费 GPU 命令
    |
-HiZBuild          F1-c：无附件 pass；读 G-Buffer.Position 建下一帧用的 Hi-Z 金字塔（错帧一帧）
    |
 VegetationPass    F6-07：实例化草/树；LOAD G-Buffer 四颜色 + 深度，深度测试 LESS_OR_EQUAL、写深度开，草叶 alpha-test discard
    |
@@ -60,9 +59,9 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 
 `TerrainGpuSelection` 与 `SceneGpuCull` 都由 `GeometryPass::addToGraph()` 在 `Geometry` 之前注册（顺序固定为 Terrain -> SceneGpuCull -> Geometry）：两者写的 indirect command 会被 `Geometry` 的 `vkCmdDrawIndexedIndirect` 直接消费。
 体素 chunk 走同一份 arena VBO/IBO，但实例表与命令由 `GeometrySystem` 每帧按可见集合写进专用 host-visible 缓冲，整批一条 `vkCmdDrawIndexedIndirect`；这条路径不经过 `SceneGpuCull`，反射视图也不复用它，而是逐块 arena draw。
-`HiZBuild` 必须排在 `Geometry` **之后**：金字塔要包含本帧刚画出的几何；它写的是 `(frameInFlight + 1) % kFramesInFlight` 槽，供下一帧 `SceneGpuCull` 读（错帧一帧，第一帧 `params.z = 0` 关闭遮挡）。
+`HiZBuild`：**已删除**（决策 109）。这条 pass 原本在几何之后建 Hi-Z 金字塔给剔除用，但 `scene_cull.comp` 从来没有采样过它，属于零消费者的死链。
 渲染图里注册的 pass 名依次是：
-`Shadow`, `TerrainGpuSelection`, `SceneGpuCull`, `Geometry`, `HiZBuild`, `Vegetation`, `SSAO`, `SSAOBlur`, `Lighting`, `Cloud`, `FogVolume`, `PlanarReflection.GBuffer`, `PlanarReflection.Lighting`, `SSR`, `Glass`, `Water`, `Particle`, `TAA`, `SunFlare`,
+`Shadow`, `TerrainGpuSelection`, `SceneGpuCull`, `Geometry`, `Vegetation`, `SSAO`, `SSAOBlur`, `Lighting`, `Cloud`, `FogVolume`, `PlanarReflection.GBuffer`, `PlanarReflection.Lighting`, `SSR`, `Glass`, `Water`, `Particle`, `TAA`, `SunFlare`,
 `Bloom.Bright`, `Bloom.Down0/1/2`, `Bloom.Up2/1/0`, `Present`,
 `PresentTransition`。
 
@@ -84,7 +83,7 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 | 约束 | 原因 |
 |---|---|
 | Shadow **最前**、TerrainGpuSelection/SceneGpuCull **之前** | 3 级 CSM 深度图是本帧光照的输入，必须早于 `Lighting`，但不必晚于任何 Pass：级联剔除是它在自己命令缓冲里用 `SceneGpuBatch::prepareView(视图 2/3/4)` 现录的，实例表与组表来自上一帧的结构上传，所以不依赖本帧 `SceneGpuCull` 的输出；排在最前只是 `addPass` 顺序（`src/Core/Application.cpp:990` 在 `GeometryPass` 之前）。深度图跑完立刻转 `SHADER_READ_ONLY`，由 `Lighting` 的 set 0 binding 11（`sampler2DArray`）采样；本 pass 零附件、自管屏障，不进渲染图的资源表 |
-| Vegetation 在 Geometry/HiZBuild **之后**、SSAO **之前** | 植被写 G-Buffer 的四张颜色 + 深度（`LOAD`、`LESS_OR_EQUAL`、depthWrite ON），必须排在 SSAO/Lighting 之前，草和树才能接收 SSAO、级联阴影与延迟光照。草叶在片元里 alpha-test `discard`，不按透明物体排序；不透明深度由植被自己写，后面的 SSAO/Lighting 只看到最近表面。植被不参与 `SceneGpuCull`/Hi-Z（实例由 CPU 按地形放置）；树由 `VegetationPass::recordShadow()` 投入 CSM，草不投影，二者都不进 PlanarReflection，所以水倒影里没有植被 |
+| Vegetation 在 Geometry **之后**、SSAO **之前** | 植被写 G-Buffer 的四张颜色 + 深度（`LOAD`、`LESS_OR_EQUAL`、depthWrite ON），必须排在 SSAO/Lighting 之前，草和树才能接收 SSAO、级联阴影与延迟光照。草叶在片元里 alpha-test `discard`，不按透明物体排序；不透明深度由植被自己写，后面的 SSAO/Lighting 只看到最近表面。植被不参与 `SceneGpuCull`（实例由 CPU 按地形放置）；树由 `VegetationPass::recordShadow()` 投入 CSM，草不投影，二者都不进 PlanarReflection，所以水倒影里没有植被 |
 | SSAO 在 Lighting **之前** | SSAO 调制环境光项（`ambient *= ssao`），是光照的输入 |
 | Cloud 在 Lighting **之后**、PlanarReflection/SSR/Glass/Water **之前** | 云是叠在已着色 HDR 上的大气层，必须读 Lighting 的输出；放在反射/透明之前，水面、玻璃和 SSR 读到的 HDR 才带云。读 G-Buffer.Position 把射线截到最近不透明表面（天空位置在 10000 处，自然不截断），用预乘 alpha（`src=ONE`、`dst=ONE_MINUS_SRC_ALPHA`）保留 HDR alpha；无深度附件、不写深度，只由 `scene.clouds` 组件启用。PlanarReflection 内部的第二套 Lighting 不跑云，因此倒影里没有云，作为已知边界 |
 | FogVolume 在 Cloud **之后**、PlanarReflection/SSR/Glass/Water **之前** | 局部雾盒是叠在已着色 HDR 上的近景大气层，必须读 Lighting（含云）的输出；放在反射/透明之前，水面、玻璃和 SSR 读到的 HDR 才带雾。每个 `effects.fogVolume` 的 `center`/`size`/`rotation` 先组成局部盒体，再乘实体 WorldTransform；逐盒做世界空间 slab 相交，读 G-Buffer.Position 把步进截到最近不透明表面，盒内按高度/边缘/32³ 噪声/HG 相函数累积散射；预乘 alpha（`src=ONE`、`dst=ONE_MINUS_SRC_ALPHA`）保留 HDR alpha，无深度附件、不写深度。没有可渲染的 `effects.fogVolume` 实体时整个 pass 不注册，只打印一次 `[FogVolume] idle`。PlanarReflection 内部的第二套 Lighting 不跑雾，倒影里没有雾，作为已知边界 |

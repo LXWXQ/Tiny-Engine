@@ -2,22 +2,24 @@
 id: architecture/gpu-driven-submission
 title: GPU 驱动提交：实例缓冲、compute 剔除与间接绘制
 type: architecture
-scope: src/Render/SceneGpuBatch.h, src/Render/SceneGpuBatch.cpp, shaders/scene_cull.comp, shaders/hiz_build.comp, shaders/hiz_downsample.comp, shaders/mrt.vert, shaders/mrt.frag, src/Render/GeometrySystem.cpp
+scope: src/Render/SceneGpuBatch.h, src/Render/SceneGpuBatch.cpp, shaders/scene_cull.comp, shaders/mrt.vert, shaders/mrt.frag, src/Render/GeometrySystem.cpp
 read-when: 改几何提交路径、加实例属性、调视锥/遮挡剔除、改合并缓冲、接粒子/体素等大批量实例、调试 indirect draw 或 set 3 描述符
-size: ~160 行
-updated: 2026-11-10
+size: ~228 行
+updated: 2026-12-01
 ---
 
 # GPU 驱动提交：实例缓冲、compute 剔除与间接绘制
 
 F1 第一刀。目标不是「现在就更快」，而是把「CPU 逐实体决定画什么」换成「CPU 摊平数据、GPU 决定画什么」。当前场景只有 103 个实例，两条路径性能在噪声内相当；收益要等实例数上去才出现。
 
+> **状态（2026-12-01）**：Hi-Z 金字塔（`hiz_build.comp` / `hiz_downsample.comp`）与遮挡剔除已经整条删除（决策 109）。现行剔除只有两级：6 平面视锥 + 屏幕误差。下文所有 Hi-Z 相关段落保留为当时的实现记录，不再对应代码。
+
 ## 1. 边界
 
 本刀做到：
 - CPU 每帧把所有网格子网格摊平成 `InstanceRecord`（224 字节）写进 SSBO，不做任何可见性判断；
 - 分组键是 **`(模型, 子网格)`**：同一子网格被多个实体复用时实例在缓冲里连续排列，一条命令带 `instanceCount = N` 画完，这才是真正的实例化（F1-a 是每子网格一条命令、instanceCount 恒为 1）；
-- `scene_cull.comp` 做 6 平面视锥剔除 + Hi-Z 遮挡剔除，把结果写成间接命令（被剔除的组把 `instanceCount` 写成 0）；
+- `scene_cull.comp` 做 6 平面视锥剔除与屏幕误差剔除（Hi-Z 遮挡剔除已于决策 109 删除），把结果写成间接命令（被剔除的组把 `instanceCount` 写成 0）；
 - 全局合并顶点/索引缓冲（F1-b）：可批模型的几何拼进同一份 device-local 缓冲，一次绑定就能提交所有组；
 - 合并模式下组按 `materialSlot` 排序，材质切换退化成指令缓存问题而不是绑定问题；
 - 模型包围盒缓存以 `Model::getGeometryId()` 为键（不再用裸指针），旧条目按 600 帧不活跃淘汰。

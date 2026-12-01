@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3690 行
+size: ~3736 行
 updated: 2026-12-01
 ---
 
@@ -15,7 +15,7 @@ updated: 2026-12-01
 > 顺序按引入时间。标"已修"的是被后续阶段推翻或改进过的；被推翻的条目保留原文，方便判断「为什么当初那样想」。
 ## 怎么读这篇（按主题查，不必通读）
 
-108 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
+109 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
 `决策 N`，编辑器里搜 `## 决策 N` 直达）。只关心「现在为什么这样」的读者读最近 10 条即可；
 要推翻某条设计前，先读它原文里的「放弃 / 代价」两段。
 
@@ -30,7 +30,7 @@ updated: 2026-12-01
 | 阴影与虚拟阴影图 | 66, 76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89 |
 | meshlet 几何与可见性缓冲 | 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 106, 107 |
 | 性能度量与工具 | 105, 107 |
-| 场景合批与实例提交（P2） | 108 |
+| 场景合批与实例提交（P2） | 108, 109 |
 | 资源池、别名化与跨队列 | 27, 28, 46, 78 |
 | 应用骨架、场景与数学约定 | 15, 16, 19, 22, 23, 29, 34, 39 |
 | 明确否决 / 已推翻（别照着做） | 17（已推翻）、27、28、35、41、46、49、54、61、85 |
@@ -3687,3 +3687,49 @@ specialization constant（`src/RHI/Pipeline.cpp:105`、`:113` 的 `pSpecializati
    先比 telemetry 的三角形/顶点数，再比时间。
 3. **假设要能一条条否证**，别一次改三处。本轮五个假设全部被测死，剩下的两个候选才是真嫌疑。
 4. **「更少却更慢」永远先问成本挂在哪个计数器上**（沿用决策 107 的教训）。
+
+
+## 决策 109：把 Hi-Z 金字塔整条拆掉 —— 先删入口，再删实现（2026-12-01）
+
+**前情**：P2-5 退役组级遮挡之后，`GeometryPass` 每帧仍然建一次 Hi-Z 金字塔（`HiZBuild` pass，
+0.0635 ms/帧），而 `shaders/scene_cull.comp` 里**一处 HZB 采样都没有**（只剩一行「仍在建」的注释），
+`MeshletCullView` 也不带深度内容。生产的是没人读的数据。
+
+**裁定**：整条拆掉，不接给 meshlet。依据决策 107 —— meshlet 的成本挂在「每条 indirect 命令约 89 ns」
+上，簇数已被层级 LOD 选择压到 19%（42,347 → 8,066），遮挡剔除的收益上限压不过这条链的代价
+（每帧 0.06 ms + 一套图像/描述符/管线 + 两级屏障）。
+
+**删掉的（全部，不是注释掉）**：
+
+1. `src/Render/GeometryPass.cpp`：`HiZBuild` 图 pass 的注册与 `buildHiZ` 调用，`init`/`resize` 里的
+   两次 `setHiZSource`。
+2. `src/Render/SceneGpuBatch.cpp`：`ensureHiZ` / `destroyHiZ` / `writeHiZDescriptors` / `setHiZSource` /
+   `buildHiZ` 五个函数（约 295 行）、初始化里的描述符布局 + 管线布局 + 描述符池 + 两条 compute 管线 +
+   采样器、`destroyResources` 里的对应销毁、剔除描述符集里 **binding 4**（上一帧 HZB）的写入、
+   `kMaxHiZLevels` / `kHiZOcclusionBias` 两个常量。
+3. `src/Render/SceneGpuBatch.h`：`HiZFrame` 结构、五个成员函数声明、七个成员（布局/管线/池/两条管线/
+   三份帧槽数组/采样器/尺寸/就绪位）。
+4. `shaders/hiz_build.comp`、`shaders/hiz_downsample.comp`（连同 `build-ninja/shaders/*.spv`）。
+5. 编辑器面板的「Hi-Z 遮挡剔除」勾选改为 `TextDisabled("Hi-Z 遮挡剔除已退役（决策 109）")`；
+   `--no-hiz` 保留为**兼容 no-op**，帮助文本写清楚。
+
+**故意留下的（有理由，不是漏删）**：`FrameInfo::settings.hizEnabled`（旧 CLI/面板还写它）、
+`FrameData::params.z` 与 `FrameData::screen.y`（GPU 结构体要与着色器声明保持一致，恒写 0）、
+`Stats::occlusionTests/occlusionCulled`（统计缓冲布局与着色器共用）、`logCullSummary` 的
+`hizCulled/frame` 列（历史读数可比）。`[SceneGpu] cull stats` 行不再打印 `hiz=hizLevels=hizEnabled`。
+
+**验证**：Debug / Release 各 110 目标重建通过；60 帧 `--validation-jsonl` 一次 `errors=0 warnings=0`、
+stderr 0 字节；截图与删除前逐像素比 `meanAbsDiffPerChannel 0.0104/255`、差异 >8 的像素 238 / 2,073,600；
+五个几何自检全 exit 0；`PassMedian -Scenario default`（Release，120 帧 × 2，剔前 10）：
+Geometry 1.6342 ms、GPU frame 3.583 / 3.5898 ms、FPS 168.8，pass 表里 `HiZBuild` 那行已不存在。
+
+**教训**：
+
+1. **删死代码先删「入口」，再删「实现」**。第一步只摘 `HiZBuild` 的 pass 注册（一个文件、一次编译），
+   就能把每帧的 0.06 ms 停掉并用 pass 表证明；第二步删内部实现时，编译器会替你把漏掉的引用一个个点出来。
+2. **「留着无害」是幻觉**：这条链每帧都在建图像、跑两次 compute、写描述符、占显存，还让 `--no-hiz`、
+   面板勾选、`hizEnabled` 三个开关看起来都在起作用。
+3. **删之前先用 grep 证明零消费者**，别信文档里写的「暂时保留」。`scene_cull.comp` 里那行注释
+   （「仍在建」）就是这个坑：它描述的是事实，但读起来像「还在用」。
+4. **统计行的字段是对外契约**：`hizEnabled=` 一列删掉后，`docs/50-validation/test-matrix.md` 里按它
+   断言的那条用例必须同步改，否则回归会挂在「找不到字符串」上。

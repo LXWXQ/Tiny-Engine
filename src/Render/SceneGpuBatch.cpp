@@ -128,9 +128,6 @@ static_assert(tiny::reflect::scene_cull_comp::kScratchBufferBinding == 7u,
 
 // 组的世界 AABB 由实例的局部 AABB 变换后求并集；少于这个数的组不值得单独剔除。
 constexpr uint32_t kCommandWords = 5u;
-// Hi-Z 金字塔最多 32 级（8K 分辨率也只有 14 级），描述符池按上限预留。
-constexpr uint32_t kMaxHiZLevels = 32u;
-constexpr float kHiZOcclusionBias = 0.05f;   // 线性视深度的保守余量，单位是世界单位
 
 // V-04：体素 chunk 的几何已经在 TerrainMeshArena 里，由 GeometrySystem 的
 // 专用间接批提交。这里必须排除，否则合并缓冲会再拷一份 CPU 几何，而
@@ -357,71 +354,6 @@ void SceneGpuBatch::createLayoutsAndPipeline()
     cullPipeline = std::make_unique<ComputePipeline>(
         vulkanDevice, TINY_SHADER_DIR "scene_cull.comp.spv", computePipelineLayout);
 
-    // Hi-Z：两套 compute 共用「采样源 + 存储图像」布局。构建用 80 字节 push
-    // （view 矩阵 + 尺寸），降采样只用 16 字节，范围取大的那个。
-    VkDescriptorSetLayoutBinding hizBindings[2]{};
-    hizBindings[0].binding = 0;
-    hizBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    hizBindings[0].descriptorCount = 1;
-    hizBindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    hizBindings[1].binding = 1;
-    hizBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    hizBindings[1].descriptorCount = 1;
-    hizBindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutCreateInfo hizLayoutInfo{};
-    hizLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    hizLayoutInfo.bindingCount = 2;
-    hizLayoutInfo.pBindings = hizBindings;
-    if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &hizLayoutInfo, nullptr,
-                                    &hizSetLayout) != VK_SUCCESS)
-        throw std::runtime_error("SceneGpuBatch: Hi-Z descriptor layout failed");
-
-    VkPushConstantRange hizPushRange{};
-    hizPushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    hizPushRange.offset = 0;
-    hizPushRange.size = sizeof(glm::mat4) + sizeof(glm::uvec4);
-    VkPipelineLayoutCreateInfo hizPipelineInfo{};
-    hizPipelineInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    hizPipelineInfo.setLayoutCount = 1;
-    hizPipelineInfo.pSetLayouts = &hizSetLayout;
-    hizPipelineInfo.pushConstantRangeCount = 1;
-    hizPipelineInfo.pPushConstantRanges = &hizPushRange;
-    if (vkCreatePipelineLayout(vulkanDevice.getDevice(), &hizPipelineInfo, nullptr,
-                               &hizPipelineLayout) != VK_SUCCESS)
-        throw std::runtime_error("SceneGpuBatch: Hi-Z pipeline layout failed");
-
-    VkDescriptorPoolSize hizPoolSizes[2]{};
-    hizPoolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    hizPoolSizes[0].descriptorCount = kFramesInFlight * kMaxHiZLevels;
-    hizPoolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    hizPoolSizes[1].descriptorCount = kFramesInFlight * kMaxHiZLevels;
-    VkDescriptorPoolCreateInfo hizPoolInfo{};
-    hizPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    hizPoolInfo.maxSets = kFramesInFlight * kMaxHiZLevels;
-    hizPoolInfo.poolSizeCount = 2;
-    hizPoolInfo.pPoolSizes = hizPoolSizes;
-    if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &hizPoolInfo, nullptr,
-                               &hizPool) != VK_SUCCESS)
-        throw std::runtime_error("SceneGpuBatch: Hi-Z descriptor pool failed");
-
-    hizBuildPipeline = std::make_unique<ComputePipeline>(
-        vulkanDevice, TINY_SHADER_DIR "hiz_build.comp.spv", hizPipelineLayout);
-    hizDownsamplePipeline = std::make_unique<ComputePipeline>(
-        vulkanDevice, TINY_SHADER_DIR "hiz_downsample.comp.spv", hizPipelineLayout);
-
-    VkSamplerCreateInfo samplerInfo{};
-    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    samplerInfo.magFilter = VK_FILTER_NEAREST;
-    samplerInfo.minFilter = VK_FILTER_NEAREST;
-    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
-    if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr,
-                        &hizSampler) != VK_SUCCESS)
-        throw std::runtime_error("SceneGpuBatch: Hi-Z sampler failed");
-
     ensureCapacity(kMinInstanceCapacity, kMinGroupCapacity);
 }
 void SceneGpuBatch::ensureCapacity(uint32_t instanceNeed, uint32_t groupNeed)
@@ -548,23 +480,6 @@ void SceneGpuBatch::writeDescriptors()
             writes[i].pBufferInfo = &infos[i];
         }
         vkUpdateDescriptorSets(vulkanDevice.getDevice(), kStorageBindingCount, writes, 0, nullptr);
-        // binding 4 指向「另一个帧槽」的 Hi-Z：本帧剔除读的是上一帧建好的那份。
-        const HiZFrame& readHiZ = hiz[(frame + 1u) % kFramesInFlight];
-        if (readHiZ.fullView != VK_NULL_HANDLE)
-        {
-            VkDescriptorImageInfo hizInfo{};
-            hizInfo.sampler = hizSampler;
-            hizInfo.imageView = readHiZ.fullView;
-            hizInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            VkWriteDescriptorSet hizWrite{};
-            hizWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            hizWrite.dstSet = view.computeSet;
-            hizWrite.dstBinding = 4;
-            hizWrite.descriptorCount = 1;
-            hizWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            hizWrite.pImageInfo = &hizInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 1, &hizWrite, 0, nullptr);
-        }
 
         VkDescriptorBufferInfo instanceInfos[2] = {
             { res.instances.buffer, 0, VK_WHOLE_SIZE },
@@ -606,27 +521,12 @@ void SceneGpuBatch::destroyFrameBuffers()
 
 void SceneGpuBatch::destroyResources()
 {
-    destroyHiZ();
     destroyMergedMesh();
     destroyFrameBuffers();
     cullPipeline.reset();
     if (computePipelineLayout != VK_NULL_HANDLE)
         vkDestroyPipelineLayout(vulkanDevice.getDevice(), computePipelineLayout, nullptr);
     computePipelineLayout = VK_NULL_HANDLE;
-    hizBuildPipeline.reset();
-    hizDownsamplePipeline.reset();
-    if (hizPipelineLayout != VK_NULL_HANDLE)
-        vkDestroyPipelineLayout(vulkanDevice.getDevice(), hizPipelineLayout, nullptr);
-    hizPipelineLayout = VK_NULL_HANDLE;
-    if (hizSetLayout != VK_NULL_HANDLE)
-        vkDestroyDescriptorSetLayout(vulkanDevice.getDevice(), hizSetLayout, nullptr);
-    hizSetLayout = VK_NULL_HANDLE;
-    if (hizPool != VK_NULL_HANDLE)
-        vkDestroyDescriptorPool(vulkanDevice.getDevice(), hizPool, nullptr);
-    hizPool = VK_NULL_HANDLE;
-    if (hizSampler != VK_NULL_HANDLE)
-        vkDestroySampler(vulkanDevice.getDevice(), hizSampler, nullptr);
-    hizSampler = VK_NULL_HANDLE;
     if (computePool != VK_NULL_HANDLE)
         vkDestroyDescriptorPool(vulkanDevice.getDevice(), computePool, nullptr);
     computePool = VK_NULL_HANDLE;
@@ -1739,303 +1639,6 @@ void SceneGpuBatch::logCullSummary() const
     }
 }
 
-void SceneGpuBatch::ensureHiZ(VkExtent2D extent)
-{
-    if (extent.width == 0 || extent.height == 0)
-        return;
-    if (hizExtent.width == extent.width && hizExtent.height == extent.height)
-        return;
-
-    // 重建意味着旧金字塔可能还在飞行中：和容量增长一样，等设备空闲换简单。
-    vkDeviceWaitIdle(vulkanDevice.getDevice());
-    destroyHiZ();
-    hizExtent = extent;
-
-    // 完整 mip 链长度：floor(log2(max(w, h))) + 1。多一级会直接触发
-    // VUID-VkImageCreateInfo-mipLevels-00958。
-    uint32_t levels = 1;
-    uint32_t largest = std::max(extent.width, extent.height);
-    while (largest > 1u)
-    {
-        largest >>= 1u;
-        ++levels;
-    }
-    levels = std::min(levels, kMaxHiZLevels);
-
-    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
-    {
-        HiZFrame& slot = hiz[frame];
-        VmaAllocationCreateInfo allocInfo{};
-        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        VkImageCreateInfo imageInfo{};
-        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageInfo.imageType = VK_IMAGE_TYPE_2D;
-        imageInfo.format = VK_FORMAT_R32_SFLOAT;
-        imageInfo.extent = { extent.width, extent.height, 1u };
-        imageInfo.mipLevels = levels;
-        imageInfo.arrayLayers = 1;
-        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vmaCreateImage(vulkanDevice.getVmaAllocator(), &imageInfo, &allocInfo, &slot.image,
-                           &slot.allocation, nullptr) != VK_SUCCESS)
-            throw std::runtime_error("SceneGpuBatch: Hi-Z image creation failed");
-        tiny::resourcestats::countImage();
-        slot.extent = extent;
-        slot.mipLevels = levels;
-
-        VkImageViewCreateInfo viewInfo{};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = slot.image;
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = VK_FORMAT_R32_SFLOAT;
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.baseMipLevel = 0;
-        viewInfo.subresourceRange.levelCount = levels;
-        viewInfo.subresourceRange.layerCount = 1;
-        if (vkCreateImageView(vulkanDevice.getDevice(), &viewInfo, nullptr, &slot.fullView) != VK_SUCCESS)
-            throw std::runtime_error("SceneGpuBatch: Hi-Z view creation failed");
-
-        // 描述符里声明的是 GENERAL，图像一开始就必须真的处于 GENERAL：
-        // 否则即使着色器这一帧不采样，提交时也会报 InvalidImageLayout。
-        {
-            VkCommandBuffer cmd = cmdBeginSingleTime(vulkanDevice.getDevice(), uploadPool);
-            VkImageMemoryBarrier toGeneral{};
-            toGeneral.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            toGeneral.srcAccessMask = 0;
-            toGeneral.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            toGeneral.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            toGeneral.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            toGeneral.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toGeneral.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toGeneral.image = slot.image;
-            toGeneral.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
-                                 1, &toGeneral);
-            cmdEndSingleTime(vulkanDevice.getDevice(), vulkanDevice.getGraphicsQueue(), uploadPool, cmd);
-        }
-
-        slot.mipViews.resize(levels, VK_NULL_HANDLE);
-        for (uint32_t level = 0; level < levels; ++level)
-        {
-            VkImageViewCreateInfo mipInfo = viewInfo;
-            mipInfo.subresourceRange.baseMipLevel = level;
-            mipInfo.subresourceRange.levelCount = 1;
-            if (vkCreateImageView(vulkanDevice.getDevice(), &mipInfo, nullptr,
-                                  &slot.mipViews[level]) != VK_SUCCESS)
-                throw std::runtime_error("SceneGpuBatch: Hi-Z mip view creation failed");
-        }
-    }
-
-    writeHiZDescriptors();
-    // cull 的 binding 4 指向新视图，必须跟着重写。
-    writeDescriptors();
-}
-
-void SceneGpuBatch::writeHiZDescriptors()
-{
-    if (hizPool == VK_NULL_HANDLE)
-        return;
-    vkResetDescriptorPool(vulkanDevice.getDevice(), hizPool, 0);
-    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
-    {
-        HiZFrame& slot = hiz[frame];
-        hizSets[frame].assign(slot.mipLevels, VK_NULL_HANDLE);
-        if (slot.mipLevels == 0)
-            continue;
-        std::vector<VkDescriptorSetLayout> layouts(slot.mipLevels, hizSetLayout);
-        VkDescriptorSetAllocateInfo alloc{};
-        alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        alloc.descriptorPool = hizPool;
-        alloc.descriptorSetCount = slot.mipLevels;
-        alloc.pSetLayouts = layouts.data();
-        if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &alloc,
-                                     hizSets[frame].data()) != VK_SUCCESS)
-            throw std::runtime_error("SceneGpuBatch: Hi-Z descriptor allocation failed");
-        for (uint32_t level = 0; level < slot.mipLevels; ++level)
-        {
-            // 第 0 级读「本槽位对应的那帧 G-Buffer 位置」，其余级读金字塔本身。
-            // 两者在重建时一次写好，录制期不再 vkUpdateDescriptorSets —— 否则会
-            // 让还在录制的命令缓冲失效（UNASSIGNED-DrawState-InvalidCommandBuffer）。
-            VkDescriptorImageInfo sourceInfo{};
-            sourceInfo.sampler = hizSampler;
-            if (level == 0u)
-            {
-                // 两个帧槽位是先后登记的：先到的这一次另一个视图还是空，先用全链视图占位
-                //（那次构建会被 buildHiZ 的前置校验挡掉），登记完会整体重写。
-                VkImageView positionView = hizPositionViews[(frame + 1u) % kFramesInFlight];
-                sourceInfo.imageView = positionView != VK_NULL_HANDLE ? positionView : slot.fullView;
-                sourceInfo.imageLayout = positionView != VK_NULL_HANDLE
-                                             ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                             : VK_IMAGE_LAYOUT_GENERAL;
-            }
-            else
-            {
-                sourceInfo.imageView = slot.fullView;
-                sourceInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            }
-            VkDescriptorImageInfo destInfo{};
-            destInfo.imageView = slot.mipViews[level];
-            destInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            VkWriteDescriptorSet writes[2]{};
-            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[0].dstSet = hizSets[frame][level];
-            writes[0].dstBinding = 0;
-            writes[0].descriptorCount = 1;
-            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            writes[0].pImageInfo = &sourceInfo;
-            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[1].dstSet = hizSets[frame][level];
-            writes[1].dstBinding = 1;
-            writes[1].descriptorCount = 1;
-            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            writes[1].pImageInfo = &destInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 2, writes, 0, nullptr);
-        }
-    }
-}
-
-void SceneGpuBatch::destroyHiZ()
-{
-    for (HiZFrame& slot : hiz)
-    {
-        for (VkImageView view : slot.mipViews)
-        {
-            if (view != VK_NULL_HANDLE)
-                vkDestroyImageView(vulkanDevice.getDevice(), view, nullptr);
-        }
-        slot.mipViews.clear();
-        if (slot.fullView != VK_NULL_HANDLE)
-            vkDestroyImageView(vulkanDevice.getDevice(), slot.fullView, nullptr);
-        if (slot.image != VK_NULL_HANDLE)
-            vmaDestroyImage(vulkanDevice.getVmaAllocator(), slot.image, slot.allocation);
-        slot = {};
-    }
-    for (std::vector<VkDescriptorSet>& sets : hizSets)
-        sets.clear();
-    // G-Buffer 重建时旧视图会被销毁：这里必须把登记过的视图一起清掉，否则
-    // 重建描述符时会把已经失效的 VkImageView 写进描述符集（驱动直接崩）。
-    hizPositionViews.fill(VK_NULL_HANDLE);
-    hizExtent = {};
-    hizReady = false;
-}
-
-void SceneGpuBatch::setHiZSource(uint32_t frameInFlightIndex, VkImageView positionView,
-                              VkExtent2D extent)
-{
-    if (!available || frameInFlightIndex >= kFramesInFlight)
-        return;
-    hizPositionViews[frameInFlightIndex] = positionView;
-    if (hizExtent.width != extent.width || hizExtent.height != extent.height)
-    {
-        ensureHiZ(extent);
-        return;
-    }
-    // 尺寸没变但视图换了（重建 G-Buffer）：整体重写一遍描述符。写之前等设备空闲，
-    // 因为池里的描述符集可能还被上一帧的命令缓冲引用。
-    if (hizExtent.width != 0)
-    {
-        vkDeviceWaitIdle(vulkanDevice.getDevice());
-        writeHiZDescriptors();
-    }
-}
-
-void SceneGpuBatch::buildHiZ(VkCommandBuffer commandBuffer, const FrameInfo& frameInfo,
-                             VkImageView positionView, VkExtent2D extent)
-{
-    if (!available || !frameInfo.settings.hizEnabled || positionView == VK_NULL_HANDLE)
-        return;
-    // 源视图在重建时已经写进描述符：槽位 target 的第 0 级读的是「本帧」的 G-Buffer
-    // 位置（见 writeHiZDescriptors 的 (frame + 1) % kFramesInFlight 对应关系），
-    // 这里兜底校验，防止 resize 之后描述符还指着旧视图。
-    if (hizPositionViews[frameInfo.frameInFlightIndex] != positionView)
-        return;
-    ensureHiZ(extent);
-    if (hizExtent.width == 0)
-        return;
-
-    // 写到「另一个槽」：本帧剔除读的是上一帧建好的那份，两份轮流当历史。
-    const uint32_t target = (frameInfo.frameInFlightIndex + 1u) % kFramesInFlight;
-    HiZFrame& slot = hiz[target];
-    if (slot.image == VK_NULL_HANDLE || slot.mipLevels == 0 || hizSets[target].empty())
-        return;
-
-    // 这份历史上一帧被剔除 dispatch 采样过、本帧也被 SceneGpuCull 采样过；
-    // 写之前必须把这些读等完，否则就是 WRITE_AFTER_READ（sync 校验会报）。
-    VkImageMemoryBarrier initial{};
-    initial.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    initial.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    initial.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    initial.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    initial.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    initial.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    initial.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    initial.image = slot.image;
-    initial.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, slot.mipLevels, 0, 1 };
-    vkCmdPipelineBarrier(commandBuffer,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &initial);
-
-    uint32_t levelWidth = slot.extent.width;
-    uint32_t levelHeight = slot.extent.height;
-    for (uint32_t level = 0; level < slot.mipLevels; ++level)
-    {
-        const uint32_t nextWidth = std::max(1u, levelWidth / 2u);
-        const uint32_t nextHeight = std::max(1u, levelHeight / 2u);
-        const bool first = level == 0;
-        const uint32_t targetWidth = first ? levelWidth : nextWidth;
-        const uint32_t targetHeight = first ? levelHeight : nextHeight;
-
-        if (first)
-        {
-            hizBuildPipeline->bind(commandBuffer);
-            struct BuildPush { glm::mat4 view; glm::uvec4 params; } push{};
-            push.view = frameInfo.viewMatrix;
-            push.params = glm::uvec4(levelWidth, levelHeight, targetWidth, targetHeight);
-            vkCmdPushConstants(commandBuffer, hizPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(push), &push);
-        }
-        else
-        {
-            hizDownsamplePipeline->bind(commandBuffer);
-            const glm::uvec4 params(level - 1u, targetWidth, targetHeight, 0u);
-            vkCmdPushConstants(commandBuffer, hizPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(params), &params);
-        }
-
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, hizPipelineLayout,
-                                0, 1, &hizSets[target][level], 0, nullptr);
-        vkCmdDispatch(commandBuffer, (targetWidth + 7u) / 8u, (targetHeight + 7u) / 8u, 1u);
-
-        VkImageMemoryBarrier written{};
-        written.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        written.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        written.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        written.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        written.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        written.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        written.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        written.image = slot.image;
-        written.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1 };
-        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &written);
-
-        levelWidth = nextWidth;
-        levelHeight = nextHeight;
-    }
-
-    hizReady = true;
-}
-
 void SceneGpuBatch::prepare(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
 {
     // 上一轮同一帧槽的命令缓冲这时候已经 fence 等过了，退役的合并网格可以销毁。
@@ -2050,9 +1653,6 @@ void SceneGpuBatch::prepare(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
                   << " visible=" << stats.visibleGroups
                   << " culled=" << stats.culledGroups
                   << " instances=" << stats.visibleInstances
-                  << " hiz=" << (hizReady ? 1 : 0)
-                  << " hizLevels=" << hiz[(frameInfo.frameInFlightIndex + 1u) % kFramesInFlight].mipLevels
-                  << " hizEnabled=" << (frameInfo.settings.hizEnabled ? 1 : 0)
                   << " hizTests=" << stats.occlusionTests
                   << " hizCulled=" << stats.occlusionCulled
                   << " screenTests=" << stats.screenTests
@@ -2192,16 +1792,12 @@ void SceneGpuBatch::prepareView(VkCommandBuffer commandBuffer, FrameInfo& frameI
     frameData.planes[3] = row3 - row1;
     frameData.planes[4] = row2;
     frameData.planes[5] = row3 - row2;
-    // z = 1 告诉着色器「可以读 Hi-Z」：只有至少完成过一次构建、且开关没关时才为真。
-    const HiZFrame& readHiZ = hiz[(frame + 1u) % kFramesInFlight];
-    const bool hizUsable = frameInfo.settings.hizEnabled && hizReady &&
-                           readHiZ.fullView != VK_NULL_HANDLE;
-    // 级联视图不做屏幕误差剔除：阈值是按主视图像素密度定的，阴影图 4096² 下没有意义。
+    // Hi-Z 金字塔已退役（2026-12-01）：没有金字塔可读，params.z 恒为 0，屏幕误差剔除的
+    // 高度字段也给 0。这两个字段留着只是为了让 GPU 结构体与着色器声明保持一致。
     frameData.screen = glm::vec4(screenSpaceTest ? frameInfo.settings.gpuSceneMinScreenPixels : 0.0f,
-                                 static_cast<float>(hizExtent.height),
+                                 0.0f,
                                  frameInfo.projectionMatrix[1][1], 0.0f);
-    frameData.params = glm::uvec4(static_cast<uint32_t>(modelGroups.size()), 0u,
-                                  (viewIndex == 0u && hizUsable) ? 1u : 0u, 0u);
+    frameData.params = glm::uvec4(static_cast<uint32_t>(modelGroups.size()), 0u, 0u, 0u);
     std::memcpy(resources.frameData.mapped, &frameData, sizeof(FrameData));
     vmaFlushAllocation(vulkanDevice.getVmaAllocator(), resources.frameData.allocation, 0, VK_WHOLE_SIZE);
 
@@ -2220,10 +1816,7 @@ void SceneGpuBatch::prepareView(VkCommandBuffer commandBuffer, FrameInfo& frameI
                             0, 1, &resources.computeSet, 0, nullptr);
 
     CullPushConstants push{};
-    push.params = glm::uvec4(static_cast<uint32_t>(modelGroups.size()),
-                             hizUsable ? readHiZ.extent.width : 0u,
-                             hizUsable ? readHiZ.extent.height : 0u,
-                             hizUsable ? readHiZ.mipLevels : 0u);
+    push.params = glm::uvec4(static_cast<uint32_t>(modelGroups.size()), 0u, 0u, 0u);
     vkCmdPushConstants(commandBuffer, computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(CullPushConstants), &push);
 

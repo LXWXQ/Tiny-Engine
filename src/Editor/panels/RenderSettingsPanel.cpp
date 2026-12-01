@@ -590,7 +590,7 @@ void RenderSettingsPanel::drawAdvanced(EngineSettings& settings)
     ImGui::PushItemWidth(180.0f);
     ImGui::Checkbox("GPU 场景提交", &settings.gpuSceneEnabled);
     ImGui::Checkbox("GPU 合并缓冲", &settings.gpuMergedBuffers);
-    ImGui::Checkbox("Hi-Z 遮挡剔除", &settings.hizEnabled);
+    ImGui::TextDisabled("Hi-Z 遮挡剔除已退役（决策 109）");
     ImGui::Checkbox("地形批次合并", &settings.terrainBatchEnabled);
 
     int minInstances = static_cast<int>(settings.gpuSceneMinInstances);

@@ -43,8 +43,7 @@ updated: 2026-11-19
 | `ibl_brdf_lut.frag` | frag | BRDF LUT |
 | `ibl_capture.vert` | vert | IBL 面渲染 |
 | `compute_probe.comp` | comp | D-5 compute 验收探针 |
-| `scene_cull.comp` | comp | F1 场景实例视锥/Hi-Z 剔除，写组级 indirect command |
-| `hiz_build.comp` / `hiz_downsample.comp` | comp | 从 G-Buffer.Position 建 Hi-Z 金字塔（下一帧剔除用） |
+| `scene_cull.comp` | comp | F1 场景实例视锥与屏幕误差剔除，写组级 indirect command（Hi-Z 一级已于决策 109 删除） |
 | `terrain_height.comp` | comp | GPU 地形高度场：Perlin/fBm、ridge/detail、island/edge mask、height curve |
 | `terrain_lod.comp` | comp | B-03：chunk frustum cull、LOD 滞回/过渡状态、indirect command/count/stats/debug 输出；stateIndex 按 4-int slot 寻址 |
 | `terrain_mesh.comp` | comp | B-04：单 chunk 顶点/索引组装；11-float tight Vertex、B-02 transition band、可选裙边 |

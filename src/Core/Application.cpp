@@ -2278,6 +2278,7 @@ void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)
 
 void FirstApp::setHiZEnabled(bool enabled)
 {
+	// Hi-Z 已在 2026-12-01 退役（决策 109）：金字塔不再构建，这个开关只剩兼容作用。
 	scene->getSettings().hizEnabled = enabled;
 }
 

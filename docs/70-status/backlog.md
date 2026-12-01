@@ -130,7 +130,7 @@ updated: 2026-12-01
 
 **回退开关**：无（这一步删代码，回退只能 revert 提交）。`--no-instance-cull` 的语义在本次改变：从「退回组级剔除」变成「完全不剔除」（模式 0 基线 + 模式 4 恒等 remap），提交量等于实例总数。
 
-**遗留**：Hi-Z 金字塔仍在构建但没有消费者（`stats.occlusionTests/Culled` 恒 0，`--no-hiz` 仍可用），需要在「逐实例遮挡复活」与「整条拆除」之间选一个。
+**遗留**：无 —— Hi-Z 金字塔、遮挡剔除与 `hiz_build.comp`/`hiz_downsample.comp` 已于 2026-12-01 整条删除（决策 109）；`--no-hiz` 保留为兼容 no-op，剔除只剩「视锥 + 屏幕误差」两级。
 
 ## P2 待办：实例记录的上一帧世界矩阵（P2-2 收尾）
 
@@ -185,6 +185,7 @@ updated: 2026-12-01
 P2-5 退役组级遮挡后，`scene_cull.comp` 不再声明 `hizPyramid`，但 `GeometryPass` 每帧仍然 `buildHiZ`（`--no-hiz` 可关）。两种处理：接给 P6 meshlet 的遮挡输入，或者整条链拆掉。暂时保留，别在没量过代价前删。
 
 **裁定（2026-12-01，依据决策 107）**：整条链**拆掉**，不接给 meshlet。理由是成本已经定位在「每条 indirect 命令约 89 ns」上，而簇数已被层级 LOD 选择压到 19%（42,347 → 8,066），遮挡剔除最多再省一小部分命令，收益上限远小于它的代价（每帧 0.063 ms 的 HiZBuild，约占 4.67 ms 帧时间的 1.4%，加上金字塔资源与两级同步）。执行前提：先确认 --no-hiz 与 VSM 路径（P4-1 的 HZB 图集默认不分配）没有别的消费者，再拆 GeometryPass 里的 uildHiZ 与 HiZBuild pass 计时槽。若将来 P7 距离场或 VSM 需要深度金字塔，重新建比维护一条空转链便宜。
+**执行（2026-12-01，决策 109）**：第一步先摘 `GeometryPass` 里的 `HiZBuild` pass 注册（每帧 0.0635 ms 停掉，pass 表里那行消失）；第二步删掉 `SceneGpuBatch` 的实现层（五个函数约 295 行、两条 compute 管线、描述符布局/池/采样器、剔除集的 binding 4）、`HiZFrame` 与相关成员、两个 `.comp` 文件，面板勾选框改成文案。60 帧 VVL `errors=0 warnings=0`，截图逐像素 `meanAbsDiffPerChannel 0.0104/255`，五个几何自检全绿；`PassMedian -Scenario default` 复测 Geometry 1.6342 ms / GPU frame 3.583 ms / FPS 168.8，`[SceneGpu] cull stats` 不再打印 `hiz=/hizLevels=/hizEnabled=`。
 
 **P5-1 全量回归（2026-11-26）**：96 项 ALL PASS（`build/validation/20261126-114143`），stderr 全 0 字节。
 

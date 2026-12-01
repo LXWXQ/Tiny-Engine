@@ -47,9 +47,6 @@ void GeometryPass::init()
     // F1：GPU 驱动提交。先建实例缓冲，再把它的布局与裸指针交给几何系统
     // （set 3 必须是管线布局的一部分，插不了管道，只能建的时候一起给出）。
     sceneGpuBatch = std::make_unique<SceneGpuBatch>(vulkanDevice);
-    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
-        sceneGpuBatch->setHiZSource(frame, gBuffers[frame]->getPosition().view,
-                                    gBuffers[frame]->getExtent());
 
     // 所有 G-Buffer 的格式相同，几何管线只建一份。
     geometrySystem = std::make_unique<GeometrySystem>(vulkanDevice, gBuffers[0]->getDepth().format,
@@ -64,8 +61,6 @@ void GeometryPass::resize(VkExtent2D extent)
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
     {
         GBuffer& gBuffer = *gBuffers[frame];
-        // G-Buffer 重建后视图会变，Hi-Z 的采样描述符要跟着更新。
-        sceneGpuBatch->setHiZSource(frame, gBuffer.getPosition().view, gBuffer.getExtent());
         auto update = [&](const char* name, const FrameBufferAttachment& att, VkImageUsageFlags usage,
                           RenderGraph::TextureHandle handle)
         {
@@ -134,6 +129,6 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     // 没人读的金字塔，每帧白付一次 compute dispatch 加它的屏障（0.063 ms）。
     // 决策 107 把 meshlet 的成本定位在「每条 indirect 命令 89 ns」、簇数又已被层级 LOD
     // 压到 19%，遮挡剔除的收益上限远小于这条链的代价，故裁定整条拆掉而不是接给 meshlet。
-    // SceneGpuBatch::buildHiZ / hizBuildPipeline / HiZFrame 资源保留待下一步整体摘除，
-    // 现在它们只是不可达分支（FrameData::params.z 恒为 0）。
+    // 同批摘掉的还有 SceneGpuBatch 的 buildHiZ / hizBuildPipeline / HiZFrame 与 setHiZSource，
+    // 描述符 binding 4 与 hiz_build.comp / hiz_downsample.comp 两个着色器（见决策 109）。
 }

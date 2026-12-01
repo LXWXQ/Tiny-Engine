@@ -238,6 +238,7 @@ struct EngineSettings
 	// 关掉退回 F1-a 的「每模型一次 bind + 一组建 indirect 命令」。
 	bool gpuMergedBuffers = true;
 	// F1-c：Hi-Z 遮挡剔除。关掉只保留 6 平面视锥剔除（用来对比与排查）。
+	// Hi-Z 金字塔已退役（决策 109）：没有消费者，字段保留只为兼容旧 CLI 与面板。
 	bool hizEnabled = true;
 	// F1-d：屏幕空间误差剔除。投影后包围球半径小于这个像素数的组直接剔除，0 = 关闭。
 	float gpuSceneMinScreenPixels = 0.0f;

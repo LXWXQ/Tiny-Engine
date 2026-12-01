@@ -4,7 +4,7 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~836 行
+size: ~855 行
 updated: 2026-12-01
 ---
 
@@ -833,3 +833,22 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
 剩余待摘（第二步，未做）：`SceneGpuBatch::buildHiZ`、`hizBuildPipeline`、`HiZFrame` 资源与
 `FrameData::params.z` 那一路（现在恒为 0），以及 `RenderSettingsPanel` 的「Hi-Z 遮挡剔除」勾选与
 `--no-hiz`。它们现在是不可达分支，留着不影响正确性，但别再往上加东西。
+
+## Hi-Z 第二步：实现层也拆掉（2026-12-01，决策 109）
+
+第一步只摘了 `GeometryPass` 的 `HiZBuild` pass（每帧 0.0635 ms 停掉），实现层还留在 `SceneGpuBatch` 里。
+第二步把实现也删干净：`ensureHiZ` / `destroyHiZ` / `writeHiZDescriptors` / `setHiZSource` / `buildHiZ`
+五个函数（约 295 行）、两条 compute 管线与它们的描述符布局/池、采样器、剔除描述符集的 binding 4、
+`HiZFrame` 结构与相关成员，以及 `shaders/hiz_build.comp`、`shaders/hiz_downsample.comp` 两个文件。
+面板的勾选框改成「已退役（决策 109）」，`--no-hiz` 留成兼容 no-op。
+
+| 项 | 删除前 | 删除后 |
+|---|---|---|
+| `src/Render/SceneGpuBatch.cpp` | 2360 行 | 1953 行 |
+| `src/Render/SceneGpuBatch.h` | 486 行 | 451 行 |
+| 每帧 Hi-Z 相关 dispatch | 2（build + 逐级降采样） | 0 |
+| `[SceneGpu] cull stats` 列 | 含 `hiz=` / `hizLevels=` / `hizEnabled=` | 只剩 `hizTests=` / `hizCulled=`（恒 0） |
+
+验证：Debug / Release 各 110 目标重建通过；60 帧 `--validation-jsonl` 一次 `errors=0 warnings=0`；
+截图逐像素 `meanAbsDiffPerChannel 0.0104/255`（差异 >8 的像素 238 / 2,073,600）；五个几何自检全 exit 0；
+`PassMedian -Scenario default` 里 `HiZBuild` 行已不存在，Geometry 1.6342 ms、FPS 168.8。

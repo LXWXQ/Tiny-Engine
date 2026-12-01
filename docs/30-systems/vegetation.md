@@ -33,7 +33,7 @@ SSAO、级联阴影和延迟光照；树通过独立的深度 pipeline 投入 CS
   不用重画地形；放在 SSAO 前，SSAO 能把草/树的接触阴影算进去。
 
 管线顺序见 [pass-order](../20-pipeline/pass-order.md)：
-`Geometry -> HiZBuild -> Vegetation -> SSAO -> Lighting -> ...`。
+`Geometry -> Vegetation -> SSAO -> Lighting -> ...`。
 
 ## 2. 组件与参数
 

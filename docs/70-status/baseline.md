@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~275 行
+size: ~300 行
 updated: 2026-12-01
 ---
 
@@ -272,3 +272,28 @@ P2 的验收口径因此定为：**Release 构建 + 稳态重建帧**（首帧�
 读法：① 与上一张表逐行比，**少了 `HiZBuild` 一行（原 0.0635 ms）**，其余 pass 在噪声内不变；
 ② Geometry 仍是 1.6357 ms（决策 108 的那 17.5% 还在，本次没动它）；③ `[SceneGpu] cull stats` 里的
 `hiz*` 字段现在恒为 0（不再有人建金字塔）；④ 帧时间差（0.06 ms）小于这一档 ±10% 的噪声，别拿它当性能结论。
+
+## Hi-Z 实现层删除后（Release，2026-12-01）
+
+第二步把 `SceneGpuBatch` 里的实现层也删干净（决策 109）之后再测一遍同一条命令
+（`tools\PassMedian.ps1 -Config Release -Scenario default`，120 帧 × 2，剔前 10，池化中位）：
+
+| pass | 中位 ms | 占帧 |
+|---|---|---|
+| Geometry | 1.6342 | 45.6% |
+| SSAO | 0.5388 | 15.0% |
+| SunFlare | 0.4475 | 12.5% |
+| Lighting | 0.2867 | 8.0% |
+| SSAOBlur | 0.2177 | 6.1% |
+| TAA | 0.1706 | 4.8% |
+| Shadow | 0.1125 | 3.1% |
+| Cloud | 0.0817 | 2.3% |
+| Present | 0.0573 | 1.6% |
+| SceneGpuCull | 0.0319 | 0.9% |
+
+GPU frame 3.583 / 3.5898 ms，FPS 168.779 / 168.898。
+
+读法：① 与上一张表基本重合 —— 实现层删除**不省 GPU 时间**（金字塔已经没人建了），省的是代码、
+描述符与显存；② 但 `[SceneGpu] cull stats` 行短了三列（`hiz=` / `hizLevels=` / `hizEnabled=`），
+按这行做断言的回归要看 `hizTests=`；③ 60 帧 VVL `errors=0 warnings=0`、截图逐像素
+`meanAbsDiffPerChannel 0.0104/255`（差异 >8 的像素 238 / 2,073,600）—— 删的确实是死链。

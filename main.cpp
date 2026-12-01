@@ -962,7 +962,7 @@ diagOptions.cubeField = value;
         if (noGpuScene) app.setGpuSceneEnabled(false);
         if (forceGpuScene) app.setGpuSceneForced(true);
         if (noMergedBuffers) app.setGpuMergedBuffers(false);
-        if (noHiZ) app.setHiZEnabled(false);
+        if (noHiZ) app.setHiZEnabled(false);   // 兼容：Hi-Z 已退役（决策 109）
     if (meshletCull) app.setMeshletCullEnabled(true);
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);

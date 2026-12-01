@@ -47,9 +47,9 @@ updated: 2026-11-27
 | 18 | `f1-gpu-scene` | `--selftest 40 --gpu-scene` | `[SceneGpu] GPU batch ready`、`[SceneGpu] indirect batch | groups=` | GPU 驱动提交主路径（按组实例化） |
 | 19 | `f1b-merged-buffers` | `--selftest 40 --gpu-scene` | `[SceneGpu] merged buffers built` | F1-b 全局合并顶点/索引缓冲 + 一条 indirect |
 | 20 | `f1b-merged-off` | `--selftest 40 --gpu-scene --no-merged-buffers` | `[SceneGpu] GPU batch ready`、`[SceneGpu] indirect batch | groups=` | 回退到每模型 indirect |
-| 21 | `f1c-hiz-off` | `--selftest 80 --gpu-scene --no-hiz` | `[SceneGpu] cull stats |`、`hizEnabled=0` | Hi-Z 关闭后的对照路径（视锥剔除仍在） |
+| 21 | `f1c-hiz-off` | `--selftest 80 --gpu-scene --no-hiz` | `[SceneGpu] cull stats |`、`hizTests=` | 兼容开关：Hi-Z 金字塔与遮挡剔除已于决策 109 删除，剔除只剩视锥与屏幕误差两级 |
 | 22 | `f1d-stable-path` | `--selftest 120 --gpu-scene` | `[SceneGpu] cull stats |`、`stable=`、`rebuilds=`、`flattenUs=` | 结构签名命中时跳过摊平与 instances/groups 上传，稳定帧只剩 frameData 上传 |
-| 23 | `f1d-sync-validation` | `--selftest 60 --gpu-scene --validation-features sync` | `[Diag] validation features enabled: synchronization`、`[Validation] errors=0 warnings=0` | 同步校验（syncval）0 错误，Hi-Z 屏障与跨帧复用无先读后写冲突 |
+| 23 | `f1d-sync-validation` | `--selftest 60 --gpu-scene --validation-features sync` | `[Diag] validation features enabled: synchronization`、`[Validation] errors=0 warnings=0` | 同步校验（syncval）0 错误，跨帧描述符/缓冲复用无先读后写冲突 |
 | 24 | `f1e-screen-space` | `--selftest 40 --gpu-scene --gpu-scene-min-px 8` | `[SceneGpu] cull stats |`、`screenTests=`、`[Validation] errors=0 warnings=0` | 屏幕空间误差剔除：投影过小的组被剔除，`stats[2]` 有测试/剔除计数 |
 | 25 | `f1e-external-instances` | `--selftest 40 --gpu-scene --gpu-scene-external 4` | `[SceneGpu] external instances | count=4`、`external=4`、`[Validation] errors=0 warnings=0` | 外部实例（粒子/体素入口）与 ECS 实例共用分组、合并缓冲与同一条 indirect 命令 |
 | 26 | `f2-streaming-world` | `--selftest 90 --streaming-world 2` | `[Streaming] world ready | radius=2`、`[Streaming] chunks=25`、`[Validation] errors=0 warnings=0` | 流送世界在构造期建立并填满 5x5 环形（半径 3 时 49 个 chunk 实体，仍低于地形 GPU 选择的 64 slot 上限） |

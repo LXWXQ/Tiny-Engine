@@ -242,19 +242,10 @@ cubeFieldBuilt = 0;
     // 模型被销毁后释放缓存的子网格 AABB，避免指针复用带来的错配。
     void forgetModel(const Model* model);
 
-    // F1-c：Hi-Z 遮挡剔除。在几何 Pass 之后调用，用本帧的 G-Buffer 位置重建金字塔；
-    // 剔除用的是上一帧建好的那一份（错开一帧，相机帧间连续时几乎看不出差别）。
-    void buildHiZ(VkCommandBuffer commandBuffer, const FrameInfo& frameInfo,
-                  VkImageView positionView, VkExtent2D extent);
-
-    // 登记某个帧槽位的 G-Buffer 位置视图。须在 init()/resize() 里调用：
-    // Hi-Z 的构建描述符只在这时写，录制期间不再更新（否则会让在录的命令缓冲失效）。
-    void setHiZSource(uint32_t frameInFlightIndex, VkImageView positionView, VkExtent2D extent);
 
     // 退出时打一行累计剔除统计（--stats-frame 调用）。回读值滞后两帧，这里只做观测。
     void logCullSummary() const;
 
-    bool isHiZReady() const { return hizReady; }
     // T-08：持久场景（先只读骨架）。消费者尚未接入，只用于验证编号稳定与脏区间上传量。
     // P2 度量：每 N 帧把结构标记为失效一次，用来取"稳态重建"样本。
     uint32_t forceRebuildEvery = 0;   // P2 度量：强制重建周期（0 = 关）
@@ -320,17 +311,6 @@ private:
         bool valid = false;
     };
 
-    // 每帧槽位一份 Hi-Z 金字塔：mip0 由 G-Buffer 位置生成，之后逐级 2x2 取最远。
-    // 布局恒为 GENERAL，屏障全部手动管理（不进 RenderGraph 跟踪）。
-    struct HiZFrame
-    {
-        VkImage image = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
-        VkImageView fullView = VK_NULL_HANDLE;
-        std::vector<VkImageView> mipViews;
-        VkExtent2D extent{};
-        uint32_t mipLevels = 0;
-    };
 
     // 一个视图独占的每帧资源。两个视图共享实例缓冲与组表，剔除结果互不干扰。
     struct ViewResources
@@ -369,9 +349,6 @@ private:
     void destroyMergedMesh();
     void uploadDeviceLocal(GpuBuffer& destination, const void* data, VkDeviceSize size);
 
-    void ensureHiZ(VkExtent2D extent);
-    void destroyHiZ();
-    void writeHiZDescriptors();
 
     void buildInstances(FrameInfo& frameInfo);
     uint64_t computeStructureSignature(const FrameInfo& frameInfo) const;
@@ -390,18 +367,6 @@ private:
     VkPipelineLayout computePipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<ComputePipeline> cullPipeline;
 
-    // Hi-Z：构建/降采样两条 compute 管线（共用一套「采样源 + 存储图像」描述符布局）。
-    VkDescriptorSetLayout hizSetLayout = VK_NULL_HANDLE;
-    VkPipelineLayout hizPipelineLayout = VK_NULL_HANDLE;
-    VkDescriptorPool hizPool = VK_NULL_HANDLE;
-    std::unique_ptr<ComputePipeline> hizBuildPipeline;
-    std::unique_ptr<ComputePipeline> hizDownsamplePipeline;
-    std::array<HiZFrame, kFramesInFlight> hiz{};
-    std::array<std::vector<VkDescriptorSet>, kFramesInFlight> hizSets{};
-    std::array<VkImageView, kFramesInFlight> hizPositionViews{};
-    VkSampler hizSampler = VK_NULL_HANDLE;
-    VkExtent2D hizExtent{};
-    bool hizReady = false;
 
     std::array<FrameResources, kFramesInFlight> frames{};
     uint32_t instanceCapacity = 0;

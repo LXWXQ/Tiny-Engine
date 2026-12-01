@@ -35,7 +35,7 @@ const std::vector<UsageLine> kCatalog = {
     { "渲染", "--gpu-scene-min-px <px>", "GPU 提交的屏幕空间剔除阈值（像素）" },
     { "渲染", "--gpu-scene-external <n>", "外部实例数（粒子/体素共用的提交入口）" },
     { "渲染", "--no-merged-buffers", "不合并静态网格缓冲" },
-    { "渲染", "--no-hiz", "关掉 Hi-Z 遮挡剔除" },
+    { "渲染", "--no-hiz", "兼容开关：Hi-Z 遮挡剔除已退役（决策 109）" },
     { "渲染", "--no-shadows", "关掉方向光级联阴影（排查 / 对比用）" },
     { "渲染", "--no-shadow-batch", "阴影退回 CPU 逐模型提交，不复用合并网格的剔除结果（P4-5 回退 / A-B）" },
     { "渲染", "--no-terrain-batch", "关掉地形合批（逐 chunk 绘制）" },
