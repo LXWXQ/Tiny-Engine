@@ -40,6 +40,7 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
 | P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 落装配后自测 p6-2m 与 teapot | 2026-12-01 |
+| P6-1-规模化 | dev | W-1 | `wt/p6-1-scale` | `dbc5415` | 无接缝（tools/meshlet 例外） | `tools/meshlet/**` | 把切分工具跑到 200 万三角形（p6-2m.obj），产出可复现的 clusters.idx 与装载/切分耗时基准 | 交 A/B 两组读数 + 边界与确定性断言 | 2026-12-01 |
 | P2-drawcount | dev | W-2 | `wt/p2-drawcount` | `be46524` | 无接缝 | `src/Render/SceneGpuBatch.{h,cpp}` | default 档 104 draws → ≤40，Geometry pass 中位数 1.389 → ≤1.0 ms | 交 L1 + 前后 telemetry 对照 | 2026-12-01 |
 
 > 第三波两条轨道已于 2026-12-01 合并：`92cb80d`（P6-3 GPU 路径，源 `wt/p6-3-rt`）、`be46524`（flattenUs 口径纠偏，源 `wt/p2-flatten`）。
