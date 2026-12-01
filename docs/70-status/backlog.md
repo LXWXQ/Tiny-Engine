@@ -31,6 +31,7 @@ updated: 2026-12-01
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 GPU 提交路径回归 | 复现 +17.5%（default 1.6363 vs `--no-merged-buffers` 1.3930 ms），`--no-gpu-scene` 与后者逐位相同 → 属于 GPU 驱动提交路径；`--voxel-world 1` 同内容 A/B 为 +27%；render-scale 0.25 与正对墙机位下差距消失 → 每片元成本（决策 108 已否证五个假设） | 验证深度前到后排序（`--no-depth-sort` A/B）与按材质切分 draw；修好后让 default 不慢于 `7e7bdd2` |
+| 几何管线 split（discard 拖累 early-Z） | 探针实测：把 `shaders/mrt.frag` 里 4 处 `discard;` 换成空语句后，**两条臂各自快 0.28~0.36 ms**（`--gpu-scene` 1.6363 → 1.2729、`--no-merged-buffers` 1.3930 → 1.1088），说明 `discard` 的存在让整条几何管线对所有材质失去 early-Z/hi-Z；同时 P2 那 17.5% 只缩小到 14.8%，其余仍是「单条 draw 内多材质 bindless 采样」的每片元成本 | 拆成「不透明」与「alpha-test」两条几何管线，按材质 `alphaMasked` 选管线、合批按管线分桶；预计回收 0.28 ms 量级，比追剩下的 14.8% 划算 |
 
 **已知阻塞**
 
