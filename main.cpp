@@ -219,6 +219,8 @@ bool audioSpatialTest = false;
     // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
     bool meshletPerCluster = false;
     bool meshletFullIndex = false;
+    bool meshletSkipIndexCopy = false;
+bool meshletRunCommands = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -330,6 +332,18 @@ bool audioSpatialTest = false;
     if (arg == "--meshlet-full-index")
     {
         meshletFullIndex = true;
+        continue;
+    }
+    // 决策 113 归因探针：跳过 stage 14 的索引拷贝，只留扫描。
+    if (arg == "--meshlet-skip-index-copy")
+    {
+        meshletSkipIndexCopy = true;
+        continue;
+    }
+    // 决策 113：run 合并命令臂（连续可见簇合一条命令，索引一条都不搬）。
+    if (arg == "--meshlet-run-commands")
+    {
+        meshletRunCommands = true;
         continue;
     }
     // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
@@ -981,6 +995,8 @@ diagOptions.cubeField = value;
     if (meshletCull) app.setMeshletCullEnabled(true);
     if (meshletPerCluster) app.setMeshletPerCluster(true);   // 必须在装载资产之前
     if (meshletFullIndex) app.setMeshletFullIndex(true);     // 必须在装载资产之前
+    if (meshletSkipIndexCopy) app.setMeshletSkipIndexCopy(true);   // 必须在装载资产之前
+    if (meshletRunCommands) app.setMeshletRunCommands(true);       // 必须在装载资产之前
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);

@@ -1616,6 +1616,9 @@ bool MeshletCullPass::selfTest(std::string& report) const
                                      inputs.compactIndexBuffer != VK_NULL_HANDLE &&
                                      inputs.singleCommandBuffer != VK_NULL_HANDLE &&
                                      inputs.indexBaseBuffer != VK_NULL_HANDLE;
+        // 决策 113：run 合并命令臂只额外需要索引基址（binding 10），
+        // 全局索引表（binding 7）它并不读；紧凑表与唯一命令也不碰。
+        const bool runCommands = inputs.runCommands && inputs.indexBaseBuffer != VK_NULL_HANDLE;
 
         VkDescriptorBufferInfo infos[11];
         infos[0] = VkDescriptorBufferInfo{ clusterBuffer, 0, VK_WHOLE_SIZE };
@@ -1631,7 +1634,8 @@ bool MeshletCullPass::selfTest(std::string& report) const
                                           0, VK_WHOLE_SIZE };
         infos[9] = VkDescriptorBufferInfo{ indexCompaction ? inputs.singleCommandBuffer : gpu_->hzbDummy.buffer,
                                           0, VK_WHOLE_SIZE };
-        infos[10] = VkDescriptorBufferInfo{ indexCompaction ? inputs.indexBaseBuffer : gpu_->hzbDummy.buffer,
+        infos[10] = VkDescriptorBufferInfo{ (indexCompaction || runCommands) ? inputs.indexBaseBuffer
+                                                                           : gpu_->hzbDummy.buffer,
                                            0, VK_WHOLE_SIZE };
         VkWriteDescriptorSet writes[11]{};
         for (uint32_t i = 0; i < 11u; ++i)
@@ -1744,7 +1748,26 @@ bool MeshletCullPass::selfTest(std::string& report) const
                 dispatchCompact(11u, superGroups);  // 每超块三角形求和
                 dispatchCompact(12u, 1u);           // 超块前缀和 + 唯一命令落地
                 dispatchCompact(13u, chunkGroups);  // 每块三角形基址
-                dispatchCompact(14u, groups);       // 逐簇拷贝索引
+                if (indexCopyEnabled_)
+                {
+                    // 决策 113：一个 workgroup 拷一个簇，所以组数 = clusterCount。
+                    dispatchCompact(14u, gpu_->clusterCount);
+                }
+            }
+            // 决策 113：run 合并命令。run 内的簇索引连续，命令用 firstIndex 指全表，
+            // 所以这条臂一条索引都不搬，只多一遍按 run 起点的扫描。
+            if (runCommands && viewIndex == 0u)
+            {
+                const uint32_t numChunks = (gpu_->clusterCount + 63u) / 64u;
+                const uint32_t numSupers = (numChunks + 63u) / 64u;
+                const uint32_t chunkGroups = (numChunks + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+                const uint32_t superGroups = (numSupers + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+                dispatchCompact(15u, chunkGroups);  // 每块 run 数
+                dispatchCompact(16u, superGroups);  // 每超块 run 求和
+                dispatchCompact(17u, 1u);           // 超块前缀和 + run 数落地
+                dispatchCompact(18u, chunkGroups);  // 每块 run 基址
+                dispatchCompact(19u, gpu_->clusterCount);  // run 包头（firstIndex）
+                dispatchCompact(20u, gpu_->clusterCount);  // run 包尾（indexCount）
             }
         }
         return true;

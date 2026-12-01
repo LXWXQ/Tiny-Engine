@@ -64,7 +64,8 @@ struct DrawCommand
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Clusters { ClusterRec clusters[]; };
-layout(std430, set = 0, binding = 1) writeonly buffer Commands { DrawCommand commands[]; };
+// 决策 113：stage 20 要回读 stage 19 写的 firstIndex，所以这里不能是 writeonly。
+layout(std430, set = 0, binding = 1) buffer Commands { DrawCommand commands[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Hzb { float hzb[]; };
 layout(std430, set = 0, binding = 3) buffer State { uint state[]; };
 layout(std430, set = 0, binding = 4) readonly buffer Bands { uint bands[]; };
@@ -471,30 +472,56 @@ uint clusterTriCount(uint index)
     return unpackTriangleCount(clusters[index].head.y);
 }
 
-// 压缩权重：triWeight = false 时每条发射记 1（命令表用，stage 5..9），
-// true 时记三角形数（紧凑索引用，stage 10..14）。判据与顺序完全一致。
-uint compactWeight(uint index, bool triWeight)
+// 压缩权重：mode 决定每条发射记多少。判据与顺序完全一致，所以三套扫描共用同一组 stage。
+//   kWeightCount —— 记 1（命令表用，stage 5..9）
+//   kWeightTri   —— 记三角形数（紧凑索引用，stage 10..14）
+//   kWeightRun   —— run 起点记 1（决策 113：run 合并命令，stage 15..19）
+const uint kWeightCount = 0u;
+const uint kWeightTri = 1u;
+const uint kWeightRun = 2u;
+
+// 决策 113：连续被选中的簇在簇序上连续，而 indexBase 是按簇累积的，所以一整段连续
+// 可见簇的全局索引也是连续的一段 —— 一条命令就能画完，firstIndex 直接指全表。
+// 这样一帧不搬任何索引（决策 112 的紧凑表拷贝要搬 5 MB、0.12 ms）。
+bool runStartOf(uint index)
+{
+    if (!takeCluster(index))
+    {
+        return false;
+    }
+    return (index == 0u) || !takeCluster(index - 1u);
+}
+
+uint compactWeight(uint index, uint mode)
 {
     if (!takeCluster(index))
     {
         return 0u;
     }
-    return triWeight ? clusterTriCount(index) : 1u;
+    if (mode == kWeightTri)
+    {
+        return clusterTriCount(index);
+    }
+    if (mode == kWeightRun)
+    {
+        return runStartOf(index) ? 1u : 0u;
+    }
+    return 1u;
 }
 
-void stageChunkCount(uint chunk, bool triWeight)
+void stageChunkCount(uint chunk, uint mode)
 {
     uint begin = chunk * kCompactChunk;
     uint end = min(begin + kCompactChunk, pc.clusterCount);
     uint count = 0u;
     for (uint i = begin; i < end; ++i)
     {
-        count += compactWeight(i, triWeight);
+        count += compactWeight(i, mode);
     }
     scratch[chunk] = count;
 }
 
-void stageSuperSum(uint super, bool triWeight)
+void stageSuperSum(uint super, uint mode)
 {
     uint numChunks = compactNumChunks();
     uint begin = super * kCompactSuper;
@@ -507,7 +534,7 @@ void stageSuperSum(uint super, bool triWeight)
     scratch[2u * numChunks + super] = sum;
 }
 
-void stageSuperScan(bool triWeight)
+void stageSuperScan(uint mode)
 {
     uint numChunks = compactNumChunks();
     uint numSupers = compactNumSupers();
@@ -518,7 +545,7 @@ void stageSuperScan(bool triWeight)
         scratch[2u * numChunks + numSupers + s] = acc;
         acc += sum;
     }
-    if (triWeight)
+    if (mode == kWeightTri)
     {
         // 紧凑索引臂：总三角形数只有这里知道，唯一的间接命令就在这里落地。
         // indexCount 由 GPU 决定，CPU 不读回（决策 112）。
@@ -537,7 +564,7 @@ void stageSuperScan(bool triWeight)
     counters[pc.viewIndex] = min(acc, pc.maxCommands);
 }
 
-void stageChunkOffset(uint chunk, bool triWeight)
+void stageChunkOffset(uint chunk, uint mode)
 {
     uint numChunks = compactNumChunks();
     uint super = chunk / kCompactSuper;
@@ -574,9 +601,14 @@ void stageWrite(uint index)
 
 // stage 14：把可见簇的全局索引拷进紧凑表。偏移同样是「块基址 + 块内三角形 rank」，
 // 与命令表同一套顺序，只是单位是三角形而不是条命令。
-void stageWriteIndices(uint index)
+// 决策 113：一个 workgroup 拷一个簇，组内 64 个线程在簇内跨步。
+// 决策 112 的写法是「一个线程拷一个簇」（42,347 个线程里只有 8,066 个在干活，
+// 每个线程串行搬 ~156 个 uint），实测拷贝单项 0.21 ms、有效带宽只有 ~24 GB/s。
+// 换成整组协作之后读写都是连续的合并访存。
+void stageWriteIndices()
 {
-    if (!takeCluster(index))
+    uint index = gl_WorkGroupID.x;
+    if (index >= pc.clusterCount || !takeCluster(index))
     {
         return;
     }
@@ -586,16 +618,89 @@ void stageWriteIndices(uint index)
     uint rank = 0u;
     for (uint i = begin; i < index; ++i)
     {
-        rank += compactWeight(i, true);
+        rank += compactWeight(i, kWeightTri);
     }
     uint triBase = scratch[numChunks + chunk] + rank;
-    uint triCount = clusterTriCount(index);
+    uint count = clusterTriCount(index) * 3u;
     uint src = indexBase[index];
     uint dst = triBase * 3u;
-    for (uint k = 0u; k < triCount * 3u; ++k)
+    for (uint k = gl_LocalInvocationIndex; k < count; k += 64u)
     {
         compactIndices[dst + k] = globalIndices[src + k];
     }
+}
+
+// 决策 113：run 合并命令拆成两遍，每遍都是一个 workgroup 看一个簇，
+// 谁都不做串行前扫 —— 第一版在一个线程里顺扫 run 尾巴，单条 8,066 簇的 run
+// 就让那个 workgroup 成了整帧的尾巴（SceneGpuCull 0.4488 -> 0.8219）。
+// 两遍共享同一个槽位公式：槽位 = 块基址 + 块内 run 起点数。
+// [0, pos) 里的 run 起点数。包头用 pos = start 得到 run 序号；
+// 包尾用 pos = last + 1 得到「这个 run 是第几个」，所以序号要再减一。
+// 关键：run 可能横跨多个块，所以包头和包尾必须用同一个「从头数」的口径，
+// 不能各自用自己所在块的基址（第一版就是这么错开一条命令的）。
+uint runCountBefore(uint pos)
+{
+    uint numChunks = compactNumChunks();
+    uint chunk = pos / kCompactChunk;
+    if (chunk >= numChunks)
+    {
+        // pos == clusterCount 且正好整除：最后一块基址 + 最后一块的 run 数。
+        return scratch[numChunks + (numChunks - 1u)] + scratch[numChunks - 1u];
+    }
+    uint begin = chunk * kCompactChunk;
+    uint rank = 0u;
+    for (uint i = begin; i < pos; ++i)
+    {
+        rank += runStartOf(i) ? 1u : 0u;
+    }
+    return scratch[numChunks + chunk] + rank;
+}
+
+// stage 19：run 的包头 —— firstIndex 直接指全索引表里的那一段连续簇。
+void stageWriteRunStart()
+{
+    uint index = gl_WorkGroupID.x;
+    if (index >= pc.clusterCount || !runStartOf(index))
+    {
+        return;
+    }
+    uint slot = runCountBefore(index);
+    if (slot >= pc.maxCommands)
+    {
+        return;
+    }
+    DrawCommand cmd;
+    cmd.indexCount = 0u;
+    cmd.instanceCount = (pc.debugInstances == 0u) ? 1u : pc.debugInstances;
+    cmd.firstIndex = indexBase[index];
+    cmd.vertexOffset = 0;
+    cmd.firstInstance = 0u;
+    commands[pc.viewIndex * pc.maxCommands + slot] = cmd;
+}
+
+// stage 20：run 的包尾 —— 只有 run 的最后一个簇会进来，把 indexCount 补齐。
+// indexCount 不需要任何前缀和：run 内的簇在簇序上连续、indexBase 也是累积的，
+// 所以 [indexBase[start], indexBase[last+1]) 正好是这一整段簇的索引。
+void stageWriteRunLength()
+{
+    uint last = gl_WorkGroupID.x;
+    if (last >= pc.clusterCount || !takeCluster(last))
+    {
+        return;
+    }
+    if (last + 1u < pc.clusterCount && takeCluster(last + 1u))
+    {
+        return;   // 不是 run 的尾巴
+    }
+    uint base = pc.viewIndex * pc.maxCommands;
+    uint slot = runCountBefore(last + 1u) - 1u;   // 这个 run 的序号（0 起）
+    if (slot >= pc.maxCommands)
+    {
+        return;
+    }
+    DrawCommand cmd = commands[base + slot];
+    cmd.indexCount = indexBase[last + 1u] - cmd.firstIndex;
+    commands[base + slot] = cmd;
 }
 
 void stageCompact()
@@ -672,7 +777,7 @@ void main()
         {
             return;
         }
-        stageChunkCount(chunk, false);
+        stageChunkCount(chunk, kWeightCount);
         return;
     }
     if (pc.stage == 6u)
@@ -682,7 +787,7 @@ void main()
         {
             return;
         }
-        stageSuperSum(super, false);
+        stageSuperSum(super, kWeightCount);
         return;
     }
     if (pc.stage == 7u)
@@ -691,7 +796,7 @@ void main()
         {
             return;
         }
-        stageSuperScan(false);
+        stageSuperScan(kWeightCount);
         return;
     }
     if (pc.stage == 8u)
@@ -701,7 +806,7 @@ void main()
         {
             return;
         }
-        stageChunkOffset(chunk, false);
+        stageChunkOffset(chunk, kWeightCount);
         return;
     }
     if (pc.stage == 9u)
@@ -722,7 +827,7 @@ void main()
         {
             return;
         }
-        stageChunkCount(chunk, true);
+        stageChunkCount(chunk, kWeightTri);
         return;
     }
     if (pc.stage == 11u)
@@ -732,7 +837,7 @@ void main()
         {
             return;
         }
-        stageSuperSum(super, true);
+        stageSuperSum(super, kWeightTri);
         return;
     }
     if (pc.stage == 12u)
@@ -741,7 +846,7 @@ void main()
         {
             return;
         }
-        stageSuperScan(true);
+        stageSuperScan(kWeightTri);
         return;
     }
     if (pc.stage == 13u)
@@ -751,17 +856,67 @@ void main()
         {
             return;
         }
-        stageChunkOffset(chunk, true);
+        stageChunkOffset(chunk, kWeightTri);
         return;
     }
     if (pc.stage == 14u)
     {
-        uint index = gl_GlobalInvocationID.x;
-        if (index >= pc.clusterCount)
+        // 每个 workgroup 负责一个簇（dispatch 的组数 = clusterCount），
+        // 所以这里不按 gl_GlobalInvocationID 判空，越界由 stageWriteIndices 自己挡。
+        stageWriteIndices();
+        return;
+    }
+    // stage 15..19（决策 113）：同一套分块/超块扫描，权重换成 run 起点，
+    // 然后每个 run 起点写一条命令。这一臂一条索引都不搬。
+    if (pc.stage == 15u)
+    {
+        uint chunk = gl_GlobalInvocationID.x;
+        if (chunk >= compactNumChunks())
         {
             return;
         }
-        stageWriteIndices(index);
+        stageChunkCount(chunk, kWeightRun);
+        return;
+    }
+    if (pc.stage == 16u)
+    {
+        uint super = gl_GlobalInvocationID.x;
+        if (super >= compactNumSupers())
+        {
+            return;
+        }
+        stageSuperSum(super, kWeightRun);
+        return;
+    }
+    if (pc.stage == 17u)
+    {
+        if (gl_GlobalInvocationID.x != 0u)
+        {
+            return;
+        }
+        stageSuperScan(kWeightRun);   // 顺带把 run 数写进 counters[viewIndex]
+        return;
+    }
+    if (pc.stage == 18u)
+    {
+        uint chunk = gl_GlobalInvocationID.x;
+        if (chunk >= compactNumChunks())
+        {
+            return;
+        }
+        stageChunkOffset(chunk, kWeightRun);
+        return;
+    }
+    if (pc.stage == 19u)
+    {
+        // 每个 workgroup 负责一个簇，只有 run 起点会真写命令（组数 = clusterCount）。
+        stageWriteRunStart();
+        return;
+    }
+    if (pc.stage == 20u)
+    {
+        // 同上，只有 run 的最后一个簇会进来补 indexCount。
+        stageWriteRunLength();
         return;
     }
 }

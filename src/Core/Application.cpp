@@ -1076,6 +1076,9 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
             geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(meshletPerClusterRequested);
         if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(meshletFullIndexRequested);
+        if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+            geometryPassPtr->getGeometrySystem()->setMeshletSkipIndexCopy(meshletSkipIndexCopyRequested);
+    geometryPassPtr->getGeometrySystem()->setMeshletRunCommands(meshletRunCommandsRequested);
         // P6-3 装配：装载 clusters.idx 并打开整批簇路径。必须在 initAll 之后 ——
         // MeshletRenderPath 依赖 device 与已建好的几何管线布局；资产缺失时只关自己，不拦启动。
         if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
@@ -2263,6 +2266,26 @@ void FirstApp::setMeshletPerCluster(bool on)
         return;
     }
     geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(on);
+}
+
+void FirstApp::setMeshletSkipIndexCopy(bool on)
+{
+    meshletSkipIndexCopyRequested = on;
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletSkipIndexCopy(on);
+}
+
+void FirstApp::setMeshletRunCommands(bool on)
+{
+    meshletRunCommandsRequested = on;
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletRunCommands(on);
 }
 
 void FirstApp::setMeshletFullIndex(bool on)

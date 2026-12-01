@@ -48,8 +48,14 @@ public:
     // 决策 111 的对照臂：整批簇仍用「全索引单命令 + VS 读 state[] 退化」。
     // 缺省是决策 112 的紧凑索引单命令（indexCount 由 GPU 写）。
     void setMeshletFullIndex(bool on) { meshletFullIndex = on; }
+    // 决策 113 归因探针：不跑 stage 14 的索引拷贝（渲染继续用上一帧的紧凑表）。
+    void setMeshletSkipIndexCopy(bool on) { meshletSkipIndexCopy = on; }
+    // 决策 113：run 合并命令臂（连续可见簇合一条命令，索引不搬）。
+    void setMeshletRunCommands(bool on) { meshletRunCommands = on; }
     bool meshletPerCluster = false;
     bool meshletFullIndex = false;
+    bool meshletSkipIndexCopy = false;
+    bool meshletRunCommands = false;
     // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
     void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
     bool meshletRenderEnabled = false;
@@ -117,6 +123,7 @@ private:
     // 单命令臂是否接好（展开表 + state[] 描述符都成功）：失败时 render() 退回逐簇命令表。
     bool meshletSingleCommandReady = false;
     bool meshletIndexCompactionReady = false;
+    bool meshletRunCommandReady = false;
     // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
     uint32_t meshletLastFrameIndex = 0u;
     std::unique_ptr<Pipeline> skyboxPipeline;

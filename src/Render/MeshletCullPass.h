@@ -77,7 +77,10 @@ namespace tiny::meshlet
         VkBuffer globalIndexBuffer = VK_NULL_HANDLE;   // uint32[] 展开后的全局索引表（只读）
         VkBuffer compactIndexBuffer = VK_NULL_HANDLE;  // uint32[] 可见簇的紧凑索引表（写）
         VkBuffer singleCommandBuffer = VK_NULL_HANDLE; // 一条 VkDrawIndexedIndirectCommand（GPU 写）
-        VkBuffer indexBaseBuffer = VK_NULL_HANDLE;     // uint32[clusterCount] 每簇在全局表里的起点
+        VkBuffer indexBaseBuffer = VK_NULL_HANDLE;     // uint32[clusterCount+1] 每簇在全局表里的起点
+        // 决策 113：run 合并命令臂。不需要额外的表 —— 命令直接指全局索引表，
+        // 连续被选中的簇合一条命令（stage 15..19）。走这条就不跑 stage 10..14。
+        bool runCommands = false;
     };
     class MeshletCullPass
     {
@@ -101,6 +104,10 @@ namespace tiny::meshlet
         // 压缩阶段二选一：默认并行（确定性、无原子），true 走历史串行版本（stage 3）。
         // 自检会把两条路径都跑一遍并逐字节比对，所以这个开关同时是 A/B 与回归入口。
         void setSerialCompact(bool on) { serialCompact_ = on; }
+        // 决策 113 归因探针：关掉 stage 14 的逐簇索引拷贝，只留 10..13 的三角形数扫描，
+        // 用来把「扫描」和「拷贝」的成本拆开。渲染侧会继续用上一帧的紧凑表。
+        void setIndexCopyEnabled(bool on) { indexCopyEnabled_ = on; }
+        bool indexCopyEnabled() const { return indexCopyEnabled_; }
         bool gpuReady() const { return gpuReady_; }
         // 纯 CPU 自检，不建窗口、不建设备；退出码就是判据。
         bool selfTest(std::string& report) const;
@@ -123,5 +130,6 @@ namespace tiny::meshlet
         bool ready_ = false;
         bool gpuReady_ = false;
         bool serialCompact_ = false;
+        bool indexCopyEnabled_ = true;
     };
 }

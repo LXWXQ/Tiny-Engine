@@ -97,6 +97,10 @@ namespace tiny::meshletrender
         VkBuffer indexBaseBuffer() const;
         void recordSingleCompact(VkCommandBuffer commandBuffer, const float viewProjection[16],
                                  const float tint[4]) const;
+        // 决策 113：run 合并命令臂 —— 命令表与命令数都由 compute 写，索引缓冲直接用全表
+        // （每条命令的 firstIndex 指向一段连续可见簇），所以一帧不搬索引。
+        void recordSingleRuns(VkCommandBuffer commandBuffer, const float viewProjection[16], const float tint[4],
+                              VkBuffer commands, VkBuffer counts, uint32_t maxCommands) const;
         // 独立自检：自己建无窗口设备，把 assetPath 指向的 clusters.idx 渲染到 256x256
         // 目标并读回，断言覆盖率与颜色。设备建不起来返回 false 并写清原因。
         static bool selfTest(const char* assetPath, std::string& report);

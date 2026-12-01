@@ -29,7 +29,8 @@ updated: 2026-12-01
 | P6-4 并行压缩 | 已完成（决策 106）：stage 5..9 分块计数 + 超块扫描 + 并行写，无原子、顺序由簇索引唯一决定；`meshlet-2m-cull` 的 SceneGpuCull 4.3891 → 0.3313 ms，提交量 8,066 簇 / 421,794 三角形一格未变 | 8 条 parity case 带 `serial=same`；teapot 因 5 次 dispatch 固定成本 +0.0082 ms |
 | P6 几何收益归因 | 已完成（决策 107）并已修正（决策 111）：89 ns 是「净成本 ÷ 簇数」的拟合值，实测命令侧 ≈38 ns/条，另 0.36 ms 是 421,794 个可见三角形自己的片元成本 | ④ 第二步按「片元 0.36 + 紧凑拷贝 ≈0.03」估收益；若做不到就按决策 107 路线 ①/③ 收尾 |
 | P6 ④ 第二步：紧凑索引单命令 | 已完成（决策 112）。cull 里 stage 10..14 按三角形数扫描并拷紧凑索引，命令 indexCount 由 GPU 写；Geometry 净成本 0.707 → 0.090 ms，与 P6-3 臂逐像素相同 | 紧凑自己花了 SceneGpuCull +0.245 ms（5 个 dispatch + 5.07 MB 拷贝），比 Geometry 省下的 0.174 ms 多，端到端仍平 |
-| P6 ④ 第三步：把紧凑挪出关键路径 | 未做。紧凑表在帧内关键路径上，白吃 0.245 ms | compactIndices / singleCommand 双缓冲，用上一帧的剔除结果画本帧；退化方案是按 cull 的 stable 计数在可见集合不变时跳过重拷（预计回收 ≈0.24 ms） |
+| P6 ④ 第三步：把紧凑挪出关键路径 | 已完成（决策 113），换了答案：不双缓冲，直接**不拷** —— 连续可见簇的全局索引本身连续，一条 `firstIndex` 命令指全表即可。cull 0.5218 → 0.4474（合并访存）→ 0.3792（run 合并），索引搬运 5 MB → 0，命令 8,066 → 1，截图与逐簇臂 0 像素差 | — |
+| P6 ④ 第四步：cull 骨架与净成本地板 | 未做。run 臂 `SceneGpuCull` 仍比无紧凑基线多 0.10 ms；`Geometry` 净成本停在 0.093 ms，与提交方式无关 | 1) `runStartOf()` 每元素两次 `state[]` 读取 → 预折叠成 1 字节，或把 stage 19/20 合成一趟；2) 拆开顶点取数（`singleVertices` 16 B/顶点、簇内重复）与片元，试量化顶点格式；3) 收干净后把 run 合并臂切成默认臂并删掉 112 的拷贝路径 |
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 GPU 提交路径回归 | 复现 +17.5%（default 1.6363 vs `--no-merged-buffers` 1.3930 ms），`--no-gpu-scene` 与后者逐位相同 → 属于 GPU 驱动提交路径；`--voxel-world 1` 同内容 A/B 为 +27%；render-scale 0.25 与正对墙机位下差距消失 → 每片元成本（决策 108 已否证五个假设） | 验证深度前到后排序（`--no-depth-sort` A/B）与按材质切分 draw；修好后让 default 不慢于 `7e7bdd2` |

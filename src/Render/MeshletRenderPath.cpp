@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -40,7 +39,7 @@ namespace tiny::meshletrender
         Buffer singleIndices;    // uint32 全局下标（簇局部 u8 + 该簇展开基址）
         // 决策 112（④ 第二步）：紧凑索引单命令。cull 的 compute 按簇升序把可见簇的
         // 索引拷进 compactIndices，并把唯一那条间接命令（indexCount 由 GPU 写）落地。
-        Buffer indexBase;        // uint32[clusterCount]，每簇在 singleIndices 里的起点
+        Buffer indexBase;        // uint32[clusterCount+1]，每簇在 singleIndices 里的起点（末项是哨兵）
         Buffer compactIndices;   // uint32[...]，只装可见簇的索引（GPU 每帧写满）
         Buffer singleCommand;    // 一条 VkDrawIndexedIndirectCommand，indexCount 由 GPU 写
         VkPipeline singlePipeline = VK_NULL_HANDLE;
@@ -301,13 +300,16 @@ namespace tiny::meshletrender
         if (useDeviceLocal)
         {
             std::vector<uint32_t> indexBase;
-            indexBase.reserve(impl->clusterCount);
+            // 决策 113：多存一项哨兵（=singleIndexCount），run 臂才能用
+            // indexBase[end] - indexBase[start] 直接算出一条 run 命令的 indexCount。
+            indexBase.reserve(impl->clusterCount + 1u);
             uint32_t cursor = 0u;
             for (const MeshletClusterPacked& cluster : asset.clusters)
             {
                 indexBase.push_back(cursor);
                 cursor += unpackTriangleCount(cluster.word1) * 3u;
             }
+            indexBase.push_back(cursor);
             if (cursor != impl->singleIndexCount)
             {
                 setError(error, "meshlet render: index base table disagrees with the expanded table");
@@ -890,6 +892,36 @@ namespace tiny::meshletrender
         // 一条间接命令：indexCount 由 stage 12 在 GPU 上写，CPU 不读回。
         vkCmdDrawIndexedIndirect(commandBuffer, impl_->singleCommand.buffer, 0u, 1u,
                                  sizeof(VkDrawIndexedIndirectCommand));
+    }
+
+    void MeshletRenderPath::recordSingleRuns(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                                            const float tint[4], VkBuffer commands, VkBuffer counts,
+                                            uint32_t maxCommands) const
+    {
+        if (!ready() || commandBuffer == VK_NULL_HANDLE || impl_->singlePipeline == VK_NULL_HANDLE ||
+            impl_->stateBuffer == VK_NULL_HANDLE || impl_->indexBase.buffer == VK_NULL_HANDLE ||
+            commands == VK_NULL_HANDLE || counts == VK_NULL_HANDLE)
+        {
+            return;
+        }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 1u,
+                                &impl_->stateSet, 0u, nullptr);
+        const VkDeviceSize offset = 0u;
+        vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
+        // 决策 113：直接绑全索引表。命令里的 firstIndex 指向某一段连续可见簇，
+        // 所以这一臂一条索引都不搬。
+        vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
+
+        float push[20];
+        std::memcpy(push, viewProjection, 16u * sizeof(float));
+        std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0u, sizeof(push), push);
+
+        // 命令数与每条命令的 indexCount 全由 compute 写，CPU 不读回。
+        vkCmdDrawIndexedIndirectCount(commandBuffer, commands, 0u, counts, 0u, maxCommands,
+                                      sizeof(VkDrawIndexedIndirectCommand));
     }
 
     void MeshletRenderPath::recordSingle(VkCommandBuffer commandBuffer, const float viewProjection[16],

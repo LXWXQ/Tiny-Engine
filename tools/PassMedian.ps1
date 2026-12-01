@@ -11,6 +11,8 @@ param(
     # visible cluster N times: cluster count unchanged, per-vertex work x N.
     [int]$MeshletInstances = 1,
     [switch]$MeshletFullIndex,
+    [switch]$MeshletSkipIndexCopy,
+[switch]$MeshletRunCommands,
     [switch]$MeshletPerCluster,
     [string]$OutDir = "",
     [string]$VulkanSdk = $env:VULKAN_SDK
@@ -31,6 +33,8 @@ param(
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletInstances 2
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletPerCluster
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletFullIndex
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletSkipIndexCopy
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletRunCommands
 #
 # Method: --selftest N --gpu-timing-csv, then drop the first -DropFrames frames
 # (pipeline cache warmup, first-frame allocations, shader compile) and take the
@@ -103,6 +107,12 @@ if ($MeshletPerCluster) {
 }
 if ($MeshletFullIndex) {
     $engineArgs += @("--meshlet-full-index")
+}
+if ($MeshletSkipIndexCopy) {
+    $engineArgs += @("--meshlet-skip-index-copy")
+}
+if ($MeshletRunCommands) {
+    $engineArgs += @("--meshlet-run-commands")
 }
 
 $missing = @()

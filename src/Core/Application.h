@@ -76,6 +76,8 @@ public:
     // false（默认）= 全索引单命令，剔除结果由顶点着色器读 state[] 退化不可见簇。
     void setMeshletPerCluster(bool on);
     void setMeshletFullIndex(bool on);
+    void setMeshletSkipIndexCopy(bool on);
+    void setMeshletRunCommands(bool on);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。
@@ -121,6 +123,8 @@ void setCsmEnabled(bool enabled);
 uint32_t meshletDebugInstancesRequested = 1u;
     bool meshletPerClusterRequested = false;
     bool meshletFullIndexRequested = false;
+    bool meshletSkipIndexCopyRequested = false;
+    bool meshletRunCommandsRequested = false;
     bool meshletRenderRequested = false;
     std::string meshletRenderAssetPath;
 

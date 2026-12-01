@@ -362,3 +362,26 @@ Release / 120 帧 / 丢 10 帧 / Runs 4 / 440 样本中位数，`p6-2m` 场景�
 **对决策 111 读数的修正**：111 记的 Geometry 1.2347 ms / 净 0.580 ms 是在
 `meshlet.vert` 只测 `kStateVisible` 的谓词下测的，等于把「可见但未发射」的父级 LOD 也画了一遍；
 改成 `visible & emitted` 之后是 0.9211 ms / 净 0.266 ms。结论方向不变，绝对值以本节为准。
+
+### ④ 第三步：不拷索引 —— run 合并命令（2026-12-01，决策 113）
+
+Release / 120 帧 / 丢 10 帧 / 取中位；p6-2m 场景，同一构建同一会话。
+
+| 臂 | Geometry | SceneGpuCull | FPS | 备注 |
+| --- | --- | --- | --- | --- |
+| plain `p6-2m` | 0.6553 | 0.0112 | 159.7–207.1 | 1 draw，2M tri |
+| `--meshlet-per-cluster` | 1.3599 | 0.2786 | 141–169 | 8,066 条命令 |
+| `--meshlet-full-index` | 0.9172 | 0.2787 | — | 1 条命令，过 7.49M 索引 |
+| 紧凑索引（决策 112 默认，合并访存拷贝） | 0.7434 | 0.4474 | 179.98–184.01 | 拷 5 MB |
+| `--meshlet-run-commands` | 0.7482 | 0.3792 | 182.05–187.26 | 0 拷贝，1 条命令 |
+
+归因（上一会话的三臂探针）：跳过拷贝 0.6761 / 0.3098，只空转 dispatch 0.6756 / 0.3299
+⇒ 5 MB 索引拷贝 ≈0.12 ms（≈42 GB/s），空转 42,347 个 workgroup 只要 ≈0.02 ms。
+合并访存后拷贝从 24 GB/s 提到 ≈68 GB/s（cull −0.0744），run 合并把拷贝整个去掉（再 −0.0682）。
+
+命令内容（p6-2m，可见集合正好一段 run）：`count=1`，`firstIndex=6000000`，
+`indexCount=1265382 = 421,794 × 3`，`instanceCount=1`。
+
+图像：`--meshlet-run-commands` / 紧凑臂 与 `--meshlet-per-cluster` 40 帧截图 **0 像素差**（1135×756，5389 色）。
+自测：`--meshlet-selftest` 9861 checks / 0 failures；`--meshlet-cull-selftest` 26 checks PASS；
+`--meshlet-render-selftest` 9 checks PASS；`[Validation] errors=0 warnings=0`，各臂 exit 0。
