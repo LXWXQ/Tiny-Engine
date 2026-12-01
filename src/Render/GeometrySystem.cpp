@@ -656,7 +656,7 @@ bool GeometrySystem::meshletGpuCullReady() const
     return meshletCullEnabled && meshletIndirectReady && meshletCullPass && meshletCullPass->gpuReady();
 }
 
-void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
+void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent)
 {
     if (!meshletGpuCullReady() || commandBuffer == VK_NULL_HANDLE || !meshletRenderPath || !meshletRenderPath->ready())
     {
@@ -682,8 +682,8 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     cullView.cameraPosition[0] = cameraPosition.x;
     cullView.cameraPosition[1] = cameraPosition.y;
     cullView.cameraPosition[2] = cameraPosition.z;
-    cullView.viewportWidth = 0u;
-    cullView.viewportHeight = 0u;
+    cullView.viewportWidth = viewportExtent.width;
+    cullView.viewportHeight = viewportExtent.height;
     cullView.lodBias = 0u;
     cullView.flags = tiny::meshlet::kCullViewFlagFrustum | tiny::meshlet::kCullViewFlagLod;
 

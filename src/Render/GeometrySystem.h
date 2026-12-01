@@ -47,7 +47,7 @@ public:
     // P6-3 第三步（GPU 剔除）：compute 必须录在动态渲染作用域之外，所以由 GeometryPass
     // 在 SceneGpuCull 那个无附件 pass 里调；随后 Geometry pass 里的 render() 只负责画。
     bool meshletGpuCullReady() const;
-    void recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo);
+    void recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent);
 
     // C1：第二遍（平面反射）用。覆盖 global set / 视图投影 / 相机位置，
     // 并开启水面以下的片元裁剪；主视角调用传 nullptr，行为完全不变。
