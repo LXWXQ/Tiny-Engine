@@ -4,8 +4,8 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~200 行
-updated: 2026-11-24
+size: ~219 行
+updated: 2026-12-01
 ---
 
 # 三场景性能基线
@@ -198,3 +198,22 @@ P2 的验收口径因此定为：**Release 构建 + 稳态重建帧**（首帧�
 对照首重建（同一 Release 构建、不带 `--rebuild-structure`）：default 4.55、10k 7.83、30k 14.67。差额就是一次性成本（合并网格构建 4.5 ms、`buckets` 首次扩容、`subMeshBoundsFor` 预热前的扫描）。
 
 **读法**：摊平只在结构签名变化时发生（实体增删、`WorldTransformComponent::sourceRevision` 变化、材质换绑）。静态场景的稳态摊平是 0.11 ms/次重建，几乎可忽略；P2 的 −70% 只能按「每次重建」计，不能按帧数平均。合并网格已按签名复用（`mergedBuild=0`），不再是大头。
+
+## P6 几何分母（Release，2026-12-01）
+
+`tools\PassMedian.ps1` 一条命令跑完（`-Config Release -Frames 120 -Runs 2`，剔前 10 帧，池化中位）。场景与命令见决策 105。
+
+| 臂 | Geometry ms | SceneGpuCull ms | draws | 提交三角形 | 提交 VS 槽 | GPU frame ms | FPS |
+|---|---|---|---|---|---|---|---|
+| `p6-2m` 单网格（分母） | 0.6557 | — | 1 | 2,000,000 | 6,000,000 | 2.747 | 200 |
+| `default`（Sponza 合并批） | 1.6343 | 0.0322 | 2 | 203,296 | 609,888 | 3.698 | ~170 |
+| `meshlet-teapot-cull`（21 簇） | 1.6351 | 0.0554 | 3 | 1,006（13 簇） | 832 | 3.723 | 170.1 |
+| `meshlet-2m`（全提交 42,347 簇） | 5.4067 | 0.0318 | 3 | 2,699,953 | 3,315,201 | 7.469 | 103.8 |
+| `meshlet-2m-cull` | 2.2774 | 4.3891 | 3 | 421,794（8,066 簇） | 516,224 | 8.835 | 88.3 |
+
+**读法**：
+
+- `p6-2m` 是 P6 判据的**分母**（单网格直画 200 万三角形）：几何阶段 −40% 门槛 `0.393 ms`，VS 调用 −60% 门槛 `2,400,000` 个顶点槽。
+- `default` 的 203,296 个三角形比 2M 那档慢 2.5 倍 —— 几何时间不由三角形数决定（决策 99、105）。
+- meshlet 臂的三角形/槽数取自 `[meshlet] submitted ...`，不是 `[SelfTest] telemetry`（后者数不到 GPU 命令表那一笔，见决策 104）。
+- `meshlet-2m-cull` 的 `SceneGpuCull` 4.3891 ms 是串行压缩的代价（≈102.4 ns/簇），比它省下的 3.13 ms 几何还多。并行压缩落地后必须重测同一张表，不能拿旧的 pass 时间作对照。

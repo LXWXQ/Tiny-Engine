@@ -2678,6 +2678,21 @@ throw std::runtime_error("GpuScene selfTest failed");
 			<< " | vertices " << perfTelemetry.vertices << std::endl;
 	}
 
+// P6 分母：GPU 剔除那一臂由 GPU 写命令、CPU 不回读，[SelfTest] telemetry 数不到它，
+// 所以单独读一次计数缓冲与命令表（两者都在 host-visible 内存里，不额外做拷贝）。
+// 读的是该帧槽上一次提交的值（最后一帧或倒数第二帧），统计口径够用。
+if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+{
+uint32_t meshletClusters = 0u;
+uint32_t meshletTriangles = 0u;
+if (geometryPassPtr->getGeometrySystem()->meshletSubmittedStats(meshletClusters, meshletTriangles))
+{
+std::cout << "[meshlet] submitted clusters " << meshletClusters
+<< " | triangles " << meshletTriangles
+<< " | vertex slots " << (meshletClusters * 64u) << std::endl;
+}
+}
+
 // F2-a：流送统计。飞行时相机跨过多个 chunk 边界，加载与卸载都必须发生；
 // 原地不动时 chunk 数应当刚好填满环形（(2r+1)^2）。
 if (streamingWorldEnabled)

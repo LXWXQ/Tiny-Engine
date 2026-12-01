@@ -193,6 +193,18 @@ Bloom 关闭的 selftest 还会检查 `[TD06] Bloom disabled: skipping Bright + 
 普通 selftest 会检查 `[TD07] ComputeProbe disabled: no probe dispatches or CPU readback`，
 只有 `--compute-test` 才允许出现 D-5 probe 的 GPU 写/CPU 读回。
 
+## P6 几何分母（`tools\PassMedian.ps1`）
+
+`bench.ps1` 只给 FPS 与波动，`--gpu-timing-csv` 只给 per-pass 时间 —— 两者都没有「同一条命令、同一机位、同一统计窗口」的对照读数。`PassMedian.ps1` 补这一块：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\PassMedian.ps1 -Config Release -Scenario meshlet-2m-cull -Frames 120 -Runs 2
+```
+
+- 每个场景跑 `-Runs` 次 `--selftest <Frames> --gpu-timing-csv`，剔前 `-DropFrames` 帧后对每个 pass 取**池化中位数**，落 `build-ninja\passtime\<stamp>\<scenario>\passtime.md`。
+- 同一次运行记录：exit 码、stderr 字节、FPS、`[SelfTest] telemetry`、`[Validation] errors/warnings`、GPU frame 中位、`[SceneGpu] cull stats`、`[meshlet] submitted clusters|triangles|vertex slots`。任一失败 exit 1。
+- 场景表：`default` / `voxel-world` / `lights-512` / `cube-field` / `p6-2m` / `meshlet-teapot` / `meshlet-teapot-cull` / `meshlet-2m` / `meshlet-2m-cull`。机位与 `bench.ps1` 同一个建立镜头。
+- 口径硬规则（决策 94/105）：FPS 抖动 3~7% 不能作判据，只认 pass 中位；探针读数依赖机位，机位必须固定；性能结论只在 Release 算数。
 ## Vulkan SDK
 
 CMake 通过 `find_package(Vulkan REQUIRED)` 自动定位。推荐设置：

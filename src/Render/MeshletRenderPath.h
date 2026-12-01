@@ -64,6 +64,11 @@ namespace tiny::meshletrender
                         VkBuffer indirectBuffer, VkBuffer countBuffer, uint32_t maxCommands) const;
         uint32_t indirectCommandCount() const;
 
+        // 诊断：读回 GPU 剔除在某个帧槽里写下的「实际绘制数」与三角形数。
+        // 计数缓冲与命令表都是 host-visible + coherent（不做 staging 拷贝），
+        // 但槽里的值来自上一次用该槽提交的帧，调用点必须已经等过那一帧。
+        bool lastBatchCounts(uint32_t frameIndex, uint32_t& outClusters, uint32_t& outTriangles) const;
+
         // 独立自检：自己建无窗口设备，把 assetPath 指向的 clusters.idx 渲染到 256x256
         // 目标并读回，断言覆盖率与颜色。设备建不起来返回 false 并写清原因。
         static bool selfTest(const char* assetPath, std::string& report);

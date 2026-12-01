@@ -656,6 +656,17 @@ bool GeometrySystem::meshletGpuCullReady() const
     return meshletCullEnabled && meshletIndirectReady && meshletCullPass && meshletCullPass->gpuReady();
 }
 
+bool GeometrySystem::meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles) const
+{
+    outClusters = 0u;
+    outTriangles = 0u;
+    if (!meshletGpuCullReady() || !meshletRenderPath || !meshletRenderPath->ready())
+    {
+        return false;
+    }
+    return meshletRenderPath->lastBatchCounts(meshletLastFrameIndex, outClusters, outTriangles);
+}
+
 void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent)
 {
     if (!meshletGpuCullReady() || commandBuffer == VK_NULL_HANDLE || !meshletRenderPath || !meshletRenderPath->ready())
@@ -1626,6 +1637,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         bool drewByGpuCull = false;
         if (meshletGpuCullReady())
         {
+            meshletLastFrameIndex = frameInfo.frameInFlightIndex;
             meshletRenderPath->recordIndirect(commandBuffer, viewProjectionColumnMajor, tint,
                                               meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex),
                                               meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex),

@@ -4,7 +4,7 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~769 行
+size: ~789 行
 updated: 2026-12-01
 ---
 
@@ -769,3 +769,20 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - `bab88a8`：`GeometrySystem::recordMeshletCull(VkCommandBuffer, FrameInfo&, VkExtent2D viewportExtent)`，由 `GeometryPass.cpp:114` 传当前 G-Buffer 的 extent —— 此前 `cullView.viewportWidth/Height` 恒为 0，剔除「在跑」但只做视锥。
 - 验证：40 帧 exit 0、`errors=0 warnings=0`、截图 `build/p63-cull.png` 茶壶可见；CPU/GPU parity mean abs diff 0.038171/255、ROI 0.004660；五个自检（9 / 9861 / 26 / 15 / 50 checks）全 exit 0。
 - 待办：`[SelfTest] telemetry` 的 `triangles` 已不含 meshlet 贡献（50068 -> 48731）；HZB 级仍空转；Release 分母未建。
+## P6 分母：先造读数，再谈判据（2026-12-01）
+
+计划书给 P6 的判据是「200 万三角形场景几何阶段 −40%、VS 调用 −60%」，但在此之前分子分母都不可测：`bench.ps1` 只给 FPS，`--gpu-timing-csv` 只有 per-pass 时间，而 `[SelfTest] telemetry` 数不到 GPU 命令表驱动的 meshlet 那一笔（决策 104）。
+
+新增 `tools\PassMedian.ps1`：一条命令 = 场景 × N 次运行 × 剔前若干帧的**池化中位**，同时输出 exit / stderr / FPS / telemetry / 验证层计数 / `[SceneGpu] cull stats` / `[meshlet] submitted ...`。并打开分子：`MeshletRenderPath::lastBatchCounts` 读常驻映射的计数缓冲与命令表（不做 staging 拷贝），`Application` 打印 `[meshlet] submitted clusters <n> | triangles <n> | vertex slots <n*64>`。
+
+Release / RTX 2070 / 1920×1080 / 120 帧 × 2 次 / 剔前 10 帧：
+
+| 臂 | Geometry ms | SceneGpuCull ms | 提交三角形 | 提交 VS 槽 |
+| --- | --- | --- | --- | --- |
+| `p6-2m` 单网格（分母） | 0.6557 | — | 2,000,000 | 6,000,000 |
+| `default`（Sponza） | 1.6343 | 0.0322 | 203,296 | 609,888 |
+| `meshlet-teapot-cull` | 1.6351 | 0.0554 | 1,006（13/21 簇） | 832 |
+| `meshlet-2m`（全提交） | 5.4067 | 0.0318 | 2,699,953 | 3,315,201 |
+| `meshlet-2m-cull` | 2.2774 | 4.3891 | 421,794（8,066/42,347 簇） | 516,224 |
+
+三条读法：① 分母 = 0.6557 ms，−40% 门槛 0.393 ms、−60% VS 门槛 2.4M 槽；② 203k 三角形的 `default` 比 2M 那档慢 2.5 倍，几何耗时不由三角形数决定；③ **剔除 pass 是串行瓶颈** —— `stageCompact()` 由单个 invocation 顺序扫簇，两点拟合 ≈102.4 ns/簇，42,347 簇花 4.3891 ms，比它省下的 3.13 ms 几何还贵。掉三角形的主因是层级 LOD（42,347 → 8,066），不是剔除，所以报收益必须同时报 emitted clusters / triangles / vertexSlots。

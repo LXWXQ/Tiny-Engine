@@ -445,6 +445,37 @@ namespace tiny::meshletrender
         return impl_ ? impl_->clusterCount : 0u;
     }
 
+    bool MeshletRenderPath::lastBatchCounts(uint32_t frameIndex, uint32_t& outClusters,
+                                            uint32_t& outTriangles) const
+    {
+        outClusters = 0u;
+        outTriangles = 0u;
+        if (!impl_)
+        {
+            return false;
+        }
+        const detail::Buffer& counters = impl_->gpuCounters[frameIndex % kFramesInFlight];
+        const detail::Buffer& commands = impl_->gpuCommands[frameIndex % kFramesInFlight];
+        if (counters.mapped == nullptr || commands.mapped == nullptr)
+        {
+            return false;
+        }
+        uint32_t count = *static_cast<const uint32_t*>(counters.mapped);
+        if (count > impl_->clusterCount)
+        {
+            count = impl_->clusterCount;
+        }
+        const auto* written = static_cast<const VkDrawIndexedIndirectCommand*>(commands.mapped);
+        uint64_t triangles = 0u;
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            triangles += written[i].indexCount / 3u;
+        }
+        outClusters = count;
+        outTriangles = static_cast<uint32_t>(triangles);
+        return true;
+    }
+
     void MeshletRenderPath::record(VkCommandBuffer commandBuffer, const float viewProjection[16],
                                    const float tint[4]) const
     {

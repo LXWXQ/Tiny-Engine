@@ -49,6 +49,10 @@ public:
     bool meshletGpuCullReady() const;
     void recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent);
 
+    // 诊断：GPU 剔除那一臂实际画了多少簇、多少三角形。telemetry 数不到它们
+    // （命令由 GPU 写、CPU 不回读），所以验收读数单独从这里取。
+    bool meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles) const;
+
     // C1：第二遍（平面反射）用。覆盖 global set / 视图投影 / 相机位置，
     // 并开启水面以下的片元裁剪；主视角调用传 nullptr，行为完全不变。
     struct GeometryViewOverride
@@ -96,7 +100,8 @@ private:
     // P6-3 装配第三步：GPU 簇剔除。只有装载成功且设备支持 drawIndirectCount 时才建。
     std::unique_ptr<tiny::meshlet::MeshletCullPass> meshletCullPass;
     bool meshletIndirectReady = false;
-    uint32_t meshletLastEmitted = 0u;
+    // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
+    uint32_t meshletLastFrameIndex = 0u;
     std::unique_ptr<Pipeline> skyboxPipeline;
     // D3b：几何天空（1/16 微缩远景）走独立管线，画在远平面。
     std::unique_ptr<Pipeline> skyGeometryPipeline;
