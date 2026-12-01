@@ -4,7 +4,7 @@ title: 后续任务台账
 type: status
 scope: 空
 read-when: 准备开始下一项地形/规模化工作，或需要确认剩余任务顺序
-size: ~291 行
+size: ~294 行
 updated: 2026-12-01
 ---
 
@@ -30,16 +30,16 @@ updated: 2026-12-01
 | P6 几何收益归因 | 已完成（决策 107）：`--meshlet-instances N` 分叉实验 —— 同簇数下每簇顶点工作翻 8 倍，`p6-2m-meshlet-cull` 的 Geometry 只在 1.32~1.45 ms 之间来回，无趋势。结论：**成本是一条约 89 ns 的「每条 indirect 命令」固定开销**，与顶点/三角形数无关；决策 105/106 的「每顶点 1.39 ns」作废（那是拿簇数当分母除出来的） | 剩余选择：① 换 `VK_EXT_mesh_shader`（8~10 人日）；② 多簇合并成一条命令（`vkCmdDrawIndexedIndirectCount` 内做索引偏移，收益受「单命令不能再切 LOD」限制）；③ 收口 P6 成基础设施 + 已知限制，转 P7/P8 |
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
-| P2 合并批回归 | 合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%） | 定位归因，使 default 不慢于 `7e7bdd2` |
+| P2 GPU 提交路径回归 | 复现 +17.5%（default 1.6363 vs `--no-merged-buffers` 1.3930 ms），`--no-gpu-scene` 与后者逐位相同 → 属于 GPU 驱动提交路径；`--voxel-world 1` 同内容 A/B 为 +27%；render-scale 0.25 与正对墙机位下差距消失 → 每片元成本（决策 108 已否证五个假设） | 验证深度前到后排序（`--no-depth-sort` A/B）与按材质切分 draw；修好后让 default 不慢于 `7e7bdd2` |
 
 **已知阻塞**
 
 - 剔除 pass 的串行压缩已解决（决策 106：4.3891 → 0.3313 ms），但几何阶段本身仍比 plain 路径慢（决策 106 结论 2），P6 的「−40%」取决于每簇固定开销能否压下去。
 - `[SelfTest] telemetry` 的 `triangles` 不含 GPU 命令表驱动的 meshlet 三角形（决策 104），拿它当分母会漏掉被剔除的那部分。
 - Hi-Z 金字塔没有生产者：`MeshletCullView` 不带深度内容，生产帧遮挡否决恒跳过，剔除只有视锥 + LOD 两级。
-- 「与 P3 命令表同帧可切」未达成：P6 走自建命令表，`MeshDrawCommandList` 仍无 GPU 消费端。
+- 「与 P3 命令表同帧可切」未达成：P6 走自建命令表，`MeshDrawCommandList` 仍无 GPU 消费端。**裁定（2026-12-01）**：不删 —— 它是 P2 回归的候选修法（深度排序命令表 + 按材质切分），先按决策 108 的下一步验证，再决定要不要把它提升为唯一命令表。
 - draw 数判据需要同机同构建的 telemetry。
-- `kMergedBatchMinGroups` 以 `modelGroups.size()` 判断，模型分组变化时会误判。
+- `kMergedBatchMinGroups` 以 `modelGroups.size()` 判断，模型分组变化时会误判；缺「组数 0 时必须走 CPU 路径且不许空帧」的回归（`src/Render/SceneGpuBatch.h:190` / `.cpp:194`）。
 - P6 第三波复测待做。
 
 ## 队列
@@ -183,6 +183,8 @@ updated: 2026-12-01
 ## 其他遗留：Hi-Z 金字塔没有消费者（2026-11-26）
 
 P2-5 退役组级遮挡后，`scene_cull.comp` 不再声明 `hizPyramid`，但 `GeometryPass` 每帧仍然 `buildHiZ`（`--no-hiz` 可关）。两种处理：接给 P6 meshlet 的遮挡输入，或者整条链拆掉。暂时保留，别在没量过代价前删。
+
+**裁定（2026-12-01，依据决策 107）**：整条链**拆掉**，不接给 meshlet。理由是成本已经定位在「每条 indirect 命令约 89 ns」上，而簇数已被层级 LOD 选择压到 19%（42,347 → 8,066），遮挡剔除最多再省一小部分命令，收益上限远小于它的代价（每帧 0.063 ms 的 HiZBuild，约占 4.67 ms 帧时间的 1.4%，加上金字塔资源与两级同步）。执行前提：先确认 --no-hiz 与 VSM 路径（P4-1 的 HZB 图集默认不分配）没有别的消费者，再拆 GeometryPass 里的 uildHiZ 与 HiZBuild pass 计时槽。若将来 P7 距离场或 VSM 需要深度金字塔，重新建比维护一条空转链便宜。
 
 **P5-1 全量回归（2026-11-26）**：96 项 ALL PASS（`build/validation/20261126-114143`），stderr 全 0 字节。
 

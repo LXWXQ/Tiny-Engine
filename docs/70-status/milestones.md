@@ -4,7 +4,7 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~813 行
+size: ~836 行
 updated: 2026-12-01
 ---
 
@@ -811,3 +811,25 @@ Release / RTX 2070 / 1920×1080 / 120 帧 × 2 次 / 剔前 10 帧：
 | 8 | 1.4471 | 0.3081 | 8× |
 
 读法：① 顶点工作翻 8 倍、Geometry 无趋势 → 成本是**每条 indirect 命令约 89 ns** 的固定开销，与顶点/三角形数无关（决策 107）；② 105/106 的「每顶点 1.39 ns」作废，那是拿簇数当分母除出来的；③ 探针要有自证（`[meshlet] … | instances <n>`），否则「耗时不变」与「探针没生效」分不开；④ 本组照不到片元段（N 份实例重合，被早深度测试否掉）。
+
+## Hi-Z 金字塔退役：删掉没人读的那一步（2026-12-01）
+
+做完 P2 提交路径的否证式排查（决策 108）之后，顺手核了那条「Hi-Z 仍在建但没有消费者」的遗留：
+`shaders/scene_cull.comp` 里只剩一行注释提到 Hi-Z，**没有任何 HZB 采样**；`MeshletCullView` 也不带
+深度内容。也就是说 `GeometryPass` 每帧那次 `buildHiZ` 生产的是没人读的金字塔，代价 0.063 ms 一帧
+（默认帧 4.67 ms 的 1.3%），外加它自己的屏障。
+
+裁定：整条拆掉，不接给 meshlet。依据决策 107 —— 成本在「每条 indirect 命令 89 ns」上，而簇数已被
+层级 LOD 选择压到 19%（42,347 → 8,066），遮挡剔除最多再省一小部分命令，收益上限压不过这条链的代价。
+
+本次落地的是**第一步**：删掉 `src/Render/GeometryPass.cpp` 里 `HiZBuild` 那个图 pass 的注册
+（原第 130~139 行，含 `hizPass.read(gbPosition)` 与 `buildHiZ` 调用），换成一段说明为什么退役的注释。
+读数：`PassMedian -Scenario default`（Release，120 帧 × 2，剔前 10）的 pass 表里 **`HiZBuild` 这一行
+消失了**（此前 0.063 ms）；Geometry 1.6357 ms 不变（该 pass 本来不在 Geometry 计时里）；
+GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%）下量不出来，所以判据取「pass 表
+少一行 + 截图逐像素一致」而不是帧时间。截图对比：`meanAbsDiffPerChannel 0.008/255`、差异 >8 的像素
+182 / 2,073,600；`--validation-jsonl` 一次 60 帧 `errors=0 warnings=0`、stderr 0 字节。
+
+剩余待摘（第二步，未做）：`SceneGpuBatch::buildHiZ`、`hizBuildPipeline`、`HiZFrame` 资源与
+`FrameData::params.z` 那一路（现在恒为 0），以及 `RenderSettingsPanel` 的「Hi-Z 遮挡剔除」勾选与
+`--no-hiz`。它们现在是不可达分支，留着不影响正确性，但别再往上加东西。

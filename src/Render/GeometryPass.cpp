@@ -128,15 +128,12 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         geometrySystem->render(cmd, frameInfo);
     });
 
-    // F1-c：几何画完再用这一帧的位置缓冲重建 Hi-Z 金字塔。
-    // 剔除发生在 SceneGpuCull，读的是上一帧建好的那份（错开一帧）。
-    auto& hizPass = graph.addGraphicsPass("HiZBuild");
-    hizPass.read(resources.gbPosition[frame], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                 VK_ACCESS_SHADER_READ_BIT);
-    hizPass.execute([this, &frameInfo](VkCommandBuffer cmd)
-    {
-        GBuffer& gBuffer = *gBuffers[frameInfo.frameInFlightIndex];
-        sceneGpuBatch->buildHiZ(cmd, frameInfo, gBuffer.getPosition().view,
-                               gBuffer.getExtent());
-    });
+    // F1-c（2026-12-01 退役）：几何画完重建 Hi-Z 金字塔的那一步已删掉。
+    // 组级遮挡随 P2-5 组级剔除一起退役后，shaders/scene_cull.comp 里再没有任何 HZB 读取
+    // （只剩一行「仍在建」的注释），MeshletCullView 也不带深度内容，所以这条链生产的是
+    // 没人读的金字塔，每帧白付一次 compute dispatch 加它的屏障（0.063 ms）。
+    // 决策 107 把 meshlet 的成本定位在「每条 indirect 命令 89 ns」、簇数又已被层级 LOD
+    // 压到 19%，遮挡剔除的收益上限远小于这条链的代价，故裁定整条拆掉而不是接给 meshlet。
+    // SceneGpuBatch::buildHiZ / hizBuildPipeline / HiZFrame 资源保留待下一步整体摘除，
+    // 现在它们只是不可达分支（FrameData::params.z 恒为 0）。
 }

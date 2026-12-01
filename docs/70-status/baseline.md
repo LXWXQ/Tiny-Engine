@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~252 行
+size: ~275 行
 updated: 2026-12-01
 ---
 
@@ -250,3 +250,25 @@ P2 的验收口径因此定为：**Release 构建 + 稳态重建帧**（首帧�
 | 8 | 1.4471 | 0.3081 | 421,794 | 8× | 8 |
 
 读法：① 顶点工作翻 8 倍、Geometry 只在 1.32~1.45 ms 之间来回（±4% 噪声），**没有趋势** → 成本挂在「每条命令」上，不挂在顶点/三角形上；② 上一节的「每顶点 1.39 ns」是拿簇数当分母除出来的假象，作废；③ 本组数据照不到片元段（N 份实例完全重合，被早深度测试否掉）；④ 探针自证靠 `instances <n>` 一列：没有它，「耗时不变」与「探针没生效」分不开。
+
+## Hi-Z 退役后（Release，2026-12-01）
+
+删掉 `GeometryPass` 的 `HiZBuild` 图 pass 之后重测（`tools\PassMedian.ps1 -Config Release -Scenario default`，
+120 帧 × 2，剔前 10，池化中位）：
+
+| pass | 中位 ms | 占帧 |
+|---|---|---|
+| Geometry | 1.6357 | 45.6% |
+| SSAO | 0.5361 | 15.0% |
+| SunFlare | 0.4449 | 12.4% |
+| Lighting | 0.2849 | 7.9% |
+| SSAOBlur | 0.2171 | 6.1% |
+| TAA | 0.1705 | 4.8% |
+| Shadow | 0.1120 | 3.1% |
+| Cloud | 0.0818 | 2.3% |
+| Present | 0.0573 | 1.6% |
+| SceneGpuCull | 0.0319 | 0.9% |
+
+读法：① 与上一张表逐行比，**少了 `HiZBuild` 一行（原 0.0635 ms）**，其余 pass 在噪声内不变；
+② Geometry 仍是 1.6357 ms（决策 108 的那 17.5% 还在，本次没动它）；③ `[SceneGpu] cull stats` 里的
+`hiz*` 字段现在恒为 0（不再有人建金字塔）；④ 帧时间差（0.06 ms）小于这一档 ±10% 的噪声，别拿它当性能结论。
