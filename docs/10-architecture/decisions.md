@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3280 行
+size: ~3318 行
 updated: 2026-12-01
 ---
 
@@ -3278,3 +3278,41 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 - 26 checks 里的第 26 条依赖机器本地文件，CI 上会退回 25；这个数字不许在文档里写成「CI 26 项」。
 - `VisibilityBuffer` 目前没有任何运行时调用点（`--visibility-buffer-selftest` 之外），本波对帧时间影响为 0。
+## 决策 99：draw 数不是几何阶段的瓶颈 —— 决策 94 的因果推断作废（2026-12-01）
+
+### 交付与验收
+
+`wt/p2-drawcount @ 1b4a72953083b827172ad53eff95ae33c7465694` → `47b3443`。改动 `src/Render/SceneGpuBatch.cpp` +8/−1、`.h` +4：`useGpuPath()` 原来只看实例数（`gpuSceneMinInstances = 256`），Sponza 型场景 23 个可见实例却有 103 个子网格，于是永远退回 CPU 逐子网格提交；现在加 `kMergedBatchMinGroups = 16u`，组数达标即走合并批。
+
+- Guard：`PASS 2 changed file(s) vs be46524`。
+- 主树 `[8/8] Linking` 通过；我在本机复现：`[SceneGpu] indirect batch | groups=103 instances=103`、`telemetry: draw calls 2 | triangles 48731 | vertices 146193`、`120 frames in 1.12 s (107 FPS)`（W-2 本机报 125 FPS，机器负载差异）。
+- 逐像素：W-2 的 `tools\Baseline.ps1 Save/Diff` → `mean diff = 0.0641 (limit 2)`、`[baseline] DIFF PASS`；16 个 GPU pass 全部 ok。我这边以 L2 的 `p3-baseline-diff` 为准，跑完才写进结论。
+
+### 关键发现：合并批之后几何阶段几乎没变快
+
+同场景同构建 A/B：`Geometry pass 中位 0.3184 ms → 0.3152 ms（−1.0%）`，而 draw calls 104 → 2、提交三角形 270459 → 48731（口径变化见下）。
+
+这两组数字放在一起只允许一个结论：**几何阶段既不是 draw-call 受限，也不是顶点/三角形受限**，它被别的东西绑住了 —— 1080p 下的片元写入/G-Buffer 带宽或该 pass 的固定开销。
+
+于是决策 94 第 3 条「104 draws 的 default 1.389 ms > 1 draw 的 200 万三角形 0.650 ms → 几何阶段是 draw-call/描述符受限」**作废**：那是拿两个不同场景做横向比较，把「场景内容差异」当成了「draw 数差异」。W-2 这次是同一场景内的 A/B，才有资格得出因果。
+
+### 对 P6 验收的影响
+
+P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上面的读数，靠减少 draw 数与提交三角形**拿不到这 40%**；要拿到，必须同时减少片元侧的工作（更小的 G-Buffer 写、可见性缓冲延后解析材质、或降低 overdraw）。这件事要写进 P6-4 的范围，别再单指望剔除。
+
+### 遥测口径变更（必须记住）
+
+`triangles` 从 270459 变成 48731 不是少画，是**口径换了**：CPU 逐子网格路径把 103 个子网格全计进遥测，GPU 合并批只计剔除后可见的 23 组。逐像素比对 PASS 证明画面没少东西。
+
+从这一刻起 `triangles` 的定义固定为「**提交给 GPU 的三角形数**」（不是场景里一共有多少）。跨波比较这两个数字没有意义；历史日志里的 270459 只能当「旧口径」看。
+
+### 遗留脆弱点（W-2 自己报的，成立）
+
+`kMergedBatchMinGroups` 判的是 `modelGroups.size()`，只在组已建好时才等于「能省下的提交数」。若谁把组构建挪到 `prepare()` 之后，或让 `modelGroups` 在某些帧暂时为空，就会在组数为 0 的帧误判回 CPU 路径（退化但不报错）；反过来若组还没建就进批路径，会画空一帧且所有断言仍绿。
+
+处置：**加一条回归用例**（组数 0 帧必须走 CPU 路径、且不许出现空帧），随「自检进默认回归」那件事一起做；在那之前台账保留这条阻塞。
+
+### 代价与边界
+
+- 合并批是默认行为（没有 flag），影响面是「所有组数 ≥16 的场景」，不只是 default 档。L2 是真正的门禁。
+- W-2 报的 `Geometry 中位 0.3184 ms` 与我在任务包里写的 `1.389 ms` 差 4 倍：那是我从 bench 的 CSV 里取的、口径不同的数字。**以后验收判据里的时间必须写清「哪条命令、哪个场景、哪一档、统计窗口」**，否则实现者复现不到，判据就成了摆设。
