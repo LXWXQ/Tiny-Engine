@@ -186,7 +186,13 @@ bool SceneGpuBatch::useGpuPath(const FrameInfo& frameInfo) const
         return false;
     if (frameInfo.settings.gpuSceneForce)
         return true;
-    // 阈值按「实例数」算：小场景（Sponza 103 个子网格）走 CPU 逐子网格反而更省。
+    // P2-drawcount：判据从「实例数」扩成「能省下的提交次数」。合并缓冲就绪时一条
+    // indirect 顶替 modelGroups.size() 次逐子网格提交；Sponza 这类「实例少、子网格多」
+    // 的档位按实例数判会永远退回 CPU 路径（103 次提交），而一条 multidraw 就画完了。
+    // 子网格很少时仍按实例数判：多付一次 dispatch 与回读延迟不值。
+    const uint32_t groupCount = static_cast<uint32_t>(modelGroups.size());
+    if (groupCount >= kMergedBatchMinGroups)
+        return true;
     return stats.submitted >= frameInfo.settings.gpuSceneMinInstances;
 }
 

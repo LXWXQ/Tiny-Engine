@@ -185,6 +185,10 @@ public:
     // 命令、帧数据、统计、组紧凑计数、remap 全部各自一份。
     static constexpr uint32_t kMaxViews = 5u;
 
+    // P2-drawcount：合并批的入场判据。这条路径一条 indirect 顶替 modelGroups.size()
+    // 次逐子网格提交，所以「能省下的提交数」够多时值得换路；子网格很少时仍按实例数判。
+    static constexpr uint32_t kMergedBatchMinGroups = 16u;
+
     // 写实例记录 + 派发剔除。必须在几何 Pass 之前录制（无需附件）。
     void prepare(VkCommandBuffer commandBuffer, FrameInfo& frameInfo);
 
