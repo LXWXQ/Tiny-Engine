@@ -1613,7 +1613,9 @@ void SceneGpuBatch::readStats(uint32_t frameInFlightIndex, uint32_t viewIndex)
         cullTotals.screenCulled += stats.screenCulled;
         cullTotals.gpuInstanceTested += stats.instanceTests;
         cullTotals.gpuInstanceVisible += stats.instanceVisible;
-        cullTotals.flattenMicros += structureMicros;
+        // 注意：structureMicros 是「自上次 60 帧清零以来的窗口累计值」，不是本帧值。
+        // 累加它等于把整窗成本在窗口内反复计一遍（P6-2m 曾因此报出 5559 µs/frame）。
+        // 帧级成本的累加改在 prepare() 里用本帧增量做。
     }
 }
 
@@ -2104,8 +2106,13 @@ void SceneGpuBatch::prepare(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
     {
         ++stableFrames;
     }
-    structureMicros += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - structureStart).count());
+    const uint64_t frameStructureMicros =
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - structureStart).count());
+    structureMicros += frameStructureMicros;
+    // 与 readStats() 的样本口径一致：只有 GPU 真跑过剔除的帧才计入帧级摊平成本。
+    if (stats.visibleGroups + stats.culledGroups > 0u)
+        cullTotals.flattenMicros += frameStructureMicros;
     stats.groups = static_cast<uint32_t>(modelGroups.size());
     // 本帧真实提交量：GPU 回读的 submitted 是两帧前的，阈值判断与日志都用这个值。
     stats.submitted = static_cast<uint32_t>(instanceScratch.size());
