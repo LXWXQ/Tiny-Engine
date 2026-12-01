@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3211 行
+size: ~3240 行
 updated: 2026-12-01
 ---
 
@@ -3209,3 +3209,32 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 - 口径修正后 `flattenUs` 与旧日志不可直接比较，历史读数（决策 94 表里的 5559）只能当「旧口径」看待。
 - `flattenMicros` 现在只统计 GPU 真跑过剔除的帧，所以当所有组都被视锥剔除时该值会停在 0 —— 这不是漏计，是定义。
+## 决策 97：第四波分工 —— 我装配、W-1 拿可见性缓冲、W-2 降 draw 数（2026-12-01）
+
+### 背景
+
+第三波之后 `--meshlet-cull-selftest` 已经在真设备上跑通（25 checks，含 GPU/CPU 逐命令一致），但 `--meshlet-cull` 仍是空开关：`GeometrySystem::render` 没有调用点。同时决策 94 的对照读数还活着 —— default 档 104 draws / 1.389 ms，p6-2m 档 1 draw / 0.650 ms，几何阶段是 draw 数受限而非三角形数受限。
+
+### 结论
+
+第四波三条线，文件面互不相交：
+
+1. **I（我）：P6-3 装配**。`src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` 由我独占。内容：装载 `clusters.idx`（`loadMeshletAsset`）→ 建 GPU 剔除资源（`initGpu`）→ 每帧 `recordCull` → 一次 `vkCmdDrawIndexedIndirect` 画完整批簇。这是 P6-4 的前置，也是 `--meshlet-cull` 从空开关变成真开关的唯一路径。
+2. **W-1：P6-5 可见性缓冲**，只碰新文件面 `src/Render/VisibilityBuffer.{h,cpp}`、`shaders/meshlet_visibility.comp`。
+3. **W-2：P2-drawcount**，只碰 `src/Render/SceneGpuBatch.{h,cpp}`，目标 default 档 104 draws → ≤40。
+
+### 为什么 P6-5 这次仍然切接缝（S-M6）
+
+按接缝纪律，没有消费者的新模块本可以不切接缝。但这里有两个下游是确定的：我第四波的装配要按它取 `image()/view()` 进 G-Buffer，P6-4 要按它定命令粒度。如果让 W-1 自定接口，我会在接线时被迫改它，那才是真返工。所以仍然冻结一次：`src/Render/VisibilityBuffer.h` 里编码（`kTriangleBits = 20`、`kClusterBits = 12`、`kEmptyPixel = 0xFFFFFFFF`）、`resolvePixels` 的纯 CPU 语义（越界簇只计入 `unknownClusters`，不报错）、`class VisibilityBuffer` 的方法集。桩 `.cpp` 让 `--visibility-buffer-selftest` 在接缝阶段就能跑通（打印 `visibility buffer: stub (P6-5 pending)` 并返 true），W-1 交付时这一行必须消失。
+
+### draw 数判据的协议（W-2 用）
+
+- 只认同一台机、同一构建配置下的**前后对照**：`--selftest 120 --gpu-timing-csv` 的 `draw calls` 与 Geometry pass 中位数，各跑 2 次取中位数。
+- FPS 不作判据（决策 94 已记：抖动 2~7%）。
+- 不许改 `--scene` 口径来凑数；default 档的数字才是验收对象。
+- 若合并会牺牲「结构变化帧完整重建」或让 `p3-baseline-diff` 逐像素变了，判打回，不许以「反正更快」为由放行。
+
+### 代价与边界
+
+- 我这条线（装配）是本波唯一的 GPU 消费点，会和 V 的 bench 抢卡：装配自测跑完立刻让出，bench 排在它之后。
+- W-1 的 P6-5 本波没有运行时收益（没有任何 pass 引用它），价值在下游：P6-4 之后 G-Buffer 可以只写 ID 不写材质属性。这一点要在台账里写清楚，别被当成「又交了个自检」。

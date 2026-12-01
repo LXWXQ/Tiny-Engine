@@ -40,7 +40,7 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
 | P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 落装配后自测 p6-2m 与 teapot | 2026-12-01 |
-| P6-5-可见性缓冲 | seam | W-1 | `wt/p6-5-vis` | `be46524` | S-M6（待切） | `src/Render/VisibilityBuffer.{h,cpp}`、`shaders/meshlet_visibility.comp` | R32_UINT 逐像素簇/三角 ID + 材质解析 + GPU 往返自检 | 等 S-M6 冻结接口 | 2026-12-01 |
+| P6-5-可见性缓冲 | dev | W-1 | `wt/p6-5-vis` | `dc1bda2` | S-M6 | `src/Render/VisibilityBuffer.{h,cpp}`、`shaders/meshlet_visibility.comp` | R32_UINT 逐像素簇/三角 ID + 材质解析 + GPU 往返自检 | 填 .cpp + shaders/meshlet_visibility.comp，交 GPU 往返自检 | 2026-12-01 |
 | P2-drawcount | dev | W-2 | `wt/p2-drawcount` | `be46524` | 无接缝 | `src/Render/SceneGpuBatch.{h,cpp}` | default 档 104 draws → ≤40，Geometry pass 中位数 1.389 → ≤1.0 ms | 交 L1 + 前后 telemetry 对照 | 2026-12-01 |
 
 > 第三波两条轨道已于 2026-12-01 合并：`92cb80d`（P6-3 GPU 路径，源 `wt/p6-3-rt`）、`be46524`（flattenUs 口径纠偏，源 `wt/p2-flatten`）。
