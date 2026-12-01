@@ -27,7 +27,7 @@ updated: 2026-12-01
 |---|---|---|
 | P6 验收分母（Release） | 已完成（决策 105）：`p6-2m` 单网格 200 万三角形 Geometry 中位 0.6557 ms / 6,000,000 顶点槽；分子由 `[meshlet] submitted clusters|triangles|vertex slots` 输出 | 验收按「几何阶段 ≤0.393 ms、VS 槽 ≤2.4M」判，同机同构建同统计窗口 |
 | P6-4 并行压缩 | 已完成（决策 106）：stage 5..9 分块计数 + 超块扫描 + 并行写，无原子、顺序由簇索引唯一决定；`meshlet-2m-cull` 的 SceneGpuCull 4.3891 → 0.3313 ms，提交量 8,066 簇 / 421,794 三角形一格未变 | 8 条 parity case 带 `serial=same`；teapot 因 5 次 dispatch 固定成本 +0.0082 ms |
-| P6 几何收益归因 | 已完成（决策 107）：`--meshlet-instances N` 分叉实验 —— 同簇数下每簇顶点工作翻 8 倍，`p6-2m-meshlet-cull` 的 Geometry 只在 1.32~1.45 ms 之间来回，无趋势。结论：**成本是一条约 89 ns 的「每条 indirect 命令」固定开销**，与顶点/三角形数无关；决策 105/106 的「每顶点 1.39 ns」作废（那是拿簇数当分母除出来的） | 剩余选择：① 换 `VK_EXT_mesh_shader`（8~10 人日）；② 多簇合并成一条命令（`vkCmdDrawIndexedIndirectCount` 内做索引偏移，收益受「单命令不能再切 LOD」限制）；③ 收口 P6 成基础设施 + 已知限制，转 P7/P8 |
+| P6 几何收益归因 | 已完成（决策 107）：成本是每条间接命令 ≈89 ns 的固定开销，与顶点/三角形数无关 | 后续 ④ 单命令提交按这个模型估收益 |
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 GPU 提交路径回归 | 复现 +17.5%（default 1.6363 vs `--no-merged-buffers` 1.3930 ms），`--no-gpu-scene` 与后者逐位相同 → 属于 GPU 驱动提交路径；`--voxel-world 1` 同内容 A/B 为 +27%；render-scale 0.25 与正对墙机位下差距消失 → 每片元成本（决策 108 已否证五个假设） | 验证深度前到后排序（`--no-depth-sort` A/B）与按材质切分 draw；修好后让 default 不慢于 `7e7bdd2` |

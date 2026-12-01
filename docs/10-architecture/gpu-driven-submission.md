@@ -4,7 +4,7 @@ title: GPU 驱动提交：实例缓冲、compute 剔除与间接绘制
 type: architecture
 scope: src/Render/SceneGpuBatch.h, src/Render/SceneGpuBatch.cpp, shaders/scene_cull.comp, shaders/mrt.vert, shaders/mrt.frag, src/Render/GeometrySystem.cpp
 read-when: 改几何提交路径、加实例属性、调视锥/遮挡剔除、改合并缓冲、接粒子/体素等大批量实例、调试 indirect draw 或 set 3 描述符
-size: ~228 行
+size: ~231 行
 updated: 2026-12-01
 ---
 
@@ -29,6 +29,10 @@ F1 第一刀。目标不是「现在就更快」，而是把「CPU 逐实体决�
 - GPU 端 LOD 选择与屏幕空间误差；
 - 批量实例接入（`ExternalInstance` 仍是通用入口但无生产方；粒子已走独立 `ParticlePass`，体素走专用 arena）。
 
+**运行时消费者说明（2026-12-01）**：排序与分桶的现役实现是 `SceneGpuBatch` 的组表稳定排序
+（`mergedActive` 时不透明组在前）加两次窗口化的 `vkCmdDrawIndexedIndirect`（决策 110）；
+`MeshDrawCommandList` 只提供数据层（桶排序、sortKey、切换统计）与 50 条自检，
+**没有独立的运行时消费点**，不要按「死代码」删除，也不要假设它已经在帧里工作。
 ## 2. 数据流
 
 ```

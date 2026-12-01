@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~312 行
+size: ~323 行
 updated: 2026-12-01
 ---
 
@@ -310,3 +310,14 @@ GPU frame 3.583 / 3.5898 ms，FPS 168.779 / 168.898。
 - 与决策 109 那版基线（1.6342）相比各省 0.21~0.35 ms，收益全部来自 early-Z 恢复，与 draw 数无关。
 - 两臂之间的差距从 +16.7% 缩到 **+12.6%**，剩余部分仍与视图深度复杂度相关（render-scale 0.25 与正对墙机位都会让它消失）。
 - 两条臂的 `[Validation] errors=0 warnings=0`。
+
+### 干净 A/B：`--voxel-world 1`（两臂三角形/顶点完全一致：336,889 / 857,644）
+
+| 臂 | 拆分前 Geometry | 拆分后 Geometry |
+| GPU 提交路径（4 draws） | 0.7352 ms | **0.3727 ms** |
+| 逐模型路径（106 draws） | 0.5795 ms | **0.3772 ms** |
+| 相对差 | **+27%（GPU 更慢）** | **−1.2%（GPU 略快）** |
+
+结论：P2 那条「GPU 提交路径比逐模型路径慢 17~27%」的回归，主因是 `discard` 让整条管线失去 early-Z（决策 110），
+不是提交方式；拆完管线后在干净 A/B 上已经反号。Sponza 上残留的 +12.6% 属于单条 draw 内多材质 bindless
+采样叠加深度复杂度的每片元成本，按已知限制记录。
