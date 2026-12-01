@@ -2230,6 +2230,13 @@ void FirstApp::setGpuMergedBuffers(bool enabled)
 void FirstApp::setMeshletCullEnabled(bool enabled)
 {
     meshletCullRequested = enabled;
+    // 与 setMeshletRender 同一个坑：构造期的注入块在 main 调 setter 之前就跑完了，
+    // 这里不补一次转发，--meshlet-cull 就是个空开关（装配会一直走 CPU 命令表）。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(enabled);
 }
 void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)
 {

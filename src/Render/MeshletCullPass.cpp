@@ -2,6 +2,7 @@
 
 // TINY_SHADER_DIR 由 CMake 生成的 AssetPaths.h 提供（构建期路径宏）。
 #include "AssetPaths.h"
+#include "Core/FrameInFlight.h"
 
 #include <algorithm>
 #include <array>
@@ -767,7 +768,8 @@ struct MeshletCullPass::GpuState
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFramesInFlight> sets{};
+    uint32_t setCursor = 0u;
 
     GpuBuffer clusterTable;
     GpuBuffer state;
@@ -1436,10 +1438,10 @@ bool MeshletCullPass::selfTest(std::string& report) const
 
         VkDescriptorPoolSize poolSize{};
         poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        poolSize.descriptorCount = 6u;
+        poolSize.descriptorCount = 6u * kFramesInFlight;
         VkDescriptorPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = 1u;
+        poolInfo.maxSets = kFramesInFlight;
         poolInfo.poolSizeCount = 1u;
         poolInfo.pPoolSizes = &poolSize;
         if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &state->pool) != VK_SUCCESS)
@@ -1447,12 +1449,14 @@ bool MeshletCullPass::selfTest(std::string& report) const
             state->destroy(device);
             return false;
         }
+        std::array<VkDescriptorSetLayout, kFramesInFlight> setLayouts{};
+        setLayouts.fill(state->setLayout);
         VkDescriptorSetAllocateInfo allocateInfo{};
         allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         allocateInfo.descriptorPool = state->pool;
-        allocateInfo.descriptorSetCount = 1u;
-        allocateInfo.pSetLayouts = &state->setLayout;
-        if (vkAllocateDescriptorSets(device, &allocateInfo, &state->set) != VK_SUCCESS)
+        allocateInfo.descriptorSetCount = kFramesInFlight;
+        allocateInfo.pSetLayouts = setLayouts.data();
+        if (vkAllocateDescriptorSets(device, &allocateInfo, state->sets.data()) != VK_SUCCESS)
         {
             state->destroy(device);
             return false;
@@ -1503,17 +1507,20 @@ bool MeshletCullPass::selfTest(std::string& report) const
         defaults[3] = VkDescriptorBufferInfo{ state->state.buffer, 0, VK_WHOLE_SIZE };
         defaults[4] = VkDescriptorBufferInfo{ state->bands.buffer, 0, VK_WHOLE_SIZE };
         defaults[5] = VkDescriptorBufferInfo{ state->counters.buffer, 0, VK_WHOLE_SIZE };
-        VkWriteDescriptorSet writes[6]{};
-        for (uint32_t i = 0; i < 6u; ++i)
+        for (uint32_t frame = 0u; frame < kFramesInFlight; ++frame)
         {
-            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = state->set;
-            writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1u;
-            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[i].pBufferInfo = &defaults[i];
+            VkWriteDescriptorSet writes[6]{};
+            for (uint32_t i = 0; i < 6u; ++i)
+            {
+                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[i].dstSet = state->sets[frame];
+                writes[i].dstBinding = i;
+                writes[i].descriptorCount = 1u;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[i].pBufferInfo = &defaults[i];
+            }
+            vkUpdateDescriptorSets(device, 6u, writes, 0u, nullptr);
         }
-        vkUpdateDescriptorSets(device, 6u, writes, 0u, nullptr);
 
         gpu_ = std::move(state);
         gpuReady_ = true;
@@ -1567,6 +1574,8 @@ bool MeshletCullPass::selfTest(std::string& report) const
             return false;
         }
 
+        // 每个 frame-in-flight 使用独立 descriptor set：更新下一帧时，上一帧可能仍在 pending。
+        const VkDescriptorSet descriptorSet = gpu_->sets[gpu_->setCursor];
         VkDescriptorBufferInfo infos[6];
         infos[0] = VkDescriptorBufferInfo{ clusterBuffer, 0, VK_WHOLE_SIZE };
         infos[1] = VkDescriptorBufferInfo{ commandBuffer, 0, VK_WHOLE_SIZE };
@@ -1578,7 +1587,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
         for (uint32_t i = 0; i < 6u; ++i)
         {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = gpu_->set;
+            writes[i].dstSet = descriptorSet;
             writes[i].dstBinding = i;
             writes[i].descriptorCount = 1u;
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1594,7 +1603,8 @@ bool MeshletCullPass::selfTest(std::string& report) const
         const uint32_t groups = (gpu_->clusterCount + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
         vkCmdBindPipeline(inputs.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, gpu_->pipeline);
         vkCmdBindDescriptorSets(inputs.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, gpu_->pipelineLayout, 0u, 1u,
-                                &gpu_->set, 0u, nullptr);
+                                &descriptorSet, 0u, nullptr);
+        gpu_->setCursor = (gpu_->setCursor + 1u) % kFramesInFlight;
 
         for (uint32_t viewIndex = 0u; viewIndex < inputs.viewCount; ++viewIndex)
         {

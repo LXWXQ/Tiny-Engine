@@ -45,6 +45,23 @@ namespace tiny::meshletrender
     // 资产包围球中心（世界单位，v1 资产原点的偏移）。装配要先把几何平移到原点再缩放。
     const float* boundsCenter() const;
         VkBuffer indirectCommands() const;
+
+    // GPU 剔除（cluster_cull.comp）要用的输入/输出句柄：簇表、顶点表（float3）、
+    // 索引表（u16，C++ 侧已经扩过一遍）、以及每帧写回的 1 个 uint32 计数。
+    VkBuffer clusterBuffer() const;
+    VkBuffer vertexBuffer() const;
+    VkBuffer indexBuffer() const;
+    VkBuffer counterBuffer() const;
+
+    // GPU 剔除专用输出槽：frameIndex 取 FrameInfo::frameInFlightIndex。
+    // 与 CPU 静态命令表分开，避免下一帧覆盖仍在 GPU 上执行的上一帧。
+    VkBuffer gpuIndirectCommands(uint32_t frameIndex) const;
+    VkBuffer gpuCounterBuffer(uint32_t frameIndex) const;
+
+    // 用「外部命令表 + 计数」画一批簇（GPU 剔除的输出）：走 vkCmdDrawIndexedIndirectCount，
+    // 画几条由 GPU 写进 countBuffer 的计数决定，CPU 不读回。
+    void recordIndirect(VkCommandBuffer commandBuffer, const float viewProjection[16], const float tint[4],
+                        VkBuffer indirectBuffer, VkBuffer countBuffer, uint32_t maxCommands) const;
         uint32_t indirectCommandCount() const;
 
         // 独立自检：自己建无窗口设备，把 assetPath 指向的 clusters.idx 渲染到 256x256

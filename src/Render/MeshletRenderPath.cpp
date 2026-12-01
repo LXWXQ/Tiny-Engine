@@ -11,6 +11,7 @@
 
 #include "AssetPaths.h"  // TINY_SHADER_DIR：构建期生成，指向编译后的 .spv 目录
 #include "Render/MeshletRenderPathInternal.h"
+#include "Core/FrameInFlight.h"
 #include "RHI/GBuffer.h"  // GBufferFormat：管线附件格式必须与几何 pass 一致
 
 namespace tiny::meshletrender
@@ -29,6 +30,10 @@ namespace tiny::meshletrender
         Buffer vertices;
         Buffer indices;
         Buffer commands;
+        Buffer clusters;
+        Buffer counters;
+        std::array<Buffer, kFramesInFlight> gpuCommands{};
+        std::array<Buffer, kFramesInFlight> gpuCounters{};
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkShaderModule vertModule = VK_NULL_HANDLE;
@@ -64,6 +69,13 @@ namespace tiny::meshletrender
             destroyBuffer(device, vertices);
             destroyBuffer(device, indices);
             destroyBuffer(device, commands);
+            destroyBuffer(device, clusters);
+            destroyBuffer(device, counters);
+            for (uint32_t frame = 0u; frame < kFramesInFlight; ++frame)
+            {
+                destroyBuffer(device, gpuCommands[frame]);
+                destroyBuffer(device, gpuCounters[frame]);
+            }
             pipeline = VK_NULL_HANDLE;
             layout = VK_NULL_HANDLE;
             vertModule = VK_NULL_HANDLE;
@@ -168,13 +180,54 @@ namespace tiny::meshletrender
         }
         if (!createHostBuffer(device, physicalDevice,
                               static_cast<VkDeviceSize>(cmds.size()) * sizeof(VkDrawIndexedIndirectCommand),
-                              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, impl->commands, error))
+                              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, impl->commands, error))
         {
             impl->destroy();
             return false;
         }
         std::memcpy(impl->commands.mapped, cmds.data(), cmds.size() * sizeof(VkDrawIndexedIndirectCommand));
+        // P6-3 装配第二步：GPU 剔除（cluster_cull.comp）要读簇表、写命令表与计数。
+        // 簇表、计数缓冲都开 host-visible，第一版不做 staging —— 装配只在打开开关时跑，
+        // 等 P6-4 真接进场景再改成 device local + 一次性上传。
+        if (!createHostBuffer(device, physicalDevice,
+                              static_cast<VkDeviceSize>(asset.clusters.size()) * sizeof(MeshletClusterPacked),
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, impl->clusters, error))
+        {
+            impl->destroy();
+            return false;
+        }
+        std::memcpy(impl->clusters.mapped, asset.clusters.data(),
+                    asset.clusters.size() * sizeof(MeshletClusterPacked));
 
+        const uint32_t zeroCounter = 0u;
+        if (!createHostBuffer(device, physicalDevice, sizeof(uint32_t),
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                              impl->counters, error))
+        {
+            impl->destroy();
+            return false;
+        }
+        std::memcpy(impl->counters.mapped, &zeroCounter, sizeof(zeroCounter));
+
+        // GPU 剔除每帧写命令与计数；槽数必须覆盖仍在执行的帧。
+        const std::vector<VkDrawIndexedIndirectCommand> emptyCommands(impl->clusterCount);
+        for (uint32_t frame = 0u; frame < kFramesInFlight; ++frame)
+        {
+            if (!createHostBuffer(device, physicalDevice,
+                                  static_cast<VkDeviceSize>(emptyCommands.size()) * sizeof(VkDrawIndexedIndirectCommand),
+                                  VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                  impl->gpuCommands[frame], error) ||
+                !createHostBuffer(device, physicalDevice, sizeof(uint32_t),
+                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                                  impl->gpuCounters[frame], error))
+            {
+                impl->destroy();
+                return false;
+            }
+            std::memcpy(impl->gpuCommands[frame].mapped, emptyCommands.data(),
+                        emptyCommands.size() * sizeof(VkDrawIndexedIndirectCommand));
+            std::memcpy(impl->gpuCounters[frame].mapped, &zeroCounter, sizeof(zeroCounter));
+        }
         impl->vertModule = createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet.vert.spv", error);
         if (impl->vertModule == VK_NULL_HANDLE)
         {
@@ -359,6 +412,34 @@ namespace tiny::meshletrender
         return impl_ ? impl_->commands.buffer : VK_NULL_HANDLE;
     }
 
+    VkBuffer MeshletRenderPath::clusterBuffer() const
+    {
+        return impl_ ? impl_->clusters.buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::vertexBuffer() const
+    {
+        return impl_ ? impl_->vertices.buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::indexBuffer() const
+    {
+        return impl_ ? impl_->indices.buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::counterBuffer() const
+    {
+        return impl_ ? impl_->counters.buffer : VK_NULL_HANDLE;
+    }
+    VkBuffer MeshletRenderPath::gpuIndirectCommands(uint32_t frameIndex) const
+    {
+        return impl_ ? impl_->gpuCommands[frameIndex % kFramesInFlight].buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::gpuCounterBuffer(uint32_t frameIndex) const
+    {
+        return impl_ ? impl_->gpuCounters[frameIndex % kFramesInFlight].buffer : VK_NULL_HANDLE;
+    }
     uint32_t MeshletRenderPath::indirectCommandCount() const
     {
         return impl_ ? impl_->clusterCount : 0u;
@@ -384,5 +465,29 @@ namespace tiny::meshletrender
 
         vkCmdDrawIndexedIndirect(commandBuffer, impl_->commands.buffer, 0u, impl_->clusterCount,
                                  sizeof(VkDrawIndexedIndirectCommand));
+    }
+    void MeshletRenderPath::recordIndirect(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                                           const float tint[4], VkBuffer indirectBuffer, VkBuffer countBuffer,
+                                           uint32_t maxCommands) const
+    {
+        if (!ready() || commandBuffer == VK_NULL_HANDLE || indirectBuffer == VK_NULL_HANDLE ||
+            countBuffer == VK_NULL_HANDLE || maxCommands == 0u)
+        {
+            return;
+        }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->pipeline);
+        const VkDeviceSize offset = 0u;
+        vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
+        vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
+
+        float push[20];
+        std::memcpy(push, viewProjection, 16u * sizeof(float));
+        std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0u, sizeof(push), push);
+
+        // 画几条由 GPU 剔除写进 countBuffer 的计数决定，CPU 不读回、不打断管线。
+        vkCmdDrawIndexedIndirectCount(commandBuffer, indirectBuffer, 0u, countBuffer, 0u, maxCommands,
+                                      sizeof(VkDrawIndexedIndirectCommand));
     }
 } // namespace tiny::meshletrender

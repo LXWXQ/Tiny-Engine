@@ -110,6 +110,8 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     cullPass.execute([this, &frameInfo](VkCommandBuffer cmd)
     {
         sceneGpuBatch->prepare(cmd, frameInfo);
+        // P6-3 装配的 GPU 簇剔除也在这里：compute 不能录在动态渲染作用域里。
+        geometrySystem->recordMeshletCull(cmd, frameInfo);
     });
 
     auto& pass = graph.addGraphicsPass("Geometry");

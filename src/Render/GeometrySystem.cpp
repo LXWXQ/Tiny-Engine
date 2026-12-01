@@ -11,6 +11,7 @@
 #include "Render/SceneGpuBatch.h"
 #include "Render/MeshletAsset.h"
 #include "Render/MeshletRenderPath.h"
+#include "Render/MeshletCullPass.h"
 
 #include <cstring>
 #include <glm/gtc/type_ptr.hpp>
@@ -637,7 +638,77 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
         return false;
     }
     meshletRenderPath = std::move(renderPath);
+
+    // GPU 剔除：设备支持 drawIndirectCount 才有意义（vkCmdDrawIndexedIndirectCount 否则不可用）。
+    if (vulkanDevice.supportsDrawIndirectCount())
+    {
+        auto cull = std::make_unique<tiny::meshlet::MeshletCullPass>();
+        if (cull->initGpu(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), asset))
+        {
+            meshletCullPass = std::move(cull);
+            meshletIndirectReady = true;
+        }
+    }
     return true;
+}
+bool GeometrySystem::meshletGpuCullReady() const
+{
+    return meshletCullEnabled && meshletIndirectReady && meshletCullPass && meshletCullPass->gpuReady();
+}
+
+void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
+{
+    if (!meshletGpuCullReady() || commandBuffer == VK_NULL_HANDLE || !meshletRenderPath || !meshletRenderPath->ready())
+    {
+        return;
+    }
+    // 与 render() 里的摆位必须是同一套算式：两处输入相同（frameInfo + 资产包围球），
+    // 所以算出来的矩阵一致；这里多算一遍而不是缓存，避免反射视图把主视图的矩阵带进去。
+    const glm::mat4 inverseView = glm::inverse(frameInfo.viewMatrix);
+    const glm::vec3 cameraPosition(inverseView[3]);
+    const glm::vec3 cameraForward = glm::normalize(glm::vec3(inverseView[2]));
+    const float assetRadius = meshletRenderPath->boundsRadius() > 1.0e-3f ? meshletRenderPath->boundsRadius() : 1.0f;
+    const float previewDistance = 50.0f;
+    const float previewScale = (0.8f * std::tan(glm::radians(30.0f)) * previewDistance) / assetRadius;
+    const glm::vec3 placement = cameraPosition + cameraForward * previewDistance;
+    const float* assetCenter = meshletRenderPath->boundsCenter();
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), placement);
+    model = glm::scale(model, glm::vec3(previewScale));
+    model = glm::translate(model, glm::vec3(-assetCenter[0], -assetCenter[1], -assetCenter[2]));
+    const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
+
+    tiny::meshlet::MeshletCullView cullView{};
+    std::memcpy(cullView.viewProjection, glm::value_ptr(meshletViewProjection), sizeof(cullView.viewProjection));
+    cullView.cameraPosition[0] = cameraPosition.x;
+    cullView.cameraPosition[1] = cameraPosition.y;
+    cullView.cameraPosition[2] = cameraPosition.z;
+    cullView.viewportWidth = 0u;
+    cullView.viewportHeight = 0u;
+    cullView.lodBias = 0u;
+    cullView.flags = tiny::meshlet::kCullViewFlagFrustum | tiny::meshlet::kCullViewFlagLod;
+
+    tiny::meshlet::MeshletCullInputs inputs{};
+    inputs.cmd = commandBuffer;
+    inputs.clusterBuffer = meshletRenderPath->clusterBuffer();
+    inputs.vertexBuffer = meshletRenderPath->vertexBuffer();
+    inputs.indexBuffer = meshletRenderPath->indexBuffer();
+    inputs.commandBuffer = meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex);
+    inputs.counterBuffer = meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex);
+    inputs.hzbBuffer = VK_NULL_HANDLE;
+    inputs.views = &cullView;
+    inputs.viewCount = 1u;
+    inputs.maxCommands = meshletRenderPath->indirectCommandCount();
+    if (!meshletCullPass->recordCull(inputs))
+    {
+        return;
+    }
+    // recordCull 内部只做了 COMPUTE -> COMPUTE；画之前补一条到 DRAW_INDIRECT。
+    VkMemoryBarrier indirectBarrier{};
+    indirectBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    indirectBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    indirectBarrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0u, 1u, &indirectBarrier, 0u, nullptr, 0u, nullptr);
 }
 void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
 {
@@ -1547,10 +1618,28 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         float viewProjectionColumnMajor[16];
         std::memcpy(viewProjectionColumnMajor, glm::value_ptr(meshletViewProjection), sizeof(viewProjectionColumnMajor));
         const float tint[4] = { 0.85f, 0.45f, 0.20f, 1.0f };
-        meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint);
-        frameInfo.telemetry.drawCalls += 1u;
-        frameInfo.telemetry.triangles += meshletRenderPath->indexCount() / 3u;
-        frameInfo.telemetry.vertices += meshletRenderPath->vertexCount();
+
+        // P6-3 装配第三步：先让 GPU 剔除写命令表与计数，再用 indirectCount 画。
+        // 剔除用的是簇表的视图矩阵、不是 CPU 命令表；打开后 CPU 表里的命令会被覆盖。
+        // 命令表已经由 recordMeshletCull（SceneGpuCull，渲染作用域之外）用 compute 写好，
+        // 这里只画：GPU 计数决定画几条，CPU 不读回。
+        bool drewByGpuCull = false;
+        if (meshletGpuCullReady())
+        {
+            meshletRenderPath->recordIndirect(commandBuffer, viewProjectionColumnMajor, tint,
+                                              meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex),
+                                              meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex),
+                                              meshletRenderPath->indirectCommandCount());
+            frameInfo.telemetry.drawCalls += 1u;
+            drewByGpuCull = true;
+        }
+        if (!drewByGpuCull)
+        {
+            meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint);
+            frameInfo.telemetry.drawCalls += 1u;
+            frameInfo.telemetry.triangles += meshletRenderPath->indexCount() / 3u;
+            frameInfo.telemetry.vertices += meshletRenderPath->vertexCount();
+        }
     }
     if (terrainShadingCaptured)
     {
