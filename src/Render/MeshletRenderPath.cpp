@@ -1,0 +1,337 @@
+// P6-3 装配第一步：整批簇的间接绘制 + 无窗口自检。设计约束见 MeshletRenderPath.h。
+
+#include "Render/MeshletRenderPath.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+#include "AssetPaths.h"  // TINY_SHADER_DIR：构建期生成，指向编译后的 .spv 目录
+#include "Render/MeshletRenderPathInternal.h"
+
+namespace tiny::meshletrender
+{
+    using namespace detail;
+    using tiny::meshlet::MeshletAsset;
+    using tiny::meshlet::MeshletClusterPacked;
+    using tiny::meshlet::loadMeshletAsset;
+    using tiny::meshlet::unpackTriangleCount;
+
+
+    struct MeshletRenderPath::Impl
+    {
+        VkDevice device = VK_NULL_HANDLE;
+        VkPhysicalDevice physical = VK_NULL_HANDLE;
+        Buffer vertices;
+        Buffer indices;
+        Buffer commands;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkShaderModule vertModule = VK_NULL_HANDLE;
+        VkShaderModule fragModule = VK_NULL_HANDLE;
+        uint32_t clusterCount = 0u;
+        uint32_t indexCount = 0u;
+        uint32_t vertexCount = 0u;
+
+        void destroy()
+        {
+            if (device == VK_NULL_HANDLE)
+            {
+                return;
+            }
+            if (pipeline != VK_NULL_HANDLE)
+            {
+                vkDestroyPipeline(device, pipeline, nullptr);
+            }
+            if (layout != VK_NULL_HANDLE)
+            {
+                vkDestroyPipelineLayout(device, layout, nullptr);
+            }
+            if (vertModule != VK_NULL_HANDLE)
+            {
+                vkDestroyShaderModule(device, vertModule, nullptr);
+            }
+            if (fragModule != VK_NULL_HANDLE)
+            {
+                vkDestroyShaderModule(device, fragModule, nullptr);
+            }
+            destroyBuffer(device, vertices);
+            destroyBuffer(device, indices);
+            destroyBuffer(device, commands);
+            pipeline = VK_NULL_HANDLE;
+            layout = VK_NULL_HANDLE;
+            vertModule = VK_NULL_HANDLE;
+            fragModule = VK_NULL_HANDLE;
+        }
+    };
+
+    MeshletRenderPath::MeshletRenderPath() = default;
+
+    MeshletRenderPath::~MeshletRenderPath()
+    {
+        shutdown();
+    }
+
+    bool MeshletRenderPath::init(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset,
+                                 std::string& error)
+    {
+        if (device == VK_NULL_HANDLE || physicalDevice == VK_NULL_HANDLE)
+        {
+            setError(error, "meshlet render: init needs a device and a physical device");
+            return false;
+        }
+        if (asset.empty())
+        {
+            setError(error, "meshlet render: asset is empty");
+            return false;
+        }
+        if (impl_)
+        {
+            setError(error, "meshlet render: init called twice on the same object");
+            return false;
+        }
+
+        auto impl = std::make_unique<Impl>();
+        impl->device = device;
+        impl->physical = physicalDevice;
+        impl->clusterCount = static_cast<uint32_t>(asset.clusters.size());
+        impl->vertexCount = static_cast<uint32_t>(asset.positions.size() / 3u);
+        impl->indexCount = static_cast<uint32_t>(asset.indices.size());
+
+        if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(impl->vertexCount) * 3u * sizeof(float),
+                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, impl->vertices, error))
+        {
+            return false;
+        }
+        std::memcpy(impl->vertices.mapped, asset.positions.data(),
+                    static_cast<size_t>(impl->vertexCount) * 3u * sizeof(float));
+
+        // u8 -> u16：单簇最多 64 个顶点，u16 足够；不依赖 VK_EXT_index_type_uint8。
+        std::vector<uint16_t> indices16(static_cast<size_t>(impl->indexCount));
+        for (size_t i = 0u; i < indices16.size(); ++i)
+        {
+            indices16[i] = static_cast<uint16_t>(asset.indices[i]);
+        }
+        if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(indices16.size()) * sizeof(uint16_t),
+                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT, impl->indices, error))
+        {
+            impl->destroy();
+            return false;
+        }
+        std::memcpy(impl->indices.mapped, indices16.data(), indices16.size() * sizeof(uint16_t));
+
+        std::vector<VkDrawIndexedIndirectCommand> cmds;
+        cmds.reserve(impl->clusterCount);
+        for (const MeshletClusterPacked& cluster : asset.clusters)
+        {
+            VkDrawIndexedIndirectCommand command{};
+            command.indexCount = unpackTriangleCount(cluster.word1) * 3u;
+            command.instanceCount = 1u;
+            command.firstIndex = cluster.indexOffset;
+            command.vertexOffset = static_cast<int32_t>(cluster.vertexOffset);
+            command.firstInstance = 0u;
+            cmds.push_back(command);
+        }
+        if (!createHostBuffer(device, physicalDevice,
+                              static_cast<VkDeviceSize>(cmds.size()) * sizeof(VkDrawIndexedIndirectCommand),
+                              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, impl->commands, error))
+        {
+            impl->destroy();
+            return false;
+        }
+        std::memcpy(impl->commands.mapped, cmds.data(), cmds.size() * sizeof(VkDrawIndexedIndirectCommand));
+
+        impl->vertModule = createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet.vert.spv", error);
+        if (impl->vertModule == VK_NULL_HANDLE)
+        {
+            impl->destroy();
+            return false;
+        }
+        impl->fragModule = createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet.frag.spv", error);
+        if (impl->fragModule == VK_NULL_HANDLE)
+        {
+            impl->destroy();
+            return false;
+        }
+
+        VkPushConstantRange pushRange{};
+        pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        pushRange.offset = 0u;
+        pushRange.size = 16u * sizeof(float) + 4u * sizeof(float);
+
+        VkPipelineLayoutCreateInfo layoutInfo{};
+        layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        layoutInfo.pushConstantRangeCount = 1u;
+        layoutInfo.pPushConstantRanges = &pushRange;
+        if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &impl->layout) != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: vkCreatePipelineLayout failed");
+            impl->destroy();
+            return false;
+        }
+
+        VkPipelineShaderStageCreateInfo stages[2]{};
+        stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = impl->vertModule;
+        stages[0].pName = "main";
+        stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = impl->fragModule;
+        stages[1].pName = "main";
+
+        VkVertexInputBindingDescription binding{};
+        binding.binding = 0u;
+        binding.stride = 3u * sizeof(float);
+        binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        VkVertexInputAttributeDescription attribute{};
+        attribute.location = 0u;
+        attribute.binding = 0u;
+        attribute.format = VK_FORMAT_R32G32B32_SFLOAT;
+        attribute.offset = 0u;
+
+        VkPipelineVertexInputStateCreateInfo vertexInput{};
+        vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        vertexInput.vertexBindingDescriptionCount = 1u;
+        vertexInput.pVertexBindingDescriptions = &binding;
+        vertexInput.vertexAttributeDescriptionCount = 1u;
+        vertexInput.pVertexAttributeDescriptions = &attribute;
+
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+        VkPipelineViewportStateCreateInfo viewportState{};
+        viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        viewportState.viewportCount = 1u;
+        viewportState.scissorCount = 1u;
+
+        VkPipelineRasterizationStateCreateInfo raster{};
+        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.cullMode = VK_CULL_MODE_NONE;
+        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        raster.lineWidth = 1.0f;
+
+        VkPipelineMultisampleStateCreateInfo multisample{};
+        multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+        VkPipelineDepthStencilStateCreateInfo depthState{};
+        depthState.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        depthState.depthTestEnable = VK_TRUE;
+        depthState.depthWriteEnable = VK_TRUE;
+        depthState.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+        VkPipelineColorBlendAttachmentState blendAttachment{};
+        blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        blendAttachment.blendEnable = VK_FALSE;
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        blend.attachmentCount = 1u;
+        blend.pAttachments = &blendAttachment;
+
+        const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount = 2u;
+        dynamic.pDynamicStates = dynamicStates;
+
+        VkPipelineRenderingCreateInfo renderingInfo{};
+        renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        renderingInfo.colorAttachmentCount = 1u;
+        const VkFormat colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+        renderingInfo.pColorAttachmentFormats = &colorFormat;
+        renderingInfo.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+
+        VkGraphicsPipelineCreateInfo pipelineInfo{};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        pipelineInfo.pNext = &renderingInfo;
+        pipelineInfo.stageCount = 2u;
+        pipelineInfo.pStages = stages;
+        pipelineInfo.pVertexInputState = &vertexInput;
+        pipelineInfo.pInputAssemblyState = &assembly;
+        pipelineInfo.pViewportState = &viewportState;
+        pipelineInfo.pRasterizationState = &raster;
+        pipelineInfo.pMultisampleState = &multisample;
+        pipelineInfo.pDepthStencilState = &depthState;
+        pipelineInfo.pColorBlendState = &blend;
+        pipelineInfo.pDynamicState = &dynamic;
+        pipelineInfo.layout = impl->layout;
+        if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &pipelineInfo, nullptr, &impl->pipeline) != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: vkCreateGraphicsPipelines failed (dynamic rendering 未启用?)");
+            impl->destroy();
+            return false;
+        }
+
+        impl_ = std::move(impl);
+        error.clear();
+        return true;
+    }
+
+    void MeshletRenderPath::shutdown()
+    {
+        if (impl_)
+        {
+            impl_->destroy();
+            impl_.reset();
+        }
+    }
+
+    bool MeshletRenderPath::ready() const
+    {
+        return impl_ != nullptr && impl_->pipeline != VK_NULL_HANDLE;
+    }
+
+    uint32_t MeshletRenderPath::clusterCount() const
+    {
+        return impl_ ? impl_->clusterCount : 0u;
+    }
+
+    uint32_t MeshletRenderPath::indexCount() const
+    {
+        return impl_ ? impl_->indexCount : 0u;
+    }
+
+    uint32_t MeshletRenderPath::vertexCount() const
+    {
+        return impl_ ? impl_->vertexCount : 0u;
+    }
+
+    VkBuffer MeshletRenderPath::indirectCommands() const
+    {
+        return impl_ ? impl_->commands.buffer : VK_NULL_HANDLE;
+    }
+
+    uint32_t MeshletRenderPath::indirectCommandCount() const
+    {
+        return impl_ ? impl_->clusterCount : 0u;
+    }
+
+    void MeshletRenderPath::record(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                                   const float tint[4]) const
+    {
+        if (!ready() || commandBuffer == VK_NULL_HANDLE)
+        {
+            return;
+        }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->pipeline);
+        const VkDeviceSize offset = 0u;
+        vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
+        vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
+
+        float push[20];
+        std::memcpy(push, viewProjection, 16u * sizeof(float));
+        std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0u, sizeof(push), push);
+
+        vkCmdDrawIndexedIndirect(commandBuffer, impl_->commands.buffer, 0u, impl_->clusterCount,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+    }
+} // namespace tiny::meshletrender

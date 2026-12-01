@@ -15,6 +15,7 @@
 #include "src/Render/VisibilityBuffer.h"
 #include "src/Render/MeshDrawCommandList.h"
 #include "src/Render/MeshletCullPass.h"
+#include "src/Render/MeshletRenderPath.h"
 #include "src/Editor/SceneSerializer.h"
 #include "src/Terrain/TerrainSculptDelta.h"
 #include "src/Scene/SimulationClock.h"
@@ -210,6 +211,8 @@ bool audioSpatialTest = false;
     bool meshletCullSelfTest = false;
     bool visibilityBufferSelfTest = false;
     std::string meshletAssetPath;
+    bool meshletRenderSelfTest = false;
+    std::string meshletRenderAssetPath;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -293,7 +296,17 @@ bool audioSpatialTest = false;
         visibilityBufferSelfTest = true;
         continue;
     }
-    // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
+    // P6-3 装配：自检与资产路径都走早退块（else-if 链已顶到 C1061）。
+    if (arg == "--meshlet-render-selftest")
+    {
+        meshletRenderSelfTest = true;
+        continue;
+    }
+    if (arg == "--meshlet-render-asset" && i + 1 < argc)
+    {
+        meshletRenderAssetPath = argv[++i];
+        continue;
+    }    // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
     if (arg == "--draw-command-list-selftest")
     {
         drawCommandListSelfTest = true;
@@ -683,6 +696,21 @@ diagOptions.cubeField = value;
         return 1;
     }
 
+    // P6-3 装配自检：建无窗口设备、上传顶点/索引/间接命令、画一帧并读回。
+    if (meshletRenderSelfTest)
+    {
+        std::string renderReport;
+        const bool renderOk =
+            tiny::meshletrender::MeshletRenderPath::selfTest(meshletRenderAssetPath.c_str(), renderReport);
+        if (!renderReport.empty()) { std::cout << renderReport << std::endl; }
+        if (renderOk)
+        {
+            std::cout << "[meshlet-render] PASS" << std::endl;
+            return EXIT_SUCCESS;
+        }
+        std::cerr << "[meshlet-render] FAIL" << std::endl;
+        return 1;
+    }
     if (meshletCullSelfTest)
     {
         tiny::meshlet::MeshletCullPass cullPass;
