@@ -605,7 +605,9 @@ uint runCountBefore(uint pos)
 // stage 14：run 的包头 —— firstIndex 直接指全索引表里的那一段连续簇。
 void stageWriteRunStart()
 {
-    uint index = gl_WorkGroupID.x;
+    // 决策 115：这一步每个线程只管一个簇，所以索引要用全局 invocation 号；
+    // 写成 gl_WorkGroupID.x 就等于把同一簇算 64 遍（决策 113 那 6 趟扫描里最肥的一笔）。
+    uint index = gl_GlobalInvocationID.x;
     if (index >= pc.clusterCount || !runStartOf(index))
     {
         return;
@@ -629,7 +631,7 @@ void stageWriteRunStart()
 // 所以 [indexBase[start], indexBase[last+1]) 正好是这一整段簇的索引。
 void stageWriteRunLength()
 {
-    uint last = gl_WorkGroupID.x;
+    uint last = gl_GlobalInvocationID.x;
     if (last >= pc.clusterCount || !takeCluster(last))
     {
         return;
@@ -681,30 +683,27 @@ void main()
         stageVisibility(index);
         return;
     }
+    // 决策 115：金字塔的两趟按「本层真实大小」派发，索引从 bands[level] 起算。
+    // 以前每层都按 clusterCount 派发、再靠 clusterLevel(index) != pc.level 早退，
+    // 8 层金字塔等于每层都摸一遍全部 42k 个簇。
+    uint levelBegin = bands[pc.level];
+    uint levelEnd = (pc.level + 1u < pc.levelCount) ? bands[pc.level + 1u] : pc.clusterCount;
     if (pc.stage == 1u)
     {
-        if (index >= pc.clusterCount)
+        if (index >= levelEnd - levelBegin)
         {
             return;
         }
-        if (clusterLevel(index) != pc.level)
-        {
-            return;
-        }
-        stageAggregate(index);
+        stageAggregate(levelBegin + index);
         return;
     }
     if (pc.stage == 2u)
     {
-        if (index >= pc.clusterCount)
+        if (index >= levelEnd - levelBegin)
         {
             return;
         }
-        if (clusterLevel(index) != pc.level)
-        {
-            return;
-        }
-        stageSelect(index);
+        stageSelect(levelBegin + index);
         return;
     }
     if (pc.stage == 3u)

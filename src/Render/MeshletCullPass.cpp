@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <cstring>
@@ -1692,12 +1691,19 @@ bool MeshletCullPass::selfTest(std::string& report) const
             push.mode = gpu_->mode;
             push.debugInstances = (inputs.debugInstances == 0u) ? 1u : inputs.debugInstances;
 
-            auto dispatchStage = [&](uint32_t stage, uint32_t level) {
+            auto levelGroupCount = [&](uint32_t level) {
+                const uint32_t begin = (level < gpu_->bandStarts.size()) ? gpu_->bandStarts[level] : 0u;
+                const uint32_t end = (level + 1u < gpu_->levelCount && level + 1u < gpu_->bandStarts.size())
+                                         ? gpu_->bandStarts[level + 1u]
+                                         : gpu_->clusterCount;
+                return (end - begin + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+            };
+            auto dispatchStage = [&](uint32_t stage, uint32_t level, uint32_t groupCount) {
                 push.stage = stage;
                 push.level = level;
                 vkCmdPushConstants(inputs.cmd, gpu_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u,
                                    static_cast<uint32_t>(sizeof(CullPushConstants)), &push);
-                vkCmdDispatch(inputs.cmd, groups, 1u, 1u);
+                vkCmdDispatch(inputs.cmd, (groupCount > 0u) ? groupCount : 1u, 1u, 1u);
                 vkCmdPipelineBarrier(inputs.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0u, 1u, &barrier, 0u, nullptr, 0u,
                                      nullptr);
@@ -1705,16 +1711,17 @@ bool MeshletCullPass::selfTest(std::string& report) const
 
             if (gpu_->clusterCount > 0u)
             {
-                dispatchStage(0u, 0u);
+                dispatchStage(0u, 0u, groups);
                 if (gpu_->mode == 1u)
                 {
+                    // 决策 115：每层只派发本层的簇数，不再按 clusterCount 铺满再早退。
                     for (uint32_t level = 1u; level < gpu_->levelCount; ++level)
                     {
-                        dispatchStage(1u, level);
+                        dispatchStage(1u, level, levelGroupCount(level));
                     }
                     for (uint32_t level = gpu_->levelCount; level-- > 0u;)
                     {
-                        dispatchStage(2u, level);
+                        dispatchStage(2u, level, levelGroupCount(level));
                     }
                 }
             }
@@ -1761,8 +1768,8 @@ bool MeshletCullPass::selfTest(std::string& report) const
                 dispatchCompact(11u, superGroups);  // 每超块 run 求和
                 dispatchCompact(12u, 1u);           // 超块前缀和 + run 数落地
                 dispatchCompact(13u, chunkGroups);  // 每块 run 基址
-                dispatchCompact(14u, gpu_->clusterCount);  // run 包头（firstIndex）
-                dispatchCompact(15u, gpu_->clusterCount);  // run 包尾（indexCount）
+                dispatchCompact(14u, groups);  // run 包头（firstIndex）
+                dispatchCompact(15u, groups);  // run 包尾（indexCount）
             }
         }
         return true;

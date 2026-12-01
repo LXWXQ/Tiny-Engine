@@ -55,6 +55,9 @@ namespace tiny::meshletrender
         uint32_t clusterCount = 0u;
         float boundsRadius = 0.0f;
         float boundsCenter[3] = {0.0f, 0.0f, 0.0f};
+        // 决策 115：单命令臂的顶点被量化进 uint16，world = bias + q * scale。
+        float positionScale[3] = {1.0f, 1.0f, 1.0f};
+        float positionBias[3] = {0.0f, 0.0f, 0.0f};
         uint32_t indexCount = 0u;
         uint32_t vertexCount = 0u;
 
@@ -177,14 +180,39 @@ namespace tiny::meshletrender
         impl->boundsCenter[0] = boundsCenter[0];
         impl->boundsCenter[1] = boundsCenter[1];
         impl->boundsCenter[2] = boundsCenter[2];
+        for (uint32_t axis = 0u; axis < 3u; ++axis)
+        {
+            const float extent = maxBounds[axis] - minBounds[axis];
+            const float span = (extent > 0.0f) ? extent : 1.0f;
+            impl->positionScale[axis] = span / 65535.0f;
+            impl->positionBias[axis] = minBounds[axis];
+        }
 
-        if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(impl->vertexCount) * 3u * sizeof(float),
-                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, impl->vertices, error))
+        // 有队列就走 device-local（几十 MB 的表放 host-visible 会被顶点阶段拖死），
+        // 没有队列（自检的老调用点）退回 host-visible，行为正确只是慢。
+        const bool useDeviceLocal = (uploadQueue != VK_NULL_HANDLE);
+        const auto createTable = [&](VkBufferUsageFlags usage, const void* data, VkDeviceSize bytes,
+                                     Buffer& target) {
+            if (useDeviceLocal)
+            {
+                return createDeviceBuffer(device, physicalDevice, bytes, usage, data, target, error,
+                                          uploadQueue, uploadQueueFamily);
+            }
+            if (!createHostBuffer(device, physicalDevice, bytes, usage, target, error))
+            {
+                return false;
+            }
+            std::memcpy(target.mapped, data, static_cast<size_t>(bytes));
+            return true;
+        };
+        // 决策 115：逐簇臂的顶点/索引表也放 device-local —— 6M 顶点 × 12 B 挂在 host-visible
+        // 上，逐簇命令表那条对照臂每帧都要从 PCIe 取一遍。
+        if (!createTable(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, asset.positions.data(),
+                         static_cast<VkDeviceSize>(impl->vertexCount) * 3u * sizeof(float),
+                         impl->vertices))
         {
             return false;
         }
-        std::memcpy(impl->vertices.mapped, asset.positions.data(),
-                    static_cast<size_t>(impl->vertexCount) * 3u * sizeof(float));
 
         // u8 -> u16：单簇最多 64 个顶点，u16 足够；不依赖 VK_EXT_index_type_uint8。
         std::vector<uint16_t> indices16(static_cast<size_t>(impl->indexCount));
@@ -192,21 +220,22 @@ namespace tiny::meshletrender
         {
             indices16[i] = static_cast<uint16_t>(asset.indices[i]);
         }
-        if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(indices16.size()) * sizeof(uint16_t),
-                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT, impl->indices, error))
+        if (!createTable(VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices16.data(),
+                         static_cast<VkDeviceSize>(indices16.size()) * sizeof(uint16_t), impl->indices))
         {
             impl->destroy();
             return false;
         }
-        std::memcpy(impl->indices.mapped, indices16.data(), indices16.size() * sizeof(uint16_t));
 
         // 决策 111：按簇展开的顶点/索引表。资产里的索引是簇局部 u8，逐簇命令靠 vertexOffset
         // 重定位；单命令没有逐簇 vertexOffset，所以每个簇的顶点复制一份到展开表，
         // 索引改成全局下标，同时给每个顶点记上它属于哪个簇（VS 用它读 state[]）。
+        // 决策 115：每顶点 8 字节 —— 位置按资产包围盒量化成 3 × uint16，簇号 1 × uint16
+        // （42,347 簇，uint16 够）。16 字节版本每帧要被顶点阶段拉 20 MB。
         struct PackedVertex
         {
-            float position[3];
-            uint32_t cluster;
+            uint16_t position[3];
+            uint16_t cluster;
         };
         std::vector<PackedVertex> expandedVertices;
         std::vector<uint32_t> expandedIndices;
@@ -229,10 +258,14 @@ namespace tiny::meshletrender
                         return false;
                     }
                     PackedVertex packed{};
-                    packed.position[0] = asset.positions[source + 0u];
-                    packed.position[1] = asset.positions[source + 1u];
-                    packed.position[2] = asset.positions[source + 2u];
-                    packed.cluster = c;
+                    for (uint32_t axis = 0u; axis < 3u; ++axis)
+                    {
+                        const float normalized = (asset.positions[source + axis] - impl->positionBias[axis]) /
+                                                 impl->positionScale[axis];
+                        const float clamped = std::min(std::max(normalized, 0.0f), 65535.0f);
+                        packed.position[axis] = static_cast<uint16_t>(clamped + 0.5f);
+                    }
+                    packed.cluster = static_cast<uint16_t>(c);
                     expandedVertices.push_back(packed);
                 }
                 for (uint32_t i = 0u; i < clusterIndices; ++i)
@@ -263,23 +296,6 @@ namespace tiny::meshletrender
             impl->destroy();
             return false;
         }
-        // 有队列就走 device-local（几十 MB 的表放 host-visible 会被顶点阶段拖死），
-        // 没有队列（自检的老调用点）退回 host-visible，行为正确只是慢。
-        const bool useDeviceLocal = (uploadQueue != VK_NULL_HANDLE);
-        const auto createTable = [&](VkBufferUsageFlags usage, const void* data, VkDeviceSize bytes,
-                                     Buffer& target) {
-            if (useDeviceLocal)
-            {
-                return createDeviceBuffer(device, physicalDevice, bytes, usage, data, target, error,
-                                          uploadQueue, uploadQueueFamily);
-            }
-            if (!createHostBuffer(device, physicalDevice, bytes, usage, target, error))
-            {
-                return false;
-            }
-            std::memcpy(target.mapped, data, static_cast<size_t>(bytes));
-            return true;
-        };
         if (!createTable(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, expandedVertices.data(),
                          static_cast<VkDeviceSize>(expandedVertices.size()) * sizeof(PackedVertex),
                          impl->singleVertices) ||
@@ -342,18 +358,15 @@ namespace tiny::meshletrender
             return false;
         }
         std::memcpy(impl->commands.mapped, cmds.data(), cmds.size() * sizeof(VkDrawIndexedIndirectCommand));
-        // P6-3 装配第二步：GPU 剔除（cluster_cull.comp）要读簇表、写命令表与计数。
-        // 簇表、计数缓冲都开 host-visible，第一版不做 staging —— 装配只在打开开关时跑，
-        // 等 P6-4 真接进场景再改成 device local + 一次性上传。
-        if (!createHostBuffer(device, physicalDevice,
-                              static_cast<VkDeviceSize>(asset.clusters.size()) * sizeof(MeshletClusterPacked),
-                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, impl->clusters, error))
+        // 决策 115：簇表是剔除 compute 每帧都要读的 2 MB（42k 簇 × 48 B）。放在
+        // host-visible 上等于每帧从 PCIe 上取一遍，实测把 stage 0 从 6 µs 拖到 0.2 ms。
+        if (!createTable(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, asset.clusters.data(),
+                         static_cast<VkDeviceSize>(asset.clusters.size()) * sizeof(MeshletClusterPacked),
+                         impl->clusters))
         {
             impl->destroy();
             return false;
         }
-        std::memcpy(impl->clusters.mapped, asset.clusters.data(),
-                    asset.clusters.size() * sizeof(MeshletClusterPacked));
 
         const uint32_t zeroCounter = 0u;
         if (!createHostBuffer(device, physicalDevice, sizeof(uint32_t),
@@ -445,7 +458,8 @@ namespace tiny::meshletrender
         VkPushConstantRange pushRange{};
         pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         pushRange.offset = 0u;
-        pushRange.size = 16u * sizeof(float) + 4u * sizeof(float);
+        // 决策 115：mat4 + tint + 位置量化的 scale/bias 两组 vec4 = 112 字节。
+        pushRange.size = 28u * sizeof(float);
 
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -583,21 +597,17 @@ namespace tiny::meshletrender
             singleBinding.binding = 0u;
             singleBinding.stride = sizeof(PackedVertex);
             singleBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-            VkVertexInputAttributeDescription singleAttributes[2]{};
+            VkVertexInputAttributeDescription singleAttributes[1]{};
             singleAttributes[0].location = 0u;
             singleAttributes[0].binding = 0u;
-            singleAttributes[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+            singleAttributes[0].format = VK_FORMAT_R16G16B16A16_UINT;
             singleAttributes[0].offset = 0u;
-            singleAttributes[1].location = 1u;
-            singleAttributes[1].binding = 0u;
-            singleAttributes[1].format = VK_FORMAT_R32_UINT;
-            singleAttributes[1].offset = 3u * sizeof(float);
 
             VkPipelineVertexInputStateCreateInfo singleVertexInput{};
             singleVertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
             singleVertexInput.vertexBindingDescriptionCount = 1u;
             singleVertexInput.pVertexBindingDescriptions = &singleBinding;
-            singleVertexInput.vertexAttributeDescriptionCount = 2u;
+            singleVertexInput.vertexAttributeDescriptionCount = 1u;
             singleVertexInput.pVertexAttributeDescriptions = singleAttributes;
 
             VkGraphicsPipelineCreateInfo singleInfo = pipelineInfo;
@@ -754,9 +764,13 @@ namespace tiny::meshletrender
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
 
-        float push[20];
+        float push[28];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
+        push[23] = 0.0f;
+        std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
+        push[27] = 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -777,9 +791,13 @@ namespace tiny::meshletrender
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
 
-        float push[20];
+        float push[28];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
+        push[23] = 0.0f;
+        std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
+        push[27] = 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -849,9 +867,13 @@ namespace tiny::meshletrender
         // 所以这一臂一条索引都不搬。
         vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
 
-        float push[20];
+        float push[28];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
+        push[23] = 0.0f;
+        std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
+        push[27] = 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -875,9 +897,13 @@ namespace tiny::meshletrender
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
 
-        float push[20];
+        float push[28];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
+        push[23] = 0.0f;
+        std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
+        push[27] = 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 

@@ -410,3 +410,40 @@ Release / 120 帧 / 丢 10 帧 / 取中位；p6-2m 场景，同一构建同一�
   run / full-index 对逐簇臂 **0 像素差**（5389 色）。
 - 自测：`--meshlet-selftest` 9861 checks / 0 failures；`--meshlet-cull-selftest` PASS；
   `--meshlet-render-selftest` 9 checks PASS；`[Validation] errors=0 warnings=0`，exit 0。
+### ④ 第五步：cull 访存摆正 + 「替换绘制」验收读数（2026-12-01，决策 115）
+
+同构建、Release / 120 帧 / 丢 10 / 中位。缺省臂（run 合并）逐阶段：
+
+| 阶段 | Geometry | SceneGpuCull |
+| 决策 114 缺省臂 | 0.7475 | 0.3514 |
+| run 臂去掉 64× 冗余线程 | 0.7448 | 0.2746 |
+| 金字塔按层派发 | 0.7448 | 0.2708 |
+| 簇表 / 顶点表 / 索引表 device-local | 0.7448 | **0.0824** |
+| 8 字节量化顶点（最终形态） | 0.7460 | 0.0827 |
+
+三臂对照（三条臂的表一起搬走了，所以逐簇臂的价格也被改写）：
+
+| 臂 | Geometry | SceneGpuCull | 净几何 |
+| plain `p6-2m` | 0.6528 | 0.0114 | — |
+| 缺省（run 合并） | 0.7460 | 0.0827 | 0.0932 |
+| `--meshlet-per-cluster` | 0.7490 | 0.0841 | 0.0962 |
+| `--meshlet-full-index` | 0.9154 | 0.0842 | 0.2626 |
+
+空场景三臂（本轮新增 `p6-empty` / `p6-empty-meshlet`）：
+
+| 场景 | Geometry | SceneGpuCull |
+| `p6-empty`（相机 + 全屏 pass 底价） | 0.0298 | 0 |
+| `p6-empty-meshlet`（底价 + 只画 meshlet） | 0.1126 | 0.0730 |
+| `p6-2m`（plain 2,000,000 面） | 0.6528 | 0.0114 |
+| `p6-2m-meshlet-cull`（2,000,000 面 + meshlet 再画一遍） | 0.7460 | 0.0827 |
+
+⇒ meshlet 画 421,794 面 0.0828 ms（0.196 ns/面）；plain 画 2,000,000 面 0.6230 ms（0.312 ns/面）。
+按物体算：meshlet 一路 0.156 ms（几何 0.0828 + 剔除 0.0730）对 plain 一路 0.623 ms，**4.0× 便宜**。
+基准表里它显示为「多花 0.093 ms」，因为 meshlet 臂是叠加绘制、把同一颗网格又画了一遍。
+
+口径修正：决策 107 的 89 ns/条、决策 111 的 38 ns/条都混进了 PCIe 取簇表的成本；簇表搬到
+显存后，逐簇命令表与单命令的差只有 0.003 ms / 8,066 条 ≈ 0.4 ns/条。
+
+验证：三自测（`--meshlet-selftest` / `--meshlet-cull-selftest` / `--meshlet-render-selftest`）全 PASS；
+`[Validation] errors=0 warnings=0`；8 字节量化顶点与 16 字节版本的截图差 468/858,060 像素（0.055%，
+均值 0.03/通道），截图在 `build-ninja/passtime/arm115-shots/run.png`。

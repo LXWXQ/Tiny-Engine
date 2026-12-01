@@ -4082,3 +4082,96 @@ cull 本体 0.278 ms。
 3. 收口必须连着删代码：删掉 112 的路径后，cull 的绑定 11 → 8、shader 少 200 行，
    以后每次动 cull 都不用再问「这条 stage 还有没有人用」；留着「以后可能有用」的路径，
    代价是每次改动都要为它付一次判断成本。
+
+## 决策 115：④ 第五步 —— 簇表离开 PCIe，剔除从 0.35 掉到 0.083 ms；顺带拿到「替换绘制」的验收读数（2026-12-01）
+
+决策 114 收口后缺省臂（run 合并）SceneGpuCull 0.3514、Geometry 净 0.0947，比逐簇臂的 0.2780 多
+0.0734，另有一份 backlog 把它记成「run 自己 6 趟扫描太贵」。这一轮先按这个假设去并趟，结果被
+读数否掉：真正的大头不是扫描，是**簇表放在 host-visible 内存上**。
+
+### 探针做法（按顺序，每步只动一处）
+
+1. run 臂的 stagerun 有 64× 冗余线程：`stageWriteRunStart()`/`stageWriteRunLength()` 用
+   `gl_WorkGroupID.x` 取簇号，却按 `clusterCount` 组派发 —— 每个簇被 64 个线程各算一遍。改成
+   `gl_GlobalInvocationID.x`，C++ 侧 `dispatchCompact(14u, groups)` / `(15u, groups)`
+   （`groups = ceil(clusterCount / 64)`）。
+2. 金字塔按层真实大小派发：stage 1/2 原来按 `clusterCount` 派发再靠 `clusterLevel(index) != pc.level`
+   早退，现在 `main()` 里算出 `levelBegin = bands[pc.level]`、`levelEnd`，索引改
+   `levelBegin + gl_GlobalInvocationID.x`；C++ 侧 `dispatchStage(stage, level, groupCount)` 新增组数参数，
+   用 `bandStarts` 算 `levelGroupCount(level)`。
+3. 簇表改 device-local：`MeshletRenderPath::init` 里 `impl->clusters`（42,347 × 48 B = 2 MB）原本
+   走 `createHostBuffer` + memcpy（注释还写着「第一版不做 staging」），而剔除 compute 每帧都读它。
+   改成与展开表同一个 `createTable`（`createDeviceBuffer`，staging + `vkCmdCopyBuffer`）。
+   同一批把逐簇臂的 `impl->vertices`（6M 顶点 × 12 B）与 `impl->indices` 也搬过去。
+4. 顶点格式：单命令臂的顶点从 16 B（float3 + uint32 簇号）压到 8 B
+   （`VK_FORMAT_R16G16B16A16_UINT` = 3 × uint16 量化位置 + 1 × uint16 簇号，量化基准是资产包围盒
+   `positionScale = (max - min) / 65535`、`positionBias = min`，走推送常量多 2 个 vec4，总 112 B）。
+   这一条**没有收益**（0.7448 → 0.7470），留着是因为内存从 40 MB 降到 20 MB、像素差 0.055%。
+
+### 读数（Release / 120 帧 / 丢 10 / 中位 / p6-2m）
+
+| 阶段 | Geometry | SceneGpuCull |
+| 决策 114 缺省臂 | 0.7475 | 0.3514 |
+| + run 臂去掉 64× 冗余线程 | 0.7448 | 0.2746 |
+| + 金字塔按层派发 | 0.7448 | 0.2708 |
+| + 簇表/顶点/index 表 device-local | 0.7448 | **0.0824** |
+| + 8 字节顶点（本决策最终形态） | 0.7460 | 0.0827 |
+
+同构建的对照臂（这条要单独看：它们的表也一起搬了）：
+
+| 臂 | Geometry | SceneGpuCull | 相对 plain 的净几何 |
+| plain `p6-2m` | 0.6528 | 0.0114 | — |
+| 缺省（run 合并） | 0.7460 | 0.0827 | 0.0932 |
+| `--meshlet-per-cluster` | 0.7490 | 0.0841 | 0.0962 |
+| `--meshlet-full-index` | 0.9154 | 0.0842 | 0.2626 |
+
+逐簇臂从 1.3650 掉到 0.7490、full-index 从 0.9221 到 0.9154 —— 三条臂的簇表一起搬走之后，
+「每簇一条命令」对「一条命令」的价格差从 0.61 ms 缩到 0.003 ms。
+
+### 验收读数（本轮新增：空场景三臂）
+
+为了让「meshlet 到底省不省」可判，`tools/PassMedian.ps1` 增加两个场景
+`p6-empty`（`build\assets\p6-empty.scene.json`，`{"entities": []}`）与 `p6-empty-meshlet`：
+
+| 场景 | Geometry | SceneGpuCull | 说明 |
+| `p6-empty` | 0.0298 | 0 | 只剩相机与全屏 pass 的帧底价 |
+| `p6-empty-meshlet` | 0.1126 | 0.0730 | 同底价 + 只画 meshlet |
+| `p6-2m` | 0.6528 | 0.0114 | plain 画 2,000,000 面 |
+| `p6-2m-meshlet-cull` | 0.7460 | 0.0827 | plain 的 2M 面 + meshlet 再画一遍 |
+
+于是：meshlet 画 421,794 面 = 0.1126 − 0.0298 = **0.0828 ms**（0.196 ns/面）；plain 画 2,000,000 面
+= 0.6528 − 0.0298 = **0.6230 ms**（0.312 ns/面）。按「画完一颗物体」算，meshlet 一路
+（0.0828 几何 + 0.0730 剔除 = 0.156 ms）对 plain 一路（0.623 ms）是 **4.0× 便宜**；
+现在基准表里它看起来是「多花 0.093 ms」，是因为 p6-2m 场景把同一颗网格**又画了一遍**
+（meshlet 臂是叠加绘制，不是替换绘制）。
+
+### 结论
+
+- 决策 114 那份「run 扫描贵 0.073」是对的，但归因错了：并趟前先把 64× 冗余线程去掉就已经回收
+  0.077，而真正的 0.19 ms 在簇表的显存位置上。**compute 慢，八成先查它读的东西在哪。**
+- 决策 107 的「89 ns/条命令」与决策 111 的「38 ns/条」同样是 PCIe 混进单价：簇表搬走之后，
+  逐簇命令表与单命令的差只有 0.003 ms / 8,066 条 ≈ 0.4 ns/条。
+- meshlet 现在确实比 plain 便宜（同物体 4.0×），缺的是把叠加绘制变成替换绘制。
+
+### 代价与边界
+
+- `createDeviceBuffer` 每次都要 `vkQueueWaitIdle`，启动时多几十毫秒（一次性）。
+- 8 字节顶点是有损的：包围盒 65535 等分，p6-2m 上约 1.5 mm；截图与 16 字节版本差
+  468/858,060 像素（0.055%，均值 0.03/通道）。要更准就按簇包围盒量化，得再读一份逐簇 AABB。
+- 空场景读数里 `p6-empty-meshlet` 的剔除仍按整颗资产（42,347 簇）跑，这是 meshlet 路线的固定成本，
+  随簇数线性涨；接入场景后应当按物体剔除。
+
+### 下一步
+
+1. 把 meshlet 变成**替换绘制**：场景里那颗网格不再走合并批次，meshlet 用它的实体矩阵画；
+   验收读数应当是 `p6-2m-meshlet-replace` ≈ 0.16 ms 而不是 0.746 ms。
+2. 剔除按物体裁剪（可见簇集合来自场景剔除），把 12 趟/42k 簇的固定成本摊到真正可见的部分。
+3. 8 字节顶点若要更准，按簇包围盒量化（多一次逐簇 AABB 读取）。
+
+### 三条教训
+
+1. 归因要先做「卸掉一半」的探针：去掉 64× 冗余线程才知道剩下的 0.19 不是扫描。
+2. 第一版注释里写「先不做 staging」的缓冲，很可能就是下一个 0.19 ms；几十 MB 且每帧被读的表
+   必须 device-local。
+3. 基准表要能回答「省不省」，就得有一条**只画被测对象**的场景（空场景臂）；否则叠加绘制会把
+   节省读成开销。

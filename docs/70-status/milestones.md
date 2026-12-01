@@ -915,3 +915,12 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
 - telemetry 改真读数：`draw commands 1 | visible clusters 8066 | triangles 421794 | vertex slots 1265382 | instances 1`
   —— 旧口径 `clusters=1 vertexSlots=64` 是「命令数」和「命令数×64」冒充的，作废。
 - 结论：④ 提交侧收口完成，剩下的两块是 run 扫描 6 趟（≈0.073 ms）与 cull 本体（0.278 ms）。
+## ④ 第五步：簇表离开 PCIe，剔除 0.351 → 0.083 ms；meshlet 替换绘制比 plain 便宜 4 倍（2026-12-01，决策 115）
+
+- run 臂 stagerun 的 64× 冗余线程（`gl_WorkGroupID.x` + 按 clusterCount 派发）修掉：0.3514 → 0.2746。
+- 金字塔 stage 1/2 按层真实大小派发：0.2746 → 0.2708（噪声级，说明瓶颈不在这些趟）。
+- 簇表（42,347 × 48 B = 2 MB）从 host-visible 改 device-local（`createDeviceBuffer`），逐簇臂的
+  顶点表（6M × 12 B）与索引表一起搬：0.2708 → **0.0824**；逐簇臂 Geometry 1.3650 → 0.7490。
+- 单命令臂顶点 16 B → 8 B（`R16G16B16A16_UINT`，包围盒量化 + uint16 簇号）：性能无变化，内存减半。
+- 新增空场景臂：meshlet 画 421,794 面 0.0828 ms（0.196 ns/面）vs plain 画 2,000,000 面 0.6230 ms
+  （0.312 ns/面），按物体算 meshlet 一路便宜 4.0×；基准表里的「+0.093」是叠加绘制造成的。

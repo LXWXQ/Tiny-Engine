@@ -69,8 +69,15 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "Executable not found: $exe (bui
 # config/engine.json and two runs would not measure the same picture.
 $camera = "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765"
 $largeScene = Join-Path $repoRoot "build\assets\p6-2m.scene.json"
+$emptyScene = Join-Path $repoRoot "build\assets\p6-empty.scene.json"
 $teapotIdx = Join-Path $repoRoot "build\meshlet\teapot.idx"
 $largeIdx = Join-Path $repoRoot "build\meshlet\p6-2m.idx"
+# Decision 115 acceptance arm: an empty scene gives the camera-only frame cost,
+# so a meshlet draw can be priced against the plain draw of the same mesh.
+if (-not (Test-Path -LiteralPath $emptyScene)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $emptyScene) | Out-Null
+    Set-Content -LiteralPath $emptyScene -Value '{ "entities": [] }' -Encoding UTF8
+}
 
 $scenarios = [ordered]@{
     "default"     = @()
@@ -84,12 +91,18 @@ $scenarios = [ordered]@{
     "meshlet-teapot-cull" = @("--meshlet-cull", "--meshlet-render", $teapotIdx)
     "meshlet-2m"      = @("--meshlet-render", $largeIdx)
     "meshlet-2m-cull" = @("--meshlet-cull", "--meshlet-render", $largeIdx)
-    # True A/B of the same content: the p6-2m scene's single 2M-triangle mesh
+    # True A/B of the same content: the p6-2m scene single 2M-triangle mesh
     # drawn plain, and the same mesh cut into meshlet clusters drawn on top of
     # it. Both arms therefore contain the identical geometry; the difference is
     # only how it is submitted.
     "p6-2m-meshlet"      = @("--scene", $largeScene, "--meshlet-render", $largeIdx)
     "p6-2m-meshlet-cull" = @("--scene", $largeScene, "--meshlet-cull", "--meshlet-render", $largeIdx)
+    # Decision 115 acceptance: empty scene (camera-only frame cost) and empty
+    # scene + meshlet only, so the meshlet draw can be compared against plain
+    # drawing of the same 2M-triangle mesh.
+    "p6-empty"           = @("--scene", $emptyScene)
+    "p6-empty-meshlet"   = @("--scene", $emptyScene, "--meshlet-cull", "--meshlet-render", $largeIdx)
+
 }
 if (-not $scenarios.Contains($Scenario)) {
     throw "unknown scenario '$Scenario' ($(($scenarios.Keys) -join ' / '))"
