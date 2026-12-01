@@ -1,11 +1,16 @@
 #include "Render/MeshletCullPass.h"
 
+// TINY_SHADER_DIR 由 CMake 生成的 AssetPaths.h 提供（构建期路径宏）。
+#include "AssetPaths.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -544,12 +549,253 @@ namespace
         }
     };
 
+    // GPU/CPU 一致性自检的产物：checks 逐条并进 selfTest 的编号，lines 是报告里的
+    // 说明行（设备名、skip 原因、真实资产路径）。
+    struct GpuParityReport
+    {
+        bool available = false;
+        bool ran = false;
+        std::string note;
+        std::vector<std::pair<bool, std::string>> checks;
+        std::vector<std::string> lines;
+    };
+
+    GpuParityReport runGpuParity();
+
     bool sameCommand(const MeshletDrawCommand& a, const MeshletDrawCommand& b)
     {
         return a.indexCount == b.indexCount && a.instanceCount == b.instanceCount && a.firstIndex == b.firstIndex &&
                a.vertexOffset == b.vertexOffset && a.firstInstance == b.firstInstance;
     }
 } // namespace
+
+// =========================================================================
+// P6-3 runtime: GPU path (cluster_cull.comp)
+// =========================================================================
+//
+// Layout contract between this file and shaders/cluster_cull.comp:
+//   set 0, binding 0  clusters   MeshletClusterPacked[clusterCount]   (48 B each)
+//   set 0, binding 1  commands   VkDrawIndexedIndirectCommand[]       (20 B each)
+//   set 0, binding 2  hzb        float[maxDepthPyramidTexels]         (max-depth, level 0 first)
+//   set 0, binding 3  state      uint[clusterCount]                   (scratch: visible/emitted/dead/demand/agg)
+//   set 0, binding 4  bands      uint[levelCount + 1]                 (level -> first cluster index)
+//   set 0, binding 5  counters   uint[viewCount]                      (commands written per view)
+//
+// The Hi-Z buffer is a flat max-depth pyramid: level 0 is hzbTexelX x hzbTexelY,
+// every further level halves both dimensions (floor, clamped to 1) exactly like
+// buildHzbPyramid does on the CPU.
+namespace
+{
+    constexpr uint32_t kCullWorkgroupSize = 64u;
+
+    // 最近一次 GPU 初始化/录制的失败原因，selfTest 用它写报告。
+    std::string gLastGpuError;
+
+    // std430 / C++ layout shared with the shader's push constant block.
+    struct CullPushConstants
+    {
+        float viewProjection[16];
+        uint32_t clusterCount;
+        uint32_t levelCount;
+        uint32_t level;
+        uint32_t stage;
+        uint32_t viewIndex;
+        uint32_t maxCommands;
+        uint32_t flags;
+        uint32_t lodBias;
+        float viewportHeight;
+        float hzbWidth;
+        float hzbHeight;
+        uint32_t mode;
+    };
+    static_assert(sizeof(CullPushConstants) == 112u, "cluster_cull.comp 的 push constant 必须是 112 字节");
+    static_assert(offsetof(CullPushConstants, mode) == 108u, "mode 必须是 push constant 的最后一个字");
+
+    struct GpuBuffer
+    {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkDeviceSize size = 0;
+    };
+
+    uint32_t findMemoryTypeIndex(VkPhysicalDevice physical, uint32_t typeBits, VkMemoryPropertyFlags props)
+    {
+        VkPhysicalDeviceMemoryProperties memoryProperties{};
+        vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
+        for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
+        {
+            if ((typeBits & (1u << i)) != 0u &&
+                (memoryProperties.memoryTypes[i].propertyFlags & props) == props)
+            {
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    }
+
+    GpuBuffer createGpuBuffer(VkDevice device, VkPhysicalDevice physical, VkDeviceSize size,
+                              VkBufferUsageFlags usage, VkMemoryPropertyFlags props, std::string& error)
+    {
+        GpuBuffer out;
+        out.size = (size == 0u) ? 16u : size;
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = out.size;
+        info.usage = usage;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &info, nullptr, &out.buffer) != VK_SUCCESS)
+        {
+            error = "vkCreateBuffer failed";
+            return out;
+        }
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, out.buffer, &requirements);
+        const uint32_t typeIndex = findMemoryTypeIndex(physical, requirements.memoryTypeBits, props);
+        if (typeIndex == UINT32_MAX)
+        {
+            error = "no memory type for buffer";
+            vkDestroyBuffer(device, out.buffer, nullptr);
+            out.buffer = VK_NULL_HANDLE;
+            return out;
+        }
+        VkMemoryAllocateInfo allocate{};
+        allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocate.allocationSize = requirements.size;
+        allocate.memoryTypeIndex = typeIndex;
+        if (vkAllocateMemory(device, &allocate, nullptr, &out.memory) != VK_SUCCESS)
+        {
+            error = "vkAllocateMemory failed";
+            vkDestroyBuffer(device, out.buffer, nullptr);
+            out.buffer = VK_NULL_HANDLE;
+            return out;
+        }
+        if (vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS)
+        {
+            error = "vkBindBufferMemory failed";
+            vkDestroyBuffer(device, out.buffer, nullptr);
+            vkFreeMemory(device, out.memory, nullptr);
+            out.buffer = VK_NULL_HANDLE;
+            out.memory = VK_NULL_HANDLE;
+            return out;
+        }
+        return out;
+    }
+
+    void destroyGpuBuffer(VkDevice device, GpuBuffer& buffer)
+    {
+        if (buffer.buffer != VK_NULL_HANDLE)
+        {
+            vkDestroyBuffer(device, buffer.buffer, nullptr);
+        }
+        if (buffer.memory != VK_NULL_HANDLE)
+        {
+            vkFreeMemory(device, buffer.memory, nullptr);
+        }
+        buffer = GpuBuffer{};
+    }
+
+    bool writeGpuBuffer(VkDevice device, const GpuBuffer& buffer, const void* data, VkDeviceSize size)
+    {
+        if (buffer.buffer == VK_NULL_HANDLE || data == nullptr || size > buffer.size)
+        {
+            return false;
+        }
+        void* mapped = nullptr;
+        if (vkMapMemory(device, buffer.memory, 0, size, 0, &mapped) != VK_SUCCESS)
+        {
+            return false;
+        }
+        std::memcpy(mapped, data, static_cast<size_t>(size));
+        vkUnmapMemory(device, buffer.memory);
+        return true;
+    }
+
+    bool readGpuBuffer(VkDevice device, const GpuBuffer& buffer, void* data, VkDeviceSize size)
+    {
+        if (buffer.buffer == VK_NULL_HANDLE || data == nullptr || size > buffer.size)
+        {
+            return false;
+        }
+        void* mapped = nullptr;
+        if (vkMapMemory(device, buffer.memory, 0, size, 0, &mapped) != VK_SUCCESS)
+        {
+            return false;
+        }
+        std::memcpy(data, mapped, static_cast<size_t>(size));
+        vkUnmapMemory(device, buffer.memory);
+        return true;
+    }
+
+    std::vector<uint8_t> readSpirvFile(const char* path, std::string& error)
+    {
+        std::vector<uint8_t> bytes;
+        std::FILE* file = std::fopen(path, "rb");
+        if (file == nullptr)
+        {
+            error = std::string("cannot open shader ") + path;
+            return bytes;
+        }
+        std::fseek(file, 0, SEEK_END);
+        const long length = std::ftell(file);
+        std::fseek(file, 0, SEEK_SET);
+        if (length > 0)
+        {
+            bytes.resize(static_cast<size_t>(length));
+            if (std::fread(bytes.data(), 1u, bytes.size(), file) != bytes.size())
+            {
+                error = std::string("cannot read shader ") + path;
+                bytes.clear();
+            }
+        }
+        std::fclose(file);
+        if (bytes.size() % 4u != 0u)
+        {
+            error = std::string("shader size is not a multiple of 4: ") + path;
+            bytes.clear();
+        }
+        return bytes;
+    }
+}
+
+// GPU 资源只在 .cpp 里定义：头文件保持纯接口，CPU-only 调用方不需要看到任何
+// Vulkan 句柄或分配细节。
+struct MeshletCullPass::GpuState
+{
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+
+    GpuBuffer clusterTable;
+    GpuBuffer state;
+    GpuBuffer bands;
+    GpuBuffer commands;
+    GpuBuffer counters;
+    GpuBuffer hzbDummy;
+
+    std::vector<uint32_t> bandStarts;
+    uint32_t clusterCount = 0;
+    uint32_t levelCount = 1;
+    uint32_t mode = 0;
+    uint32_t maxCommands = 0;
+
+    void destroy(VkDevice dev)
+    {
+        destroyGpuBuffer(dev, clusterTable);
+        destroyGpuBuffer(dev, state);
+        destroyGpuBuffer(dev, bands);
+        destroyGpuBuffer(dev, commands);
+        destroyGpuBuffer(dev, counters);
+        destroyGpuBuffer(dev, hzbDummy);
+        if (pool != VK_NULL_HANDLE) { vkDestroyDescriptorPool(dev, pool, nullptr); pool = VK_NULL_HANDLE; }
+        if (pipeline != VK_NULL_HANDLE) { vkDestroyPipeline(dev, pipeline, nullptr); pipeline = VK_NULL_HANDLE; }
+        if (pipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(dev, pipelineLayout, nullptr); pipelineLayout = VK_NULL_HANDLE; }
+        if (setLayout != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(dev, setLayout, nullptr); setLayout = VK_NULL_HANDLE; }
+    }
+};
 
 bool MeshletCullPass::init(const MeshletClusterPacked* clusters, uint32_t clusterCount)
 {
@@ -691,6 +937,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
     clearCpuHzb();
 
     uint32_t checks = 0u;
+    bool gpuParityAvailable = false;
     auto expect = [&](bool condition, const char* what) -> bool {
         ++checks;
         char line[256];
@@ -1056,30 +1303,939 @@ bool MeshletCullPass::selfTest(std::string& report) const
         clearCpuHzb();
     }
 
-    char summary[160];
-    std::snprintf(summary, sizeof(summary), "[meshlet-cull] selfTest: %u checks passed (CPU reference path)\n", checks);
+    // 19+: GPU 路径与 CPU 参考实现的一致性（没有可用设备时明确 skip，不静默通过）。
+    {
+        const GpuParityReport parity = runGpuParity();
+        gpuParityAvailable = parity.available;
+        for (const std::string& line : parity.lines)
+        {
+            report += line;
+            report += "\n";
+        }
+        for (const auto& item : parity.checks)
+        {
+            if (!expect(item.first, item.second.c_str())) { return fail("gpu parity"); }
+        }
+    }
+
+    char summary[200];
+    std::snprintf(summary, sizeof(summary),
+                  "[meshlet-cull] selfTest: %u checks passed (%s)\n", checks,
+                  gpuParityAvailable ? "CPU reference + GPU parity on a live Vulkan device"
+                                     : "CPU reference path only");
     report += summary;
     report += "[meshlet-cull] Hi-Z stage runs only with an installed pyramid; the frozen view carries no depth binding\n";
     clearCpuHzb();
     return true;
 }
 
-    // ---- S-M4：GPU 路径的接缝桩（第三波由 W-1 填实现）----
+    // ---- P6-3 runtime: GPU 路径 ----
     bool MeshletCullPass::initGpu(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset)
     {
-        (void)device;
-        (void)physicalDevice;
-        (void)asset;
-        return false;
+        shutdownGpu();
+        if (device == VK_NULL_HANDLE || physicalDevice == VK_NULL_HANDLE)
+        {
+            return false;
+        }
+
+        std::unique_ptr<GpuState> state(new GpuState());
+        state->device = device;
+        state->physical = physicalDevice;
+        std::string error;
+
+        // 层级带与 CPU 参考实现用同一份推导逻辑，避免两套「level-major」解释。
+        const LevelBands tableBands = collectLevelBands(asset.clusters);
+        state->clusterCount = static_cast<uint32_t>(asset.clusters.size());
+        if (tableBands.levelMajor && tableBands.count >= 2u)
+        {
+            state->bandStarts = tableBands.start;
+            state->levelCount = tableBands.count;
+            state->mode = 1u;
+        }
+        else
+        {
+            state->bandStarts.clear();
+            state->bandStarts.push_back(0u);
+            state->bandStarts.push_back(state->clusterCount);
+            state->levelCount = 1u;
+            state->mode = 0u;
+        }
+        state->maxCommands = (state->clusterCount > 64u) ? state->clusterCount : 64u;
+
+        // ---- descriptor set layout: 6 个 storage buffer ----
+        VkDescriptorSetLayoutBinding bindings[6]{};
+        for (uint32_t i = 0; i < 6u; ++i)
+        {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[i].descriptorCount = 1u;
+            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo setInfo{};
+        setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        setInfo.bindingCount = 6u;
+        setInfo.pBindings = bindings;
+        if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &state->setLayout) != VK_SUCCESS)
+        {
+            state->destroy(device);
+            return false;
+        }
+
+        VkPushConstantRange pushRange{};
+        pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pushRange.offset = 0u;
+        pushRange.size = static_cast<uint32_t>(sizeof(CullPushConstants));
+
+        VkPipelineLayoutCreateInfo pipelineInfo{};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pipelineInfo.setLayoutCount = 1u;
+        pipelineInfo.pSetLayouts = &state->setLayout;
+        pipelineInfo.pushConstantRangeCount = 1u;
+        pipelineInfo.pPushConstantRanges = &pushRange;
+        if (vkCreatePipelineLayout(device, &pipelineInfo, nullptr, &state->pipelineLayout) != VK_SUCCESS)
+        {
+            state->destroy(device);
+            return false;
+        }
+
+        // ---- compute pipeline ----
+        const std::string shaderPath = std::string(TINY_SHADER_DIR) + "cluster_cull.comp.spv";
+        std::vector<uint8_t> spirv = readSpirvFile(shaderPath.c_str(), gLastGpuError);
+        if (spirv.empty())
+        {
+            state->destroy(device);
+            return false;
+        }
+        VkShaderModuleCreateInfo moduleInfo{};
+        moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        moduleInfo.codeSize = spirv.size();
+        moduleInfo.pCode = reinterpret_cast<const uint32_t*>(spirv.data());
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS)
+        {
+            gLastGpuError = "vkCreateShaderModule failed";
+            state->destroy(device);
+            return false;
+        }
+        VkComputePipelineCreateInfo computeInfo{};
+        computeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        computeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        computeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        computeInfo.stage.module = module;
+        computeInfo.stage.pName = "main";
+        computeInfo.layout = state->pipelineLayout;
+        const VkResult pipelineResult = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1u, &computeInfo, nullptr,
+                                                                 &state->pipeline);
+        vkDestroyShaderModule(device, module, nullptr);
+        if (pipelineResult != VK_SUCCESS)
+        {
+            gLastGpuError = "vkCreateComputePipelines failed for " + shaderPath;
+            state->destroy(device);
+            return false;
+        }
+
+        VkDescriptorPoolSize poolSize{};
+        poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSize.descriptorCount = 6u;
+        VkDescriptorPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        poolInfo.maxSets = 1u;
+        poolInfo.poolSizeCount = 1u;
+        poolInfo.pPoolSizes = &poolSize;
+        if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &state->pool) != VK_SUCCESS)
+        {
+            state->destroy(device);
+            return false;
+        }
+        VkDescriptorSetAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocateInfo.descriptorPool = state->pool;
+        allocateInfo.descriptorSetCount = 1u;
+        allocateInfo.pSetLayouts = &state->setLayout;
+        if (vkAllocateDescriptorSets(device, &allocateInfo, &state->set) != VK_SUCCESS)
+        {
+            state->destroy(device);
+            return false;
+        }
+
+        // ---- 兜底缓冲 ----
+        // 生产路径的缓冲由 MeshletCullInputs 提供（device local，已经绑好）；这里建的
+        // 是自检与空输入的兜底，所以用 host visible，省掉一次上传队列。
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        const VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkDeviceSize clusterBytes = static_cast<VkDeviceSize>(state->clusterCount) * 48u;
+        state->clusterTable = createGpuBuffer(device, physicalDevice, clusterBytes, usage, visible, error);
+        state->state = createGpuBuffer(device, physicalDevice,
+                                       static_cast<VkDeviceSize>(state->clusterCount + 1u) * 4u, usage, visible, error);
+        state->bands = createGpuBuffer(device, physicalDevice,
+                                       static_cast<VkDeviceSize>(state->bandStarts.size()) * 4u, usage, visible, error);
+        state->commands = createGpuBuffer(device, physicalDevice,
+                                          static_cast<VkDeviceSize>(state->maxCommands) * 20u, usage, visible, error);
+        state->counters = createGpuBuffer(device, physicalDevice, 4u, usage, visible, error);
+        state->hzbDummy = createGpuBuffer(device, physicalDevice, 4u, usage, visible, error);
+        if (state->clusterTable.buffer == VK_NULL_HANDLE || state->state.buffer == VK_NULL_HANDLE ||
+            state->bands.buffer == VK_NULL_HANDLE || state->commands.buffer == VK_NULL_HANDLE ||
+            state->counters.buffer == VK_NULL_HANDLE || state->hzbDummy.buffer == VK_NULL_HANDLE)
+        {
+            gLastGpuError = error.empty() ? "buffer allocation failed" : error;
+            state->destroy(device);
+            return false;
+        }
+
+        if (state->clusterCount > 0u)
+        {
+            writeGpuBuffer(device, state->clusterTable, asset.clusters.data(), clusterBytes);
+        }
+        writeGpuBuffer(device, state->bands, state->bandStarts.data(),
+                       static_cast<VkDeviceSize>(state->bandStarts.size()) * 4u);
+        {
+            const uint32_t zero = 0u;
+            writeGpuBuffer(device, state->counters, &zero, sizeof(zero));
+            writeGpuBuffer(device, state->hzbDummy, &zero, sizeof(zero));
+            const std::vector<uint8_t> zeros(static_cast<size_t>(state->maxCommands) * 20u, 0u);
+            writeGpuBuffer(device, state->commands, zeros.data(), zeros.size());
+        }
+
+        VkDescriptorBufferInfo defaults[6];
+        defaults[0] = VkDescriptorBufferInfo{ state->clusterTable.buffer, 0, VK_WHOLE_SIZE };
+        defaults[1] = VkDescriptorBufferInfo{ state->commands.buffer, 0, VK_WHOLE_SIZE };
+        defaults[2] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
+        defaults[3] = VkDescriptorBufferInfo{ state->state.buffer, 0, VK_WHOLE_SIZE };
+        defaults[4] = VkDescriptorBufferInfo{ state->bands.buffer, 0, VK_WHOLE_SIZE };
+        defaults[5] = VkDescriptorBufferInfo{ state->counters.buffer, 0, VK_WHOLE_SIZE };
+        VkWriteDescriptorSet writes[6]{};
+        for (uint32_t i = 0; i < 6u; ++i)
+        {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = state->set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1u;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &defaults[i];
+        }
+        vkUpdateDescriptorSets(device, 6u, writes, 0u, nullptr);
+
+        gpu_ = std::move(state);
+        gpuReady_ = true;
+        return true;
     }
 
     void MeshletCullPass::shutdownGpu()
     {
+        if (gpu_ != nullptr)
+        {
+            gpu_->destroy(gpu_->device);
+            gpu_.reset();
+        }
+        gpuReady_ = false;
+    }
+
+    MeshletCullPass::MeshletCullPass() = default;
+
+    MeshletCullPass::~MeshletCullPass()
+    {
+        shutdownGpu();
     }
 
     bool MeshletCullPass::recordCull(const MeshletCullInputs& inputs)
     {
-        (void)inputs;
-        return false;
+        if (!gpuReady_ || gpu_ == nullptr || inputs.cmd == VK_NULL_HANDLE || inputs.views == nullptr)
+        {
+            return false;
+        }
+        if (inputs.viewCount == 0u)
+        {
+            return true;
+        }
+        if (inputs.maxCommands < gpu_->clusterCount)
+        {
+            gLastGpuError = "maxCommands must be >= clusterCount";
+            return false;
+        }
+        // 空输入也要走一次 compaction dispatch：计数缓冲必须被写成 0，不能让调用方读到垃圾。
+
+        const VkBuffer clusterBuffer =
+            (inputs.clusterBuffer != VK_NULL_HANDLE) ? inputs.clusterBuffer : gpu_->clusterTable.buffer;
+        const VkBuffer commandBuffer =
+            (inputs.commandBuffer != VK_NULL_HANDLE) ? inputs.commandBuffer : gpu_->commands.buffer;
+        const VkBuffer counterBuffer =
+            (inputs.counterBuffer != VK_NULL_HANDLE) ? inputs.counterBuffer : gpu_->counters.buffer;
+        const bool hzbBound = inputs.hzbBuffer != VK_NULL_HANDLE;
+        const VkBuffer hzbBuffer = hzbBound ? inputs.hzbBuffer : gpu_->hzbDummy.buffer;
+        if (clusterBuffer == VK_NULL_HANDLE || commandBuffer == VK_NULL_HANDLE || counterBuffer == VK_NULL_HANDLE)
+        {
+            return false;
+        }
+
+        VkDescriptorBufferInfo infos[6];
+        infos[0] = VkDescriptorBufferInfo{ clusterBuffer, 0, VK_WHOLE_SIZE };
+        infos[1] = VkDescriptorBufferInfo{ commandBuffer, 0, VK_WHOLE_SIZE };
+        infos[2] = VkDescriptorBufferInfo{ hzbBuffer, 0, VK_WHOLE_SIZE };
+        infos[3] = VkDescriptorBufferInfo{ gpu_->state.buffer, 0, VK_WHOLE_SIZE };
+        infos[4] = VkDescriptorBufferInfo{ gpu_->bands.buffer, 0, VK_WHOLE_SIZE };
+        infos[5] = VkDescriptorBufferInfo{ counterBuffer, 0, VK_WHOLE_SIZE };
+        VkWriteDescriptorSet writes[6]{};
+        for (uint32_t i = 0; i < 6u; ++i)
+        {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = gpu_->set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1u;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(gpu_->device, 6u, writes, 0u, nullptr);
+
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
+        const uint32_t groups = (gpu_->clusterCount + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+        vkCmdBindPipeline(inputs.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, gpu_->pipeline);
+        vkCmdBindDescriptorSets(inputs.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, gpu_->pipelineLayout, 0u, 1u,
+                                &gpu_->set, 0u, nullptr);
+
+        for (uint32_t viewIndex = 0u; viewIndex < inputs.viewCount; ++viewIndex)
+        {
+            const MeshletCullView& view = inputs.views[viewIndex];
+            const bool useHzb = hzbBound && (view.flags & kCullViewFlagHzb) != 0u &&
+                                view.hzbTexelX > 0.0f && view.hzbTexelY > 0.0f;
+            CullPushConstants push{};
+            std::memcpy(push.viewProjection, view.viewProjection, sizeof(push.viewProjection));
+            push.clusterCount = gpu_->clusterCount;
+            push.levelCount = gpu_->levelCount;
+            push.viewIndex = viewIndex;
+            push.maxCommands = inputs.maxCommands;
+            push.flags = view.flags;
+            push.lodBias = view.lodBias;
+            push.viewportHeight = static_cast<float>(view.viewportHeight);
+            push.hzbWidth = useHzb ? view.hzbTexelX : 0.0f;
+            push.hzbHeight = useHzb ? view.hzbTexelY : 0.0f;
+            push.mode = gpu_->mode;
+
+            auto dispatchStage = [&](uint32_t stage, uint32_t level) {
+                push.stage = stage;
+                push.level = level;
+                vkCmdPushConstants(inputs.cmd, gpu_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u,
+                                   static_cast<uint32_t>(sizeof(CullPushConstants)), &push);
+                vkCmdDispatch(inputs.cmd, groups, 1u, 1u);
+                vkCmdPipelineBarrier(inputs.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0u, 1u, &barrier, 0u, nullptr, 0u,
+                                     nullptr);
+            };
+
+            if (gpu_->clusterCount > 0u)
+            {
+                dispatchStage(0u, 0u);
+                if (gpu_->mode == 1u)
+                {
+                    for (uint32_t level = 1u; level < gpu_->levelCount; ++level)
+                    {
+                        dispatchStage(1u, level);
+                    }
+                    for (uint32_t level = gpu_->levelCount; level-- > 0u;)
+                    {
+                        dispatchStage(2u, level);
+                    }
+                }
+            }
+
+            // compaction：单线程顺序扫簇索引，命令表与 cullCpu 的排序结果逐字节一致。
+            push.stage = 3u;
+            push.level = 0u;
+            vkCmdPushConstants(inputs.cmd, gpu_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u,
+                               static_cast<uint32_t>(sizeof(CullPushConstants)), &push);
+            vkCmdDispatch(inputs.cmd, 1u, 1u, 1u);
+            vkCmdPipelineBarrier(inputs.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0u, 1u, &barrier, 0u, nullptr, 0u, nullptr);
+        }
+        return true;
     }
+// =========================================================================
+// P6-3 runtime: GPU/CPU parity self-test
+// =========================================================================
+//
+// Brings up a headless Vulkan device (no window, no swapchain), runs the real
+// compute pass on it and compares the command table against cullCpu field by
+// field. Everything is skipped - with an explicit line in the report - when the
+// machine has no Vulkan device or no compute queue.
+namespace
+{
+    struct ParityDevice
+    {
+        VkInstance instance = VK_NULL_HANDLE;
+        VkPhysicalDevice physical = VK_NULL_HANDLE;
+        VkDevice device = VK_NULL_HANDLE;
+        VkQueue queue = VK_NULL_HANDLE;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        uint32_t family = 0u;
+        std::string name;
+    };
+
+    bool createParityDevice(ParityDevice& out, std::string& why)
+    {
+        VkApplicationInfo app{};
+        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        app.pApplicationName = "TinyEngine meshlet cull selftest";
+        app.apiVersion = VK_API_VERSION_1_3;
+
+        VkInstanceCreateInfo instanceInfo{};
+        instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        instanceInfo.pApplicationInfo = &app;
+        if (vkCreateInstance(&instanceInfo, nullptr, &out.instance) != VK_SUCCESS)
+        {
+            why = "vkCreateInstance failed";
+            return false;
+        }
+
+        uint32_t deviceCount = 0u;
+        vkEnumeratePhysicalDevices(out.instance, &deviceCount, nullptr);
+        if (deviceCount == 0u)
+        {
+            why = "no Vulkan physical device";
+            return false;
+        }
+        std::vector<VkPhysicalDevice> devices(deviceCount);
+        vkEnumeratePhysicalDevices(out.instance, &deviceCount, devices.data());
+
+        for (VkPhysicalDevice candidate : devices)
+        {
+            uint32_t familyCount = 0u;
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, nullptr);
+            if (familyCount == 0u)
+            {
+                continue;
+            }
+            std::vector<VkQueueFamilyProperties> families(familyCount);
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, families.data());
+            for (uint32_t i = 0u; i < familyCount; ++i)
+            {
+                if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0u)
+                {
+                    continue;
+                }
+                VkPhysicalDeviceProperties properties{};
+                vkGetPhysicalDeviceProperties(candidate, &properties);
+                if (properties.apiVersion < VK_API_VERSION_1_3)
+                {
+                    continue;
+                }
+                out.physical = candidate;
+                out.family = i;
+                out.name = properties.deviceName;
+                break;
+            }
+            if (out.physical != VK_NULL_HANDLE)
+            {
+                break;
+            }
+        }
+        if (out.physical == VK_NULL_HANDLE)
+        {
+            why = "no compute queue family with Vulkan 1.3";
+            return false;
+        }
+
+        const float priority = 1.0f;
+        VkDeviceQueueCreateInfo queueInfo{};
+        queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        queueInfo.queueFamilyIndex = out.family;
+        queueInfo.queueCount = 1u;
+        queueInfo.pQueuePriorities = &priority;
+        VkDeviceCreateInfo deviceInfo{};
+        deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        deviceInfo.queueCreateInfoCount = 1u;
+        deviceInfo.pQueueCreateInfos = &queueInfo;
+        if (vkCreateDevice(out.physical, &deviceInfo, nullptr, &out.device) != VK_SUCCESS)
+        {
+            why = "vkCreateDevice failed";
+            return false;
+        }
+        vkGetDeviceQueue(out.device, out.family, 0u, &out.queue);
+
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        poolInfo.queueFamilyIndex = out.family;
+        if (vkCreateCommandPool(out.device, &poolInfo, nullptr, &out.pool) != VK_SUCCESS)
+        {
+            why = "vkCreateCommandPool failed";
+            return false;
+        }
+        return true;
+    }
+
+    void destroyParityDevice(ParityDevice& device)
+    {
+        if (device.device == VK_NULL_HANDLE)
+        {
+            if (device.instance != VK_NULL_HANDLE)
+            {
+                vkDestroyInstance(device.instance, nullptr);
+                device.instance = VK_NULL_HANDLE;
+            }
+            return;
+        }
+        if (device.pool != VK_NULL_HANDLE)
+        {
+            vkDestroyCommandPool(device.device, device.pool, nullptr);
+        }
+        vkDestroyDevice(device.device, nullptr);
+        device.device = VK_NULL_HANDLE;
+        if (device.instance != VK_NULL_HANDLE)
+        {
+            vkDestroyInstance(device.instance, nullptr);
+            device.instance = VK_NULL_HANDLE;
+        }
+    }
+
+    struct ParityCase
+    {
+        bool ok = false;
+        uint32_t gpuCount = 0u;
+        uint32_t cpuCount = 0u;
+        std::vector<MeshletDrawCommand> gpuCommands;
+        std::vector<MeshletDrawCommand> cpuCommands;
+        std::string detail;
+    };
+
+    // Runs one case end to end: CPU reference, real GPU dispatch, field-by-field
+    // comparison. hzbFloats is the CPU-side pyramid content; when it is null the
+    // GPU is given VK_NULL_HANDLE and gCpuHzb must be cleared by the caller.
+    ParityCase runParityCase(ParityDevice& device, const std::vector<MeshletClusterPacked>& clusters,
+                             const MeshletCullView& view, const std::vector<float>* hzbFloats,
+                             uint32_t hzbWidth, uint32_t hzbHeight)
+    {
+        ParityCase result;
+        result.cpuCount = 0u;
+        result.gpuCount = 0u;
+
+        MeshletCullView useView = view;
+        if (hzbFloats != nullptr)
+        {
+            useView.hzbTexelX = static_cast<float>(hzbWidth);
+            useView.hzbTexelY = static_cast<float>(hzbHeight);
+        }
+
+        MeshletAsset asset;
+        asset.clusters = clusters;
+        asset.lodCount = 1u;
+        asset.sourceTriangles = 0u;
+
+        MeshletCullPass pass;
+        pass.init(clusters.empty() ? nullptr : clusters.data(), static_cast<uint32_t>(clusters.size()));
+        MeshletCullStats cpuStats{};
+        pass.cullCpu(useView, result.cpuCommands, cpuStats);
+        result.cpuCount = static_cast<uint32_t>(result.cpuCommands.size());
+
+        if (!pass.initGpu(device.device, device.physical, asset))
+        {
+            result.detail = "initGpu failed";
+            return result;
+        }
+
+        const uint32_t maxCommands = (static_cast<uint32_t>(clusters.size()) > 64u)
+                                         ? static_cast<uint32_t>(clusters.size())
+                                         : 64u;
+        std::string error;
+        const VkMemoryPropertyFlags hostVisible =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        GpuBuffer commandBuffer = createGpuBuffer(device.device, device.physical,
+                                                  static_cast<VkDeviceSize>(maxCommands) * 20u,
+                                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible, error);
+        GpuBuffer counterBuffer = createGpuBuffer(device.device, device.physical, 4u,
+                                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible, error);
+        GpuBuffer hzbBuffer;
+        if (hzbFloats != nullptr)
+        {
+            hzbBuffer = createGpuBuffer(device.device, device.physical,
+                                        static_cast<VkDeviceSize>(hzbFloats->size()) * 4u,
+                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible, error);
+            if (hzbBuffer.buffer != VK_NULL_HANDLE)
+            {
+                writeGpuBuffer(device.device, hzbBuffer, hzbFloats->data(),
+                               static_cast<VkDeviceSize>(hzbFloats->size()) * 4u);
+            }
+        }
+        if (commandBuffer.buffer == VK_NULL_HANDLE || counterBuffer.buffer == VK_NULL_HANDLE ||
+            (hzbFloats != nullptr && hzbBuffer.buffer == VK_NULL_HANDLE))
+        {
+            result.detail = error.empty() ? "test buffer allocation failed" : error;
+            destroyGpuBuffer(device.device, commandBuffer);
+            destroyGpuBuffer(device.device, counterBuffer);
+            destroyGpuBuffer(device.device, hzbBuffer);
+            pass.shutdownGpu();
+            return result;
+        }
+
+        VkCommandBufferAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocateInfo.commandPool = device.pool;
+        allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocateInfo.commandBufferCount = 1u;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(device.device, &allocateInfo, &cmd) != VK_SUCCESS)
+        {
+            result.detail = "vkAllocateCommandBuffers failed";
+            destroyGpuBuffer(device.device, commandBuffer);
+            destroyGpuBuffer(device.device, counterBuffer);
+            destroyGpuBuffer(device.device, hzbBuffer);
+            pass.shutdownGpu();
+            return result;
+        }
+
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &beginInfo);
+
+        MeshletCullInputs inputs{};
+        inputs.cmd = cmd;
+        // 传 VK_NULL_HANDLE 让 pass 用自己 internal 的 clusterTable（内容与我们传进去的簇表一致）。
+        inputs.clusterBuffer = VK_NULL_HANDLE;
+        inputs.commandBuffer = commandBuffer.buffer;
+        inputs.counterBuffer = counterBuffer.buffer;
+        inputs.hzbBuffer = (hzbFloats != nullptr) ? hzbBuffer.buffer : VK_NULL_HANDLE;
+        inputs.views = &useView;
+        inputs.viewCount = 1u;
+        inputs.maxCommands = maxCommands;
+
+        // 簇表兜底缓冲由 pass 内部持有；测试直接复用它，避免再建一份。
+        bool recorded = pass.recordCull(inputs);
+        if (recorded)
+        {
+            VkBufferMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer = commandBuffer.buffer;
+            barrier.offset = 0u;
+            barrier.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0u, 0u,
+                                 nullptr, 1u, &barrier, 0u, nullptr);
+            vkEndCommandBuffer(cmd);
+
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1u;
+            submit.pCommandBuffers = &cmd;
+            if (vkQueueSubmit(device.queue, 1u, &submit, VK_NULL_HANDLE) == VK_SUCCESS)
+            {
+                vkQueueWaitIdle(device.queue);
+            }
+            else
+            {
+                recorded = false;
+                result.detail = "vkQueueSubmit failed";
+            }
+        }
+        else
+        {
+            vkEndCommandBuffer(cmd);
+            result.detail = "recordCull returned false";
+        }
+
+        vkFreeCommandBuffers(device.device, device.pool, 1u, &cmd);
+        if (recorded)
+        {
+            uint32_t count = 0u;
+            readGpuBuffer(device.device, counterBuffer, &count, sizeof(count));
+            result.gpuCount = count;
+            result.gpuCommands.resize(count);
+            if (count > 0u)
+            {
+                readGpuBuffer(device.device, commandBuffer, result.gpuCommands.data(),
+                              static_cast<VkDeviceSize>(count) * 20u);
+            }
+            result.ok = (result.gpuCount == result.cpuCount);
+            for (uint32_t i = 0u; result.ok && i < result.gpuCount; ++i)
+            {
+                result.ok = sameCommand(result.gpuCommands[i], result.cpuCommands[i]);
+                if (!result.ok)
+                {
+                    char line[128];
+                    std::snprintf(line, sizeof(line), "command %u differs (gpu firstInstance %u, cpu %u)", i,
+                                  result.gpuCommands[i].firstInstance, result.cpuCommands[i].firstInstance);
+                    result.detail = line;
+                }
+            }
+            if (!result.ok && result.detail.empty())
+            {
+                char line[96];
+                std::snprintf(line, sizeof(line), "count mismatch (gpu %u, cpu %u)", result.gpuCount, result.cpuCount);
+                result.detail = line;
+            }
+        }
+
+        destroyGpuBuffer(device.device, commandBuffer);
+        destroyGpuBuffer(device.device, counterBuffer);
+        destroyGpuBuffer(device.device, hzbBuffer);
+        pass.shutdownGpu();
+        return result;
+    }
+
+    std::string describeCase(const ParityCase& result)
+    {
+        std::string text = result.ok ? "ok" : "FAIL";
+        text += " gpu=";
+        text += std::to_string(result.gpuCount);
+        text += " cpu=";
+        text += std::to_string(result.cpuCount);
+        if (!result.ok && !result.detail.empty())
+        {
+            text += " (";
+            text += result.detail;
+            text += ")";
+        }
+        return text;
+    }
+}
+
+namespace
+{
+GpuParityReport runGpuParity()
+{
+    GpuParityReport report;
+    ParityDevice device;
+    std::string why;
+    if (!createParityDevice(device, why))
+    {
+        report.note = why;
+        report.lines.push_back("[meshlet-cull] gpu: unavailable (" + why +
+                               ") -> GPU parity checks skipped, CPU reference path only");
+        destroyParityDevice(device);
+        return report;
+    }
+    report.available = true;
+    report.lines.push_back("[meshlet-cull] gpu: " + device.name + " (compute queue family " +
+                           std::to_string(device.family) + ")");
+
+    // --- case A: empty table ---
+    {
+        MeshletCullView view;
+        fillIdentityViewProjection(view.viewProjection);
+        const ParityCase result = runParityCase(device, {}, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok && result.gpuCount == 0u,
+                                   "gpu parity: empty table emits no commands [" + describeCase(result) + "]");
+    }
+
+    // --- case B: one level, everything visible ---
+    SceneBuilder visibleScene;
+    for (uint32_t i = 0; i < 8u; ++i)
+    {
+        const float x = -0.84f + 0.24f * static_cast<float>(i);
+        visibleScene.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 3u + i, 1u + i, x, 0.0f, 0.5f, 0.05f, 0.0f);
+    }
+    {
+        MeshletCullView view;
+        fillIdentityViewProjection(view.viewProjection);
+        view.flags = kCullViewFlagFrustum;
+        const ParityCase result = runParityCase(device, visibleScene.clusters, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok && result.gpuCount == 8u,
+                                   "gpu parity: all visible emits every cluster [" + describeCase(result) + "]");
+    }
+
+    // --- case C: everything outside the frustum ---
+    SceneBuilder culledScene;
+    for (uint32_t i = 0; i < 8u; ++i)
+    {
+        culledScene.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 3u, 1u,
+                        -0.84f + 0.24f * static_cast<float>(i), 0.0f, 6.0f, 0.05f, 0.0f);
+    }
+    {
+        MeshletCullView view;
+        fillIdentityViewProjection(view.viewProjection);
+        view.flags = kCullViewFlagFrustum;
+        const ParityCase result = runParityCase(device, culledScene.clusters, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok && result.gpuCount == 0u,
+                                   "gpu parity: fully culled scene emits nothing [" + describeCase(result) + "]");
+    }
+
+    // --- case D: teapot-shaped 21 cluster table (16 + 4 + 1), LOD on ---
+    SceneBuilder teapot;
+    for (uint32_t i = 0; i < 16u; ++i)
+    {
+        const float angle = static_cast<float>(i) * 0.39269908f;
+        const float x = 2.0f * std::cos(angle);
+        const float y = 1.2f * std::sin(angle);
+        teapot.add(0u, kClusterFlagLeaf, i * 64u, i * 90u, 64u, 95u, x, y, -6.0f - 0.5f * static_cast<float>(i % 4u),
+                   0.55f, 0.0f);
+    }
+    for (uint32_t i = 0; i < 4u; ++i)
+    {
+        teapot.add(1u, kClusterFlagHasParent, 1024u + i * 64u, 2048u + i * 240u, 64u, 60u,
+                   -1.5f + 1.0f * static_cast<float>(i), 0.0f, -7.0f, 1.9f, 12.0f);
+    }
+    teapot.add(2u, kClusterFlagHasParent, 2048u, 4096u, 64u, 40u, 0.0f, 0.0f, -8.0f, 3.0f, 24.0f);
+    {
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 200.0f);
+        view.viewportWidth = 1920u;
+        view.viewportHeight = 1080u;
+        view.flags = kCullViewFlagFrustum | kCullViewFlagLod;
+        view.lodBias = 0u;
+        const ParityCase result = runParityCase(device, teapot.clusters, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok,
+                                   "gpu parity: teapot-shaped 21 cluster LOD table [" + describeCase(result) + "]");
+    }
+
+    // --- case E: Hi-Z rejection agrees with cullCpu on an installed pyramid ---
+    {
+        // 8x8 base, all texels at depth 0.10; the cluster sits at depth 0.6, so
+        // every touched texel is closer and the cluster must be rejected.
+        std::vector<float> base(64u, 0.10f);
+        HzbPyramid pyramid;
+        buildHzbPyramid(base, 8u, 8u, pyramid);
+        gCpuHzb = pyramid;
+
+        SceneBuilder hzbScene;
+        for (uint32_t i = 0; i < 4u; ++i)
+        {
+            hzbScene.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 8u, 4u, 0.1f * static_cast<float>(i), 0.0f, -0.6f,
+                         0.05f, 0.0f);
+        }
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 200.0f);
+        view.viewportWidth = 8u;
+        view.viewportHeight = 8u;
+        view.hzbTexelX = 8.0f;
+        view.hzbTexelY = 8.0f;
+        view.flags = kCullViewFlagFrustum | kCullViewFlagHzb;
+        const ParityCase result = runParityCase(device, hzbScene.clusters, view, &pyramid.mips, 8u, 8u);
+        report.checks.emplace_back(result.ok && result.gpuCount == 0u && result.cpuCount == 0u,
+                                   "gpu parity: Hi-Z rejection matches cullCpu [" + describeCase(result) + "]");
+    }
+
+    // --- case F: hzbBuffer == VK_NULL_HANDLE must skip occlusion entirely ---
+    {
+        std::vector<float> base(64u, 0.10f);
+        HzbPyramid pyramid;
+        buildHzbPyramid(base, 8u, 8u, pyramid);
+        gCpuHzb = pyramid;
+
+        SceneBuilder hzbScene;
+        for (uint32_t i = 0; i < 4u; ++i)
+        {
+            hzbScene.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 8u, 4u, 0.1f * static_cast<float>(i), 0.0f, -0.6f,
+                         0.05f, 0.0f);
+        }
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 200.0f);
+        view.viewportWidth = 8u;
+        view.viewportHeight = 8u;
+        view.hzbTexelX = 8.0f;
+        view.hzbTexelY = 8.0f;
+        view.flags = kCullViewFlagFrustum | kCullViewFlagHzb;
+        // 没有绑定金字塔：GPU 必须把遮挡否决整段跳过，与「CPU 也没装金字塔」一致。
+        clearCpuHzb();
+        const ParityCase result = runParityCase(device, hzbScene.clusters, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok && result.gpuCount == 4u && result.cpuCount == 4u,
+                                   "gpu parity: null hzbBuffer skips occlusion [" + describeCase(result) + "]");
+    }
+
+    // --- case F2: kCullViewFlagHzb 没置位时，即使绑了金字塔也必须跳过遮挡否决 ---
+    {
+        std::vector<float> base(64u, 0.10f);
+        HzbPyramid pyramid;
+        buildHzbPyramid(base, 8u, 8u, pyramid);
+        gCpuHzb = pyramid;
+
+        SceneBuilder hzbScene;
+        for (uint32_t i = 0; i < 4u; ++i)
+        {
+            hzbScene.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 8u, 4u, 0.1f * static_cast<float>(i), 0.0f, -0.6f,
+                         0.05f, 0.0f);
+        }
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 200.0f);
+        view.viewportWidth = 8u;
+        view.viewportHeight = 8u;
+        view.hzbTexelX = 8.0f;
+        view.hzbTexelY = 8.0f;
+        // 只开视锥，不置 Hzb 位：两侧都必须发满 4 条（与 E 的 0 条形成对照）。
+        view.flags = kCullViewFlagFrustum;
+        const ParityCase result = runParityCase(device, hzbScene.clusters, view, &pyramid.mips, 8u, 8u);
+        report.checks.emplace_back(result.ok && result.gpuCount == 4u && result.cpuCount == 4u,
+                                   "gpu parity: hzb flag off skips occlusion [" + describeCase(result) + "]");
+        clearCpuHzb();
+    }
+    // --- case G: a real clusters.idx when one is available ---
+    {
+        // 默认搜索顺序：环境变量 -> 工作目录 -> 由 TINY_SHADER_DIR 反推的仓库根 -> Resources。
+        std::vector<std::string> candidates;
+        const char* envPath = std::getenv("TINY_MESHLET_CLUSTERS_IDX");
+        if (envPath != nullptr && envPath[0] != '\0')
+        {
+            candidates.emplace_back(envPath);
+        }
+        candidates.emplace_back("build/meshlet/teapot.idx");
+        {
+            std::string shaderDir = TINY_SHADER_DIR;
+            while (!shaderDir.empty() && (shaderDir.back() == '/' || shaderDir.back() == '\\'))
+            {
+                shaderDir.pop_back();
+            }
+            const size_t slash = shaderDir.find_last_of("/\\");
+            if (slash != std::string::npos)
+            {
+                std::string binaryDir = shaderDir.substr(0, slash);
+                while (!binaryDir.empty() && (binaryDir.back() == '/' || binaryDir.back() == '\\'))
+                {
+                    binaryDir.pop_back();
+                }
+                const size_t parent = binaryDir.find_last_of("/\\");
+                if (parent != std::string::npos)
+                {
+                    candidates.push_back(binaryDir.substr(0, parent) + "/build/meshlet/teapot.idx");
+                }
+            }
+        }
+        candidates.emplace_back("Resources/Models/teapot.idx");
+
+        MeshletAsset realAsset;
+        std::string usedPath;
+        std::string loadError;
+        for (const std::string& candidate : candidates)
+        {
+            if (candidate.empty())
+            {
+                continue;
+            }
+            MeshletAsset attempt;
+            if (loadMeshletAsset(candidate.c_str(), attempt, loadError) && !attempt.empty())
+            {
+                realAsset = attempt;
+                usedPath = candidate;
+                break;
+            }
+        }
+        if (usedPath.empty())
+        {
+            report.lines.push_back(
+                "[meshlet-cull] gpu: real asset not found (set TINY_MESHLET_CLUSTERS_IDX) -> real-asset parity skipped");
+        }
+        else
+        {
+            MeshletCullView view;
+            fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 4000.0f);
+            view.viewportWidth = 1920u;
+            view.viewportHeight = 1080u;
+            view.flags = kCullViewFlagFrustum | kCullViewFlagLod;
+            const ParityCase result = runParityCase(device, realAsset.clusters, view, nullptr, 0u, 0u);
+            char line[256];
+            std::snprintf(line, sizeof(line), "[meshlet-cull] gpu: real asset %s (%u clusters, %u lods)",
+                          usedPath.c_str(), static_cast<uint32_t>(realAsset.clusters.size()), realAsset.lodCount);
+            report.lines.push_back(line);
+            report.checks.emplace_back(result.ok, std::string("gpu parity: real clusters.idx [") +
+                                                     describeCase(result) + "]");
+        }
+    }
+
+    destroyParityDevice(device);
+    return report;
+}
+} // namespace
 } // namespace tiny::meshlet

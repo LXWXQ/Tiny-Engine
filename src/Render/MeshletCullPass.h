@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -92,7 +93,15 @@ namespace tiny::meshlet
         // 纯 CPU 自检，不建窗口、不建设备；退出码就是判据。
         bool selfTest(std::string& report) const;
 
+        // 构造/析构都在 .cpp 里定义：GpuState 是不完整类型，若让编译器在别的 TU
+        // 里隐式生成，unique_ptr 的清理路径会要求 GpuState 完整（C2027/C2338）。
+        MeshletCullPass();
+        ~MeshletCullPass();
+
     private:
+        struct GpuState;
+        std::unique_ptr<GpuState> gpu_;
+
         std::vector<MeshletClusterPacked> clusters_;
         bool ready_ = false;
         bool gpuReady_ = false;

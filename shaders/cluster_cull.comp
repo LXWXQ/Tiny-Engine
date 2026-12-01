@@ -1,0 +1,477 @@
+#version 450
+
+// P6-3 runtime: cluster culling on the GPU.
+//
+// Runs the same three-stage rejection chain as MeshletCullPass::cullCpu:
+//   1. frustum  - six planes extracted from a column-major viewProjection
+//                 (Gribb-Hartmann, Vulkan clip space z in [0,1]); a sphere is
+//                 dropped only when it is strictly outside a plane.
+//   2. Hi-Z     - max-depth pyramid query, skipped entirely when the view does
+//                 not ask for it or when no pyramid buffer is bound.
+//   3. LOD      - one cluster per lineage, using the level-major clusters.idx v1
+//                 convention (level L+1 cluster i owns level L clusters
+//                 [4*i, 4*i+4)).
+//
+// The pass runs as a sequence of dispatches that a single push constant
+// "stage" field selects, with a storage-buffer scratch array carrying per
+// cluster state between them:
+//   stage 0  visibility + leaf LOD demand
+//   stage 1  bottom-up aggregation of the leaf demand (one dispatch per level)
+//   stage 2  top-down selection, one level per dispatch
+//   stage 3  serial compaction in cluster order (deterministic, matches the CPU
+//            reference byte for byte)
+//   stage 4  flat compaction for tables that are not level-major
+//
+// Everything is deterministic: no atomics decide order, and the compaction pass
+// walks clusters in ascending index order just like cullCpu does after its sort.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// MeshletClusterPacked (48 bytes): word0, word1, vertexOffset, indexOffset,
+// center.xyz + radius, lodError + reserved[3].
+struct ClusterRec
+{
+    uvec4 head;   // word0, word1, vertexOffset, indexOffset
+    vec4  sphere; // center.xyz, boundsRadius
+    vec4  tail;   // lodError, reserved[3]
+};
+
+// VkDrawIndexedIndirectCommand, 20 bytes under std430 (5 x 4-byte scalars).
+struct DrawCommand
+{
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Clusters { ClusterRec clusters[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Commands { DrawCommand commands[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Hzb { float hzb[]; };
+layout(std430, set = 0, binding = 3) buffer State { uint state[]; };
+layout(std430, set = 0, binding = 4) readonly buffer Bands { uint bands[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer Counters { uint counters[]; };
+
+layout(push_constant) uniform Push
+{
+    mat4 viewProjection;
+    uint clusterCount;
+    uint levelCount;
+    uint level;
+    uint stage;
+    uint viewIndex;
+    uint maxCommands;
+    uint flags;
+    uint lodBias;
+    float viewportHeight;
+    float hzbWidth;
+    float hzbHeight;
+    uint mode;        // 1 = level-major with LOD selection, 0 = flat fallback
+} pc;
+
+const uint kFlagFrustum = 1u << 0;
+const uint kFlagHzb = 1u << 1;
+const uint kFlagLod = 1u << 2;
+
+const uint kStateVisible = 1u << 0;
+const uint kStateEmitted = 1u << 1;
+const uint kStateDead = 1u << 2;
+
+const float kLodBaseRadiusPixels = 64.0;
+const float kDepthBias = 1.0e-5;
+const float kMinW = 1.0e-6;
+const uint kGroupSize = 4u;
+
+uint unpackVertexCount(uint word0) { return word0 & 0x3FFFu; }
+uint unpackTriangleCount(uint word1) { return word1 & 0xFFu; }
+uint unpackLodLevel(uint word1) { return (word1 >> 12u) & 0xFu; }
+
+uint clusterLevel(uint index)
+{
+    return unpackLodLevel(clusters[index].head.y);
+}
+
+uint clusterTarget(uint index)
+{
+    return (state[index] >> 8u) & 0xFFu;
+}
+
+uint clusterAgg(uint index)
+{
+    return (state[index] >> 16u) & 0xFFu;
+}
+
+bool clusterVisible(uint index)
+{
+    return (state[index] & kStateVisible) != 0u;
+}
+
+// ---------------------------------------------------------------- frustum ---
+
+struct Plane
+{
+    vec3 n;
+    float d;
+};
+
+Plane makePlane(vec4 primary, vec4 secondary, float sign)
+{
+    vec4 p = primary + sign * secondary;
+    float len = length(p.xyz);
+    float inv = (len > 1.0e-12) ? (1.0 / len) : 0.0;
+    Plane plane;
+    plane.n = p.xyz * inv;
+    plane.d = p.w * inv;
+    return plane;
+}
+
+// Column-major mat4: rows[r][c] = m[c][r].
+vec4 rowOf(mat4 m, int r)
+{
+    return vec4(m[0][r], m[1][r], m[2][r], m[3][r]);
+}
+
+bool sphereOutsideFrustum(vec3 center, float radius)
+{
+    if ((pc.flags & kFlagFrustum) == 0u)
+    {
+        return false;
+    }
+    vec4 r0 = rowOf(pc.viewProjection, 0);
+    vec4 r1 = rowOf(pc.viewProjection, 1);
+    vec4 r2 = rowOf(pc.viewProjection, 2);
+    vec4 r3 = rowOf(pc.viewProjection, 3);
+    Plane planes[6];
+    planes[0] = makePlane(r3, r0, 1.0);
+    planes[1] = makePlane(r3, r0, -1.0);
+    planes[2] = makePlane(r3, r1, 1.0);
+    planes[3] = makePlane(r3, r1, -1.0);
+    planes[4] = makePlane(r2, r2, 0.0);
+    planes[5] = makePlane(r3, r2, -1.0);
+    for (int i = 0; i < 6; ++i)
+    {
+        float dist = dot(planes[i].n, center) + planes[i].d;
+        if (dist < -radius)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------- LOD ----
+
+uint selectLodLevel(float pixelRadius, uint levelCount)
+{
+    if (levelCount <= 1u)
+    {
+        return 0u;
+    }
+    uint level = 0u;
+    if (pixelRadius > 0.0 && !isinf(pixelRadius) && !isnan(pixelRadius))
+    {
+        float ratio = kLodBaseRadiusPixels / pixelRadius;
+        while (level + 1u < levelCount && ratio >= float(1u << (level + 1u)))
+        {
+            ++level;
+        }
+    }
+    uint biased = level + pc.lodBias;
+    return (biased >= levelCount) ? (levelCount - 1u) : biased;
+}
+
+uint leafTarget(uint index)
+{
+    if ((pc.flags & kFlagLod) == 0u)
+    {
+        return 0u;
+    }
+    vec4 sphere = clusters[index].sphere;
+    vec4 c = pc.viewProjection * vec4(sphere.xyz, 1.0);
+    if (!(c.w > kMinW))
+    {
+        // Behind the eye: the projection is unbounded, so ask for the finest
+        // level exactly like the CPU reference does.
+        return 0u;
+    }
+    float scaleY = sqrt(pc.viewProjection[0][1] * pc.viewProjection[0][1] +
+                        pc.viewProjection[1][1] * pc.viewProjection[1][1] +
+                        pc.viewProjection[2][1] * pc.viewProjection[2][1]);
+    float pixelRadius = sphere.w * 0.5 * pc.viewportHeight * scaleY / c.w;
+    return selectLodLevel(pixelRadius, pc.levelCount);
+}
+
+// ------------------------------------------------------------------ Hi-Z ----
+
+uint hzbLevelWidth(uint level)
+{
+    uint w = uint(pc.hzbWidth);
+    for (uint i = 0u; i < level; ++i)
+    {
+        w = max(1u, w / 2u);
+    }
+    return max(1u, w);
+}
+
+uint hzbLevelHeight(uint level)
+{
+    uint h = uint(pc.hzbHeight);
+    for (uint i = 0u; i < level; ++i)
+    {
+        h = max(1u, h / 2u);
+    }
+    return max(1u, h);
+}
+
+uint hzbLevelOffset(uint level)
+{
+    uint offset = 0u;
+    for (uint i = 0u; i < level; ++i)
+    {
+        offset += hzbLevelWidth(i) * hzbLevelHeight(i);
+    }
+    return offset;
+}
+
+uint hzbLevelCount()
+{
+    uint levels = 1u;
+    uint w = max(1u, uint(pc.hzbWidth));
+    uint h = max(1u, uint(pc.hzbHeight));
+    while (levels < 16u && (w > 1u || h > 1u))
+    {
+        w = max(1u, w / 2u);
+        h = max(1u, h / 2u);
+        ++levels;
+    }
+    return levels;
+}
+
+float hzbMaxOverRect(uint level, uint x0, uint y0, uint x1, uint y1)
+{
+    uint w = hzbLevelWidth(level);
+    uint offset = hzbLevelOffset(level);
+    float m = 0.0;
+    for (uint y = y0; y <= y1; ++y)
+    {
+        for (uint x = x0; x <= x1; ++x)
+        {
+            m = max(m, hzb[offset + y * w + x]);
+        }
+    }
+    return m;
+}
+
+bool hzbCullsCluster(uint index, vec3 center, float radius)
+{
+    uint width = uint(pc.hzbWidth);
+    uint height = uint(pc.hzbHeight);
+    if (width == 0u || height == 0u)
+    {
+        return false;
+    }
+    vec4 c = pc.viewProjection * vec4(center, 1.0);
+    if (!(c.w > kMinW))
+    {
+        return false;
+    }
+    float ndcX = c.x / c.w;
+    float ndcY = c.y / c.w;
+    float ndcZ = c.z / c.w;
+    float scaleY = sqrt(pc.viewProjection[0][1] * pc.viewProjection[0][1] +
+                        pc.viewProjection[1][1] * pc.viewProjection[1][1] +
+                        pc.viewProjection[2][1] * pc.viewProjection[2][1]);
+    float scaleZ = sqrt(pc.viewProjection[0][2] * pc.viewProjection[0][2] +
+                        pc.viewProjection[1][2] * pc.viewProjection[1][2] +
+                        pc.viewProjection[2][2] * pc.viewProjection[2][2]);
+    float radiusNdc = radius * scaleY / c.w;
+    float radiusDepth = radius * scaleZ / c.w;
+    float toTexelX = 0.5 * float(width);
+    float toTexelY = 0.5 * float(height);
+    float rectX0 = (ndcX - radiusNdc + 1.0) * toTexelX;
+    float rectX1 = (ndcX + radiusNdc + 1.0) * toTexelX;
+    float rectY0 = (ndcY - radiusNdc + 1.0) * toTexelY;
+    float rectY1 = (ndcY + radiusNdc + 1.0) * toTexelY;
+    float nearestDepth = ndcZ - radiusDepth;
+
+    float x0 = max(rectX0, 0.0);
+    float y0 = max(rectY0, 0.0);
+    float x1 = min(rectX1, float(width));
+    float y1 = min(rectY1, float(height));
+    if (!(x1 > x0) || !(y1 > y0))
+    {
+        return false;
+    }
+    uint levels = hzbLevelCount();
+    uint level = 0u;
+    float rectW = x1 - x0;
+    float rectH = y1 - y0;
+    while (level + 1u < levels)
+    {
+        float texel = float(1u << (level + 1u));
+        if (texel > rectW || texel > rectH)
+        {
+            break;
+        }
+        ++level;
+    }
+    uint w = hzbLevelWidth(level);
+    uint h = hzbLevelHeight(level);
+    float invTexel = 1.0 / float(1u << level);
+    uint tx0 = min(w - 1u, uint(x0 * invTexel));
+    uint ty0 = min(h - 1u, uint(y0 * invTexel));
+    uint tx1 = min(w - 1u, uint(x1 * invTexel));
+    uint ty1 = min(h - 1u, uint(y1 * invTexel));
+    float occluder = hzbMaxOverRect(level, tx0, ty0, tx1, ty1);
+    return nearestDepth > occluder + kDepthBias;
+}
+
+// ---------------------------------------------------------------- stages ----
+
+void stageVisibility(uint index)
+{
+    vec3 center = clusters[index].sphere.xyz;
+    float radius = clusters[index].sphere.w;
+    uint bits = 0u;
+    if ((pc.flags & kFlagHzb) != 0u && pc.hzbWidth > 0.0 && pc.hzbHeight > 0.0 &&
+        hzbCullsCluster(index, center, radius))
+    {
+        // stays invisible
+    }
+    else if (!sphereOutsideFrustum(center, radius))
+    {
+        bits |= kStateVisible;
+    }
+    uint level = clusterLevel(index);
+    uint target = (level == 0u) ? leafTarget(index) : 0u;
+    state[index] = bits | (target << 8u);
+}
+
+void stageAggregate(uint index)
+{
+    uint level = clusterLevel(index);
+    uint begin = bands[level];
+    uint localIndex = index - begin;
+    uint prevBegin = bands[level - 1u];
+    uint prevSize = begin - prevBegin;
+    uint best = 0u;
+    for (uint child = 0u; child < kGroupSize; ++child)
+    {
+        uint childIndex = localIndex * kGroupSize + child;
+        if (childIndex < prevSize)
+        {
+            best = max(best, clusterTarget(prevBegin + childIndex));
+        }
+    }
+    state[index] = (state[index] & 0xFFFFu) | (best << 16u);
+}
+
+void stageSelect(uint index)
+{
+    uint level = clusterLevel(index);
+    uint agg = clusterAgg(index);
+    bool visible = clusterVisible(index);
+    bool parentDead = false;
+    if (level + 1u < pc.levelCount)
+    {
+        uint parentBegin = bands[level + 1u];
+        uint parentIndex = parentBegin + (index - bands[level]) / kGroupSize;
+        if (parentIndex < pc.clusterCount)
+        {
+            parentDead = (state[parentIndex] & kStateDead) != 0u;
+        }
+    }
+    bool emit = visible && !parentDead && (agg >= level || level == 0u);
+    uint bits = state[index] & ~(kStateEmitted | kStateDead);
+    if (emit)
+    {
+        bits |= kStateEmitted;
+    }
+    if (!visible || emit || parentDead)
+    {
+        bits |= kStateDead;
+    }
+    state[index] = bits;
+}
+
+DrawCommand makeCommand(uint index)
+{
+    ClusterRec rec = clusters[index];
+    DrawCommand cmd;
+    cmd.indexCount = unpackTriangleCount(rec.head.y) * 3u;
+    cmd.instanceCount = 1u;
+    cmd.firstIndex = rec.head.w;
+    cmd.vertexOffset = int(rec.head.z);
+    cmd.firstInstance = index;
+    return cmd;
+}
+
+void stageCompact()
+{
+    uint count = 0u;
+    uint base = pc.viewIndex * pc.maxCommands;
+    for (uint i = 0u; i < pc.clusterCount; ++i)
+    {
+        bool take = (pc.mode == 1u) ? ((state[i] & kStateEmitted) != 0u) : clusterVisible(i);
+        if (!take)
+        {
+            continue;
+        }
+        if (count < pc.maxCommands)
+        {
+            commands[base + count] = makeCommand(i);
+        }
+        ++count;
+    }
+    counters[pc.viewIndex] = min(count, pc.maxCommands);
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (pc.stage == 0u)
+    {
+        if (index >= pc.clusterCount)
+        {
+            return;
+        }
+        stageVisibility(index);
+        return;
+    }
+    if (pc.stage == 1u)
+    {
+        if (index >= pc.clusterCount)
+        {
+            return;
+        }
+        if (clusterLevel(index) != pc.level)
+        {
+            return;
+        }
+        stageAggregate(index);
+        return;
+    }
+    if (pc.stage == 2u)
+    {
+        if (index >= pc.clusterCount)
+        {
+            return;
+        }
+        if (clusterLevel(index) != pc.level)
+        {
+            return;
+        }
+        stageSelect(index);
+        return;
+    }
+    if (pc.stage == 3u)
+    {
+        if (gl_GlobalInvocationID.x != 0u)
+        {
+            return;
+        }
+        stageCompact();
+        return;
+    }
+}
