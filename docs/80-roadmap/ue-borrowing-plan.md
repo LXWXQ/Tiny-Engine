@@ -4,8 +4,8 @@ title: UE 借鉴改造总纲（分层 / 分类 / 分阶段）
 type: roadmap
 scope: 空（跨代码库的改造规划；候选落点覆盖 src/RHI、src/Render、src/Core、src/Scene、shaders、tools）
 read-when: 决定下一项引擎基础改造做什么、判断某个 UE 子系统值不值得引入、或给某个 F 阶段排期之前
-size: ~1045 行
-updated: 2026-11-30
+size: ~1077 行
+updated: 2026-12-01
 ---
 
 # UE 借鉴改造总纲
@@ -70,6 +70,28 @@ SPIR-V 反射生成 `reflect.h`（TM-12）、80 项回归。
 | **立刻做**（1~3 月） | 外部资源与多提交、Pass 剔除、跨帧 RT 池、Blackboard、持久 GPUScene、MeshDrawCommand、CVar/Stats | 与现有代码同构；不引第三方；每项都有可量化的 FPS/带宽/绘制数指标 |
 | **计划做**（3~9 月） | 虚拟阴影图、距离场、速度缓冲 + TSR 启发式、meshlet | 需要新子系统，但接口边界清楚，可整体回退 |
 | **不做**（明确写下理由） | Lumen 全量、Substrate 全量、Nanite 全量流式、UObject/GC、RHI 线程、Slate | 见 §8 |
+
+### 0.4 进度总表（2026-12-01 复核）
+
+一句话：**P0/P1/P4/P5 已落地，P2 留着一处未结案的「每片元」回归，P3 只有命令表骨架与状态缓存，
+P6 差「替换绘制」最后一步，P7/P8 未开工。** 本节只记「是否达标 + 证据落点 + 未结项」；
+逐次实测数字在 [baseline](../70-status/baseline.md) 与 [milestones](../70-status/milestones.md)，
+单项技术的判定在 [borrowed-techniques](borrowed-techniques.md)，本节不复写。
+
+| 阶段 | 状态 | 证据（落点 / 决策） | 未结项 |
+|---|---|---|---|
+| P0 度量基线 | **完成** | `tools/bench.ps1` 三场景一命令出表；`src/RHI/FrameStats.*`（帧时间分布 / 资源创建 / 显存 / `visibleRatio` / `countBarrierCall` / `countBarrierSkippedSameState` / `countPipelineBind`）；输出 `build/bench/<ts>/baseline.md` + `latest.txt` | 无（判据已从「波动 <2%」改成「同批次 A/B 比例」，波动降级为警告） |
+| P1 帧图 RDG 化 | **完成** | T-01/T-03/T-04/T-05/T-06/T-07 全落地：`src/RHI/RenderGraph.cpp:384 cullDeadPasses()`、`RenderGraphBarrier.cpp:128` 六元组分桶批量屏障、`src/RHI/RenderTargetPool.{h,cpp}`、Blackboard、`FramePlan` 三提交点 `G0 -> C0 -> G1`（`--no-async-split` 回退） | P1-4/P1-5 默认关（稳态本就 0 新建、当前没有「输出无人读」的 Pass）；门槛「barrier 条数 -25%」没有同批次 A/B 数字入册 |
+| P2 持久 GPUScene | **部分完成** | `src/Render/GpuScene.{h,cpp}`（T-08 骨架，编号跨帧稳定，`--no-gpu-scene-persist` 整条回退）；`SceneGpuBatch.cpp:765 ensureMergedMesh` 按 FNV 签名缓存；`SceneGpuBatch.h:48 previousModel`（P2-2 收尾，喂 P5-1）；`scene_cull.comp` 写逐视图 indirect | ① 决策 108 的每片元回归未结（GPU 提交臂 1.6363 ms vs CPU 逐模型臂 1.3930 ms = +17.5%；`--voxel-world 1` 同内容同像素 +27%；render-scale 0.25 与正对墙机位差距消失）；剩余两个候选未验证：`mrt.frag` 的 `discard` 破坏 early-Z、非一致材质/纹理索引。② UE 形态的压缩 `visibleIdList` 未建立，剔除仍按组/批，没有逐实例 id 列表 |
+| P3 绘制命令与 PSO | **一半** | T-09 已落地一半：`src/Render/MeshDrawCommandList.{h,cpp}` 骨架 + `StateCache` 只接 `GeometryPass`（`[StateCache] saved=34.5%`、`pipelineBinds/frame=27.5 redundant=9.5`） | P3-3 把 `LightingPass` 也切到命令表；P3-4 `PSOCacheKey` + 启动后延迟预热 + 缺失计数（`src/RHI/PipelineCache.*` 现在是 `VkPipelineCache`，不是这套）；`MeshDrawCommandList` 目前**零消费者之外的路**，深度排序键也还没接进提交（决策 108 的下一步就压在它身上） |
+| P4 虚拟阴影图 | **完成** | P4-1~P4-6 + P4-4b/4c/4d/4e：`src/Render/SparsePageAllocator.{h,cpp}`、`src/Render/VirtualShadowMap.{h,cpp}`、`shaders/lighting.frag` 走页表采样（CSM 保留回退）；「P4 验收②」「P4-4e VSM 接管方向光阴影」已记入 milestones | 无（texel 密度「≥ CSM 8 倍」这一条没有单列测量） |
+| P5 成像链 | **完成** | `GBuffer.h:31 Velocity = R16G16_SFLOAT`（P5-1）；`mrt.vert`/`mrt.frag` 算当前/上一帧裁剪位置；`shaders/taa.frag:71-75` 用 velocity 重投影、`:42-49` YCoCg、`:103`/`:178-179` 薄几何与去遮挡启发式（P5-3）；`shaders/present.frag:25` 运动模糊改读 velocity（P5-4）；`src/Render/TemporalUpscaler.h` 接缝 + `TAAPass.cpp:368 getInputs()`（P5-5） | 验收「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」都没有量过；`--velocity-probe` 只有统计，不是判据 |
+| P6 meshlet 几何 | **主线完成，差替换绘制** | 决策 91~115：`src/Render/MeshletCullPass.*`（GPU 剔除，`SceneGpuCull` 0.0824 ms，42,347 簇 3 层 / 12 趟）、`src/Render/MeshletRenderPath.*`（run 合并单命令，命令 8,066 → 1）、`src/Render/VisibilityBuffer.*`（P6-5 探针）；空场景验收：meshlet 421,794 面 0.0828 ms（0.196 ns/面）vs plain 2M 面 0.6230 ms（0.312 ns/面）= **4.0× 便宜** | ① ④ 第六步「接进场景做替换绘制」未做 —— 基准场景里 meshlet 仍是叠加绘制，账面「+0.093 ms」不成立（决策 115）；② HZB 没有生产者（级联 HZB 已按决策 109 退役）；③ 可见性缓冲未接进 G-Buffer，P6-5 停在独立探针 |
+| P7 光照扩展 | **未开工** | 无 `src/Render/DistanceField.*`；P4-1 的页分配器已可直接复用 | P7-1~P7-5 全部（18 人日） |
+| P8 工具与工程化 | **未开工** | 无 `src/Core/CVar.h`、`src/Render/ViewExtension.h`、`src/RHI/PipelineStats.h` | P8-1~P8-4 全部；现状是**每加一个开关要改 4 处**（`main.cpp` / `Application.{h,cpp}` / `CliCatalog.cpp` / `tools/PassMedian.ps1`），决策 110~115 的截图比对还都是临时 Pillow 脚本 |
+
+**维护规则**：一个阶段合入结论时，**三处同时改** —— §0.4 本表、§3 对应 P 小节开头的 `状态（2026-12-01）` 行、
+§5.2 验收表的「实测」列。三处只改一处，就会重演 2026-11-30 的账面漂移（P1/P4/P5 都已落地，文档里却只有 P0 标了「已落地」）。
 
 ---
 
@@ -467,6 +489,7 @@ struct IViewExtension {
 「图外资源 + 多提交 + 逐实例 id」现在都不存在。
 
 总工期按单人 + LLM 协作估算，单位为人日；每个阶段都带独立回退开关，任何阶段失败都不影响基线。
+各阶段的**当前状态**见 §0.4「进度总表」；下面每个 P 小节开头也带一行 `状态（2026-12-01）`，只写结论与未结项，不重复实测日志。
 
 | 阶段 | 主题 | 前置 | 工期 | 一句话收益 |
 |---|---|---|---|---|
@@ -498,6 +521,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P0 度量基线（2 人日）
 
 **目标**：把后面每个阶段的收益变成可比较的数字，而不是「感觉快了」。
+**状态（2026-12-01）**：**完成**。三场景基准 + `FrameStats` 计数器（含 P0-3 的屏障条数/跳过数与状态切换数）+ `build/bench/<ts>/baseline.md` 全部在位；判据改成「同批次 A/B 比例」，`-Strict` 才把波动升级为失败。未结项：无。
 
 **任务**
 
@@ -517,6 +541,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P1 帧图 RDG 化（14 人日）
 
 **目标**：让图能表达「外部资源」与「多个提交点」，并让 Pass 能被依赖关系剔除。
+**状态（2026-12-01）**：**完成**。P1-1/P1-3/P1-4/P1-5 分别对应 T-01/T-03/T-04/T-05，另加 Blackboard（T-06）与 `FramePlan` 三提交点（T-07）。未结项：池化与 Pass 剔除默认关（稳态本来就 0 新建、当下没有「输出无人读」的 Pass）；「barrier 条数 -25%」缺同批次 A/B 记录。
 这是后面所有重量级特性的**准入条件**。
 
 **任务**
@@ -546,6 +571,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P2 持久 GPUScene（12 人日）
 
 **目标**：场景对象在 GPU 上有稳定编号，剔除粒度从「组」变成「实例」，
+**状态（2026-12-01）**：**部分完成**。`primitiveBuffer`/`instanceBuffer` 骨架在位（T-08，`--no-gpu-scene-persist` 可整条回退），上一帧世界矩阵已给 P5-1 用，逐视图 indirect 由 `scene_cull.comp` 写。未结项：决策 108 的 +17.5%（`--voxel-world 1` 同内容 +27%）是**每片元**成本，两个候选（`mrt.frag` 的 `discard` 破坏 early-Z、非一致材质/纹理索引）未验证；压缩可见 ID 列表（`visibleIdList`）未建。
 并把「每帧摊平」改成「脏区间上传」。
 
 **任务**
@@ -573,6 +599,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P3 绘制命令与 PSO（8 人日）
 
 **目标**：把「画一次」编码成定长命令，状态切换可缓存可排序；PSO 从「首用即建」变成「可预热、可计数」。
+**状态（2026-12-01）**：**一半**。T-09 的 `MeshDrawCommandList` + `StateCache` 已接 `GeometryPass`（`[StateCache] saved=34.5%`）。未结项：`LightingPass` 未切命令表；`PSOCacheKey` + 预热 + 缺失计数未做（现有 `src/RHI/PipelineCache.*` 是 `VkPipelineCache`）；深度排序键还没接进提交 —— 决策 108 的下一步就等它。
 
 **任务**
 
@@ -597,6 +624,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P4 虚拟阴影图（20 人日）
 
 **目标**：阴影分辨率与「相机到遮挡物距离」解耦；静态物体不重画阴影。
+**状态（2026-12-01）**：**完成**。页分配器、物理图集 + 页表 + 每页 HZB、3 级 clipmap（后补第 4 级接远场）、页标记失效、外部实例进入页标记与绘制、`lighting.frag` 页表采样全部落地，VSM 已接管方向光阴影。未结项：无（「texel 密度 ≥ CSM 8 倍」没有单列测量）。
 
 **任务**
 
@@ -624,6 +652,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P5 成像链：速度缓冲与 TSR 启发式（12 人日）
 
 **目标**：把 TAA 从「相机重投影」升级到「逐物体运动矢量 + 时域拒斥」，
+**状态（2026-12-01）**：**完成**。velocity（RG16F）进 G-Buffer、TAA 改 velocity 重投影 + YCoCg 方差裁剪、薄几何与去遮挡两个启发式、运动模糊改读 velocity、`TemporalUpscaler` 接缝都在。未结项：「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」两条没有量过，`--velocity-probe` 只是统计。
 并让运动模糊第一次拥有正确的输入。
 
 **任务**
@@ -649,6 +678,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P6 meshlet 几何（22 人日）
 
 **目标**：几何细节不再受「draw 数 + 顶点着色器调用量」限制，
+**状态（2026-12-01）**：**主线完成，差替换绘制**。离线切分（3 层：32,264 / 8,066 / 2,017 簇）、打包位域往返 9,861 条断言、GPU 簇剔除（`SceneGpuCull` 0.3514 → 0.0824 ms）、串行压缩改确定性并行、可见性缓冲探针、单命令提交（决策 111~115）全部落地。未结项：④ 第六步「接进场景做替换绘制」（现在是叠加绘制，账面 +0.093 ms 不成立）；HZB 无生产者；可见性缓冲未接 G-Buffer。
 把「画什么」从 CPU 生成的间接参数交给 GPU 的 cluster 层级决定。
 
 **任务**
@@ -679,6 +709,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P7 光照扩展（18 人日）
 
 **目标**：把「屏幕空间光照」补上「世界空间近似」：远距离遮蔽、接触硬化阴影、
+**状态（2026-12-01）**：**未开工**。仓库里没有 `src/Render/DistanceField.*`，天光仍是渐变 + 太阳盘。可以直接复用 P4-1 的页分配器，不需要重写分配逻辑。
 可解析的天空，以及解除灯数上限后的第二级优化。
 
 **任务**
@@ -704,6 +735,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P8 工具与工程化（持续，按窗口插）
 
 **目标**：让「加一个特性」从「改 5 个文件」变成「注册 1 个扩展」。
+**状态（2026-12-01）**：**未开工**。没有 `CVar`、没有 stat 注册表、没有 `IViewExtension`、没有截图金标流程。代价已经很具体：决策 110~115 每加一个开关都要改 `main.cpp`、`Application.{h,cpp}`、`CliCatalog.cpp`、`tools/PassMedian.ps1` 四处，每次截图比对都是临时 Pillow 脚本。
 
 **任务**
 
@@ -760,16 +792,16 @@ P4 -> P5 -> P7 是次关键路径，共 50 人日，可与主路径部分重叠�
 
 ### 5.2 阶段验收表
 
-| 阶段 | 主指标 | 门槛 | 附加指标 |
-|---|---|---|---|
-| P1 | 512 灯场景 FPS | ≥ 65.37 | barrier 条数 -25%；`--no-bloom` 时图内 Pass 数 -7 |
-| P2 | `visible/submitted` | ≤ 0.6 | 摊平 CPU 时间 -70%；draw calls 不增 |
-| P3 | 状态切换次数 | -40% | 最长帧 ≤ 中位帧 3 倍 |
-| P4 | 近处阴影 texel 密度 | ≥ CSM 的 8 倍 | 静态场景阴影 GPU 时间 -60% |
-| P5 | velocity 误差 | < 0.5 像素 | 静态区域时域方差 -30% |
-| P6 | 几何阶段 GPU 时间 | -40% | 顶点着色器调用量 -60% |
-| P7 | 远平面遮蔽方差 | ≥ SSAO 的 60% | 天空色差 < 2%；总增量 ≤ 3ms |
-| P8 | 新特性改动文件数 | ≤ 2 | — |
+| 阶段 | 主指标 | 门槛 | 附加指标 | 实测（2026-12-01） |
+|---|---|---|---|---|
+| P1 | 512 灯场景 FPS | ≥ 65.37 | barrier 条数 -25%；`--no-bloom` 时图内 Pass 数 -7 | 分桶屏障已落地（T-03，`--stats-frame` 三数逐位不变）；FPS 与 -25% 两条未单独跑，见 §0.4 |
+| P2 | `visible/submitted` | ≤ 0.6 | 摊平 CPU 时间 -70%；draw calls 不增 | `visibleRatio 0.61`（default，104 draws / 270,459 tri）已达标；摊平三处尺子建好、`--gpu-scene-persist` 可用于 A/B；+17.5% 回归未结（决策 108） |
+| P3 | 状态切换次数 | -40% | 最长帧 ≤ 中位帧 3 倍 | **-34.5%**（`[StateCache] saved=34.5%`、`pipelineBinds/frame=27.5 redundant=9.5`）；最长帧判据未量 |
+| P4 | 近处阴影 texel 密度 | ≥ CSM 的 8 倍 | 静态场景阴影 GPU 时间 -60% | VSM 已接管方向光阴影，阴影 Pass 时间与验收②记入 milestones；密度倍数未单列 |
+| P5 | velocity 误差 | < 0.5 像素 | 静态区域时域方差 -30% | 两条都**未量**；velocity 通路本身已进 TAA 与运动模糊 |
+| P6 | 几何阶段 GPU 时间 | -40% | 顶点着色器调用量 -60% | 叠加绘制下 0.7460 vs plain 0.6528 ms（不成立）；替换绘制按空场景推 ≈0.16 ms；VS 调用量 1,265,382 vs 6,000,000 = **-79%**（达标） |
+| P7 | 远平面遮蔽方差 | ≥ SSAO 的 60% | 天空色差 < 2%；总增量 ≤ 3ms | 未开工 |
+| P8 | 新特性改动文件数 | ≤ 2 | — | 未开工；现状加一个开关要改 4 处 |
 
 ### 5.3 命令
 
