@@ -214,6 +214,8 @@ bool audioSpatialTest = false;
     bool meshletRenderSelfTest = false;
     std::string meshletRenderAssetPath;
     bool meshletRender = false;
+    // P6 成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）。
+    std::uint32_t meshletInstances = 1u;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -313,6 +315,12 @@ bool audioSpatialTest = false;
     {
         meshletRender = true;
         meshletRenderAssetPath = argv[++i];
+        continue;
+    }
+    // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
+    if (arg == "--meshlet-instances" && i + 1 < argc)
+    {
+        meshletInstances = static_cast<std::uint32_t>(std::stoul(argv[++i]));
         continue;
     }
     // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
@@ -957,6 +965,7 @@ diagOptions.cubeField = value;
         if (noHiZ) app.setHiZEnabled(false);
     if (meshletCull) app.setMeshletCullEnabled(true);
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
+    if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);
         // 必须在 initialize 之前：它决定启动时要不要建 512 MiB 的图集。
         app.setVsmEnabled(vsmEnabled);

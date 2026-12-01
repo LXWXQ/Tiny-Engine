@@ -2238,6 +2238,17 @@ void FirstApp::setMeshletCullEnabled(bool enabled)
     }
     geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(enabled);
 }
+void FirstApp::setMeshletDebugInstances(uint32_t count)
+{
+    meshletDebugInstancesRequested = (count == 0u) ? 1u : count;
+    // 与 setMeshletCullEnabled 同一个坑：构造期注入块跑在 setter 之前，这里必须补一次转发。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletDebugInstances(meshletDebugInstancesRequested);
+}
+
 void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)
 {
     meshletRenderRequested = enabled;
@@ -2685,11 +2696,13 @@ if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->get
 {
 uint32_t meshletClusters = 0u;
 uint32_t meshletTriangles = 0u;
-if (geometryPassPtr->getGeometrySystem()->meshletSubmittedStats(meshletClusters, meshletTriangles))
+uint32_t meshletInstances = 0u;
+if (geometryPassPtr->getGeometrySystem()->meshletSubmittedStats(meshletClusters, meshletTriangles, &meshletInstances))
 {
 std::cout << "[meshlet] submitted clusters " << meshletClusters
 << " | triangles " << meshletTriangles
-<< " | vertex slots " << (meshletClusters * 64u) << std::endl;
+<< " | vertex slots " << (meshletClusters * 64u)
+<< " | instances " << meshletInstances << std::endl;
 }
 }
 

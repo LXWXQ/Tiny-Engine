@@ -4,7 +4,7 @@ title: 命令行参数全表
 type: validation
 scope: main.cpp、src/Core/CliCatalog.cpp
 read-when: 加/改命令行参数、写自动化脚本、或不确定某个 flag 的行为
-size: ~201 行
+size: ~215 行
 updated: 2026-11-30
 ---
 
@@ -150,6 +150,20 @@ updated: 2026-11-30
 | `gpuav` | `gpu-assisted` | GPU 侧越界（bindless 专项，重，且**不并入 `all`**） |
 | `all` | — | bp + sync + printf（**不含 gpuav**） |
 
+## 3.1 P6 meshlet 与几何（默认全关）
+
+| 参数 | 作用 | 默认/代价 |
+|---|---|---|
+| `--meshlet-asset <clusters.idx>` | 只装载并打印统计（簇数 / 顶点 / 索引 / LOD / sourceTriangles），用于验证装载器 | 0（不装载） |
+| `--meshlet-selftest` | 纯 CPU 的打包位域往返自检，不建窗口；退出码即判据 | 0 |
+| `--meshlet-cull` | 打开簇剔除的 GPU 命令表路径（`SceneGpuCull`）。**录在动态渲染作用域外**，每帧按 `kFramesInFlight` 分槽 | 0；`--meshlet-render` 未开时无绘制消费者 |
+| `--meshlet-cull-selftest` | 簇剔除自检：CPU 参考 + 真设备 GPU parity，26 条（第 26 条依赖 `build\meshlet\teapot.idx`，缺资产时跳过 → 25 条）；每条 parity 文本带 `serial=same|DIFFERS` 用于并/串行压缩逐字节比对 | 0 |
+| `--meshlet-render <clusters.idx>` | 装载 meshlet 资产并把整批簇画进 G-Buffer（5 附件对齐、视图空间 +Z 朝前） | 0 |
+| `--meshlet-render-asset <clusters.idx>` | 只给资产路径，不打开绘制（配合其它开关用） | 0 |
+| `--meshlet-render-selftest [clusters.idx]` | 整批簇绘制自检（资源、管线、离屏像素覆盖），9 条 | 0 |
+| `--meshlet-instances <n>` | **成本模型探针，不是特性**：把每条 meshlet 命令的 `instanceCount` 设成 n，同簇数下每簇顶点工作翻 n 倍，用来分辨「每命令固定成本」与「每顶点成本」。> 1 时画面是错的（同一簇叠 n 遍） | 1；见决策 107 |
+| `--visibility-buffer-selftest` | 可见性缓冲（15 位簇 + 16 位三角形 + present 位）自检，15 条 | 0 |
+| `--draw-command-list-selftest` | 绘制命令表（稳定桶排序 + sortKey + 切换统计）自检，50 条；**目前只有数据层，没有运行时消费者** | 0 |
 ## 4. 常用组合
 
 ```powershell

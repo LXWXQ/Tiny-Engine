@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3580 行
+size: ~3620 行
 updated: 2026-12-01
 ---
 
@@ -15,7 +15,7 @@ updated: 2026-12-01
 > 顺序按引入时间。标"已修"的是被后续阶段推翻或改进过的；被推翻的条目保留原文，方便判断「为什么当初那样想」。
 ## 怎么读这篇（按主题查，不必通读）
 
-106 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
+107 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
 `决策 N`，编辑器里搜 `## 决策 N` 直达）。只关心「现在为什么这样」的读者读最近 10 条即可；
 要推翻某条设计前，先读它原文里的「放弃 / 代价」两段。
 
@@ -28,8 +28,8 @@ updated: 2026-12-01
 | 后处理、时域与色调映射 | 6, 7, 8, 9, 35, 42, 67, 68, 69, 70, 71, 90 |
 | 几何、实例化与 CPU 侧数据 | 13, 14, 25, 26, 41, 48, 52, 53, 54, 55, 56, 57, 58, 59, 60, 63, 64, 65 |
 | 阴影与虚拟阴影图 | 66, 76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89 |
-| meshlet 几何与可见性缓冲 | 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 106 |
-| 性能度量与工具 | 105 |
+| meshlet 几何与可见性缓冲 | 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 106, 107 |
+| 性能度量与工具 | 105, 107 |
 | 资源池、别名化与跨队列 | 27, 28, 46, 78 |
 | 应用骨架、场景与数学约定 | 15, 16, 19, 22, 23, 29, 34, 39 |
 | 明确否决 / 已推翻（别照着做） | 17（已推翻）、27、28、35、41、46、49、54、61、85 |
@@ -3578,3 +3578,43 @@ P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没�
 2. **要确定性就不能用原子。** 并行压缩的可选方案里，`atomicAdd` 最快也最不可复现；scan 慢一点，但写入位置由输入唯一决定，命令表可以逐字节比对。
 3. **自检要同时跑两条路径。** 只留 CPU parity，「并行化改坏了顺序」这类错误不会被发现（CPU 参考也是顺序的，两边一起错就互相印证不了）。`describeCase()` 现在每条都带 `serial=same|DIFFERS|skipped`，8 条 parity case 全部 `same`。
 4. **改描述符布局要成对改四处**：`poolSize.descriptorCount`、`bindings[]` 长度与循环上界、`defaults[] / infos[]` 长度、`vkUpdateDescriptorSets` 的 count。缺一处要么 VVL 报错、要么读到未初始化的 `VkDescriptorBufferInfo`（读到的 buffer 是 VK_NULL_HANDLE，表现为该 binding 全零而不是崩）。
+
+## 决策 107：meshlet 几何的成本是「每条命令 89 ns」，不是顶点数（P6 分叉实验，2026-12-01）
+
+**背景**：决策 105/106 把 P6 的分母与剔除 pass 都量清楚了，剩下一个绕不过去的问题 —— 同内容 A/B 里 `p6-2m-meshlet-cull`（8,066 簇）的 Geometry 是 1.3642 ms，plain 路径（1 draw、200 万三角形）只有 0.6557 ms。也就是说 meshlet 这一臂**提交的三角形更少（421,794 vs 2,000,000）、顶点更少（516,224 vs 6,000,000），却慢了一倍**。停在「meshlet 不合算」这句话上没有意义：要么改提交模型（换 mesh shader），要么改顶点布局，两条路工期差一倍以上，得先知道成本挂在哪个计数器上。
+
+**判据设计**：同一簇数下把每条命令的 instanceCount 从 1 改成 N。
+
+- 每簇顶点/图元工作翻 N 倍、命令数不变 → 耗时随 N 涨：成本是**每顶点/每图元**，那就去优化顶点布局与解包（3~5 人日）。
+- 耗时对 N 不敏感 → 成本是**每条 indirect 绘制的固定开销**，顶点再怎么优化也没用，只能换提交模型（VK_EXT_mesh_shader，8~10 人日）。
+
+**实现**（一个只用于计时的探针，不是特性）：
+
+1. shaders/cluster_cull.comp 的 push constant 末尾加 uint debugInstances，makeCommand() 里 cmd.instanceCount = (pc.debugInstances == 0u) ? 1u : pc.debugInstances。命令是 GPU 写的，所以探针必须从写命令的那一侧进去 —— 在 CPU 侧改 VkDrawIndexedIndirectCommand 是改不到的（命令表本来就是 GPU 生成的）。
+2. src/Render/MeshletCullPass.h 的 MeshletCullInputs 加 uint32_t debugInstances = 1u；src/Render/MeshletCullPass.cpp 的 CullPushConstants 加同一字段，static_assert(sizeof(CullPushConstants) == 116u)、offsetof(debugInstances) == 112u。**push constant 两端必须一起改**：shader 侧没有 static_assert，C++ 侧加了字段而 shader 没加（或反之），dispatch 会安静地读到一个错位字段，画面看不出来、读数全错。
+3. src/Render/GeometrySystem.h 的 setMeshletDebugInstances(uint32_t)、src/Core/Application.h 的 FirstApp::setMeshletDebugInstances（与 setMeshletCullEnabled 同一个坑：构造期注入块跑在 setter 之前，必须补一次转发，否则开关是空的）、main.cpp 的 --meshlet-instances <n>。
+4. 验证探针真的落地：lastBatchCounts() 多一个可选出参 outFirstInstanceCount，[meshlet] submitted … | instances <n> 打印第一条命令的 instanceCount。三次运行读出 instances 1 / 2 / 4，证明 N 确实写进了 GPU 命令表 —— 否则「耗时没变」可能只是探针没生效。
+
+**读数**（Release / 固定机位 / 120 帧 × 2 次 / 剔前 10 帧 / 池化中位，p6-2m-meshlet-cull，8,066 簇）：
+
+| instanceCount | Geometry ms | SceneGpuCull ms | 提交簇 | 提交三角形 | 每簇顶点工作 |
+|---|---|---|---|---|---|
+| 1 | 1.3721 | 0.3077 | 8,066 | 421,794 | 1× |
+| 2 | 1.3468 | 0.3033 | 8,066 | 421,794 | 2× |
+| 4 | 1.3230 | 0.3099 | 8,066 | 421,794 | 4× |
+| 8 | 1.4471 | 0.3081 | 8,066 | 421,794 | 8× |
+
+每簇顶点工作翻 8 倍，Geometry 在 1.32~1.45 ms 之间来回（±4%，就是本机噪声），**没有单调趋势**。结论：**meshlet 几何的耗时与顶点数、图元数基本无关，是一条约 89 ns 的「每条 indirect 绘制命令」固定成本**（8,066 条 → 0.72 ms，与 plain 臂 0.6557 ms 的差额同量级）。决策 105/106 记的「每顶点 1.39 ns vs plain 0.11 ns」是除法除出来的假象：分子不是顶点成本，分母恰好是簇数。
+
+**为什么顶点这么便宜**：shaders/meshlet.vert 只有 20 行，push constant 只有 mat4 viewProjection; vec4 tint，**不做任何簇表间接寻址** —— 索引走 VK_FORMAT_R8_UINT + 每命令的 vertexOffset / firstIndex，顶点着色器看到的就是一次普通属性读取。所以「每顶点解包开销」这个假设从一开始就不成立，89 ns 挂在驱动 / 命令处理器每绘制一次的状态装载与发射上。
+
+**这次实验照不到的地方**：N 份实例的几何完全重合，除第一份外全部被早深度测试否掉，所以**片元/光栅成本不随 N 增长**。要量那一段得换成不重合的几何（例如把簇按实例索引做平移）。本决策只锁定「顶点 + 命令」这一段。
+
+**下一步的取舍**：89 ns/命令意味着「一簇一命令」在 8,000 条量级就已经不划算 —— 想要「几何细节不受 draw 数限制」这个原目标，只有三条路：① 换 VK_EXT_mesh_shader（RTX 2070 支持，一次 vkCmdDrawMeshTasksEXT 覆盖全部可见簇，命令数从 8,066 降到 1，8~10 人日）；② 保留 vkCmdDrawIndexedIndirectCount，但把「一簇一命令」改成「多簇一命令」（需要簇间顶点/索引合批 + 命令内索引偏移技巧，收益上限受制于单命令内不能再切 LOD）；③ 不投 P6，把它收口成基础设施 + 已知限制，资源转 P7/P8。
+
+**教训**：
+
+1. **「更少却更慢」必须先问成本挂在哪个计数器上，再谈优化。** 顶点数、三角形数、draw 数三个计数器这次给的是相反方向。
+2. **除法会造出假单价。** 89 ns/簇 ÷ 64 顶点 = 1.39 ns/顶点 看起来像「每顶点成本」，其实 64 只是打包位域的上限，不是耗时因子。
+3. **探针要能自证。** 实例数翻倍耗时不变，既可能是「固定成本」，也可能是「探针没生效」；instances <n> 那一列才是把两者分开的证据。
+4. **只改一端的结构体字段是最贵的 bug 类型。** push constant 两端加 static_assert + offsetof，比事后看画面便宜。

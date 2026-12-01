@@ -609,9 +609,11 @@ namespace
         float hzbWidth;
         float hzbHeight;
         uint32_t mode;
+        uint32_t debugInstances;
     };
-    static_assert(sizeof(CullPushConstants) == 112u, "cluster_cull.comp 的 push constant 必须是 112 字节");
-    static_assert(offsetof(CullPushConstants, mode) == 108u, "mode 必须是 push constant 的最后一个字");
+    static_assert(sizeof(CullPushConstants) == 116u, "cluster_cull.comp 的 push constant 必须是 116 字节");
+    static_assert(offsetof(CullPushConstants, mode) == 108u, "mode 之后只剩 debugInstances 一个字段");
+    static_assert(offsetof(CullPushConstants, debugInstances) == 112u, "debugInstances 必须在 mode 之后");
 
     struct GpuBuffer
     {
@@ -1636,6 +1638,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
             push.hzbWidth = useHzb ? view.hzbTexelX : 0.0f;
             push.hzbHeight = useHzb ? view.hzbTexelY : 0.0f;
             push.mode = gpu_->mode;
+            push.debugInstances = (inputs.debugInstances == 0u) ? 1u : inputs.debugInstances;
 
             auto dispatchStage = [&](uint32_t stage, uint32_t level) {
                 push.stage = stage;

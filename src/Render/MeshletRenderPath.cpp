@@ -446,7 +446,7 @@ namespace tiny::meshletrender
     }
 
     bool MeshletRenderPath::lastBatchCounts(uint32_t frameIndex, uint32_t& outClusters,
-                                            uint32_t& outTriangles) const
+                                            uint32_t& outTriangles, uint32_t* outFirstInstanceCount) const
     {
         outClusters = 0u;
         outTriangles = 0u;
@@ -470,6 +470,12 @@ namespace tiny::meshletrender
         for (uint32_t i = 0u; i < count; ++i)
         {
             triangles += written[i].indexCount / 3u;
+        }
+        if (outFirstInstanceCount != nullptr)
+        {
+            // 第一条命令的 instanceCount 就是 --meshlet-instances 探针的落点，
+            // 用它证明「每条命令画 N 遍」确实写进了 GPU 命令表，而不是被谁忽略了。
+            *outFirstInstanceCount = (count > 0u) ? written[0].instanceCount : 0u;
         }
         outClusters = count;
         outTriangles = static_cast<uint32_t>(triangles);

@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~240 行
+size: ~252 行
 updated: 2026-12-01
 ---
 
@@ -238,3 +238,15 @@ P2 的验收口径因此定为：**Release 构建 + 稳态重建帧**（首帧�
 | `p6-2m-meshlet`（全提交） | 42,347 | 2,000,000 + 2,496,657 | 4.4931 | 3.8374 | 90.6 ns |
 
 读法：① **meshlet 几何耗时 ≈ 89 ns × 提交簇数，截距 ≈ 0** —— 簇数涨 5.25 倍、耗时涨 5.42 倍；② 每顶点 1.39 ns（meshlet）对 0.11 ns（plain，6,000,000 槽 / 0.6557 ms），差 12.7 倍；③ 拿 `[meshlet] submitted` 与 `[SelfTest] telemetry` 直接对照是错的，两者分开计数，meshlet 臂的真实提交量是两者之和；④ 这两臂里每簇的三角形数（52）与顶点数（64）固定，所以「每簇 / 每三角形 / 每顶点」三种说法在这组数据上等价，还分不出是每次 indirect 绘制的固定开销还是簇内解包的每顶点成本。
+## P6 分叉实验：每命令 89 ns（Release，2026-12-01）
+
+判据：同簇数下把每条 meshlet 命令的 `instanceCount` 从 1 改成 N（`--meshlet-instances <n>`）。每簇顶点/图元工作翻 N 倍、命令数不变 —— 耗时随 N 涨是每顶点成本，不涨是每命令固定成本。`p6-2m-meshlet-cull`，8,066 簇，其余口径同上节。
+
+| instanceCount | Geometry ms | SceneGpuCull ms | 提交三角形 | 每簇顶点工作 | `[meshlet] … instances` |
+|---|---|---|---|---|---|
+| 1 | 1.3721 | 0.3077 | 421,794 | 1× | 1 |
+| 2 | 1.3468 | 0.3033 | 421,794 | 2× | 2 |
+| 4 | 1.3230 | 0.3099 | 421,794 | 4× | 4 |
+| 8 | 1.4471 | 0.3081 | 421,794 | 8× | 8 |
+
+读法：① 顶点工作翻 8 倍、Geometry 只在 1.32~1.45 ms 之间来回（±4% 噪声），**没有趋势** → 成本挂在「每条命令」上，不挂在顶点/三角形上；② 上一节的「每顶点 1.39 ns」是拿簇数当分母除出来的假象，作废；③ 本组数据照不到片元段（N 份实例完全重合，被早深度测试否掉）；④ 探针自证靠 `instances <n>` 一列：没有它，「耗时不变」与「探针没生效」分不开。

@@ -656,7 +656,8 @@ bool GeometrySystem::meshletGpuCullReady() const
     return meshletCullEnabled && meshletIndirectReady && meshletCullPass && meshletCullPass->gpuReady();
 }
 
-bool GeometrySystem::meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles) const
+bool GeometrySystem::meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles,
+                                           uint32_t* outFirstInstanceCount) const
 {
     outClusters = 0u;
     outTriangles = 0u;
@@ -664,7 +665,8 @@ bool GeometrySystem::meshletSubmittedStats(uint32_t& outClusters, uint32_t& outT
     {
         return false;
     }
-    return meshletRenderPath->lastBatchCounts(meshletLastFrameIndex, outClusters, outTriangles);
+    return meshletRenderPath->lastBatchCounts(meshletLastFrameIndex, outClusters, outTriangles,
+                                              outFirstInstanceCount);
 }
 
 void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent)
@@ -709,6 +711,7 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     inputs.views = &cullView;
     inputs.viewCount = 1u;
     inputs.maxCommands = meshletRenderPath->indirectCommandCount();
+    inputs.debugInstances = meshletDebugInstances;
     if (!meshletCullPass->recordCull(inputs))
     {
         return;

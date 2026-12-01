@@ -38,6 +38,10 @@ public:
     // P6-3（S-M2 注入）：簇剔除总开关。默认关；打开后由 render() 走剔除路径。
     void setMeshletCullEnabled(bool enabled) { meshletCullEnabled = enabled; }
     bool meshletCullEnabled = false;
+    // 成本模型探针（--meshlet-instances N）：N>1 时每条 meshlet 命令把同一簇画 N 遍，
+    // 簇数不变而每簇顶点/图元工作翻 N 倍。默认 1；>1 时画面是错的，只用于计时。
+    void setMeshletDebugInstances(uint32_t count) { meshletDebugInstances = (count == 0u) ? 1u : count; }
+    uint32_t meshletDebugInstances = 1u;
     // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
     void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
     bool meshletRenderEnabled = false;
@@ -51,7 +55,8 @@ public:
 
     // 诊断：GPU 剔除那一臂实际画了多少簇、多少三角形。telemetry 数不到它们
     // （命令由 GPU 写、CPU 不回读），所以验收读数单独从这里取。
-    bool meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles) const;
+    bool meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles,
+                               uint32_t* outFirstInstanceCount = nullptr) const;
 
     // C1：第二遍（平面反射）用。覆盖 global set / 视图投影 / 相机位置，
     // 并开启水面以下的片元裁剪；主视角调用传 nullptr，行为完全不变。

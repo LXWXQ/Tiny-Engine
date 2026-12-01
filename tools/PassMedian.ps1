@@ -7,6 +7,9 @@ param(
     [int]$DropFrames = 10,
     [string]$Scenario = "default",
     [string[]]$ExtraArgs = @(),
+    # Cost-model probe forwarded to --meshlet-instances (1 = off). >1 draws each
+    # visible cluster N times: cluster count unchanged, per-vertex work x N.
+    [int]$MeshletInstances = 1,
     [string]$OutDir = "",
     [string]$VulkanSdk = $env:VULKAN_SDK
 )
@@ -23,6 +26,7 @@ param(
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m
 #   tools/PassMedian.ps1 -Config Release -Scenario default -Runs 3
 #   tools/PassMedian.ps1 -Scenario meshlet-2m -ExtraArgs --meshlet-cull
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletInstances 2
 #
 # Method: --selftest N --gpu-timing-csv, then drop the first -DropFrames frames
 # (pipeline cache warmup, first-frame allocations, shader compile) and take the
@@ -87,6 +91,9 @@ if (-not $scenarios.Contains($Scenario)) {
     throw "unknown scenario '$Scenario' ($(($scenarios.Keys) -join ' / '))"
 }
 $engineArgs = @($scenarios[$Scenario]) + $ExtraArgs
+if ($MeshletInstances -gt 1) {
+    $engineArgs += @("--meshlet-instances", [string]$MeshletInstances)
+}
 
 $missing = @()
 foreach ($a in $engineArgs) {

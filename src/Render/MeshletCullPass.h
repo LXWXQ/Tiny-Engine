@@ -70,6 +70,8 @@ namespace tiny::meshlet
         const MeshletCullView* views = nullptr;
         uint32_t viewCount = 0;
         uint32_t maxCommands = 0;                 // 每视图段长，必须 >= clusterCount
+        // 成本模型探针：命令的 instanceCount（默认 1）。> 1 时画面重复画同一簇，只用于计时。
+        uint32_t debugInstances = 1u;
     };
     class MeshletCullPass
     {

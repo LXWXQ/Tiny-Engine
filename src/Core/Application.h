@@ -68,6 +68,10 @@ public:
 	void setGpuMergedBuffers(bool enabled);
 	void setHiZEnabled(bool enabled);
     void setMeshletCullEnabled(bool enabled);
+    // 成本模型探针（--meshlet-instances N）：N>1 时每条 meshlet 命令把同一簇画 N 遍。
+    // 簇数不变、每簇顶点/图元工作翻 N 倍，用来分辨「每簇/每绘制固定成本」与「每顶点成本」；
+    // >1 时画面是错的（同一簇叠 N 遍），只用于计时，不许当作可用特性。
+    void setMeshletDebugInstances(uint32_t count);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。
@@ -110,6 +114,7 @@ void setCsmEnabled(bool enabled);
 	// TD-03 dynamic-resolution interface: change intermediate render targets
 	// without recreating pipelines or the swapchain.
     bool meshletCullRequested = false;
+uint32_t meshletDebugInstancesRequested = 1u;
     bool meshletRenderRequested = false;
     std::string meshletRenderAssetPath;
 

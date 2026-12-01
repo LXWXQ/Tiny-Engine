@@ -85,6 +85,10 @@ layout(push_constant) uniform Push
     float hzbWidth;
     float hzbHeight;
     uint mode;        // 1 = level-major with LOD selection, 0 = flat fallback
+    // 成本模型探针（--meshlet-instances N）：把每条命令的 instanceCount 设成 N。
+    // 簇数不变、每簇顶点/图元工作翻 N 倍，用来区分「每簇 fixed cost」与「每顶点成本」。
+    // 默认 1；> 1 时画面是错的（同一簇画 N 遍），只用于计时。
+    uint debugInstances;
 } pc;
 
 const uint kFlagFrustum = 1u << 0;
@@ -417,7 +421,7 @@ DrawCommand makeCommand(uint index)
     ClusterRec rec = clusters[index];
     DrawCommand cmd;
     cmd.indexCount = unpackTriangleCount(rec.head.y) * 3u;
-    cmd.instanceCount = 1u;
+    cmd.instanceCount = (pc.debugInstances == 0u) ? 1u : pc.debugInstances;
     cmd.firstIndex = rec.head.w;
     cmd.vertexOffset = int(rec.head.z);
     cmd.firstInstance = index;
