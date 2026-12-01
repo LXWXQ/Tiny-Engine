@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3370 行
+size: ~3402 行
 updated: 2026-12-01
 ---
 
@@ -3368,3 +3368,35 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 ### 教训
 
 **契约里的位宽不是实现细节，是别人写代码的依据。** 12 位在 teapot（21 簇）与 sphere（168 簇）上永远正确，只有 200 万三角形规模的资产才暴露；这和 P6-1 那次「14 位全局顶点数」是同一类错误：小用例全绿，规模化输入一跑就废。
+
+## 决策 102：P6-3 装配跑在几何 pass 的作用域里，管线必须逐项对齐 G-Buffer（2026-12-01）
+
+### 背景
+
+P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没有任何一处把它们画出来：`GeometrySystem::meshletCullEnabled` 只有写点、没有读点，`MeshletCullPass` 也只在 `main.cpp` 的自检块里被构造过一次。这一轮由 I 自己把装配补上（决策 97 划定的 `src/Render/GeometrySystem.*` + `src/Core/Application.*` + `main.cpp` 独占范围）。
+
+### 结论
+
+- 新增 `src/Render/MeshletRenderPath.{h,cpp}` + 三个同族 `.cpp` + `MeshletRenderPathInternal.h`（单文件≤400 行而拆分）：把 `MeshletAsset` 的顶点（float3）、索引（u8→**u16**）、每簇一条 `VkDrawIndexedIndirectCommand` 上传，`record()` 里一条 `vkCmdDrawIndexedIndirect` 画完整批簇。不用 `drawIndirectFirstInstance`（`src/RHI/Device.cpp` 没启用），改把 `vertexOffset`/`firstIndex` 放进命令；不依赖 `VK_EXT_index_type_uint8`。
+- **装配没有任何自己的渲染目标**：它就在几何 pass 的 dynamic-rendering 作用域里画，因此管线的 `VkPipelineRenderingCreateInfo` 必须和 `GeometrySystem::createPipelines` 的 5 个颜色附件逐项一致 —— `GBufferFormat::Position`(RGBA32F) / `Normal`(RGBA16F) / `Albedo`(RGBA16F) / `Pbr`(RGBA8) / `Velocity`(RG16F)，加 `D32` 深度；片元按槽位写满 5 个输出。
+- 开关走链前早退块 `--meshlet-render <clusters.idx>`（`main.cpp` else-if 链已顶 C1061），`Application::setMeshletRender` 在 **setter 自己**里补一次装载 + 打开（见教训 1），`GeometrySystem::loadMeshletRenderAsset` 建缓冲与管线，`render()` 末尾在主视图分支调用。
+
+### 验证
+
+- `--meshlet-render-selftest`：自检渲染到**同样 5 个附件**再读回 Albedo（`R16G16B16A16_SFLOAT`，half 解码），`pixels: covered=35828 exact=35828 of 65536 (54.7%)`，9 checks / 0 failures，exit 0。
+- 帧内同一构建：`[Validation] errors=0 warnings=0`；telemetry `draw calls 2→3`、`triangles 48731→50068`（+1337 = 4011/3）、`vertices 146193→147266`（+1073）。
+- 五个自检（meshlet / meshlet-cull / visibility-buffer / draw-command-list / meshlet-render）全 exit 0；`DocCheck PASS documents=85`。
+
+### 代价与边界
+
+- 几何放在**世界原点**，没有模型矩阵（v1 格式里没有变换）；因此它只能证明「整批簇能画」，不能证明「放在场景某个位置能画」。
+- v1 的 `clusters.idx` 没有法线，片元用常量法线（`vec3(0,0,1)`），光照是平的；等 P6-1v2 把法线段带进来再换逐顶点法线。
+- 命令表还是装配自己按簇记录拼的，**没有接 `MeshletCullPass::recordCull` 的 GPU 输出**；接上之后才有剔除收益，也才有 `COMPUTE → DRAW_INDIRECT` barrier 的必要。
+- 帧内像素可见性没有截图取证：编辑器相机由 `config/engine.json` 决定，`loadConfig()` 在 `initialize` 里后于构造函数覆盖 `--camera`，而这份配置的机位正好落在资产包围盒里（茶壶是 2000 单位宽）。off/on 逐像素对照交给 V 在同一 SHA 上按 600 帧协议跑。
+
+### 教训
+
+1. **注入点要跟 setter 的调用时序对齐。** 第一版把装载写在 `FirstApp` 构造函数里（`renderPipeline.initAll()` 之后那段），而 `main.cpp` 是构造完才调 `setMeshletRender(...)` —— 构造期的布尔值还是 false，于是 `--meshlet-render` 成了空开关，唯一现象就是 telemetry 的 draw calls 一直不动。现在 setter 自己负责装载，构造期那段留着只为「命令行在构造前就设」的可能路径。
+2. **附件数量/格式不一致不会崩，会静默不画。** 1 个附件对 5 个附件时，验证层只报 `VUID-vkCmdDrawIndexedIndirect-colorAttachmentCount-06179`，帧率、日志、退出码全都正常，只有「屏幕上什么都没有」。这类问题必须靠 `--validation-jsonl` 的 `errors=N` 来发现，不能靠肉眼。
+3. **自检的作用域要和真实作用域同构。** 自检原先只建 1 个颜色附件，改管线后它照样「通过」（因为没开验证层），等于是拿一个假的作用域在测真管线。现在自检建 5 个 G-Buffer 附件 + 深度，读回 Albedo 做 half 解码比对。
+4. 读回 `R16G16B16A16_SFLOAT` 要在 CPU 侧做 half→float，别拿 `uint8` 的旧断言直接比对 —— 旧断言的 `exact` 计数会掉到 0。
