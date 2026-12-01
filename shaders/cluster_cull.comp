@@ -27,6 +27,13 @@
 //   stage 7  serial scan over the superchunk sums, plus the final counter write
 //   stage 8  per-chunk base offsets (superchunk base + intra-superchunk prefix)
 //   stage 9  parallel command writes at chunkBase + intra-chunk rank
+//   stage 10 per-chunk emitted triangle counts (weighted variant of 5)
+//   stage 11 per-superchunk triangle sums (weighted variant of 6)
+//   stage 12 serial scan over the superchunk triangle sums, plus the single
+//            indirect command write (indexCount = total visible triangles * 3)
+//   stage 13 per-chunk triangle base offsets (weighted variant of 8)
+//   stage 14 copy each visible cluster's global indices into the compacted
+//            table at its scanned offset (decision 112)
 //
 // Stages 5..9 replace the single-invocation loop of stage 3. They keep the same
 // determinism contract: order is decided by ascending cluster index, no atomics
@@ -69,6 +76,14 @@ layout(std430, set = 0, binding = 5) writeonly buffer Counters { uint counters[]
 //   [2*numChunks, 2*numChunks+numSupers)  per-superchunk sums
 //   ...                                   per-superchunk base offsets
 layout(std430, set = 0, binding = 6) buffer Scratch { uint scratch[]; };
+
+// 决策 112：紧凑索引单命令（stage 10..14）。展开后的全局索引表按簇升序连续存放，
+// indexBase[] 是每簇在该表里的起点，紧凑表只收可见簇的索引，命令里的 indexCount
+// 由 GPU 在 stage 12 写入，CPU 不读回。
+layout(std430, set = 0, binding = 7) readonly buffer GlobalIndices { uint globalIndices[]; };
+layout(std430, set = 0, binding = 8) writeonly buffer CompactIndices { uint compactIndices[]; };
+layout(std430, set = 0, binding = 9) writeonly buffer SingleCommand { DrawCommand singleCommand[]; };
+layout(std430, set = 0, binding = 10) readonly buffer IndexBase { uint indexBase[]; };
 
 layout(push_constant) uniform Push
 {
@@ -451,19 +466,35 @@ bool takeCluster(uint index)
     return (pc.mode == 1u) ? ((state[index] & kStateEmitted) != 0u) : clusterVisible(index);
 }
 
-void stageChunkCount(uint chunk)
+uint clusterTriCount(uint index)
+{
+    return unpackTriangleCount(clusters[index].head.y);
+}
+
+// 压缩权重：triWeight = false 时每条发射记 1（命令表用，stage 5..9），
+// true 时记三角形数（紧凑索引用，stage 10..14）。判据与顺序完全一致。
+uint compactWeight(uint index, bool triWeight)
+{
+    if (!takeCluster(index))
+    {
+        return 0u;
+    }
+    return triWeight ? clusterTriCount(index) : 1u;
+}
+
+void stageChunkCount(uint chunk, bool triWeight)
 {
     uint begin = chunk * kCompactChunk;
     uint end = min(begin + kCompactChunk, pc.clusterCount);
     uint count = 0u;
     for (uint i = begin; i < end; ++i)
     {
-        count += takeCluster(i) ? 1u : 0u;
+        count += compactWeight(i, triWeight);
     }
     scratch[chunk] = count;
 }
 
-void stageSuperSum(uint super)
+void stageSuperSum(uint super, bool triWeight)
 {
     uint numChunks = compactNumChunks();
     uint begin = super * kCompactSuper;
@@ -476,7 +507,7 @@ void stageSuperSum(uint super)
     scratch[2u * numChunks + super] = sum;
 }
 
-void stageSuperScan()
+void stageSuperScan(bool triWeight)
 {
     uint numChunks = compactNumChunks();
     uint numSupers = compactNumSupers();
@@ -487,11 +518,26 @@ void stageSuperScan()
         scratch[2u * numChunks + numSupers + s] = acc;
         acc += sum;
     }
+    if (triWeight)
+    {
+        // 紧凑索引臂：总三角形数只有这里知道，唯一的间接命令就在这里落地。
+        // indexCount 由 GPU 决定，CPU 不读回（决策 112）。
+        DrawCommand cmd;
+        cmd.indexCount = acc * 3u;
+        // 决策 107 的 instanceCount 放大探针在这条臂上也要能跑，否则两条单命令臂的
+        // 读数不可比。
+        cmd.instanceCount = (pc.debugInstances == 0u) ? 1u : pc.debugInstances;
+        cmd.firstIndex = 0u;
+        cmd.vertexOffset = 0;
+        cmd.firstInstance = 0u;
+        singleCommand[0] = cmd;
+        return;
+    }
     // 总发射数只有这里知道，计数缓冲也就在这里落地（与 stageCompact 同值）。
     counters[pc.viewIndex] = min(acc, pc.maxCommands);
 }
 
-void stageChunkOffset(uint chunk)
+void stageChunkOffset(uint chunk, bool triWeight)
 {
     uint numChunks = compactNumChunks();
     uint super = chunk / kCompactSuper;
@@ -523,6 +569,32 @@ void stageWrite(uint index)
     if (slot < pc.maxCommands)
     {
         commands[pc.viewIndex * pc.maxCommands + slot] = makeCommand(index);
+    }
+}
+
+// stage 14：把可见簇的全局索引拷进紧凑表。偏移同样是「块基址 + 块内三角形 rank」，
+// 与命令表同一套顺序，只是单位是三角形而不是条命令。
+void stageWriteIndices(uint index)
+{
+    if (!takeCluster(index))
+    {
+        return;
+    }
+    uint numChunks = compactNumChunks();
+    uint chunk = index / kCompactChunk;
+    uint begin = chunk * kCompactChunk;
+    uint rank = 0u;
+    for (uint i = begin; i < index; ++i)
+    {
+        rank += compactWeight(i, true);
+    }
+    uint triBase = scratch[numChunks + chunk] + rank;
+    uint triCount = clusterTriCount(index);
+    uint src = indexBase[index];
+    uint dst = triBase * 3u;
+    for (uint k = 0u; k < triCount * 3u; ++k)
+    {
+        compactIndices[dst + k] = globalIndices[src + k];
     }
 }
 
@@ -600,7 +672,7 @@ void main()
         {
             return;
         }
-        stageChunkCount(chunk);
+        stageChunkCount(chunk, false);
         return;
     }
     if (pc.stage == 6u)
@@ -610,7 +682,7 @@ void main()
         {
             return;
         }
-        stageSuperSum(super);
+        stageSuperSum(super, false);
         return;
     }
     if (pc.stage == 7u)
@@ -619,7 +691,7 @@ void main()
         {
             return;
         }
-        stageSuperScan();
+        stageSuperScan(false);
         return;
     }
     if (pc.stage == 8u)
@@ -629,7 +701,7 @@ void main()
         {
             return;
         }
-        stageChunkOffset(chunk);
+        stageChunkOffset(chunk, false);
         return;
     }
     if (pc.stage == 9u)
@@ -640,6 +712,56 @@ void main()
             return;
         }
         stageWrite(index);
+        return;
+    }
+    // stage 10..14：同一套分块/超块扫描，权重换成三角形数，最后拷紧凑索引表。
+    if (pc.stage == 10u)
+    {
+        uint chunk = gl_GlobalInvocationID.x;
+        if (chunk >= compactNumChunks())
+        {
+            return;
+        }
+        stageChunkCount(chunk, true);
+        return;
+    }
+    if (pc.stage == 11u)
+    {
+        uint super = gl_GlobalInvocationID.x;
+        if (super >= compactNumSupers())
+        {
+            return;
+        }
+        stageSuperSum(super, true);
+        return;
+    }
+    if (pc.stage == 12u)
+    {
+        if (gl_GlobalInvocationID.x != 0u)
+        {
+            return;
+        }
+        stageSuperScan(true);
+        return;
+    }
+    if (pc.stage == 13u)
+    {
+        uint chunk = gl_GlobalInvocationID.x;
+        if (chunk >= compactNumChunks())
+        {
+            return;
+        }
+        stageChunkOffset(chunk, true);
+        return;
+    }
+    if (pc.stage == 14u)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        if (index >= pc.clusterCount)
+        {
+            return;
+        }
+        stageWriteIndices(index);
         return;
     }
 }

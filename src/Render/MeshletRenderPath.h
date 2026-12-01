@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // P6-3 装配第一步：把一份 MeshletAsset 画出来。
 //
 // 设计约束（来自装配预审）：
@@ -27,8 +27,10 @@ namespace tiny::meshletrender
         MeshletRenderPath& operator=(const MeshletRenderPath&) = delete;
 
         // 上传顶点（float3）、索引（u8 -> u16）、簇表，生成间接命令。asset 必须已装载成功。
+        // uploadQueue 只用于把单命令臂的两张展开表搬到 device-local（一次性 staging 拷贝）；
+        // 传空时退回 host-visible，功能相同但顶点阶段每帧走 PCIe，只适合自检。
         bool init(VkDevice device, VkPhysicalDevice physicalDevice, const tiny::meshlet::MeshletAsset& asset,
-                  std::string& error);
+                  std::string& error, VkQueue uploadQueue = VK_NULL_HANDLE, uint32_t uploadQueueFamily = 0u);
         void shutdown();
         bool ready() const;
 
@@ -70,11 +72,38 @@ namespace tiny::meshletrender
         bool lastBatchCounts(uint32_t frameIndex, uint32_t& outClusters, uint32_t& outTriangles,
                              uint32_t* outFirstInstanceCount = nullptr) const;
 
+        // ---- 决策 111 探针：④ 全索引单命令 ----
+        // 默认关：关着就是 P6-3 的逐簇间接命令（每簇一条命令，8,066 条 ≈ 0.72 ms 的命令开销）。
+        // 打开后改成「一条 vkCmdDrawIndexed 画全表」：顶点表按簇展开（每顶点带簇号），
+        // 索引表换成全局下标，剔除结果由 VS 读 state[] 自己消化（不可见簇压成退化点）。
+        void setSingleCommandEnabled(bool on) { singleCommandEnabled_ = on; }
+        bool singleCommandEnabled() const { return singleCommandEnabled_; }
+        // 单命令模式要读 cluster_cull.comp 的 state[]：binding 0 = uint state[stateCount]。
+        // stateCount 必须 >= clusterCount()，否则 VS 会越界读。失败返回 false 并写 error。
+        bool bindClusterState(VkBuffer stateBuffer, uint32_t stateCount, std::string& error);
+        // 单命令模式一条命令覆盖的索引数（= 全部簇的三角形 × 3）。
+        uint32_t singleCommandIndexCount() const;
+        // 一条命令画全表；state 里不可见的簇由 VS 退化掉。必须先 bindClusterState 成功。
+        void recordSingle(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                          const float tint[4]) const;
+        // 决策 112：紧凑索引单命令臂。cull 的 compute 把可见簇的全局索引拷进紧凑表，
+        // 并把唯一的间接命令（indexCount 由 GPU 写）落地，这里只发一条 vkCmdDrawIndexedIndirect。
+        void setIndexCompactionEnabled(bool on);
+        bool indexCompactionEnabled() const;
+        bool indexCompactionReady() const;
+        VkBuffer globalIndexBuffer() const;
+        VkBuffer compactIndexBuffer() const;
+        VkBuffer singleCommandBuffer() const;
+        VkBuffer indexBaseBuffer() const;
+        void recordSingleCompact(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                                 const float tint[4]) const;
         // 独立自检：自己建无窗口设备，把 assetPath 指向的 clusters.idx 渲染到 256x256
         // 目标并读回，断言覆盖率与颜色。设备建不起来返回 false 并写清原因。
         static bool selfTest(const char* assetPath, std::string& report);
 
     private:
+        bool singleCommandEnabled_ = false;
+        bool indexCompactionEnabled_ = false;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

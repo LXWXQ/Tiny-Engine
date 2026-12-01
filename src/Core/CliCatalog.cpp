@@ -119,6 +119,8 @@ const std::vector<UsageLine> kCatalog = {
         { "渲染", "--meshlet-render <path>", "装载 meshlet 资产并把整批簇画进 G-Buffer（P6-3 装配）" },
         { "渲染", "--meshlet-render-asset <path>", "只给 meshlet 资产路径，不打开绘制" },
         { "剖析", "--meshlet-render-selftest [path]", "整批簇绘制自检（9 条：资源 / 管线 / 离屏像素覆盖）" },
+        { "剖析", "--meshlet-full-index", "决策 111 的对照臂：整批簇用一条全索引命令画，不可见簇靠 VS 读 state[] 退化（缺省是决策 112 的紧凑索引单命令，indexCount 由 GPU 写）" },
+        { "剖析", "--meshlet-per-cluster", "决策 111 探针的对照臂：整批簇仍按每簇一条间接命令提交（缺省是全索引单命令 + VS 读 state[] 退化）" },
         { "剖析", "--meshlet-instances <n>", "成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）" },
         { "剖析", "--visibility-buffer-selftest", "可见性缓冲自检（P6-5；15 位簇 + 16 位三角形 + present 位，15 条）" },
         { "剖析", "--draw-command-list-selftest", "绘制命令表自检（P3；50 条，数据层，暂无运行时消费者）" },

@@ -42,6 +42,14 @@ public:
     // 簇数不变而每簇顶点/图元工作翻 N 倍。默认 1；>1 时画面是错的，只用于计时。
     void setMeshletDebugInstances(uint32_t count) { meshletDebugInstances = (count == 0u) ? 1u : count; }
     uint32_t meshletDebugInstances = 1u;
+    // 决策 111 探针（--meshlet-per-cluster）：true = 逐簇间接命令（P6-3 对照臂）；
+    // false（默认）= 全索引单命令，剔除结果由 VS 读 state[] 退化不可见簇。
+    void setMeshletPerCluster(bool on) { meshletPerCluster = on; }
+    // 决策 111 的对照臂：整批簇仍用「全索引单命令 + VS 读 state[] 退化」。
+    // 缺省是决策 112 的紧凑索引单命令（indexCount 由 GPU 写）。
+    void setMeshletFullIndex(bool on) { meshletFullIndex = on; }
+    bool meshletPerCluster = false;
+    bool meshletFullIndex = false;
     // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
     void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
     bool meshletRenderEnabled = false;
@@ -106,6 +114,9 @@ private:
     // P6-3 装配第三步：GPU 簇剔除。只有装载成功且设备支持 drawIndirectCount 时才建。
     std::unique_ptr<tiny::meshlet::MeshletCullPass> meshletCullPass;
     bool meshletIndirectReady = false;
+    // 单命令臂是否接好（展开表 + state[] 描述符都成功）：失败时 render() 退回逐簇命令表。
+    bool meshletSingleCommandReady = false;
+    bool meshletIndexCompactionReady = false;
     // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
     uint32_t meshletLastFrameIndex = 0u;
     std::unique_ptr<Pipeline> skyboxPipeline;

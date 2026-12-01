@@ -72,6 +72,10 @@ public:
     // 簇数不变、每簇顶点/图元工作翻 N 倍，用来分辨「每簇/每绘制固定成本」与「每顶点成本」；
     // >1 时画面是错的（同一簇叠 N 遍），只用于计时，不许当作可用特性。
     void setMeshletDebugInstances(uint32_t count);
+    // 决策 111 探针（--meshlet-per-cluster）：true = 逐簇间接命令（P6-3 对照臂）；
+    // false（默认）= 全索引单命令，剔除结果由顶点着色器读 state[] 退化不可见簇。
+    void setMeshletPerCluster(bool on);
+    void setMeshletFullIndex(bool on);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。
@@ -115,6 +119,8 @@ void setCsmEnabled(bool enabled);
 	// without recreating pipelines or the swapchain.
     bool meshletCullRequested = false;
 uint32_t meshletDebugInstancesRequested = 1u;
+    bool meshletPerClusterRequested = false;
+    bool meshletFullIndexRequested = false;
     bool meshletRenderRequested = false;
     std::string meshletRenderAssetPath;
 

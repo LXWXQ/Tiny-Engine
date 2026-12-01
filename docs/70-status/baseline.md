@@ -321,3 +321,44 @@ GPU frame 3.583 / 3.5898 ms，FPS 168.779 / 168.898。
 结论：P2 那条「GPU 提交路径比逐模型路径慢 17~27%」的回归，主因是 `discard` 让整条管线失去 early-Z（决策 110），
 不是提交方式；拆完管线后在干净 A/B 上已经反号。Sponza 上残留的 +12.6% 属于单条 draw 内多材质 bindless
 采样叠加深度复杂度的每片元成本，按已知限制记录。
+
+
+### ④ 第一步：全索引单命令 vs 逐簇命令（2026-12-01，决策 111）
+
+`tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull` 与同一条加 `-MeshletPerCluster`
+（后者 = P6-3 的逐簇命令表）。Release / 120 帧 / 剔前 10 帧 / 2 run 中位：
+
+| 臂 | Geometry | 净成本（减 plain） | FPS |
+| plain `p6-2m`（不画 meshlet） | 0.6542 ms | — | 201.9 / 203.3 |
+| `--meshlet-per-cluster`（8,066 条间接命令） | 1.3621 ms | 0.708 ms | 141.3 / 169.3 |
+| 全索引单命令（`-DTINY_CLUSTER_STATE` + 退化） | **1.2347 ms** | **0.580 ms** | 168.3 / 171.6 |
+| 单命令 + 临时全部退化（归因探针，已回退） | 0.8642 ms | 0.210 ms | 174.8 / 181.1 |
+
+拆账：命令侧 (0.135 + 0.17) / 8,066 ≈ **38 ns/条**（决策 107 的 89 ns 高估约 2 倍）；
+**0.36 ms 是 421,794 个可见三角形自己的片元成本**，是净成本的地板；0.21 ms 是把 7.49M 个索引全过一遍的成本。
+
+- 两臂 `[Validation] errors=0 warnings=0`；截图 A/B `meanAbsDiffPerChannel 0.0104/255`，>8 的像素 243 / 2,073,600。
+- 展开表 40 MB + 索引 30 MB 必须 device-local：host-visible 版本 Geometry 6.5154 ms（PCIe 取数），别拿那个读数做判断。
+
+### ④ 第二步：紧凑索引单命令（2026-12-01，决策 112）
+
+Release / 120 帧 / 丢 10 帧 / Runs 4 / 440 样本中位数，`p6-2m` 场景，相机
+`-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765`：
+
+| 臂 | Geometry | SceneGpuCull | Geometry 净成本 | 说明 |
+| --- | --- | --- | --- | --- |
+| plain（`p6-2m`） | 0.6555 ms | 0.0116 ms | — | 1 draw / 2M 三角 |
+| `--meshlet-per-cluster`（P6-3） | 1.3623 ms | 0.2841 ms | 0.707 ms | 8,066 条间接命令 |
+| `--meshlet-full-index`（决策 111） | 0.9211 ms | 0.2827 ms | 0.266 ms | 1 条命令 / 7.49M 索引 |
+| 缺省（决策 112 紧凑单命令） | 0.7453 ms | 0.5218 ms | **0.090 ms** | 1 条命令 / 1.27M 紧凑索引 |
+
+- 紧凑臂重复一轮：Geometry 0.7475 / SceneGpuCull 0.5378（Geometry 抖动 ≈0.3%，cull ≈3%）。
+- `gpuFrame` 的 run 间漂移 ±0.3 ms（3.23 / 3.54 都出现过），帧时间层面的 ±0.07 ms 差异不作结论。
+- 截图 A/B（`--screenshot-frame 40 --screenshot-viewport`，1135×756）：紧凑臂 vs P6-3 臂
+  **0 像素**超阈值；决策 111 臂在谓词修正后同样是 0 像素（修正前差 63,415 像素）。
+- 三条臂 `[Validation] errors=0 warnings=0`，`TinyEngine --meshlet-selftest / --meshlet-cull-selftest /
+  --meshlet-render-selftest build\meshlet\p6-2m.idx` 全 PASS。
+
+**对决策 111 读数的修正**：111 记的 Geometry 1.2347 ms / 净 0.580 ms 是在
+`meshlet.vert` 只测 `kStateVisible` 的谓词下测的，等于把「可见但未发射」的父级 LOD 也画了一遍；
+改成 `visible & emitted` 之后是 0.9211 ms / 净 0.266 ms。结论方向不变，绝对值以本节为准。

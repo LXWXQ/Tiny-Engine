@@ -582,6 +582,10 @@ namespace
 //   set 0, binding 4  bands      uint[levelCount + 1]                 (level -> first cluster index)
 //   set 0, binding 5  counters   uint[viewCount]                      (commands written per view)
 //   set 0, binding 6  scratch    uint[2*numChunks + 2*numSupers]      (parallel compaction, stages 5..9)
+//   set 0, binding 7  globalIdx  uint32[totalIndices]                 (expanded global index table)
+//   set 0, binding 8  compactIdx uint32[totalIndices]                 (visible clusters only, stage 14)
+//   set 0, binding 9  oneCommand VkDrawIndexedIndirectCommand[1]      (indexCount written by stage 12)
+//   set 0, binding 10 indexBase  uint32[clusterCount]                 (per cluster start in globalIdx)
 //
 // The Hi-Z buffer is a flat max-depth pyramid: level 0 is hzbTexelX x hzbTexelY,
 // every further level halves both dimensions (floor, clamped to 1) exactly like
@@ -1369,9 +1373,9 @@ bool MeshletCullPass::selfTest(std::string& report) const
         }
         state->maxCommands = (state->clusterCount > 64u) ? state->clusterCount : 64u;
 
-        // ---- descriptor set layout: 6 个 storage buffer ----
-        VkDescriptorSetLayoutBinding bindings[7]{};
-        for (uint32_t i = 0; i < 7u; ++i)
+        // ---- descriptor set layout: 11 个 storage buffer（0..6 剔除/压缩，7..10 紧凑索引）----
+        VkDescriptorSetLayoutBinding bindings[11]{};
+        for (uint32_t i = 0; i < 11u; ++i)
         {
             bindings[i].binding = i;
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1380,7 +1384,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
         }
         VkDescriptorSetLayoutCreateInfo setInfo{};
         setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        setInfo.bindingCount = 7u;
+        setInfo.bindingCount = 11u;
         setInfo.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &state->setLayout) != VK_SUCCESS)
         {
@@ -1513,7 +1517,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
             writeGpuBuffer(device, state->commands, zeros.data(), zeros.size());
         }
 
-        VkDescriptorBufferInfo defaults[7];
+        VkDescriptorBufferInfo defaults[11];
         defaults[0] = VkDescriptorBufferInfo{ state->clusterTable.buffer, 0, VK_WHOLE_SIZE };
         defaults[1] = VkDescriptorBufferInfo{ state->commands.buffer, 0, VK_WHOLE_SIZE };
         defaults[2] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
@@ -1521,10 +1525,16 @@ bool MeshletCullPass::selfTest(std::string& report) const
         defaults[4] = VkDescriptorBufferInfo{ state->bands.buffer, 0, VK_WHOLE_SIZE };
         defaults[5] = VkDescriptorBufferInfo{ state->counters.buffer, 0, VK_WHOLE_SIZE };
         defaults[6] = VkDescriptorBufferInfo{ state->compact.buffer, 0, VK_WHOLE_SIZE };
+        // 7..10 没有自己的资源：紧凑索引臂由调用方在 recordCull 里改写这四个绑定，
+        // 默认先挂 hzbDummy（stage 10..14 不跑时不会被访问）。
+        defaults[7] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
+        defaults[8] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
+        defaults[9] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
+        defaults[10] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
         for (uint32_t frame = 0u; frame < kFramesInFlight; ++frame)
         {
-            VkWriteDescriptorSet writes[7]{};
-            for (uint32_t i = 0; i < 7u; ++i)
+            VkWriteDescriptorSet writes[11]{};
+            for (uint32_t i = 0; i < 11u; ++i)
             {
                 writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[i].dstSet = state->sets[frame];
@@ -1533,7 +1543,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
                 writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 writes[i].pBufferInfo = &defaults[i];
             }
-            vkUpdateDescriptorSets(device, 7u, writes, 0u, nullptr);
+            vkUpdateDescriptorSets(device, 11u, writes, 0u, nullptr);
         }
 
         gpu_ = std::move(state);
@@ -1549,6 +1559,16 @@ bool MeshletCullPass::selfTest(std::string& report) const
             gpu_.reset();
         }
         gpuReady_ = false;
+    }
+
+    VkBuffer MeshletCullPass::stateBuffer() const
+    {
+        return (gpu_ != nullptr) ? gpu_->state.buffer : VK_NULL_HANDLE;
+    }
+
+    uint32_t MeshletCullPass::stateClusterCount() const
+    {
+        return (gpu_ != nullptr) ? gpu_->clusterCount : 0u;
     }
 
     MeshletCullPass::MeshletCullPass() = default;
@@ -1590,7 +1610,14 @@ bool MeshletCullPass::selfTest(std::string& report) const
 
         // 每个 frame-in-flight 使用独立 descriptor set：更新下一帧时，上一帧可能仍在 pending。
         const VkDescriptorSet descriptorSet = gpu_->sets[gpu_->setCursor];
-        VkDescriptorBufferInfo infos[7];
+        // 决策 112：紧凑索引臂的四个附加绑定都齐了才跑 stage 10..14；
+        // 缺任何一个就退回「只压缩命令表」，与决策 111 之前的行为完全一致。
+        const bool indexCompaction = inputs.globalIndexBuffer != VK_NULL_HANDLE &&
+                                     inputs.compactIndexBuffer != VK_NULL_HANDLE &&
+                                     inputs.singleCommandBuffer != VK_NULL_HANDLE &&
+                                     inputs.indexBaseBuffer != VK_NULL_HANDLE;
+
+        VkDescriptorBufferInfo infos[11];
         infos[0] = VkDescriptorBufferInfo{ clusterBuffer, 0, VK_WHOLE_SIZE };
         infos[1] = VkDescriptorBufferInfo{ commandBuffer, 0, VK_WHOLE_SIZE };
         infos[2] = VkDescriptorBufferInfo{ hzbBuffer, 0, VK_WHOLE_SIZE };
@@ -1598,8 +1625,16 @@ bool MeshletCullPass::selfTest(std::string& report) const
         infos[4] = VkDescriptorBufferInfo{ gpu_->bands.buffer, 0, VK_WHOLE_SIZE };
         infos[5] = VkDescriptorBufferInfo{ counterBuffer, 0, VK_WHOLE_SIZE };
         infos[6] = VkDescriptorBufferInfo{ gpu_->compact.buffer, 0, VK_WHOLE_SIZE };
-        VkWriteDescriptorSet writes[7]{};
-        for (uint32_t i = 0; i < 7u; ++i)
+        infos[7] = VkDescriptorBufferInfo{ indexCompaction ? inputs.globalIndexBuffer : gpu_->hzbDummy.buffer,
+                                          0, VK_WHOLE_SIZE };
+        infos[8] = VkDescriptorBufferInfo{ indexCompaction ? inputs.compactIndexBuffer : gpu_->hzbDummy.buffer,
+                                          0, VK_WHOLE_SIZE };
+        infos[9] = VkDescriptorBufferInfo{ indexCompaction ? inputs.singleCommandBuffer : gpu_->hzbDummy.buffer,
+                                          0, VK_WHOLE_SIZE };
+        infos[10] = VkDescriptorBufferInfo{ indexCompaction ? inputs.indexBaseBuffer : gpu_->hzbDummy.buffer,
+                                           0, VK_WHOLE_SIZE };
+        VkWriteDescriptorSet writes[11]{};
+        for (uint32_t i = 0; i < 11u; ++i)
         {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = descriptorSet;
@@ -1608,7 +1643,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &infos[i];
         }
-        vkUpdateDescriptorSets(gpu_->device, 7u, writes, 0u, nullptr);
+        vkUpdateDescriptorSets(gpu_->device, 11u, writes, 0u, nullptr);
 
         VkMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -1695,6 +1730,21 @@ bool MeshletCullPass::selfTest(std::string& report) const
                 dispatchCompact(7u, 1u);            // 超块前缀和 + 计数落地
                 dispatchCompact(8u, chunkGroups);   // 每块基址
                 dispatchCompact(9u, groups);        // 逐簇写入命令
+            }
+            // 决策 112：紧凑索引单命令。同一套分块/超块扫描，权重换成三角形数，
+            // 最后把可见簇的全局索引拷进紧凑表、由 stage 12 写唯一那条间接命令。
+            // 只对第一个视图做（单命令臂只有一条命令，多视图语义没有意义）。
+            if (indexCompaction && viewIndex == 0u)
+            {
+                const uint32_t numChunks = (gpu_->clusterCount + 63u) / 64u;
+                const uint32_t numSupers = (numChunks + 63u) / 64u;
+                const uint32_t chunkGroups = (numChunks + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+                const uint32_t superGroups = (numSupers + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+                dispatchCompact(10u, chunkGroups);  // 每块三角形数
+                dispatchCompact(11u, superGroups);  // 每超块三角形求和
+                dispatchCompact(12u, 1u);           // 超块前缀和 + 唯一命令落地
+                dispatchCompact(13u, chunkGroups);  // 每块三角形基址
+                dispatchCompact(14u, groups);       // 逐簇拷贝索引
             }
         }
         return true;

@@ -639,7 +639,13 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
         return false;
     }
     auto renderPath = std::make_unique<tiny::meshletrender::MeshletRenderPath>();
-    if (!renderPath->init(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), asset, error))
+    // 决策 111：展开顶点/索引表几十 MB，必须走 device-local（借图形队列做一次性 staging 拷贝）。
+    const QueueFamilyIndices uploadFamilies = vulkanDevice.findPhysicalQueueFamilies();
+    const uint32_t uploadFamily = uploadFamilies.graphicsFamily.has_value()
+                                      ? *uploadFamilies.graphicsFamily
+                                      : 0u;
+    if (!renderPath->init(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), asset, error,
+                          vulkanDevice.getGraphicsQueue(), uploadFamily))
     {
         return false;
     }
@@ -653,6 +659,48 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
         {
             meshletCullPass = std::move(cull);
             meshletIndirectReady = true;
+        }
+    }
+    // 决策 111/112 探针：单命令臂要一份剔除状态（state[]）的只读绑定。
+    // 三条臂：逐簇命令表（--meshlet-per-cluster）、全索引单命令（--meshlet-full-index，
+    // 决策 111 的对照臂）、紧凑索引单命令（缺省，决策 112：indexCount 由 GPU 写）。
+    meshletSingleCommandReady = false;
+    meshletIndexCompactionReady = false;
+    if (meshletRenderPath && meshletRenderPath->ready() && meshletCullPass && meshletIndirectReady)
+    {
+        std::string bindError;
+        if (!meshletRenderPath->bindClusterState(meshletCullPass->stateBuffer(),
+                                                 meshletCullPass->stateClusterCount(), bindError))
+        {
+            std::cerr << "[meshlet-render] 单命令臂未接好，退回逐簇命令表："
+                      << bindError << std::endl;
+        }
+        else if (meshletPerCluster)
+        {
+            meshletRenderPath->setSingleCommandEnabled(false);
+            meshletRenderPath->setIndexCompactionEnabled(false);
+            std::cout << "[meshlet-render] command arm: per-cluster (P6-3 command table)"
+                      << " | indices " << meshletRenderPath->singleCommandIndexCount() << std::endl;
+        }
+        else if (meshletFullIndex || !meshletRenderPath->indexCompactionReady())
+        {
+            // 决策 111 臂；也是紧凑臂没建起表时的退路。
+            meshletRenderPath->setSingleCommandEnabled(true);
+            meshletRenderPath->setIndexCompactionEnabled(false);
+            meshletSingleCommandReady = true;
+            std::cout << "[meshlet-render] command arm: "
+                      << (meshletFullIndex ? "single full-index command + VS state cull"
+                                           : "single full-index command (compaction tables unavailable)")
+                      << " | indices " << meshletRenderPath->singleCommandIndexCount() << std::endl;
+        }
+        else
+        {
+            meshletRenderPath->setSingleCommandEnabled(false);
+            meshletRenderPath->setIndexCompactionEnabled(true);
+            meshletIndexCompactionReady = true;
+            std::cout << "[meshlet-render] command arm: compacted single indirect command"
+                      << " (GPU indexCount) | clusters " << meshletCullPass->stateClusterCount()
+                      << " | indices " << meshletRenderPath->singleCommandIndexCount() << std::endl;
         }
     }
     return true;
@@ -718,6 +766,14 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     inputs.viewCount = 1u;
     inputs.maxCommands = meshletRenderPath->indirectCommandCount();
     inputs.debugInstances = meshletDebugInstances;
+    // 决策 112：紧凑索引臂把四张表交给 cull 的 compute（stage 10..14）。
+    if (meshletIndexCompactionReady)
+    {
+        inputs.globalIndexBuffer = meshletRenderPath->globalIndexBuffer();
+        inputs.compactIndexBuffer = meshletRenderPath->compactIndexBuffer();
+        inputs.singleCommandBuffer = meshletRenderPath->singleCommandBuffer();
+        inputs.indexBaseBuffer = meshletRenderPath->indexBaseBuffer();
+    }
     if (!meshletCullPass->recordCull(inputs))
     {
         return;
@@ -727,8 +783,23 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     indirectBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     indirectBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     indirectBarrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    // 决策 111：单命令臂的 VS 还要读 state[]，所以再补一条 COMPUTE -> VERTEX_SHADER。
+    VkMemoryBarrier stateBarrier{};
+    stateBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    stateBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    stateBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    // 决策 112：紧凑索引表由 compute 写、由顶点装配阶段读，再补一条 COMPUTE -> VERTEX_INPUT。
+    VkMemoryBarrier indexBarrier{};
+    indexBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    indexBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    indexBarrier.dstAccessMask = VK_ACCESS_INDEX_READ_BIT;
+    const VkMemoryBarrier barriers[3] = {indirectBarrier, stateBarrier, indexBarrier};
+    const VkPipelineStageFlags dstStages[3] = {VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                                               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT};
     vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0u, 1u, &indirectBarrier, 0u, nullptr, 0u, nullptr);
+                         dstStages[0] | dstStages[1] | dstStages[2], 0u, 3u, barriers, 0u, nullptr, 0u,
+                         nullptr);
 }
 void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
 {
@@ -1677,10 +1748,23 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         if (meshletGpuCullReady())
         {
             meshletLastFrameIndex = frameInfo.frameInFlightIndex;
-            meshletRenderPath->recordIndirect(commandBuffer, viewProjectionColumnMajor, tint,
-                                              meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex),
-                                              meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex),
-                                              meshletRenderPath->indirectCommandCount());
+            if (meshletIndexCompactionReady && meshletRenderPath->indexCompactionEnabled())
+            {
+                // 决策 112：一条间接命令画紧凑索引表，indexCount 由 compute 写。
+                meshletRenderPath->recordSingleCompact(commandBuffer, viewProjectionColumnMajor, tint);
+            }
+            else if (meshletSingleCommandReady && meshletRenderPath->singleCommandEnabled())
+            {
+                // 决策 111 探针：一条命令画全表，可见簇仍由 compute 写进 state[]。
+                meshletRenderPath->recordSingle(commandBuffer, viewProjectionColumnMajor, tint);
+            }
+            else
+            {
+                meshletRenderPath->recordIndirect(commandBuffer, viewProjectionColumnMajor, tint,
+                                                  meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex),
+                                                  meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex),
+                                                  meshletRenderPath->indirectCommandCount());
+            }
             frameInfo.telemetry.drawCalls += 1u;
             drewByGpuCull = true;
         }

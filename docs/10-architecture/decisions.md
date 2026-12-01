@@ -3775,3 +3775,147 @@ alpha-test 边缘于是挡住后面的几何 —— 1.2 万像素的遮挡瑕疵
 2. 能证明收益的探针不一定能当方案：`early_fragment_tests` 给出了同样的 0.25 ms，也给出了 1.2 万像素的瑕疵。
 3. 分桶要落在「天然有序」的东西上：组排序 + 命令槽等于组下标，比在压缩段里加第二套前缀和便宜得多。
 4. 分桶后要重新数账：telemetry 的双记只在读数翻倍时才暴露，判据脚本必须核对数字而不只看退出码。
+
+## 决策 111：④ 的第一步 —— 全索引单命令 + VS 读 state[] 退化，命令开销只值 0.13 ms（2026-12-01）
+
+**问题**：决策 107 把 P6 几何净成本 0.708 ms 记成「8,066 条间接命令 × ≈89 ns 的固定开销」，
+于是 ④「单命令提交」的假设是：把命令数从 8,066 压到 1，Geometry 应当从 1.36 ms 掉进 0.4 ms。
+本决策就是这条假设的第一步探针：命令侧到底值多少，剩下的又是谁的账。
+
+**探针做法**（缺省 = 单命令臂，`--meshlet-per-cluster` = 对照臂 = P6-3 的逐簇命令表）：
+1. `MeshletRenderPath::init` 多建两张**展开表**：顶点 `struct PackedVertex { float position[3]; uint32_t cluster; }`
+   （每簇顶点各存一份、盖自己的簇号）与 u32 全局索引（簇局部 u8 + 该簇展开基址），
+   经图形队列一次性 staging 拷进 **device-local**。
+2. `shaders/meshlet.vert` 编第二个变体（`-DTINY_CLUSTER_STATE` → `meshlet_state.vert.spv`）：
+   `layout(location = 1) in uint inCluster;` + `layout(std430, set = 0, binding = 0) readonly buffer ClusterState { uint state[]; };`，
+   不可见簇 `gl_Position = vec4(0,0,0,1)` 直接退化（顶点照样跑、片元为零）。
+3. `state[]` 就是 `MeshletCullPass` 那张（新增 `stateBuffer()` / `stateClusterCount()`），
+   `bindClusterState()` 写 set 0 / binding 0；`recordSingle()` = 一条 `vkCmdDrawIndexed(singleIndices, singleIndexCount)`。
+4. `recordMeshletCull` 的 barrier 从 `COMPUTE → DRAW_INDIRECT` 扩成同时 `COMPUTE → VERTEX_SHADER`。
+5. 这条臂不读命令表，所以 `telemetry` 与 `[meshlet]` 行仍按 cull 写的表记账（数字含义见「边界」）。
+
+**读数**（Release / 120 帧 / 剔前 10 帧 / 2 run 中位，`p6-2m` 场景，同机构同构建）：
+
+| 臂 | Geometry | 净成本（减 plain） |
+| plain `p6-2m`（不画 meshlet） | 0.6542 ms | — |
+| `--meshlet-per-cluster`（P6-3 对照） | 1.3621 ms | 0.708 ms |
+| 全索引单命令（本探针） | **1.2347 ms** | **0.580 ms** |
+| 单命令 + 临时「全部退化」（归因用，已回退） | 0.8642 ms | 0.210 ms |
+
+对照臂 1.3621 与决策 107 记的 1.3642 只差 0.002 ms，说明这个台架的重复性够用它拆账。
+
+**归因**：
+- 命令侧净差只有 **0.135 ms**（1.3621 → 1.2347），而单命令臂还多处理了 6.2M 个索引
+  （7,489,971 vs 1,269,000 量级，约 0.17 ms）→ 8,066 条命令的真实单价 ≈ (0.135 + 0.17) / 8,066 ≈ **38 ns**。
+  决策 107 的 89 ns 是「净成本 ÷ 簇数」拟合出来的，**高估了约 2 倍**。
+- **0.36 ms（1.2268 − 0.8642）是 421,794 个可见三角形自己的片元/光栅成本**，任何提交方式都去不掉 ——
+  它是这条路的净成本地板：0.36 + 可见索引处理 ≈ 0.40 ms。
+- 0.210 ms 是「把 7.49M 个索引全过一遍」的顶点/索引成本；只有把不可见簇的索引也从命令里去掉才省得动。
+
+**结论**：
+- ④ 第一步成立但不达标：Geometry 1.3621 → 1.2347（**−9.3%**），净成本 0.708 → **0.580 ms**，
+  离「净成本 < 0.4 ms」还差 0.18 ms。
+- 这 0.18 ms 只能靠 ④ 第二步：在 `cluster_cull.comp` 里**直接紧凑出可见簇的全局索引表**
+  （扫描三角形数 → 按偏移拷索引），再用**一条** `vkCmdDrawIndexedIndirect`（`indexCount` 由 GPU 写）画。
+  预估净成本 ≈ 0.36（片元硬底）+ 0.03（紧凑拷贝）≈ 0.39 ms，正好压线。
+- 若目标读作「Geometry 总计 < 0.4 ms」，那它在算术前就不可达：plain 场景自己就 0.6542 ms。
+  以后的判据要写清是「净成本」还是「总计」。
+
+**代价与边界**：
+- 展开表约 40 MB（2.5M 顶点 × 16 B）+ 30 MB 索引。第一版放在 host-visible 内存里，
+  Geometry 直接窜到 **6.5154 ms** —— 顶点阶段每帧从 PCIe 取几十 MB，读数整个失真。
+  改成 staging → device-local 后回到 1.23 ms。这是本次探针最大的一个坑。
+- 视觉 A/B（`--screenshot-viewport`，第 40 帧，1920×1080）：`meanAbsDiffPerChannel 0.0104/255`，
+  差 >8 的像素 243 / 2,073,600；两臂都是 `[Validation] errors=0 warnings=0`。
+- 单命令臂没有逐簇命令，`[meshlet] submitted clusters|triangles|vertex slots` 只剩「剔除认为可见多少」的含义，
+  不能再当「提交量」用；P6 的验收分母要重新对齐。
+
+**三条教训**：
+1. 拟合出来的单价必须拆开验证：89 ns 是「净成本 ÷ 簇数」，实测命令侧 ≈38 ns/条，剩下的大头是可见三角形自己的片元账。
+2. 用「加工作」的探针（`--meshlet-instances N`）只能证明「加工作不加钱」，不能反推「钱都花在命令上」。
+3. 几十 MB 的表一律 device-local：host-visible 版本会把一个几何探针变成 PCIe 带宽探针，读数没有意义。
+
+> **更正（决策 112）**：本决策记的 1.2347 ms / 净 0.580 ms 是在只测 `kStateVisible` 的退化谓词下测的，
+> 等于把「可见但未发射」的父级 LOD 也画了一层。谓词改成 `visible & emitted` 之后是 0.9211 ms / 净 0.266 ms，
+> 截图与 P6-3 臂从 63,415 像素差变成 0。方向性结论不变，绝对值以决策 112 为准。
+
+---
+
+## 决策 112：④ 第二步 —— 可见簇的索引在 cull 里紧凑，命令开销真的归零，但紧凑自己吃掉 0.25 ms（2026-12-01）
+
+**问题**：决策 111 把 8,066 条间接命令压成 1 条，Geometry 的净成本从 0.708 降到 0.580 ms，
+但那 1 条命令画的是**全表** 7.49M 个索引，其中 0.17 ms 花在「过一遍不可见簇的索引」上。
+④ 的第二步就是把这 0.17 ms 也拿掉：cull 里顺手把可见簇的索引紧凑出来，
+命令里的 `indexCount` 由 GPU 写，CPU 全程不读回。
+
+**探针做法**：
+1. `shaders/cluster_cull.comp` 加 stage 10..14，复用 5..9 的 chunk/super-scan 骨架，
+   但扫描权重从 0/1 谓词换成**三角形数**（`unpackTriangleCount(clusters[i].head.y)`）；
+   新绑定 7 `GlobalIndices`（只读，全索引表）、8 `CompactIndices`（只写）、
+   9 `SingleCommand`（只写，一条 `DrawCommand`）、10 `IndexBase`（只读，每簇在全表里的起点）。
+2. `stageSuperScan(true)` 顺手把唯一那条命令写掉：`indexCount = 总数 * 3`、`instanceCount`
+   沿用 `debugInstances`（决策 107 的探针在这条臂上也要能跑）、`firstIndex/vertexOffset = 0`。
+3. `stageWriteIndices(index)`（stage 14）按前缀和算出每个可见簇的落点，
+   把它自己的 `tri*3` 个全局索引拷过去；不可见簇直接跳过。
+4. `MeshletRenderPath` 新增 `indexBase`（uint32[clusters]）、`compactIndices`（uint32[全索引]）、
+   `singleCommand`（1 条间接命令）三张 device-local 表；`singleIndices` 的 usage 加上
+   `STORAGE_BUFFER`（它现在是 cull 的只读 SSBO）。
+5. 三条臂：缺省 = 紧凑单命令（本决策），`--meshlet-full-index` = 决策 111 的全索引臂，
+   `--meshlet-per-cluster` = P6-3 逐簇命令表；紧凑表没建起来时自动退回 111 臂。
+6. 屏障从 `COMPUTE → DRAW_INDIRECT | VERTEX_SHADER` 再补一条
+   `SHADER_WRITE → INDEX_READ`（`VERTEX_INPUT`），合成一次 `vkCmdPipelineBarrier`。
+7. 只有 view 0 跑 stage 10..14：一条命令没有「多视图」的语义。
+
+**读数**（Release / 120 帧 / 丢 10 帧 / Runs 4 / 440 样本中位数，`p6-2m` 场景）：
+
+| 臂 | Geometry | SceneGpuCull | 说明 |
+| --- | --- | --- | --- |
+| plain（无 meshlet） | 0.6555 ms | 0.0116 ms | 1 draw / 2M 三角 |
+| P6-3 逐簇命令表（8,066 条） | 1.3623 ms | 0.2841 ms | 净 0.707 ms |
+| 决策 111 全索引单命令（**谓词修正后**） | 0.9211 ms | 0.2827 ms | 净 0.266 ms |
+| 决策 111 全索引单命令（修正前，见下） | 1.2370 ms | 0.2845 ms | 多画了一层 LOD |
+| **决策 112 紧凑单命令** | **0.7453 / 0.7475 ms** | **0.5218 / 0.5378 ms** | 净 **0.090 ms** |
+
+- Geometry 净成本：0.707（逐簇）→ 0.266（全索引）→ **0.090 ms**（紧凑）。
+  8,066 条命令值 0.44 ms，全表索引流值 0.17 ms，剩下 0.09 ms 才是「画该画的 421,794 个三角形」。
+- 紧凑的代价落在 cull 上：SceneGpuCull 0.284 → 0.522（+0.245 ms），
+  是 5 个额外 dispatch + 1.27M 个索引（5.07 MB）的散射拷贝。
+- 于是**总账是平的**：Geometry 省 0.174，cull 花 0.245，净 −0.07 ms；
+  而 `gpuFrame` 的 run 间漂移就有 ±0.3 ms（3.23 / 3.54 都出现过），
+  所以「帧时间变好/变坏」都不该拿这两组数说话。**这一步目前不赚**。
+
+**顺带修的一个错（决策 111 的读数因此偏高）**：`meshlet.vert` 的退化谓词原来只测
+`state[] & kStateVisible`，但真正该画的那一批是 `visible & emitted`
+（`stageSelect`：`emit = visible && !parentDead && agg >= level`，LOD 会把被父级顶替的簇
+留在「可见但未发射」）。只测 visible 就等于把父级 LOD 也画一遍：
+截图 A/B 与 P6-3 臂差 63,415 像素（物体被「填满」，比正确图更漂亮但更贵），
+修正为 `(state[i] & (kStateVisible | kStateEmitted)) != (kStateVisible | kStateEmitted)` 之后
+差 **0 像素**，111 臂 Geometry 也从 1.2370 掉到 0.9211 ms。
+即：决策 111 记的 1.2347 / 净 0.580 里混进了多画的那一层 LOD，绝对值偏高；
+但它的结论（命令开销远小于 107 记的 89 ns/条）方向没错，紧凑臂把它压到 0.090 之后更明显。
+
+**结论**：④ 的第二步成立——命令开销与索引浪费都被消掉，
+单命令臂的几何净成本终于只剩「可见三角形自己的账」0.090 ms；
+但紧凑表本身还在关键路径上，多花的 cull 比省下的 Geometry 多 0.07 ms，
+**端到端还是平的，没有立刻变成收益**。
+用户当初的验收线「Geometry < 0.4 ms」没有达到，原因是分母变了：
+plain 场景自己就要 0.6555 ms，而 meshlet 是**第二条 draw**（draw calls 2），
+所以 0.4 ms 只有在净成本口径下才有意义——净成本 0.090 ms 已经远低于它。
+
+**代价与边界**：
+- 紧凑索引表按全表尺寸静态分配（30 MB，device-local），只有表不全时才退回 111 臂。
+- 只有单视图（view 0）能产出这一条命令；多视图剔除仍走原命令表。
+- 紧凑与命令表共用同一套扫描骨架，`mode`（LOD / 非 LOD）由 cull 侧决定，渲染侧不感知。
+
+**下一步（按性价比排）**：
+1. 把紧凑挪出关键路径：`compactIndices` / `singleCommand` 双缓冲，用上一帧的剔除结果画本帧
+   （相机差一帧，但几何本来就已经差一帧的 LOD 切换不敏感），预计能白赚回 0.245 ms。
+2. 稳定帧跳过紧凑：cull 已经在报 `stable=58/60`，可见集合没变时直接复用上一帧的表。
+3. 只拷变化的簇（递增拷贝），避免每帧重拷 5 MB。
+
+**三条教训**：
+1. 「净成本降了」和「帧时间降了」是两件事：这一步 Geometry 净成本降了 6.5 倍，帧时间却是平的
+   —— 省下来的必须在同一条关键路径上才算数。
+2. 退化/裁剪的谓词必须与「实际要画的集合」逐位对齐：`visible` 是视锥判定，
+   `emitted` 是 LOD 选择，差一位就多画一层，读数与图像一起错。
+3. 探针臂也要有读数锚点：截图 A/B 的 0 像素差比任何自测都更能说明「紧凑出来的索引是对的」。

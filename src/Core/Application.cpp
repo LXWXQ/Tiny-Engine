@@ -1072,6 +1072,10 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
         // P6-3（S-M2）：簇剔除总开关，必须在 initAll 之后注入（GeometrySystem 是 Pass::init 里建的）。
         if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);
+        if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+            geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(meshletPerClusterRequested);
+        if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+            geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(meshletFullIndexRequested);
         // P6-3 装配：装载 clusters.idx 并打开整批簇路径。必须在 initAll 之后 ——
         // MeshletRenderPath 依赖 device 与已建好的几何管线布局；资产缺失时只关自己，不拦启动。
         if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
@@ -2247,6 +2251,30 @@ void FirstApp::setMeshletDebugInstances(uint32_t count)
         return;
     }
     geometryPassPtr->getGeometrySystem()->setMeshletDebugInstances(meshletDebugInstancesRequested);
+}
+
+void FirstApp::setMeshletPerCluster(bool on)
+{
+    meshletPerClusterRequested = on;
+    // 与 setMeshletCullEnabled 同一个坑：构造期注入块跑在 setter 之前，这里必须补一次转发。
+    // 顺序也要紧：必须在 loadMeshletRenderAsset 之前落到 GeometrySystem 上，装载时才知道选哪条臂。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(on);
+}
+
+void FirstApp::setMeshletFullIndex(bool on)
+{
+    meshletFullIndexRequested = on;
+    // 同 setMeshletPerCluster：构造期注入块跑在 setter 之前，这里补一次转发，
+    // 而且必须落在 loadMeshletRenderAsset 之前才知道选哪条臂。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(on);
 }
 
 void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)

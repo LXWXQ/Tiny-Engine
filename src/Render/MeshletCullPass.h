@@ -72,6 +72,12 @@ namespace tiny::meshlet
         uint32_t maxCommands = 0;                 // 每视图段长，必须 >= clusterCount
         // 成本模型探针：命令的 instanceCount（默认 1）。> 1 时画面重复画同一簇，只用于计时。
         uint32_t debugInstances = 1u;
+        // 决策 112：紧凑索引单命令臂的四个附加绑定（stage 10..14）。四个都给齐才跑，
+        // 缺一个就只做命令表压缩（stage 5..9），行为与决策 111 之前完全一致。
+        VkBuffer globalIndexBuffer = VK_NULL_HANDLE;   // uint32[] 展开后的全局索引表（只读）
+        VkBuffer compactIndexBuffer = VK_NULL_HANDLE;  // uint32[] 可见簇的紧凑索引表（写）
+        VkBuffer singleCommandBuffer = VK_NULL_HANDLE; // 一条 VkDrawIndexedIndirectCommand（GPU 写）
+        VkBuffer indexBaseBuffer = VK_NULL_HANDLE;     // uint32[clusterCount] 每簇在全局表里的起点
     };
     class MeshletCullPass
     {
@@ -98,6 +104,11 @@ namespace tiny::meshlet
         bool gpuReady() const { return gpuReady_; }
         // 纯 CPU 自检，不建窗口、不建设备；退出码就是判据。
         bool selfTest(std::string& report) const;
+
+        // 决策 111 探针：全索引单命令模式的 VS 要读这张 state[]（bit0 = visible）。
+        // 返回最近一次 recordCull 写过的状态缓冲；未 initGpu 时是 VK_NULL_HANDLE。
+        VkBuffer stateBuffer() const;
+        uint32_t stateClusterCount() const;
 
         // 构造/析构都在 .cpp 里定义：GpuState 是不完整类型，若让编译器在别的 TU
         // 里隐式生成，unique_ptr 的清理路径会要求 GpuState 完整（C2027/C2338）。

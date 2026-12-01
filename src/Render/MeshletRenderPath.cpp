@@ -34,6 +34,22 @@ namespace tiny::meshletrender
         Buffer counters;
         std::array<Buffer, kFramesInFlight> gpuCommands{};
         std::array<Buffer, kFramesInFlight> gpuCounters{};
+        // 决策 111 探针（④ 全索引单命令）：顶点按簇展开、索引换成全局下标，于是「整批簇」
+        // 可以用一条 vkCmdDrawIndexed 画完；剔除结果由 VS 读 state[] 自己消化。
+        Buffer singleVertices;   // 顶点 {float x,y,z; uint cluster}，16 字节
+        Buffer singleIndices;    // uint32 全局下标（簇局部 u8 + 该簇展开基址）
+        // 决策 112（④ 第二步）：紧凑索引单命令。cull 的 compute 按簇升序把可见簇的
+        // 索引拷进 compactIndices，并把唯一那条间接命令（indexCount 由 GPU 写）落地。
+        Buffer indexBase;        // uint32[clusterCount]，每簇在 singleIndices 里的起点
+        Buffer compactIndices;   // uint32[...]，只装可见簇的索引（GPU 每帧写满）
+        Buffer singleCommand;    // 一条 VkDrawIndexedIndirectCommand，indexCount 由 GPU 写
+        VkPipeline singlePipeline = VK_NULL_HANDLE;
+        VkDescriptorSetLayout stateSetLayout = VK_NULL_HANDLE;
+        VkDescriptorPool stateSetPool = VK_NULL_HANDLE;
+        VkDescriptorSet stateSet = VK_NULL_HANDLE;
+        VkBuffer stateBuffer = VK_NULL_HANDLE;
+        uint32_t stateCount = 0u;
+        uint32_t singleIndexCount = 0u;
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkShaderModule vertModule = VK_NULL_HANDLE;
@@ -54,6 +70,23 @@ namespace tiny::meshletrender
             {
                 vkDestroyPipeline(device, pipeline, nullptr);
             }
+            if (singlePipeline != VK_NULL_HANDLE)
+            {
+                vkDestroyPipeline(device, singlePipeline, nullptr);
+            }
+            if (stateSetPool != VK_NULL_HANDLE)
+            {
+                vkDestroyDescriptorPool(device, stateSetPool, nullptr);
+            }
+            if (stateSetLayout != VK_NULL_HANDLE)
+            {
+                vkDestroyDescriptorSetLayout(device, stateSetLayout, nullptr);
+            }
+            destroyBuffer(device, singleVertices);
+            destroyBuffer(device, singleIndices);
+            destroyBuffer(device, indexBase);
+            destroyBuffer(device, compactIndices);
+            destroyBuffer(device, singleCommand);
             if (layout != VK_NULL_HANDLE)
             {
                 vkDestroyPipelineLayout(device, layout, nullptr);
@@ -78,6 +111,11 @@ namespace tiny::meshletrender
             }
             pipeline = VK_NULL_HANDLE;
             layout = VK_NULL_HANDLE;
+            singlePipeline = VK_NULL_HANDLE;
+            stateSetPool = VK_NULL_HANDLE;
+            stateSetLayout = VK_NULL_HANDLE;
+            stateSet = VK_NULL_HANDLE;
+            stateBuffer = VK_NULL_HANDLE;
             vertModule = VK_NULL_HANDLE;
             fragModule = VK_NULL_HANDLE;
         }
@@ -91,7 +129,7 @@ namespace tiny::meshletrender
     }
 
     bool MeshletRenderPath::init(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset,
-                                 std::string& error)
+                                 std::string& error, VkQueue uploadQueue, uint32_t uploadQueueFamily)
     {
         if (device == VK_NULL_HANDLE || physicalDevice == VK_NULL_HANDLE)
         {
@@ -165,6 +203,135 @@ namespace tiny::meshletrender
             return false;
         }
         std::memcpy(impl->indices.mapped, indices16.data(), indices16.size() * sizeof(uint16_t));
+
+        // 决策 111：按簇展开的顶点/索引表。资产里的索引是簇局部 u8，逐簇命令靠 vertexOffset
+        // 重定位；单命令没有逐簇 vertexOffset，所以每个簇的顶点复制一份到展开表，
+        // 索引改成全局下标，同时给每个顶点记上它属于哪个簇（VS 用它读 state[]）。
+        struct PackedVertex
+        {
+            float position[3];
+            uint32_t cluster;
+        };
+        std::vector<PackedVertex> expandedVertices;
+        std::vector<uint32_t> expandedIndices;
+        expandedIndices.reserve(impl->indexCount);
+        {
+            uint32_t vertexCursor = 0u;
+            for (uint32_t c = 0u; c < impl->clusterCount; ++c)
+            {
+                const MeshletClusterPacked& cluster = asset.clusters[c];
+                const uint32_t clusterVertices = tiny::meshlet::unpackVertexCount(cluster.word0);
+                const uint32_t clusterIndices = unpackTriangleCount(cluster.word1) * 3u;
+                const uint32_t base = vertexCursor;
+                for (uint32_t v = 0u; v < clusterVertices; ++v)
+                {
+                    const size_t source = (static_cast<size_t>(cluster.vertexOffset) + v) * 3u;
+                    if (source + 2u >= asset.positions.size())
+                    {
+                        setError(error, "meshlet render: cluster vertex range is outside the asset");
+                        impl->destroy();
+                        return false;
+                    }
+                    PackedVertex packed{};
+                    packed.position[0] = asset.positions[source + 0u];
+                    packed.position[1] = asset.positions[source + 1u];
+                    packed.position[2] = asset.positions[source + 2u];
+                    packed.cluster = c;
+                    expandedVertices.push_back(packed);
+                }
+                for (uint32_t i = 0u; i < clusterIndices; ++i)
+                {
+                    const size_t source = static_cast<size_t>(cluster.indexOffset) + i;
+                    if (source >= asset.indices.size())
+                    {
+                        setError(error, "meshlet render: cluster index range is outside the asset");
+                        impl->destroy();
+                        return false;
+                    }
+                    uint32_t local = static_cast<uint32_t>(asset.indices[source]);
+                    if (local >= clusterVertices)
+                    {
+                        setError(error, "meshlet render: cluster index exceeds its vertex count");
+                        impl->destroy();
+                        return false;
+                    }
+                    expandedIndices.push_back(base + local);
+                }
+                vertexCursor += clusterVertices;
+            }
+            impl->singleIndexCount = static_cast<uint32_t>(expandedIndices.size());
+        }
+        if (expandedVertices.empty() || expandedIndices.empty())
+        {
+            setError(error, "meshlet render: expanded cluster table is empty");
+            impl->destroy();
+            return false;
+        }
+        // 有队列就走 device-local（几十 MB 的表放 host-visible 会被顶点阶段拖死），
+        // 没有队列（自检的老调用点）退回 host-visible，行为正确只是慢。
+        const bool useDeviceLocal = (uploadQueue != VK_NULL_HANDLE);
+        const auto createTable = [&](VkBufferUsageFlags usage, const void* data, VkDeviceSize bytes,
+                                     Buffer& target) {
+            if (useDeviceLocal)
+            {
+                return createDeviceBuffer(device, physicalDevice, bytes, usage, data, target, error,
+                                          uploadQueue, uploadQueueFamily);
+            }
+            if (!createHostBuffer(device, physicalDevice, bytes, usage, target, error))
+            {
+                return false;
+            }
+            std::memcpy(target.mapped, data, static_cast<size_t>(bytes));
+            return true;
+        };
+        if (!createTable(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, expandedVertices.data(),
+                         static_cast<VkDeviceSize>(expandedVertices.size()) * sizeof(PackedVertex),
+                         impl->singleVertices) ||
+            !createTable(VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                         expandedIndices.data(),
+                         static_cast<VkDeviceSize>(expandedIndices.size()) * sizeof(uint32_t),
+                         impl->singleIndices))
+        {
+            impl->destroy();
+            return false;
+        }
+
+        // 决策 112：紧凑索引臂的三张表。只有拿到上传队列（production 路径）才建，
+        // 自检的老调用点不跑这条臂，省掉一张 30 MB 的空表。
+        if (useDeviceLocal)
+        {
+            std::vector<uint32_t> indexBase;
+            indexBase.reserve(impl->clusterCount);
+            uint32_t cursor = 0u;
+            for (const MeshletClusterPacked& cluster : asset.clusters)
+            {
+                indexBase.push_back(cursor);
+                cursor += unpackTriangleCount(cluster.word1) * 3u;
+            }
+            if (cursor != impl->singleIndexCount)
+            {
+                setError(error, "meshlet render: index base table disagrees with the expanded table");
+                impl->destroy();
+                return false;
+            }
+            const uint32_t zeroCommand[5] = {0u, 0u, 0u, 0u, 0u};
+            const VkBufferUsageFlags compactUsage =
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            const VkBufferUsageFlags commandUsage =
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+            if (!createTable(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, indexBase.data(),
+                             static_cast<VkDeviceSize>(indexBase.size()) * sizeof(uint32_t),
+                             impl->indexBase) ||
+                !createTable(commandUsage, zeroCommand, sizeof(zeroCommand), impl->singleCommand) ||
+                !createDeviceBuffer(device, physicalDevice,
+                                    static_cast<VkDeviceSize>(expandedIndices.size()) * sizeof(uint32_t),
+                                    compactUsage, nullptr, impl->compactIndices, error, uploadQueue,
+                                    uploadQueueFamily))
+            {
+                impl->destroy();
+                return false;
+            }
+        }
 
         std::vector<VkDrawIndexedIndirectCommand> cmds;
         cmds.reserve(impl->clusterCount);
@@ -241,6 +408,51 @@ namespace tiny::meshletrender
             return false;
         }
 
+        // 决策 111：单命令模式的 VS 读剔除状态（binding 0 = uint state[clusterCount]）。
+        // 逐簇管线不声明这个 set，绑不绑都合法，所以两条管线共用同一个 pipeline layout。
+        {
+            VkDescriptorSetLayoutBinding stateBinding{};
+            stateBinding.binding = 0u;
+            stateBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            stateBinding.descriptorCount = 1u;
+            stateBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+            VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
+            setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            setLayoutInfo.bindingCount = 1u;
+            setLayoutInfo.pBindings = &stateBinding;
+            if (vkCreateDescriptorSetLayout(device, &setLayoutInfo, nullptr, &impl->stateSetLayout) != VK_SUCCESS)
+            {
+                setError(error, "meshlet render: vkCreateDescriptorSetLayout failed");
+                impl->destroy();
+                return false;
+            }
+            VkDescriptorPoolSize poolSize{};
+            poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            poolSize.descriptorCount = 1u;
+            VkDescriptorPoolCreateInfo poolInfo{};
+            poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            poolInfo.maxSets = 1u;
+            poolInfo.poolSizeCount = 1u;
+            poolInfo.pPoolSizes = &poolSize;
+            if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &impl->stateSetPool) != VK_SUCCESS)
+            {
+                setError(error, "meshlet render: vkCreateDescriptorPool failed");
+                impl->destroy();
+                return false;
+            }
+            VkDescriptorSetAllocateInfo allocateInfo{};
+            allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            allocateInfo.descriptorPool = impl->stateSetPool;
+            allocateInfo.descriptorSetCount = 1u;
+            allocateInfo.pSetLayouts = &impl->stateSetLayout;
+            if (vkAllocateDescriptorSets(device, &allocateInfo, &impl->stateSet) != VK_SUCCESS)
+            {
+                setError(error, "meshlet render: vkAllocateDescriptorSets failed");
+                impl->destroy();
+                return false;
+            }
+        }
+
         VkPushConstantRange pushRange{};
         pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         pushRange.offset = 0u;
@@ -248,6 +460,8 @@ namespace tiny::meshletrender
 
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        layoutInfo.setLayoutCount = 1u;
+        layoutInfo.pSetLayouts = &impl->stateSetLayout;
         layoutInfo.pushConstantRangeCount = 1u;
         layoutInfo.pPushConstantRanges = &pushRange;
         if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &impl->layout) != VK_SUCCESS)
@@ -360,6 +574,56 @@ namespace tiny::meshletrender
             setError(error, "meshlet render: vkCreateGraphicsPipelines failed (dynamic rendering 未启用?)");
             impl->destroy();
             return false;
+        }
+
+        // ---- 决策 111：全索引单命令管线 ----
+        // 顶点输入换成 {float3 position; uint cluster} 的展开表，VS 用 meshlet_state.vert.spv
+        // （同一份 meshlet.vert 加 -DTINY_CLUSTER_STATE 编出来的变体）。
+        {
+            VkShaderModule stateVertModule =
+                createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet_state.vert.spv", error);
+            if (stateVertModule == VK_NULL_HANDLE)
+            {
+                impl->destroy();
+                return false;
+            }
+            VkPipelineShaderStageCreateInfo singleStages[2] = {stages[0], stages[1]};
+            singleStages[0].module = stateVertModule;
+
+            VkVertexInputBindingDescription singleBinding{};
+            singleBinding.binding = 0u;
+            singleBinding.stride = sizeof(PackedVertex);
+            singleBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+            VkVertexInputAttributeDescription singleAttributes[2]{};
+            singleAttributes[0].location = 0u;
+            singleAttributes[0].binding = 0u;
+            singleAttributes[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+            singleAttributes[0].offset = 0u;
+            singleAttributes[1].location = 1u;
+            singleAttributes[1].binding = 0u;
+            singleAttributes[1].format = VK_FORMAT_R32_UINT;
+            singleAttributes[1].offset = 3u * sizeof(float);
+
+            VkPipelineVertexInputStateCreateInfo singleVertexInput{};
+            singleVertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+            singleVertexInput.vertexBindingDescriptionCount = 1u;
+            singleVertexInput.pVertexBindingDescriptions = &singleBinding;
+            singleVertexInput.vertexAttributeDescriptionCount = 2u;
+            singleVertexInput.pVertexAttributeDescriptions = singleAttributes;
+
+            VkGraphicsPipelineCreateInfo singleInfo = pipelineInfo;
+            singleInfo.stageCount = 2u;
+            singleInfo.pStages = singleStages;
+            singleInfo.pVertexInputState = &singleVertexInput;
+            const VkResult singleResult =
+                vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &singleInfo, nullptr, &impl->singlePipeline);
+            vkDestroyShaderModule(device, stateVertModule, nullptr);
+            if (singleResult != VK_SUCCESS)
+            {
+                setError(error, "meshlet render: vkCreateGraphicsPipelines failed for the single-command arm");
+                impl->destroy();
+                return false;
+            }
         }
 
         impl_ = std::move(impl);
@@ -526,5 +790,130 @@ namespace tiny::meshletrender
         // 画几条由 GPU 剔除写进 countBuffer 的计数决定，CPU 不读回、不打断管线。
         vkCmdDrawIndexedIndirectCount(commandBuffer, indirectBuffer, 0u, countBuffer, 0u, maxCommands,
                                       sizeof(VkDrawIndexedIndirectCommand));
+    }
+
+    uint32_t MeshletRenderPath::singleCommandIndexCount() const
+    {
+        return impl_ ? impl_->singleIndexCount : 0u;
+    }
+
+    bool MeshletRenderPath::bindClusterState(VkBuffer stateBuffer, uint32_t stateCount, std::string& error)
+    {
+        if (!impl_ || impl_->device == VK_NULL_HANDLE)
+        {
+            setError(error, "meshlet render: bindClusterState called before init");
+            return false;
+        }
+        if (stateBuffer == VK_NULL_HANDLE)
+        {
+            setError(error, "meshlet render: bindClusterState needs a state buffer");
+            return false;
+        }
+        if (stateCount < impl_->clusterCount)
+        {
+            setError(error, "meshlet render: state buffer is smaller than the cluster table");
+            return false;
+        }
+        impl_->stateBuffer = stateBuffer;
+        impl_->stateCount = stateCount;
+        VkDescriptorBufferInfo info{stateBuffer, 0u, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = impl_->stateSet;
+        write.dstBinding = 0u;
+        write.descriptorCount = 1u;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(impl_->device, 1u, &write, 0u, nullptr);
+        error.clear();
+        return true;
+    }
+
+    void MeshletRenderPath::setIndexCompactionEnabled(bool on)
+    {
+        indexCompactionEnabled_ = on;
+    }
+
+    bool MeshletRenderPath::indexCompactionEnabled() const
+    {
+        return indexCompactionEnabled_;
+    }
+
+    bool MeshletRenderPath::indexCompactionReady() const
+    {
+        return impl_ && impl_->singlePipeline != VK_NULL_HANDLE && impl_->singleIndices.buffer != VK_NULL_HANDLE &&
+               impl_->indexBase.buffer != VK_NULL_HANDLE && impl_->compactIndices.buffer != VK_NULL_HANDLE &&
+               impl_->singleCommand.buffer != VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::globalIndexBuffer() const
+    {
+        return impl_ ? impl_->singleIndices.buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::compactIndexBuffer() const
+    {
+        return impl_ ? impl_->compactIndices.buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::singleCommandBuffer() const
+    {
+        return impl_ ? impl_->singleCommand.buffer : VK_NULL_HANDLE;
+    }
+
+    VkBuffer MeshletRenderPath::indexBaseBuffer() const
+    {
+        return impl_ ? impl_->indexBase.buffer : VK_NULL_HANDLE;
+    }
+
+    void MeshletRenderPath::recordSingleCompact(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                                                const float tint[4]) const
+    {
+        if (!ready() || commandBuffer == VK_NULL_HANDLE || impl_->singlePipeline == VK_NULL_HANDLE ||
+            impl_->stateBuffer == VK_NULL_HANDLE || !indexCompactionReady())
+        {
+            return;
+        }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 1u,
+                                &impl_->stateSet, 0u, nullptr);
+        const VkDeviceSize offset = 0u;
+        vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
+        vkCmdBindIndexBuffer(commandBuffer, impl_->compactIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
+
+        float push[20];
+        std::memcpy(push, viewProjection, 16u * sizeof(float));
+        std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0u, sizeof(push), push);
+
+        // 一条间接命令：indexCount 由 stage 12 在 GPU 上写，CPU 不读回。
+        vkCmdDrawIndexedIndirect(commandBuffer, impl_->singleCommand.buffer, 0u, 1u,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+    }
+
+    void MeshletRenderPath::recordSingle(VkCommandBuffer commandBuffer, const float viewProjection[16],
+                                         const float tint[4]) const
+    {
+        if (!ready() || commandBuffer == VK_NULL_HANDLE || impl_->singlePipeline == VK_NULL_HANDLE ||
+            impl_->stateBuffer == VK_NULL_HANDLE)
+        {
+            return;
+        }
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 1u,
+                                &impl_->stateSet, 0u, nullptr);
+        const VkDeviceSize offset = 0u;
+        vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
+        vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
+
+        float push[20];
+        std::memcpy(push, viewProjection, 16u * sizeof(float));
+        std::memcpy(push + 16u, tint, 4u * sizeof(float));
+        vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0u, sizeof(push), push);
+
+        // 一条命令画全表：可见性由 VS 读 state[] 决定，不可见簇的三角形已经是退化点。
+        vkCmdDrawIndexed(commandBuffer, impl_->singleIndexCount, 1u, 0u, 0, 0u);
     }
 } // namespace tiny::meshletrender

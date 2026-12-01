@@ -2,6 +2,7 @@
 #include "Render/MeshletRenderPathInternal.h"
 
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace tiny::meshletrender::detail
@@ -102,6 +103,128 @@ namespace tiny::meshletrender::detail
             return false;
         }
         out.size = size;
+        return true;
+    }
+
+    bool createDeviceBuffer(VkDevice device, VkPhysicalDevice physicalDevice, VkDeviceSize size,
+                            VkBufferUsageFlags usage, const void* data, Buffer& out, std::string& error,
+                            VkQueue queue, uint32_t queueFamily)
+    {
+        if (size == 0u)
+        {
+            setError(error, "meshlet render: device buffer size is 0");
+            return false;
+        }
+        // data == nullptr：只做分配，内容留给 GPU 每帧写满（紧凑索引表就是这样）。
+        const bool needsCopy = (data != nullptr);
+        if (needsCopy && queue == VK_NULL_HANDLE)
+        {
+            setError(error, "meshlet render: device buffer needs a queue for the staging copy");
+            return false;
+        }
+        Buffer staging{};
+        if (needsCopy &&
+            !createHostBuffer(device, physicalDevice, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging, error))
+        {
+            return false;
+        }
+        if (needsCopy)
+        {
+            std::memcpy(staging.mapped, data, static_cast<size_t>(size));
+        }
+
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = size;
+        info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &info, nullptr, &out.buffer) != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: vkCreateBuffer failed (device local)");
+            destroyBuffer(device, staging);
+            return false;
+        }
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, out.buffer, &requirements);
+        const uint32_t typeIndex = findMemoryTypeIndex(physicalDevice, requirements.memoryTypeBits,
+                                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (typeIndex == UINT32_MAX)
+        {
+            setError(error, "meshlet render: no device local memory type");
+            destroyBuffer(device, out);
+            destroyBuffer(device, staging);
+            return false;
+        }
+        VkMemoryAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocateInfo.allocationSize = requirements.size;
+        allocateInfo.memoryTypeIndex = typeIndex;
+        if (vkAllocateMemory(device, &allocateInfo, nullptr, &out.memory) != VK_SUCCESS ||
+            vkBindBufferMemory(device, out.buffer, out.memory, 0u) != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: device local allocation failed");
+            destroyBuffer(device, out);
+            destroyBuffer(device, staging);
+            return false;
+        }
+        out.size = size;
+        if (!needsCopy)
+        {
+            return true;
+        }
+
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        poolInfo.queueFamilyIndex = queueFamily;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        if (vkCreateCommandPool(device, &poolInfo, nullptr, &pool) != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: staging command pool failed");
+            destroyBuffer(device, out);
+            destroyBuffer(device, staging);
+            return false;
+        }
+        VkCommandBufferAllocateInfo bufferInfo{};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        bufferInfo.commandPool = pool;
+        bufferInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        bufferInfo.commandBufferCount = 1u;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(device, &bufferInfo, &cmd) != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: staging command buffer failed");
+            vkDestroyCommandPool(device, pool, nullptr);
+            destroyBuffer(device, out);
+            destroyBuffer(device, staging);
+            return false;
+        }
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &beginInfo);
+        VkBufferCopy copy{};
+        copy.size = size;
+        vkCmdCopyBuffer(cmd, staging.buffer, out.buffer, 1u, &copy);
+        vkEndCommandBuffer(cmd);
+
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1u;
+        submit.pCommandBuffers = &cmd;
+        const VkResult submitResult = vkQueueSubmit(queue, 1u, &submit, VK_NULL_HANDLE);
+        if (submitResult == VK_SUCCESS)
+        {
+            vkQueueWaitIdle(queue);
+        }
+        vkDestroyCommandPool(device, pool, nullptr);
+        destroyBuffer(device, staging);
+        if (submitResult != VK_SUCCESS)
+        {
+            setError(error, "meshlet render: staging vkQueueSubmit failed");
+            destroyBuffer(device, out);
+            return false;
+        }
         return true;
     }
 

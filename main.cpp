@@ -216,6 +216,9 @@ bool audioSpatialTest = false;
     bool meshletRender = false;
     // P6 成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）。
     std::uint32_t meshletInstances = 1u;
+    // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
+    bool meshletPerCluster = false;
+    bool meshletFullIndex = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -315,6 +318,18 @@ bool audioSpatialTest = false;
     {
         meshletRender = true;
         meshletRenderAssetPath = argv[++i];
+        continue;
+    }
+    // 决策 111 探针：--meshlet-per-cluster 切回逐簇间接命令（对照臂）；
+    // 缺省是决策 112 的紧凑索引单命令，--meshlet-full-index 是决策 111 的全索引单命令臂。
+    if (arg == "--meshlet-per-cluster")
+    {
+        meshletPerCluster = true;
+        continue;
+    }
+    if (arg == "--meshlet-full-index")
+    {
+        meshletFullIndex = true;
         continue;
     }
     // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
@@ -964,6 +979,8 @@ diagOptions.cubeField = value;
         if (noMergedBuffers) app.setGpuMergedBuffers(false);
         if (noHiZ) app.setHiZEnabled(false);   // 兼容：Hi-Z 已退役（决策 109）
     if (meshletCull) app.setMeshletCullEnabled(true);
+    if (meshletPerCluster) app.setMeshletPerCluster(true);   // 必须在装载资产之前
+    if (meshletFullIndex) app.setMeshletFullIndex(true);     // 必须在装载资产之前
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);

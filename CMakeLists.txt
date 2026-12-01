@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+﻿cmake_minimum_required(VERSION 3.15)
 project(TinyEngine)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -385,6 +385,20 @@ add_custom_command(
     VERBATIM
 )
 list(APPEND SHADER_OUTPUTS "${EARLYZ_SPV}")
+
+# 决策 111 探针（④ 全索引单命令）：同一份 meshlet.vert 用 -DTINY_CLUSTER_STATE 编一份
+# 变体，VS 里读 cluster_cull.comp 写的 state[]，把不可见簇的顶点压成退化点。
+# 逐簇间接命令臂仍用不带宏的 meshlet.vert.spv，两条臂的着色器代码同源。
+set(MESHLET_STATE_SPV "${OUTPUT_SHADER_DIR}/meshlet_state.vert.spv")
+add_custom_command(
+    OUTPUT "${MESHLET_STATE_SPV}"
+    COMMAND ${GLSL_VALIDATOR} -V --target-env vulkan1.3 -DTINY_CLUSTER_STATE
+            "${SHADER_DIR}/meshlet.vert" -o "${MESHLET_STATE_SPV}"
+    DEPENDS "${SHADER_DIR}/meshlet.vert"
+    COMMENT "自动编译 Shader: meshlet.vert (TINY_CLUSTER_STATE 变体)"
+    VERBATIM
+)
+list(APPEND SHADER_OUTPUTS "${MESHLET_STATE_SPV}")
 add_custom_target(TinyShaders ALL DEPENDS ${SHADER_OUTPUTS})
 add_dependencies(TinyShaders SpirvReflect)
 # TM-12：引擎源码 include 生成的反射头，所以编译前必须先把 shader 与反射头生成出来。

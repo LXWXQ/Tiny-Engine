@@ -11,10 +11,31 @@ layout(push_constant) uniform PushConstants
 layout(location = 0) out vec3 vWorldPosition;
 layout(location = 1) out vec3 vWorldNormal;
 
+#ifdef TINY_CLUSTER_STATE
+// 决策 111 探针（④ 全索引单命令）：本变体的顶点表已经按簇展开，每个顶点带自己的
+// 簇号，剔除状态（cluster_cull.comp 的 state[]）直接在这里读。
+// 不可见簇的顶点全部压到同一个裁剪空间点：三角形面积为零，光栅化不产生片元，
+// 于是「一条命令画全表」不再需要 CPU 端逐簇写命令。
+layout(location = 1) in uint inCluster;
+layout(std430, set = 0, binding = 0) readonly buffer ClusterState { uint state[]; };
+const uint kStateVisible = 1u << 0;
+const uint kStateEmitted = 1u << 1;
+#endif
+
 void main()
 {
     vWorldPosition = inPosition;
     // v1 的 clusters.idx 还没有法线段，先用常量法线：等 P6-1v2 把法线带进来再换成逐顶点法线。
     vWorldNormal = vec3(0.0, 0.0, 1.0);
+#ifdef TINY_CLUSTER_STATE
+    // 要的是「本帧该画的那一批」= visible & emitted：visible 只是过了视锥，LOD 选中的是
+    // emitted（cluster_cull.comp 的 stageSelect：emit = visible && !parentDead && agg >= level）。
+    // 只测 visible 会把被父级 LOD 顶替掉的簇也画出来，等于多画一层细节，图更满、时间也不可比。
+    if ((state[inCluster] & (kStateVisible | kStateEmitted)) != (kStateVisible | kStateEmitted))
+    {
+        gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+#endif
     gl_Position = pc.viewProjection * vec4(inPosition, 1.0);
 }
