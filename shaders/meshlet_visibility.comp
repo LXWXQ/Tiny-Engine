@@ -1,0 +1,52 @@
+#version 450
+// P6-5: writes the R32_UINT visibility buffer from per-pixel draw records.
+//
+// This is the reference "resolve" side of the seam: the raster pass decides,
+// for every pixel, which cluster / triangle ended up on top (records[]), and
+// this pass turns that decision into the frozen 12+20 bit encoding. Keeping the
+// encode here - instead of in the C++ caller - is what lets the self-test prove
+// that the GLSL and the C++ encoder agree bit for bit.
+//
+//   value = ((clusterId & 0xFFF) << 20) | (triangleId & 0xFFFFF)
+//   empty pixel = 0xFFFFFFFF
+//
+// Note that encode(4095, 1048575) is also 0xFFFFFFFF, so the largest legal pair
+// aliases the empty marker. That is a property of the frozen layout, not of this
+// pass; the CPU resolve counts such pixels as empty by definition.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r32ui) uniform writeonly uimage2D visibilityImage;
+layout(std430, set = 0, binding = 1) readonly buffer PixelRecords
+{
+    uvec2 records[];
+};
+
+layout(push_constant) uniform PushConstants
+{
+    uint width;
+    uint height;
+} pc;
+
+const uint kTriangleBits = 20u;
+const uint kTriangleMask = (1u << 20) - 1u;
+const uint kClusterMask = (1u << 12) - 1u;
+const uint kEmptyCluster = 0xFFFFFFFFu;
+const uint kEmptyPixel = 0xFFFFFFFFu;
+
+void main()
+{
+    const uvec2 pixel = gl_GlobalInvocationID.xy;
+    if (pixel.x >= pc.width || pixel.y >= pc.height)
+    {
+        return;
+    }
+    const uint index = pixel.y * pc.width + pixel.x;
+    const uvec2 record = records[index];
+    uint value = kEmptyPixel;
+    if (record.x != kEmptyCluster)
+    {
+        value = ((record.x & kClusterMask) << kTriangleBits) | (record.y & kTriangleMask);
+    }
+    imageStore(visibilityImage, ivec2(pixel), uvec4(value, 0u, 0u, 0u));
+}
