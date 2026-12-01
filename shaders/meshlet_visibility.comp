@@ -7,12 +7,11 @@
 // encode here - instead of in the C++ caller - is what lets the self-test prove
 // that the GLSL and the C++ encoder agree bit for bit.
 //
-//   value = ((clusterId & 0xFFF) << 20) | (triangleId & 0xFFFFF)
-//   empty pixel = 0xFFFFFFFF
+//   value = 0x80000000u | ((clusterId & 0x7FFF) << 16) | (triangleId & 0xFFFF)
+//   empty pixel = 0 (present bit clear)
 //
-// Note that encode(4095, 1048575) is also 0xFFFFFFFF, so the largest legal pair
-// aliases the empty marker. That is a property of the frozen layout, not of this
-// pass; the CPU resolve counts such pixels as empty by definition.
+// The present bit makes the empty marker unreachable: every encoded pixel has bit 31
+// set, so the largest legal pair can never alias an unwritten pixel (decision 101).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -28,11 +27,12 @@ layout(push_constant) uniform PushConstants
     uint height;
 } pc;
 
-const uint kTriangleBits = 20u;
-const uint kTriangleMask = (1u << 20) - 1u;
-const uint kClusterMask = (1u << 12) - 1u;
+const uint kTriangleBits = 16u;
+const uint kTriangleMask = (1u << 16) - 1u;
+const uint kClusterMask = (1u << 15) - 1u;
 const uint kEmptyCluster = 0xFFFFFFFFu;
-const uint kEmptyPixel = 0xFFFFFFFFu;
+const uint kPresentBit = 1u << 31;
+const uint kEmptyPixel = 0u;
 
 void main()
 {
@@ -46,7 +46,7 @@ void main()
     uint value = kEmptyPixel;
     if (record.x != kEmptyCluster)
     {
-        value = ((record.x & kClusterMask) << kTriangleBits) | (record.y & kTriangleMask);
+        value = kPresentBit | ((record.x & kClusterMask) << kTriangleBits) | (record.y & kTriangleMask);
     }
     imageStore(visibilityImage, ivec2(pixel), uvec4(value, 0u, 0u, 0u));
 }

@@ -13,7 +13,7 @@
 //
 // Layout contract with shaders/meshlet_visibility.comp:
 //   value = ((clusterId & 0xFFF) << 20) | (triangleId & 0xFFFFF)
-//   kEmptyPixel (0xFFFFFFFF) marks a pixel that no triangle covered.
+//   kEmptyPixel (0, present bit clear) marks a pixel that no triangle covered.
 // A cluster id at or beyond materials.clusterCount is not an error: the pixel is
 // still written by the raster pass, it simply has no material yet (unknownClusters).
 namespace tiny::visbuf
@@ -176,7 +176,7 @@ bool resolvePixels(const uint32_t* pixels, uint32_t pixelCount, const Visibility
     }
     if (materials.clusterCount > (kClusterMask + 1u))
     {
-        setError(error, "resolvePixels: materials.clusterCount exceeds 12-bit cluster space");
+        setError(error, "resolvePixels: materials.clusterCount exceeds 15-bit cluster space (32768 clusters)");
         return false;
     }
     if (materials.clusterCount > 0u && materials.clusterMaterials == nullptr)
@@ -188,7 +188,7 @@ bool resolvePixels(const uint32_t* pixels, uint32_t pixelCount, const Visibility
     VisibilityStats result{};
     result.pixels = pixelCount;
 
-    // 去重统计：簇跨度只有 4096，直接开位图；三角形按 (cluster, triangle) 收进
+    // 去重统计：簇跨度 32768，直接开位图；三角形按 (cluster, triangle) 收进
     // 一个 uint64 向量后排序去重（与像素顺序无关，结果确定）。
     std::vector<bool> clusterSeen(kClusterMask + 1u, false);
     std::vector<uint64_t> triangleKeys;
@@ -215,18 +215,25 @@ bool resolvePixels(const uint32_t* pixels, uint32_t pixelCount, const Visibility
                 clusterSeen[clusterId] = true;
                 ++result.uniqueClusters;
             }
+            // uniqueTriangles 只统计已登记簇，与 uniqueClusters 同口径。
+            triangleKeys.push_back((static_cast<uint64_t>(clusterId) << 32u) | triangleId);
         }
         else
         {
             // 越界簇号不是解析失败：那说明染色侧写了没登记的簇，只计数。
             ++result.unknownClusters;
         }
-        triangleKeys.push_back((static_cast<uint64_t>(clusterId) << 32u) | triangleId);
     }
 
     std::sort(triangleKeys.begin(), triangleKeys.end());
     triangleKeys.erase(std::unique(triangleKeys.begin(), triangleKeys.end()), triangleKeys.end());
     result.uniqueTriangles = static_cast<uint32_t>(triangleKeys.size());
+
+    if (materials.requireKnownClusters && result.unknownClusters > 0u)
+    {
+        setError(error, "resolvePixels: unknown cluster ids present (strict mode)");
+        return false;
+    }
 
     stats = result;
     error.clear();
@@ -944,7 +951,7 @@ bool VisibilityBuffer::selfTest(std::string& report)
     // check 9: encode/decode round trip over the whole 12x20 bit space.
     {
         bool roundTrip = true;
-        const uint32_t triangles[6] = {0u, 1u, 2u, 0x7FFFFu, kTriangleMask, kTriangleMask - 1u};
+        const uint32_t triangles[6] = {0u, 1u, 2u, kMaxClusterTriangleId, kTriangleMask, kTriangleMask - 1u};
         for (uint32_t cluster = 0u; cluster <= kClusterMask && roundTrip; ++cluster)
         {
             for (uint32_t triangle : triangles)
@@ -960,9 +967,11 @@ bool VisibilityBuffer::selfTest(std::string& report)
             }
         }
         const uint32_t boundary = encode(kClusterMask, kTriangleMask);
-        roundTrip = roundTrip && boundary == 0xFFFFFFFFu && isEmpty(boundary) &&
-                    encode(0u, 0u) == 0u && !isEmpty(0u);
-        checks.check(roundTrip, "encode/decode round trip over all 4096x6 samples incl. 0 and max");
+        roundTrip = roundTrip && boundary != kEmptyPixel && !isEmpty(boundary) &&
+                    !isEmpty(encode(0u, 0u)) && isEmpty(kEmptyPixel) &&
+                    isLegalPair(0u, 0u) && isLegalPair(kClusterMask, kMaxClusterTriangleId) &&
+                    !isLegalPair(0u, kMaxClusterTriangleId + 1u);
+        checks.check(roundTrip, "encode/decode round trip over all 32768x6 samples; empty sentinel unreachable");
     }
 
     // ---- GPU side: headless device + shader write + read back --------------
@@ -1028,7 +1037,7 @@ bool VisibilityBuffer::selfTest(std::string& report)
             else if ((y % 3u) == 0u)
             {
                 ref.clusterId = kClusterMask;
-                ref.triangleId = kTriangleMask;
+                ref.triangleId = kMaxClusterTriangleId;
                 expected[index] = encode(ref.clusterId, ref.triangleId);
             }
             else if ((y % 3u) == 1u)
@@ -1198,7 +1207,11 @@ bool VisibilityBuffer::selfTest(std::string& report)
         {
             ++expectedUnknown;
         }
-        keys.push_back((static_cast<uint64_t>(cluster) << 32u) | triangle);
+        else
+        {
+            // 与 resolvePixels 同口径：uniqueTriangles 只统计已登记簇。
+            keys.push_back((static_cast<uint64_t>(cluster) << 32u) | triangle);
+        }
     }
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
@@ -1212,7 +1225,7 @@ bool VisibilityBuffer::selfTest(std::string& report)
     uint32_t boundaryOk = 0u;
     for (uint32_t i = 0u; i < kPixels; ++i)
     {
-        if (refs[i].clusterId != kClusterMask || refs[i].triangleId != kTriangleMask)
+        if (refs[i].clusterId != kClusterMask || refs[i].triangleId != kMaxClusterTriangleId)
         {
             continue;
         }
@@ -1220,13 +1233,13 @@ bool VisibilityBuffer::selfTest(std::string& report)
         uint32_t cluster = 0u;
         uint32_t triangle = 0u;
         decode(readbackPixels[i], cluster, triangle);
-        if (gpuOk && readbackPixels[i] == kEmptyPixel && cluster == kClusterMask && triangle == kTriangleMask)
+        if (gpuOk && !isEmpty(readbackPixels[i]) && cluster == kClusterMask && triangle == kMaxClusterTriangleId)
         {
             ++boundaryOk;
         }
     }
     checks.check(boundaryRefs > 0u && boundaryOk == boundaryRefs,
-                 "clusterId=4095 / triangleId=1048575 survive the round trip (aliases the empty marker)");
+                 "max legal pair survives the round trip and is not mistaken for empty (present bit)");
 
     // Readback must refuse a buffer that was never initialized.
     {

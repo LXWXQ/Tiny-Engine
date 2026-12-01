@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3348 行
+size: ~3370 行
 updated: 2026-12-01
 ---
 
@@ -3345,4 +3345,26 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 ### 遗留
 
 - `--verify` 的 1 GB 峰值来自「两次重建 + 磁盘字节比对」。W-1 提醒：谁把它当浪费删掉一次重建，断言 6（确定性）就会空转。这条写进 README，也在这里记一笔。
-- 42 MB 的 p6-2m.idx 在 `build/` 里（gitignore），别人要复现就得跑 27 s 切分。这是有意的：二进制资产不入库。
+- 42 MB 的 p6-2m.idx 在 `build/` 里（gitignore），别人要复现就得跑 27 s 切分。这是有意的：二进制资产不入库。## 决策 101：可见性缓冲位宽 15/16 + present 位 —— 审查者提出的三条硬问题（2026-12-01）
+
+### 结论
+
+`S-M7`：`src/Render/VisibilityBuffer.h` 的编码从「12 位簇号 + 20 位三角形号，空 = 0xFFFFFFFF」改成「15 位簇号 + 16 位三角形号 + 最高位 present 标记，空 = 0」。
+
+- 12 位只够 4096 个簇，而 P6-4 的 200 万三角形按每叶 ≤124 三角形至少 16,129 个叶簇，含层级约 21.5k —— 旧位宽连 `resolvePixels` 的入参校验都过不了，更别说染色。现为 32,768 个簇，留 1.5 倍余量。
+- 空哨兵由 `0xFFFFFFFF` 改为 `0`：任何编码像素都有 bit31，最大合法对（簇 32767 / 三角形 65535）再也不会与空像素撞名。W-1 在 S-1 里报告的别名问题从根上消失，不再靠「合法域到不了」这种理由维持。
+- 三角形号语义冻结为**簇内局部索引 0..124**，与 `Meshlet.h` 的 `kMaxClusterTriangles` 同源，新增 `isLegalPair()` 供装配与自检断言；染色侧 `record.y` 必须是局部索引，不许写全局三角形 ID。
+
+### 同时收掉的
+
+- `VisibilityMaterialTable` 追加 `bool requireKnownClusters = false;`：默认保持「未知簇只计数不失败」（解析不是判据），严格模式由装配与自检打开。语义放进了结构体而不是改函数签名，W-1 已落地的实现不需要重写。
+- `uniqueTriangles` 口径与 `uniqueClusters` 对齐：只统计已登记簇的三角形，未知簇不再抬高去重计数。
+- `VisibilityBuffer.h` 里 image usage 的注释补成 `COLOR_ATTACHMENT | STORAGE | TRANSFER_SRC`（实现早就是这样，注释滞后了一轮）。
+
+### 证据
+
+`--visibility-buffer-selftest` → `[visibility-buffer] selfTest: 15 checks, 0 failures (CPU resolve + GPU round trip)`；同一构建里 `--meshlet-cull-selftest` 26 checks、`--meshlet-selftest` 9861 断言、`--draw-command-list-selftest` 50 checks 全 PASS。着色器 `shaders/meshlet_visibility.comp` 与 CPU 编码同步改，构建期 glslang + spirv-val 均通过。
+
+### 教训
+
+**契约里的位宽不是实现细节，是别人写代码的依据。** 12 位在 teapot（21 簇）与 sphere（168 簇）上永远正确，只有 200 万三角形规模的资产才暴露；这和 P6-1 那次「14 位全局顶点数」是同一类错误：小用例全绿，规模化输入一跑就废。

@@ -41,7 +41,7 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 |---|---|---|---|---|---|---|---|---|---|
 | P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 落装配后自测 p6-2m 与 teapot | 2026-12-01 |
 | P6-1v2-法线 | dev | W-1 | `wt/p6-1v2` | `cc8fce1` | 无接缝（格式 v2 在任务包冻结） | `tools/meshlet/**` | `clusters.idx` v2：`fileFlags` bit0 = 带法线段，法线段附在索引段之后 | 交 v2 文件 + v1 逐字节不变 | 2026-12-01 |
-| P7-1-CPU | dev | W-2 | `wt/p7-1-cpu` | `cc8fce1` | 无接缝（新文件面） | `src/Render/DistanceField.{h,cpp}` | 距离场：3 级 64³ clipmap 页分配（8³ 页）+ CPU SDF 烘焙参考 + 自检 | CPU 自检 ≥10 条 + 页分配不重叠/不泄漏 | 2026-12-01 |
+| P2-merged-regress | dev | W-2 | `wt/p2-merged-regress` | `4b13feb` | 无接缝 | `src/Render/SceneGpuBatch.{h,cpp}` | 归因「合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%）」，并把默认档退回到不退化 | 给出机制结论 + default 不慢于 `7e7bdd2`；累计口径两条日志改名 | 2026-12-01 |
 
 > 第三波两条轨道已于 2026-12-01 合并：`92cb80d`（P6-3 GPU 路径，源 `wt/p6-3-rt`）、`be46524`（flattenUs 口径纠偏，源 `wt/p2-flatten`）。
 > `--meshlet-cull-selftest` 现在是 **25 checks passed (CPU reference + GPU parity on a live Vulkan device)**，不再有「GPU 不可用就跳过」的软通过。
@@ -65,6 +65,8 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 | P6-2 | 2026-11-30 | `b74725a` | `wt/p6-2 @ 6bfd2ada6bb015432e2ef21196489ecd499c2414` | 打包往返 `src/Render/MeshletPacking.cpp`；576 往返 + 20 拒绝 = 9861 断言全过；跨轨集成 `ok=21/168 fail=0` |
 
 ## 5. 阻塞与等待
+- **装配阻塞（审查者，`dc1bda2` 预审）**：`firstInstance=clusterIndex` 需要 `drawIndirectFirstInstance`（`src/RHI/Device.cpp:446-465` 未启用）；u8 索引必须由装配扩成 u16/u32；compute→draw 缺 `DRAW_INDIRECT` barrier；兜底缓冲缺 `INDIRECT_BUFFER` usage 且只够 `viewCount==1`；`initGpu` 未上传 positions/indices。
+- **P6-5 后续**：染色 pass 尚未接（`recordCull` 之后要接 `meshlet_visibility.comp`），`PixelRecords` 必须每帧初始化。
 
 | id | blocked on | owner | since | next action |
 |---|---|---|---|---|
