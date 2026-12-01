@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3240 行
+size: ~3280 行
 updated: 2026-12-01
 ---
 
@@ -3238,3 +3238,43 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 - 我这条线（装配）是本波唯一的 GPU 消费点，会和 V 的 bench 抢卡：装配自测跑完立刻让出，bench 排在它之后。
 - W-1 的 P6-5 本波没有运行时收益（没有任何 pass 引用它），价值在下游：P6-4 之后 G-Buffer 可以只写 ID 不写材质属性。这一点要在台账里写清楚，别被当成「又交了个自检」。
+## 决策 98：P6-5 验收与 W-1 报回的 5 条集成事项裁定（2026-12-01）
+
+### 交付与验收
+
+`wt/p6-5-vis @ 8a5d48645cf57274051a97898ad281d2eceb66d3` → `8856c56`。改动面 `src/Render/VisibilityBuffer.cpp` +1272、`shaders/meshlet_visibility.comp` 52 行；**冻结头 `src/Render/VisibilityBuffer.h` 一个字节没改**（这是接缝纪律的正例，S-1/S-2 两条都只报不改）。
+
+- Guard（worktree 自己的副本）：`PASS 2 changed file(s) vs dc1bda2`。
+- `--visibility-buffer-selftest` → `[visibility-buffer] selfTest: 15 checks, 0 failures (CPU resolve + GPU round trip)`，exit 0，stub 行已消失。
+- 主树 `[69/69] Linking` 通过；`--meshlet-cull-selftest` 仍是 exit 0。
+
+### S-1（合法最大 ID 与空标记同值）：不改，别名不可达
+
+`encode(4095, 1048575) == 0xFFFFFFFF == kEmptyPixel`。但 `kMaxClusterTriangles = 124`，任何真实像素的 `triangleId ≤ 123`，取值域上到不了 1048575；簇号 4095 在当前资产里也不存在（teapot 21 / sphere 168）。也就是说这个别名只在「有人拿非法输入直接调 encode」时才可能出现，而那种输入该由调用方钳位。
+
+裁定：**冻结布局与 `kEmptyPixel` 都不动**，在 `VisibilityBuffer.h` 的契约注释里补一句「(4095, 1048575) 是空标记的别名，调用方保证 triangleId < 124」即可。W-1 已把这条钉成 `check 14`，如果将来真出现 4095 簇，那条断言会先红 —— 这正是想要的行为。
+
+### S-2（resolvePixels 只出统计、不出材质）：本波不改，P6-4 时加重载
+
+冻结签名确实只能证明解析逻辑对，无法直接供 G-Buffer resolve 使用。但这一波没有消费方，改签名只会让 W-1 刚写的实现当场失效。
+
+裁定：**P6-4 我接 G-Buffer 时加一个 additive 重载**（`resolvePixels(..., uint32_t* outMaterialIds)`，`nullptr` 表示只要统计），现有签名与语义保持不变。在那之前 `VisibilityBuffer` 的定位就是「可测的解析器 + 真设备往返自检」，台账里如实这么写。
+
+### S-3（readback 调用约束）：接受并记录
+
+`device` 必须与 `init` 同一个；`commandPool` 必须带 `VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT`；`queue` 需支持 transfer 或 graphics；类内不自建队列/池。失败路径写 `error` 且 `stats` 保持入参不动（`check 8` 用 `0xCDCDCDCD` 哨兵 + `memcmp` 卡住）。我的装配代码按这三条调用。
+
+### S-4（真实资产 parity 被静默跳过）：已关闭，但属于机器本地状态
+
+把 `build\mstool\i_teapot.idx`（17927 B）复制到 `build\meshlet\teapot.idx` 之后：`selfTest: 26 checks passed`，新增行 `[meshlet-cull] check 26 gpu parity: real clusters.idx [ok gpu=9 cpu=9]: ok` 与 `[meshlet-cull] gpu: real asset build/meshlet/teapot.idx (21 clusters, 3 lods)`。
+
+但 `build/` 被 gitignore，所以这是**本机状态**不是仓库状态。要让它长期有效，必须走两条之一：把 clusters.idx 作为 fixture 放进 `Resources/Models/`（`Resources/**` 是 locked，只有我能落，且要接受二进制进仓库），或在回归脚本里用 `tools/meshlet/` 现场切一遍再跑。**列入欠账，随「`--meshlet-selftest` 进默认回归」一起做。**
+
+### S-5（Hi-Z 生产路径空转）：保持为已知限制
+
+`MeshletCullView` 只带 `hzbTexelX/hzbTexelY` 尺寸，不携带深度金字塔内容，所以生产帧里遮挡否决必然跳过，剔除只有视锥 + LOD 两级真跑。这波我的 P6-3 装配也不传 HZB（没有可用的金字塔生产者）—— 台账里把「Hi-Z 接入」单列一条，等 P6-4 或 Hi-Z 链拆除的决策一起做。
+
+### 代价与边界
+
+- 26 checks 里的第 26 条依赖机器本地文件，CI 上会退回 25；这个数字不许在文档里写成「CI 26 项」。
+- `VisibilityBuffer` 目前没有任何运行时调用点（`--visibility-buffer-selftest` 之外），本波对帧时间影响为 0。
