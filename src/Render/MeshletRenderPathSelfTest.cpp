@@ -1,6 +1,7 @@
 // P6-3 装配自检：无窗口渲染一帧并读回，退出码就是判据。
 #include "Render/MeshletRenderPath.h"
 #include "Render/MeshletRenderPathInternal.h"
+#include "RHI/GBuffer.h"  // GBufferFormat：自检必须复用几何 pass 的附件格式
 
 #include <algorithm>
 #include <cmath>
@@ -69,9 +70,13 @@ namespace tiny::meshletrender
         check(path3d.clusterCount() == static_cast<uint32_t>(asset.clusters.size()), "cluster count 与资产一致");
 
         constexpr uint32_t kSize = 256u;
-        const VkFormat colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+        // 自检必须用几何 pass 一模一样的 5 个 G-Buffer 附件：
+        // 管线里 VkPipelineRenderingCreateInfo 声明了 5 个格式，少一个就会被验证层判违规、像素也写不进来。
+        const VkFormat gBufferFormats[5] = {
+            GBufferFormat::Position, GBufferFormat::Normal, GBufferFormat::Albedo,
+            GBufferFormat::Pbr, GBufferFormat::Velocity};
+        constexpr uint32_t kAlbedoIndex = 2u;
         const VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
-
         auto createImage = [&](VkFormat format, VkImageUsageFlags usage, VkImage& image, VkDeviceMemory& memory) {
             VkImageCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -105,14 +110,23 @@ namespace tiny::meshletrender
                    vkBindImageMemory(gpu.device, image, memory, 0u) == VK_SUCCESS;
         };
 
-        VkImage colorImage = VK_NULL_HANDLE;
-        VkDeviceMemory colorMemory = VK_NULL_HANDLE;
+        VkImage gBufferImages[5] = {};
+        VkDeviceMemory gBufferMemory[5] = {};
         VkImage depthImage = VK_NULL_HANDLE;
         VkDeviceMemory depthMemory = VK_NULL_HANDLE;
-        const bool images = createImage(colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                                        colorImage, colorMemory) &&
-                            createImage(depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, depthImage, depthMemory);
-        check(images, "离屏颜色/深度目标 (256x256)");
+        bool images = true;
+        for (uint32_t attachmentIndex = 0u; attachmentIndex < 5u && images; ++attachmentIndex)
+        {
+            VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            if (attachmentIndex == kAlbedoIndex)
+            {
+                usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            }
+            images = createImage(gBufferFormats[attachmentIndex], usage, gBufferImages[attachmentIndex],
+                                 gBufferMemory[attachmentIndex]);
+        }
+        images = images && createImage(depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, depthImage, depthMemory);
+        check(images, "离屏 5 个 G-Buffer 附件 + 深度目标 (256x256)");
         if (!images)
         {
             path3d.shutdown();
@@ -134,9 +148,19 @@ namespace tiny::meshletrender
             vkCreateImageView(gpu.device, &info, nullptr, &view);
             return view;
         };
-        VkImageView colorView = createView(colorImage, colorFormat, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkImageView gBufferViews[5] = {};
+        for (uint32_t attachmentIndex = 0u; attachmentIndex < 5u; ++attachmentIndex)
+        {
+            gBufferViews[attachmentIndex] = createView(gBufferImages[attachmentIndex], gBufferFormats[attachmentIndex],
+                                                       VK_IMAGE_ASPECT_COLOR_BIT);
+        }
         VkImageView depthView = createView(depthImage, depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT);
-        check(colorView != VK_NULL_HANDLE && depthView != VK_NULL_HANDLE, "image view");
+        bool viewsOk = depthView != VK_NULL_HANDLE;
+        for (uint32_t attachmentIndex = 0u; attachmentIndex < 5u; ++attachmentIndex)
+        {
+            viewsOk = viewsOk && gBufferViews[attachmentIndex] != VK_NULL_HANDLE;
+        }
+        check(viewsOk, "5 个附件 + 深度的 image view");
 
         // 相机：正交投影把资产包围盒铺满目标，z 归一化到 [0,1]。
         float minB[3] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
@@ -179,42 +203,58 @@ namespace tiny::meshletrender
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &beginInfo);
 
-        VkImageMemoryBarrier toColor{};
-        toColor.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        toColor.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        toColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        toColor.image = colorImage;
-        toColor.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toColor.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toColor.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
-        toColor.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        VkImageMemoryBarrier toDepth = toColor;
+        VkImageMemoryBarrier initial[6] = {};
+        for (uint32_t attachmentIndex = 0u; attachmentIndex < 5u; ++attachmentIndex)
+        {
+            VkImageMemoryBarrier& barrier = initial[attachmentIndex];
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.image = gBufferImages[attachmentIndex];
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+            barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        }
+        VkImageMemoryBarrier& toDepth = initial[5];
+        toDepth.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        toDepth.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         toDepth.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         toDepth.image = depthImage;
+        toDepth.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toDepth.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         toDepth.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u, 0u, 1u};
         toDepth.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        const VkImageMemoryBarrier initial[2] = {toColor, toDepth};
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0u, 0u, nullptr, 0u, nullptr, 2u, initial);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                             0u, 0u, nullptr, 0u, nullptr, 6u, initial);
 
-        VkRenderingAttachmentInfo colorAttachment{};
-        colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAttachment.imageView = colorView;
-        colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-        VkRenderingAttachmentInfo depthAttachment = colorAttachment;
+        VkRenderingAttachmentInfo colorAttachments[5] = {};
+        for (uint32_t attachmentIndex = 0u; attachmentIndex < 5u; ++attachmentIndex)
+        {
+            VkRenderingAttachmentInfo& attachment = colorAttachments[attachmentIndex];
+            attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            attachment.imageView = gBufferViews[attachmentIndex];
+            attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            attachment.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+        }
+        VkRenderingAttachmentInfo depthAttachment{};
+        depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         depthAttachment.imageView = depthView;
         depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         depthAttachment.clearValue.depthStencil = {1.0f, 0u};
 
         VkRenderingInfo rendering{};
         rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
         rendering.renderArea = {{0u, 0u}, {kSize, kSize}};
         rendering.layerCount = 1u;
-        rendering.colorAttachmentCount = 1u;
-        rendering.pColorAttachments = &colorAttachment;
+        rendering.colorAttachmentCount = 5u;
+        rendering.pColorAttachments = colorAttachments;
         rendering.pDepthAttachment = &depthAttachment;
         vkCmdBeginRendering(cmd, &rendering);
 
@@ -228,17 +268,25 @@ namespace tiny::meshletrender
         path3d.record(cmd, viewProjection, tint);
         vkCmdEndRendering(cmd);
 
-        VkImageMemoryBarrier toTransfer = toColor;
+        VkImageMemoryBarrier toTransfer{};
+        toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         toTransfer.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        toTransfer.image = gBufferImages[kAlbedoIndex];
+        toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
         toTransfer.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0u,
                              0u, nullptr, 0u, nullptr, 1u, &toTransfer);
 
+        // 读回 Albedo（R16G16B16A16_SFLOAT）：每像素 4 个 half = 8 字节。
+        constexpr VkDeviceSize kAlbedoPixelBytes = 8u;
         Buffer readback;
-        const bool readbackReady = createHostBuffer(gpu.device, gpu.physical, static_cast<VkDeviceSize>(kSize) * kSize * 4u,
-                                                    VK_BUFFER_USAGE_TRANSFER_DST_BIT, readback, error);
+        const bool readbackReady = createHostBuffer(
+            gpu.device, gpu.physical, static_cast<VkDeviceSize>(kSize) * kSize * kAlbedoPixelBytes,
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT, readback, error);
         check(readbackReady, "读回缓冲");
         if (!readbackReady)
         {
@@ -251,7 +299,8 @@ namespace tiny::meshletrender
         VkBufferImageCopy region{};
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
         region.imageExtent = {kSize, kSize, 1u};
-        vkCmdCopyImageToBuffer(cmd, colorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1u, &region);
+        vkCmdCopyImageToBuffer(cmd, gBufferImages[kAlbedoIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer,
+                               1u, &region);
 
         VkBufferMemoryBarrier toHost{};
         toHost.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -277,24 +326,62 @@ namespace tiny::meshletrender
                          vkWaitForFences(gpu.device, 1u, &fence, VK_TRUE, 3000000000ull) == VK_SUCCESS;
         check(submitted, "提交并等待 GPU");
 
+        // half -> float（只处理有限值，够读回用）。
+        auto halfToFloat = [](uint16_t value) {
+            const uint32_t sign = static_cast<uint32_t>(value & 0x8000u) << 16;
+            uint32_t exponent = (value >> 10) & 0x1Fu;
+            uint32_t mantissa = value & 0x3FFu;
+            uint32_t bits = 0u;
+            if (exponent == 0u)
+            {
+                if (mantissa == 0u)
+                {
+                    bits = sign;
+                }
+                else
+                {
+                    while ((mantissa & 0x400u) == 0u)
+                    {
+                        mantissa <<= 1;
+                        --exponent;
+                    }
+                    mantissa &= 0x3FFu;
+                    const uint32_t e = exponent + 127u - 15u + 1u;
+                    bits = sign | (e << 23) | (mantissa << 13);
+                }
+            }
+            else if (exponent == 0x1Fu)
+            {
+                bits = sign | 0x7F800000u | (mantissa << 13);
+            }
+            else
+            {
+                const uint32_t e = exponent + 127u - 15u;
+                bits = sign | (e << 23) | (mantissa << 13);
+            }
+            float out = 0.0f;
+            std::memcpy(&out, &bits, sizeof(out));
+            return out;
+        };
+
         uint32_t covered = 0u;
         uint32_t exactTint = 0u;
         if (submitted)
         {
             const uint8_t* pixels = static_cast<const uint8_t*>(readback.mapped);
-            const uint8_t expected[3] = {static_cast<uint8_t>(tint[0] * 255.0f + 0.5f),
-                                         static_cast<uint8_t>(tint[1] * 255.0f + 0.5f),
-                                         static_cast<uint8_t>(tint[2] * 255.0f + 0.5f)};
             for (uint32_t i = 0u; i < kSize * kSize; ++i)
             {
-                const uint8_t* px = pixels + i * 4u;
-                if (px[0] != 0u || px[1] != 0u || px[2] != 0u)
+                const uint16_t* halfs = reinterpret_cast<const uint16_t*>(pixels + i * kAlbedoPixelBytes);
+                const float alpha = halfToFloat(halfs[3]);
+                if (alpha > 0.5f)
                 {
                     ++covered;
                 }
-                if (std::abs(static_cast<int>(px[0]) - expected[0]) <= 1 &&
-                    std::abs(static_cast<int>(px[1]) - expected[1]) <= 1 &&
-                    std::abs(static_cast<int>(px[2]) - expected[2]) <= 1)
+                const float red = halfToFloat(halfs[0]);
+                const float green = halfToFloat(halfs[1]);
+                const float blue = halfToFloat(halfs[2]);
+                if (std::abs(red - tint[0]) <= 0.01f && std::abs(green - tint[1]) <= 0.01f &&
+                    std::abs(blue - tint[2]) <= 0.01f)
                 {
                     ++exactTint;
                 }
@@ -310,13 +397,18 @@ namespace tiny::meshletrender
 
         vkDestroyFence(gpu.device, fence, nullptr);
         destroyBuffer(gpu.device, readback);
-        vkDestroyImageView(gpu.device, colorView, nullptr);
+        for (uint32_t attachmentIndex = 0u; attachmentIndex < 5u; ++attachmentIndex)
+        {
+            vkDestroyImageView(gpu.device, gBufferViews[attachmentIndex], nullptr);
+            vkDestroyImage(gpu.device, gBufferImages[attachmentIndex], nullptr);
+            vkFreeMemory(gpu.device, gBufferMemory[attachmentIndex], nullptr);
+        }
         vkDestroyImageView(gpu.device, depthView, nullptr);
-        vkDestroyImage(gpu.device, colorImage, nullptr);
         vkDestroyImage(gpu.device, depthImage, nullptr);
-        vkFreeMemory(gpu.device, colorMemory, nullptr);
         vkFreeMemory(gpu.device, depthMemory, nullptr);
         vkFreeCommandBuffers(gpu.device, gpu.pool, 1u, &cmd);
+        path3d.shutdown();
+        gpu.destroy();
         path3d.shutdown();
         gpu.destroy();
 

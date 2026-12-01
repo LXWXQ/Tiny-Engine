@@ -213,6 +213,7 @@ bool audioSpatialTest = false;
     std::string meshletAssetPath;
     bool meshletRenderSelfTest = false;
     std::string meshletRenderAssetPath;
+    bool meshletRender = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -306,7 +307,15 @@ bool audioSpatialTest = false;
     {
         meshletRenderAssetPath = argv[++i];
         continue;
-    }    // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
+    }
+    // P6-3 装配：运行时打开整批簇路径并给 clusters.idx 路径（链前早退块）。
+    if (arg == "--meshlet-render" && i + 1 < argc)
+    {
+        meshletRender = true;
+        meshletRenderAssetPath = argv[++i];
+        continue;
+    }
+    // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
     if (arg == "--draw-command-list-selftest")
     {
         drawCommandListSelfTest = true;
@@ -947,6 +956,7 @@ diagOptions.cubeField = value;
         if (noMergedBuffers) app.setGpuMergedBuffers(false);
         if (noHiZ) app.setHiZEnabled(false);
     if (meshletCull) app.setMeshletCullEnabled(true);
+    if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
         if (noShadows) app.setShadowsEnabled(false);
         // 必须在 initialize 之前：它决定启动时要不要建 512 MiB 的图集。
         app.setVsmEnabled(vsmEnabled);

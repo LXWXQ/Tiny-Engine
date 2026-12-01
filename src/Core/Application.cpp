@@ -1072,6 +1072,20 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
         // P6-3（S-M2）：簇剔除总开关，必须在 initAll 之后注入（GeometrySystem 是 Pass::init 里建的）。
         if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);
+        // P6-3 装配：装载 clusters.idx 并打开整批簇路径。必须在 initAll 之后 ——
+        // MeshletRenderPath 依赖 device 与已建好的几何管线布局；资产缺失时只关自己，不拦启动。
+        if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+        {
+            std::string meshletRenderError;
+            if (geometryPassPtr->getGeometrySystem()->loadMeshletRenderAsset(meshletRenderAssetPath.c_str(), meshletRenderError))
+            {
+                geometryPassPtr->getGeometrySystem()->setMeshletRenderEnabled(true);
+            }
+            else
+            {
+                std::cerr << "[meshlet-render] 装载失败，装配保持关闭：" << meshletRenderError << std::endl;
+            }
+        }
 
 	// TM-17：交换链/渲染目标尺寸变化改成事件通知。必须在 initAll 之后订阅：
 	// Pass 的 resize 会重建附件与导入视图，早于 init 调等于拿半初始化的对象干活。
@@ -2216,6 +2230,32 @@ void FirstApp::setGpuMergedBuffers(bool enabled)
 void FirstApp::setMeshletCullEnabled(bool enabled)
 {
     meshletCullRequested = enabled;
+}
+void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)
+{
+    meshletRenderRequested = enabled;
+    meshletRenderAssetPath = assetPath;
+    // 这个 setter 由 main 在 FirstApp 构造之后调用，构造期那段注入已经跑过了，
+    // 所以必须在这里补一次装载 + 打开；否则 --meshlet-render 只是个空开关。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    GeometrySystem* geometrySystem = geometryPassPtr->getGeometrySystem();
+    if (!enabled)
+    {
+        geometrySystem->setMeshletRenderEnabled(false);
+        return;
+    }
+    std::string error;
+    if (geometrySystem->loadMeshletRenderAsset(meshletRenderAssetPath.c_str(), error))
+    {
+        geometrySystem->setMeshletRenderEnabled(true);
+    }
+    else
+    {
+        std::cerr << "[meshlet-render] 装载失败，装配保持关闭：" << error << std::endl;
+    }
 }
 
 void FirstApp::setHiZEnabled(bool enabled)

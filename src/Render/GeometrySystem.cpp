@@ -9,6 +9,11 @@
 #include "AssetPaths.h"
 #include "Render/SubMeshCulling.h"
 #include "Render/SceneGpuBatch.h"
+#include "Render/MeshletAsset.h"
+#include "Render/MeshletRenderPath.h"
+
+#include <cstring>
+#include <glm/gtc/type_ptr.hpp>
 // P3-5：把几何 pass 的参数块交给构建期反射（TM-12 从 SSAO 扩到几何 pass）。
 // 下面这些常量由 tools/SpirvReflect.cpp 从 mrt.vert.spv / mrt.frag.spv 反射生成，
 // 是 GLSL 与 C++ 的唯一真值 —— 手写偏移一旦漂移就编译失败，而不是等画面错位。
@@ -618,6 +623,21 @@ void GeometrySystem::createPipelines()
         TINY_SHADER_DIR "sky_geometry.vert.spv", TINY_SHADER_DIR "sky_geometry.frag.spv", config);
 }
 
+bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error)
+{
+    tiny::meshlet::MeshletAsset asset;
+    if (!tiny::meshlet::loadMeshletAsset(path, asset, error))
+    {
+        return false;
+    }
+    auto renderPath = std::make_unique<tiny::meshletrender::MeshletRenderPath>();
+    if (!renderPath->init(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), asset, error))
+    {
+        return false;
+    }
+    meshletRenderPath = std::move(renderPath);
+    return true;
+}
 void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
 {
     render(commandBuffer, frameInfo, nullptr);
@@ -1495,6 +1515,18 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         frameInfo.telemetry.vertices += static_cast<uint32_t>(voxelBatchIndices);
     }
 
+    // P6-3 装配（第二步）：整批簇的间接绘制。默认关；关时这里一行都不执行，
+    // 因此对既有帧没有任何影响。反射视图不画（只有主视图有装配好的资产）。
+    if (meshletRenderEnabled && !reflection && meshletRenderPath && meshletRenderPath->ready())
+    {
+        float viewProjectionColumnMajor[16];
+        std::memcpy(viewProjectionColumnMajor, glm::value_ptr(viewProjection), sizeof(viewProjectionColumnMajor));
+        const float tint[4] = { 0.85f, 0.45f, 0.20f, 1.0f };
+        meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint);
+        frameInfo.telemetry.drawCalls += 1u;
+        frameInfo.telemetry.triangles += meshletRenderPath->indexCount() / 3u;
+        frameInfo.telemetry.vertices += meshletRenderPath->vertexCount();
+    }
     if (terrainShadingCaptured)
     {
         static bool loggedTerrainChunkShading = false;

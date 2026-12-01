@@ -5,12 +5,15 @@
 #include "Render/SubMeshCulling.h"
 #include "Render/TerrainMeshArena.h"
 #include <array>
+#include <string>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 class SceneGpuBatch;
+
+namespace tiny::meshletrender { class MeshletRenderPath; }
 
 // 几何渲染逻辑：持有 3 条管线（标准物体 / 天空盒 / 网格）。
 // D-1(b) 起管线按「附件格式」创建（动态渲染），不再需要 VkRenderPass。
@@ -34,6 +37,11 @@ public:
     // P6-3（S-M2 注入）：簇剔除总开关。默认关；打开后由 render() 走剔除路径。
     void setMeshletCullEnabled(bool enabled) { meshletCullEnabled = enabled; }
     bool meshletCullEnabled = false;
+    // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
+    void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
+    bool meshletRenderEnabled = false;
+    // 装载 clusters.idx 并建好顶点/索引/间接命令缓冲与管线；失败返回 false 并写 error。
+    bool loadMeshletRenderAsset(const char* path, std::string& error);
 
     // C1：第二遍（平面反射）用。覆盖 global set / 视图投影 / 相机位置，
     // 并开启水面以下的片元裁剪；主视角调用传 nullptr，行为完全不变。
@@ -78,6 +86,7 @@ private:
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> geometryPipeline;
+    std::unique_ptr<tiny::meshletrender::MeshletRenderPath> meshletRenderPath;
     std::unique_ptr<Pipeline> skyboxPipeline;
     // D3b：几何天空（1/16 微缩远景）走独立管线，画在远平面。
     std::unique_ptr<Pipeline> skyGeometryPipeline;

@@ -68,6 +68,8 @@ public:
 	void setGpuMergedBuffers(bool enabled);
 	void setHiZEnabled(bool enabled);
     void setMeshletCullEnabled(bool enabled);
+    // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
+    void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。
 	void setShadowsEnabled(bool enabled);
 	// P4-5：阴影退回 CPU 逐模型提交（--no-shadow-batch，排查 / A-B 对比用）。
@@ -108,6 +110,8 @@ void setCsmEnabled(bool enabled);
 	// TD-03 dynamic-resolution interface: change intermediate render targets
 	// without recreating pipelines or the swapchain.
     bool meshletCullRequested = false;
+    bool meshletRenderRequested = false;
+    std::string meshletRenderAssetPath;
 
 	void setRenderScale(float scale);
 	// UX-19：按显示器工作区收敛窗口尺寸。工作区是逻辑像素（150% 缩放时

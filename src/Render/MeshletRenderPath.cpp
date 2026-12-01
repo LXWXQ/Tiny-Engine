@@ -11,6 +11,7 @@
 
 #include "AssetPaths.h"  // TINY_SHADER_DIR：构建期生成，指向编译后的 .spv 目录
 #include "Render/MeshletRenderPathInternal.h"
+#include "RHI/GBuffer.h"  // GBufferFormat：管线附件格式必须与几何 pass 一致
 
 namespace tiny::meshletrender
 {
@@ -226,14 +227,21 @@ namespace tiny::meshletrender
         depthState.depthWriteEnable = VK_TRUE;
         depthState.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
-        VkPipelineColorBlendAttachmentState blendAttachment{};
-        blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        blendAttachment.blendEnable = VK_FALSE;
+        // 这个 pass 跑在 G-Buffer 的渲染作用域里，必须和 GeometrySystem 的 5 个
+        // 颜色附件逐个对齐：数量、格式、混合状态任一处不一致，验证层就会判
+        // VUID-vkCmdDrawIndexedIndirect-colorAttachmentCount-06179 并让这次 draw 不产生像素。
+        VkPipelineColorBlendAttachmentState blendAttachments[5]{};
+        for (uint32_t attachmentIndex = 0; attachmentIndex < 5u; ++attachmentIndex)
+        {
+            blendAttachments[attachmentIndex].colorWriteMask =
+                VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            blendAttachments[attachmentIndex].blendEnable = VK_FALSE;
+        }
         VkPipelineColorBlendStateCreateInfo blend{};
         blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        blend.attachmentCount = 1u;
-        blend.pAttachments = &blendAttachment;
+        blend.attachmentCount = 5u;
+        blend.pAttachments = blendAttachments;
 
         const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dynamic{};
@@ -241,11 +249,13 @@ namespace tiny::meshletrender
         dynamic.dynamicStateCount = 2u;
         dynamic.pDynamicStates = dynamicStates;
 
+        const VkFormat gBufferFormats[5] = {
+            GBufferFormat::Position, GBufferFormat::Normal, GBufferFormat::Albedo,
+            GBufferFormat::Pbr, GBufferFormat::Velocity};
         VkPipelineRenderingCreateInfo renderingInfo{};
         renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-        renderingInfo.colorAttachmentCount = 1u;
-        const VkFormat colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
-        renderingInfo.pColorAttachmentFormats = &colorFormat;
+        renderingInfo.colorAttachmentCount = 5u;
+        renderingInfo.pColorAttachmentFormats = gBufferFormats;
         renderingInfo.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
 
         VkGraphicsPipelineCreateInfo pipelineInfo{};
