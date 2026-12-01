@@ -27,7 +27,7 @@ updated: 2026-12-01
 |---|---|---|
 | P6 验收分母（Release） | 已完成（决策 105）：`p6-2m` 单网格 200 万三角形 Geometry 中位 0.6557 ms / 6,000,000 顶点槽；分子由 `[meshlet] submitted clusters|triangles|vertex slots` 输出 | 验收按「几何阶段 ≤0.393 ms、VS 槽 ≤2.4M」判，同机同构建同统计窗口 |
 | P6-4 并行压缩 | 已完成（决策 106）：stage 5..9 分块计数 + 超块扫描 + 并行写，无原子、顺序由簇索引唯一决定；`meshlet-2m-cull` 的 SceneGpuCull 4.3891 → 0.3313 ms，提交量 8,066 簇 / 421,794 三角形一格未变 | 8 条 parity case 带 `serial=same`；teapot 因 5 次 dispatch 固定成本 +0.0082 ms |
-| P6 几何收益归因 | 修完压缩后 `meshlet-2m-cull` 的 Geometry 2.2898 ms，仍是分母 0.6557 ms 的 3.5 倍、plain 路径 1.6343 ms 的 1.4 倍；而提交顶点槽只有 516,224（plain 609,888）—— 顶点更少却更慢 | 量「每簇/每三角形固定开销」与顶点复用率（簇内 64 顶点无跨簇复用、meshlet VS 解包成本），先拆开这两项再决定 P6 是否继续投 |
+| P6 几何收益归因 | 同内容 A/B（`p6-2m-meshlet-cull` 8,066 簇 → Geometry 1.3642 ms；`p6-2m-meshlet` 42,347 簇 → 4.4931 ms；plain 臂 0.6557 ms）得到 **meshlet 几何耗时 ≈ 89 ns × 提交簇数**，截距 ≈ 0；每顶点 1.39 ns vs plain 0.11 ns（12.7 倍） | 先做区分实验：同簇数下每簇实例数翻倍，耗时翻倍 = 每顶点成本，不变 = 每次 indirect 绘制的固定开销；据此在「mesh shader 一次 dispatch」与「顶点布局/解包优化」之间选一条 |
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 合并批回归 | 合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%） | 定位归因，使 default 不慢于 `7e7bdd2` |

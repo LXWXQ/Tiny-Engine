@@ -203,7 +203,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\PassMedian.ps1 -Config
 
 - 每个场景跑 `-Runs` 次 `--selftest <Frames> --gpu-timing-csv`，剔前 `-DropFrames` 帧后对每个 pass 取**池化中位数**，落 `build-ninja\passtime\<stamp>\<scenario>\passtime.md`。
 - 同一次运行记录：exit 码、stderr 字节、FPS、`[SelfTest] telemetry`、`[Validation] errors/warnings`、GPU frame 中位、`[SceneGpu] cull stats`、`[meshlet] submitted clusters|triangles|vertex slots`。任一失败 exit 1。
-- 场景表：`default` / `voxel-world` / `lights-512` / `cube-field` / `p6-2m` / `meshlet-teapot` / `meshlet-teapot-cull` / `meshlet-2m` / `meshlet-2m-cull`。机位与 `bench.ps1` 同一个建立镜头。
+- 场景表：`default` / `voxel-world` / `lights-512` / `cube-field` / `p6-2m` / `meshlet-teapot` / `meshlet-teapot-cull` / `meshlet-2m` / `meshlet-2m-cull` / `p6-2m-meshlet` / `p6-2m-meshlet-cull`。机位与 `bench.ps1` 同一个建立镜头。
+- 只有 `p6-2m` 与 `p6-2m-meshlet*` 三臂是**同内容 A/B**（同一个场景、同一份网格，差别只在提交方式）。`meshlet-teapot*` 与 `meshlet-2m*` 是在 `default` 场景前面加画一个 meshlet 资产，只能读「每簇成本」，不能拿来判「几何阶段 −X%」。
 - 口径硬规则（决策 94/105）：FPS 抖动 3~7% 不能作判据，只认 pass 中位；探针读数依赖机位，机位必须固定；性能结论只在 Release 算数。
 ## Vulkan SDK
 

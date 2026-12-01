@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~228 行
+size: ~240 行
 updated: 2026-12-01
 ---
 
@@ -226,3 +226,15 @@ P2 的验收口径因此定为：**Release 构建 + 稳态重建帧**（首帧�
 | `meshlet-teapot-cull` | 1.6307 | 0.0636 | 3 | 1,006（13/21 簇） | 832 | 3.713 | 172.3 |
 
 读法：压缩段从 4.3891 降到 0.3313 ms（−92.5%），提交量一格未变；串行循环只剩 `numSupers` 次迭代（42k 簇 = 11 次），剩下的 0.33 ms 由 5 次 dispatch 的固定开销与簇表重复遍历决定。teapot 一档反而 +0.0082 ms，固定成本在小分母上要单报。
+
+## P6 几何耗时按簇计（Release，2026-12-01）
+
+同内容 A/B：`build\assets\p6-2m.scene.json` 的单个 200 万三角形网格直画，与同一份网格切出的 `build\meshlet\p6-2m.idx` 叠着画 —— 两臂画面内容相同，只有提交方式不同（120 帧 × 2 次 / 剔前 10 帧 / 池化中位）。
+
+| 臂 | 提交簇 | 提交三角形（plain + meshlet） | Geometry ms | meshlet 净耗时 | 每簇 |
+|---|---|---|---|---|---|
+| `p6-2m`（仅 plain） | — | 2,000,000 + 0 | 0.6557 | — | — |
+| `p6-2m-meshlet-cull` | 8,066 | 2,000,000 + 421,794 | 1.3642 | 0.7085 | 87.8 ns |
+| `p6-2m-meshlet`（全提交） | 42,347 | 2,000,000 + 2,496,657 | 4.4931 | 3.8374 | 90.6 ns |
+
+读法：① **meshlet 几何耗时 ≈ 89 ns × 提交簇数，截距 ≈ 0** —— 簇数涨 5.25 倍、耗时涨 5.42 倍；② 每顶点 1.39 ns（meshlet）对 0.11 ns（plain，6,000,000 槽 / 0.6557 ms），差 12.7 倍；③ 拿 `[meshlet] submitted` 与 `[SelfTest] telemetry` 直接对照是错的，两者分开计数，meshlet 臂的真实提交量是两者之和；④ 这两臂里每簇的三角形数（52）与顶点数（64）固定，所以「每簇 / 每三角形 / 每顶点」三种说法在这组数据上等价，还分不出是每次 indirect 绘制的固定开销还是簇内解包的每顶点成本。

@@ -76,6 +76,12 @@ $scenarios = [ordered]@{
     "meshlet-teapot-cull" = @("--meshlet-cull", "--meshlet-render", $teapotIdx)
     "meshlet-2m"      = @("--meshlet-render", $largeIdx)
     "meshlet-2m-cull" = @("--meshlet-cull", "--meshlet-render", $largeIdx)
+    # True A/B of the same content: the p6-2m scene's single 2M-triangle mesh
+    # drawn plain, and the same mesh cut into meshlet clusters drawn on top of
+    # it. Both arms therefore contain the identical geometry; the difference is
+    # only how it is submitted.
+    "p6-2m-meshlet"      = @("--scene", $largeScene, "--meshlet-render", $largeIdx)
+    "p6-2m-meshlet-cull" = @("--scene", $largeScene, "--meshlet-cull", "--meshlet-render", $largeIdx)
 }
 if (-not $scenarios.Contains($Scenario)) {
     throw "unknown scenario '$Scenario' ($(($scenarios.Keys) -join ' / '))"
