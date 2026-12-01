@@ -12,6 +12,7 @@
 #include "src/RHI/RenderGraphAlias.h"
 #include "src/Render/Meshlet.h"
 #include "src/Render/MeshletAsset.h"
+#include "src/Render/VisibilityBuffer.h"
 #include "src/Render/MeshDrawCommandList.h"
 #include "src/Render/MeshletCullPass.h"
 #include "src/Editor/SceneSerializer.h"
@@ -207,6 +208,7 @@ bool audioSpatialTest = false;
     bool drawCommandListSelfTest = false;
     bool meshletCull = false;
     bool meshletCullSelfTest = false;
+    bool visibilityBufferSelfTest = false;
     std::string meshletAssetPath;
 
     for (int i = 1; i < argc; ++i)
@@ -283,6 +285,12 @@ bool audioSpatialTest = false;
     if (arg == "--meshlet-cull-selftest")
     {
         meshletCullSelfTest = true;
+        continue;
+    }
+    // P6-5：同样是链前早退块（else-if 链已经顶到 MSVC 的 C1061 上限）。
+    if (arg == "--visibility-buffer-selftest")
+    {
+        visibilityBufferSelfTest = true;
         continue;
     }
     // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
@@ -659,6 +667,22 @@ diagOptions.cubeField = value;
     }
 
     // P6-3 自检：纯 CPU，不建窗口、不建设备；退出码就是判据。
+    // P6-5 自检：独立建设备跑 GPU 写入门 + 读回 + CPU 解析比对；退出码就是判据。
+    if (visibilityBufferSelfTest)
+    {
+        std::string visibilityReport;
+        tiny::visbuf::VisibilityBuffer visibilityBuffer;
+        const bool visibilityOk = visibilityBuffer.selfTest(visibilityReport);
+        if (!visibilityReport.empty()) { std::cout << visibilityReport << std::endl; }
+        if (visibilityOk)
+        {
+            std::cout << "[visibility-buffer] PASS" << std::endl;
+            return EXIT_SUCCESS;
+        }
+        std::cerr << "[visibility-buffer] FAIL" << std::endl;
+        return 1;
+    }
+
     if (meshletCullSelfTest)
     {
         tiny::meshlet::MeshletCullPass cullPass;
