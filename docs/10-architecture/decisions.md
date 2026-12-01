@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3318 行
+size: ~3348 行
 updated: 2026-12-01
 ---
 
@@ -3316,3 +3316,33 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 
 - 合并批是默认行为（没有 flag），影响面是「所有组数 ≥16 的场景」，不只是 default 档。L2 是真正的门禁。
 - W-2 报的 `Geometry 中位 0.3184 ms` 与我在任务包里写的 `1.389 ms` 差 4 倍：那是我从 bench 的 CSV 里取的、口径不同的数字。**以后验收判据里的时间必须写清「哪条命令、哪个场景、哪一档、统计窗口」**，否则实现者复现不到，判据就成了摆设。
+## 决策 100：P6-1 规模化验收 —— 200 万三角形切得动，以及「同一个名字两种宽度」的教训（2026-12-01）
+
+### 交付与验收
+
+`wt/p6-1-scale @ b22a12bd038d9ef38e330774cc6930074d87ee93` → `cc8fce1`。改动只在 `tools/meshlet/meshlet_split.cpp`（+30/−13）与 `tools/meshlet/README.md`（+32），产物全在 `build/` 未入库。
+
+我复核的三条（不是转述）：
+
+- 产物我自己装载过：`build\meshlet\p6-2m.idx` 41,986,415 B，`--meshlet-asset` → `clusters=42347 vertices=2705313 indices=7489971 lods=3 sourceTriangles=2000000`，且 `32 + 48×42347 + 12×2705313 + 7489971 == 41986415` 成立。
+- 回归我用**他们分支重建的** `meshlet_split.exe` 重跑 teapot：`check 7 header: ok (clusters=21 vertices=1073 indices=4011 tris=1056 bytes=17927)`、`check 6 determinism: ok`、SHA256 = `840DDF94…15F2`，与 P6-1 交付时记录逐字节相同。
+- Guard：`PASS 2 changed file(s) vs be46524`。
+
+读数：切分 200 万三角形 27.0 s / 峰值 377 MB（带 `--verify` 84 s / 1007 MB），每级簇数 32,264 / 8,066 / 2,017，装载 42 MB 资产约 33 ms（扣掉 teapot 基线）。
+
+### 修的那个 bug 值得单独记
+
+`serialize()` 原来用 `vertexCount > (1u << kVertexCountBits)`（14 位）检查**全局**顶点数。但 14 位只属于簇内 `word0`（`src/Render/Meshlet.h:50`、`MeshletPacking.cpp:63`），文件头的 vertexCount 是完整 u32（`MeshletAsset.cpp:68` 直接读、`:111` 用 u64 校验偏移）。于是全局表一旦超过 16,383 就误报 `FAIL: global vertex count exceeds the 14-bit vertexCount field`。
+
+这条错误的可怕之处在于：**所有小用例都过**。teapot 1073、sphere 10682，离 16383 还远；只有 200 万三角形的输入能把它逼出来。W-1 换成了 u32 溢出检查，同时把「同一个名字两种宽度」写进 README（带文件行号）。
+
+### 教训
+
+1. **同名不同宽度的字段，必须在类型系统或断言里区分，不能靠注释。** 簇内 14 位 vertexCount 与文件头 32 位 vertexCount 共用一个名字，就是这次 bug 的根。
+2. **规模化输入是唯一能暴露「小用例全绿」类 bug 的手段。** 这也是为什么「P6 验收缺 200 万三角形分母」这条阻塞必须先解 —— 它不只是分母，还是测试面。
+3. **「跑不动才流式」的判据要写清阈值。** 27 s / 377 MB 在交互工具里可以接受，所以不做流式；代价（每三角形约 190 B 内存）如实记，不许含糊说「够快」。
+
+### 遗留
+
+- `--verify` 的 1 GB 峰值来自「两次重建 + 磁盘字节比对」。W-1 提醒：谁把它当浪费删掉一次重建，断言 6（确定性）就会空转。这条写进 README，也在这里记一笔。
+- 42 MB 的 p6-2m.idx 在 `build/` 里（gitignore），别人要复现就得跑 27 s 切分。这是有意的：二进制资产不入库。

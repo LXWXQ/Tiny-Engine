@@ -40,7 +40,8 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
 | P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 落装配后自测 p6-2m 与 teapot | 2026-12-01 |
-| P6-1-规模化 | dev | W-1 | `wt/p6-1-scale` | `dbc5415` | 无接缝（tools/meshlet 例外） | `tools/meshlet/**` | 把切分工具跑到 200 万三角形（p6-2m.obj），产出可复现的 clusters.idx 与装载/切分耗时基准 | 交 A/B 两组读数 + 边界与确定性断言 | 2026-12-01 |
+| P6-1v2-法线 | dev | W-1 | `wt/p6-1v2` | `cc8fce1` | 无接缝（格式 v2 在任务包冻结） | `tools/meshlet/**` | `clusters.idx` v2：`fileFlags` bit0 = 带法线段，法线段附在索引段之后 | 交 v2 文件 + v1 逐字节不变 | 2026-12-01 |
+| P7-1-CPU | dev | W-2 | `wt/p7-1-cpu` | `cc8fce1` | 无接缝（新文件面） | `src/Render/DistanceField.{h,cpp}` | 距离场：3 级 64³ clipmap 页分配（8³ 页）+ CPU SDF 烘焙参考 + 自检 | CPU 自检 ≥10 条 + 页分配不重叠/不泄漏 | 2026-12-01 |
 
 > 第三波两条轨道已于 2026-12-01 合并：`92cb80d`（P6-3 GPU 路径，源 `wt/p6-3-rt`）、`be46524`（flattenUs 口径纠偏，源 `wt/p2-flatten`）。
 > `--meshlet-cull-selftest` 现在是 **25 checks passed (CPU reference + GPU parity on a live Vulkan device)**，不再有「GPU 不可用就跳过」的软通过。
@@ -50,6 +51,7 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | merged at | main commit | source branch @ sha | note |
 |---|---|---|---|---|
+| P6-1-规模化 | 2026-12-01 | `cc8fce1` | `wt/p6-1-scale @ b22a12bd038d9ef38e330774cc6930074d87ee93` | 200 万三角形：2,705,313 顶点 / 7,489,971 索引 / 42,347 簇 / 41,986,415 B / 切分 27 s / 377 MB；修全局 vertexCount 误用 14 位检查；teapot、sphere 产物 SHA256 不变 |
 | P2-drawcount | 2026-12-01 | `47b3443` | `wt/p2-drawcount @ 1b4a72953083b827172ad53eff95ae33c7465694` | draw calls 104 → 2（kMergedBatchMinGroups=16）；但 Geometry pass 3184 → 3152 µs（−1%），证伪「draw 数是瓶颈」；遥测 triangles 口径改为「提交给 GPU 的三角形数」 |
 | P6-5-可见性验证 | 2026-12-01 | `8856c56` | `wt/p6-5-vis @ 8a5d48645cf57274051a97898ad281d2eceb66d3` | R32_UINT 编解码 + resolvePixels + 真设备往返；15 checks 全过、stub 行消失、冻结头未改；S-1 别名不可达不改、S-2 留到 P6-4 加重载、S-4 靠本机 `build/meshlet/teapot.idx` 才 26 checks |
 | P6-3-运行时 | 2026-12-01 | `92cb80d` | `wt/p6-3-rt @ 20cf2a1a38d7c61f4a000e1d92089b98be26b7f3` | GPU 剔除真跑：`shaders/cluster_cull.comp` 477 行（视锥 + Hi-Z + LOD）、`MeshletCullPass.cpp` +1174 行（资源、dispatch、读回、逐命令比对）；自检 18 → **25 checks**，含 live device 上 GPU/CPU 逐命令一致 |
