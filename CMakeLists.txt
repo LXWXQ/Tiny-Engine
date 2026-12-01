@@ -372,6 +372,19 @@ foreach(SHADER_FILE ${SHADER_FILES})
 endforeach()
 
 # 两个可执行文件共享同一批 .spv，所以 shader 只编一次。
+# 决策 110：mrt.frag 的第二个变体（不透明几何管线）。
+# 同一份源文件用 -DTINY_EARLY_Z 编成 mrt_earlyz.frag.spv：去掉 discard 并强制早期深度测试。
+# 接口与 mrt.frag 完全一致，所以复用 mrt.frag 的反射头，不单独生成。
+set(EARLYZ_SPV "${OUTPUT_SHADER_DIR}/mrt_earlyz.frag.spv")
+add_custom_command(
+    OUTPUT "${EARLYZ_SPV}"
+    COMMAND ${GLSL_VALIDATOR} -V --target-env vulkan1.3 -DTINY_EARLY_Z
+            "${SHADER_DIR}/mrt.frag" -o "${EARLYZ_SPV}"
+    DEPENDS "${SHADER_DIR}/mrt.frag"
+    COMMENT "自动编译 Shader: mrt.frag (TINY_EARLY_Z 变体)"
+    VERBATIM
+)
+list(APPEND SHADER_OUTPUTS "${EARLYZ_SPV}")
 add_custom_target(TinyShaders ALL DEPENDS ${SHADER_OUTPUTS})
 add_dependencies(TinyShaders SpirvReflect)
 # TM-12：引擎源码 include 生成的反射头，所以编译前必须先把 shader 与反射头生成出来。

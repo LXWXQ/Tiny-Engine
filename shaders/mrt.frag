@@ -1,6 +1,17 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require   // D-3 bindless 的数组索引
 
+// 几何管线 split（决策 110）：同一份片元着色器编出两个变体。
+//   TINY_EARLY_Z  -> 不透明变体：没有 discard，且强制 early_fragment_tests，
+//                     于是这条管线能吃到 early-Z / hi-Z（省 0.28~0.36 ms）。
+//   默认          -> alpha-test 变体：保留 discard，不强制早期深度（否则被丢弃的
+//                     片元也写深度，alpha 边缘会出现 1.2 万像素量级的遮挡瑕疵）。
+#ifdef TINY_EARLY_Z
+layout(early_fragment_tests) in;
+#define TINY_DISCARD() ;
+#else
+#define TINY_DISCARD() discard;
+#endif
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec3 fragPosWorld;
 layout(location = 2) in vec3 fragNormalWorld;
@@ -283,7 +294,7 @@ float terrainBayer4(ivec2 pixel)
 
 void main() {
     if (push.clipMode != 0u && fragPosWorld.y < push.clipY)
-        discard;
+        TINY_DISCARD();
 
     gMaterial.material = push.material;
     gMaterial.alphaCutoff = push.alphaCutoff;
@@ -306,9 +317,9 @@ void main() {
     {
         const float dither = terrainBayer4(ivec2(gl_FragCoord.xy));
         if (fragTerrainLodBlendMode == 1u && dither >= fragTerrainLodBlend)
-            discard;
+            TINY_DISCARD();
         if (fragTerrainLodBlendMode == 2u && dither < fragTerrainLodBlend)
-            discard;
+            TINY_DISCARD();
     }
 
     // 1. 位置 (世界坐标)
@@ -519,7 +530,7 @@ void main() {
         ? vec4(checkerboardFallback(fragPosLocal), 1.0)
         : textureGrad(albedoMaps[nonuniformEXT(matId)], albedoUV, albedoGradX, albedoGradY) * baseColorFactor;
     if (gMaterial.alphaMasked != 0u && albedoColor.a < gMaterial.alphaCutoff)
-        discard;
+        TINY_DISCARD();
 
     // 占位棋盘格不乘顶点色（理由同上：要保证任何模型都能看出黑白格）；
     // 真正有 albedo 贴图的走原来的 tint 行为。

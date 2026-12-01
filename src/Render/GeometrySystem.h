@@ -101,6 +101,7 @@ private:
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> geometryPipeline;
+    std::unique_ptr<Pipeline> geometryOpaquePipeline;
     std::unique_ptr<tiny::meshletrender::MeshletRenderPath> meshletRenderPath;
     // P6-3 装配第三步：GPU 簇剔除。只有装载成功且设备支持 drawIndirectCount 时才建。
     std::unique_ptr<tiny::meshlet::MeshletCullPass> meshletCullPass;

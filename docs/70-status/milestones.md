@@ -4,7 +4,7 @@ title: 里程碑与实测基线
 type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
-size: ~855 行
+size: ~865 行
 updated: 2026-12-01
 ---
 
@@ -852,3 +852,14 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
 验证：Debug / Release 各 110 目标重建通过；60 帧 `--validation-jsonl` 一次 `errors=0 warnings=0`；
 截图逐像素 `meanAbsDiffPerChannel 0.0104/255`（差异 >8 的像素 238 / 2,073,600）；五个几何自检全 exit 0；
 `PassMedian -Scenario default` 里 `HiZBuild` 行已不存在，Geometry 1.6342 ms、FPS 168.8。
+
+## 几何管线 split：discard 拖累的是整条管线（2026-12-01，决策 110）
+
+| 方案 | GPU 臂 Geometry | 逐模型臂 Geometry | 画面瑕疵（>8 的像素） |
+| 改前 | 1.6291 ms | 1.3961 ms | — |
+| 只加 `early_fragment_tests` | 1.2997 | 1.1397 | **12,374** |
+| 两条管线 + 合并批分桶 | **1.2868** | **1.1426** | 282 |
+
+- 一个 `discard` 让整条几何管线失去 early-Z，与「哪个材质真丢弃了像素」无关；所以只能拆管线，不能只改一处。
+- 合并批靠「组表不透明在前 + 命令槽等于组下标」在组边界切两次 indirect，不需要给压缩段再加一套前缀和。
+- 分桶后 telemetry 曾把可见集合记两遍（三角形 398,400），判据脚本应核对数字而不只看退出码。

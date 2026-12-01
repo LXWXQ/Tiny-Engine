@@ -163,6 +163,11 @@ public:
     bool isAvailable() const { return available; }
     // 结构已经摊平过至少一次（合并网格也就绪）：反射视图可以安全地跑自己的剔除了。
     bool hasInstances() const { return mergedActive && !instanceScratch.empty(); }
+    // 决策 110：合并批的组表里是否存在 alpha-test 材质 —— 决定整批几何管线（有则必须用带 discard 的那条）。
+    bool hasAlphaMaskedGroups() const;
+    // 决策 110：组表按「不透明在前、alpha-test 在后」排序后，前 N 组能用 early-Z 管线。
+    uint32_t getOpaqueGroupCount() const { return mergedOpaqueGroups; }
+    uint32_t getGroupCount() const { return static_cast<uint32_t>(modelGroups.size()); }
 
     // 这一帧是否该走 GPU 批：可用 + 开关打开 + （强制 或 实例数达到阈值）。
     bool useGpuPath(const FrameInfo& frameInfo) const;
@@ -201,7 +206,10 @@ public:
     void recordDraw(VkCommandBuffer commandBuffer, FrameInfo& frameInfo);
 
     // A2：按视图提交。viewIndex 选命令缓冲，非 0 视图不计入主视角 telemetry。
-    void recordDrawView(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, uint32_t viewIndex);
+    // firstGroup/groupCount 限定提交哪一段组（决策 110：不透明桶与 alpha 桶各一次 indirect）。
+    // groupCount == 0 表示「从 firstGroup 到结尾」。
+    void recordDrawView(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, uint32_t viewIndex,
+                        uint32_t firstGroup = 0u, uint32_t groupCount = 0u);
 
     // 只绑合并网格的顶点/索引并发出该视图的 indirect 命令，供阴影这类自带管线的通道
     // 复用（调用方负责绑管线、绑 set 3、push 常量）。
@@ -282,6 +290,7 @@ private:
         uint32_t mergedFirstIndex = 0;
         int32_t mergedBaseVertex = 0;
         bool merged = false;
+        bool alphaMasked = false;   // 决策 110：片元里有 discard 的材质
     };
 
     struct SubMeshBounds
@@ -386,6 +395,7 @@ private:
 
     std::vector<InstanceRecord> instanceScratch;
     std::vector<ModelGroup> modelGroups;
+    uint32_t mergedOpaqueGroups = 0u;   // 决策 110：排在最前的不透明组数
     std::vector<glm::vec4> planeScratch;
     std::vector<std::vector<InstanceRecord>> buckets;
     std::vector<std::vector<uint32_t>> bucketEntities;

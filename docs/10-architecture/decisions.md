@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3736 行
+size: ~3775 行
 updated: 2026-12-01
 ---
 
@@ -15,7 +15,7 @@ updated: 2026-12-01
 > 顺序按引入时间。标"已修"的是被后续阶段推翻或改进过的；被推翻的条目保留原文，方便判断「为什么当初那样想」。
 ## 怎么读这篇（按主题查，不必通读）
 
-109 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
+110 条按引入时间排，**正文不重复索引**：先在下表定位主题，再看那几条的编号与标题（编号即章节名
 `决策 N`，编辑器里搜 `## 决策 N` 直达）。只关心「现在为什么这样」的读者读最近 10 条即可；
 要推翻某条设计前，先读它原文里的「放弃 / 代价」两段。
 
@@ -30,7 +30,7 @@ updated: 2026-12-01
 | 阴影与虚拟阴影图 | 66, 76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89 |
 | meshlet 几何与可见性缓冲 | 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 106, 107 |
 | 性能度量与工具 | 105, 107 |
-| 场景合批与实例提交（P2） | 108, 109 |
+| 场景合批与实例提交（P2） | 108, 109, 110 |
 | 资源池、别名化与跨队列 | 27, 28, 46, 78 |
 | 应用骨架、场景与数学约定 | 15, 16, 19, 22, 23, 29, 34, 39 |
 | 明确否决 / 已推翻（别照着做） | 17（已推翻）、27、28、35、41、46、49、54、61、85 |
@@ -3733,3 +3733,45 @@ Geometry 1.6342 ms、GPU frame 3.583 / 3.5898 ms、FPS 168.8，pass 表里 `HiZB
    （「仍在建」）就是这个坑：它描述的是事实，但读起来像「还在用」。
 4. **统计行的字段是对外契约**：`hizEnabled=` 一列删掉后，`docs/50-validation/test-matrix.md` 里按它
    断言的那条用例必须同步改，否则回归会挂在「找不到字符串」上。
+
+## 决策 110：片元里的 `discard` 让整条几何管线失去 early-Z —— 拆成两条管线，再按组分桶切 indirect（2026-12-01）
+
+**问题**：`default`（Sponza）场景里 GPU 提交路径比逐模型提交路径慢 17%，而它提交的三角形还少 25%。
+把两组探针并起来看才找到原因：`shaders/mrt.frag` 有 4 处 `discard`（水面裁剪、地形 LOD dither、alpha-test），
+只要着色器里可能出现 `discard`，驱动就不敢在片元前做深度测试 —— **整条管线**对所有材质失去 early-Z / hi-Z，
+与「哪个材质实际丢弃了像素」无关。
+
+**探针读数**（Release / 120 帧 / 剔前 10 帧 / 中位）：
+
+| 方案 | GPU 臂 | 逐模型臂 | 画面差异（vs 基线） |
+| 删掉 4 处 `discard` | 1.2729 ms | 1.1088 ms | —（会丢 alpha 材质） |
+| 加 `layout(early_fragment_tests) in;` | 1.2997 ms | 1.1397 ms | `mean 0.4556/255`，**12,374 像素 >8** |
+| 两条管线（本决策） | **1.2868 ms** | **1.1426 ms** | `mean 0.0116/255`，282 像素 >8 |
+
+`early_fragment_tests` 单独用的代价是显式的：测试被提到片元前，被 `discard` 的片元**也写进了深度**，
+alpha-test 边缘于是挡住后面的几何 —— 1.2 万像素的遮挡瑕疵。所以它只能当证据，不能当方案。
+
+**做法**：
+1. 同一份 `shaders/mrt.frag` 编两个变体：`#ifdef TINY_EARLY_Z` 时展开成 `layout(early_fragment_tests) in;`
+   加 `#define TINY_DISCARD() ;`，否则 `#define TINY_DISCARD() discard;`；四处丢弃点写成 `TINY_DISCARD();`。
+   CMake 在 `add_custom_target(TinyShaders ...)` 之前多一条 `glslangValidator -DTINY_EARLY_Z` 规则产出
+   `mrt_earlyz.frag.spv`；接口与 `mrt.frag` 完全一致，所以复用同一份反射头。
+2. `GeometrySystem` 建第二条几何管线 `geometryOpaquePipeline`（同一份 `PipelineConfigInfo`）。
+   逐子网格选：`opaqueEligible = (viewOverride == nullptr || viewOverride->clipMode == 0u) && !isTerrain`，
+   循环里 `Pipeline* want = subMesh.alphaMasked ? geometryPipeline.get() : geometryOpaquePipeline.get();`，
+   用 `boundPipe` 记住当前绑定，避免同管线重复绑。地形合批（dither）与反射视图（clipMode）固定走原管线。
+3. 合并批不能逐子网格选 —— 整批共用一条管线。于是把**组表按「不透明在前、alpha-test 在后」排序**
+   （`SceneGpuBatch` 的稳定排序多一个键），统计排在最前的不透明组数 `mergedOpaqueGroups`，
+   在组的边界上切两次 `vkCmdDrawIndexedIndirect`：前一段绑 early-Z 管线、后一段绑原管线。
+   这里能切是因为 `shaders/scene_cull.comp` 的命令写在 `groupIndex * 5` 处（不可见的组实例数写 0），
+   **命令槽与组下标一一对应**，不需要在着色器里再加一个「可见不透明组数」的计数。
+
+**代价与边界**：多一条管线、多一个 `.spv`、合并批多一次 indirect；
+`telemetry` 的可见集合只由第一段记账（否则三角形会翻倍成 398,400）；
+`--meshlet-*`、阴影批、地形批、体素批仍走原管线，不受影响。
+
+**四条教训**：
+1. 一个 `discard` 会拖累整条管线，不是「只有那个材质慢」——性能账要按管线记，不能按材质记。
+2. 能证明收益的探针不一定能当方案：`early_fragment_tests` 给出了同样的 0.25 ms，也给出了 1.2 万像素的瑕疵。
+3. 分桶要落在「天然有序」的东西上：组排序 + 命令槽等于组下标，比在压缩段里加第二套前缀和便宜得多。
+4. 分桶后要重新数账：telemetry 的双记只在读数翻倍时才暴露，判据脚本必须核对数字而不只看退出码。

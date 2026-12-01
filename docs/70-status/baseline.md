@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~300 行
+size: ~312 行
 updated: 2026-12-01
 ---
 
@@ -297,3 +297,16 @@ GPU frame 3.583 / 3.5898 ms，FPS 168.779 / 168.898。
 描述符与显存；② 但 `[SceneGpu] cull stats` 行短了三列（`hiz=` / `hizLevels=` / `hizEnabled=`），
 按这行做断言的回归要看 `hizTests=`；③ 60 帧 VVL `errors=0 warnings=0`、截图逐像素
 `meanAbsDiffPerChannel 0.0104/255`（差异 >8 的像素 238 / 2,073,600）—— 删的确实是死链。
+
+## 几何管线 split 后（Release，2026-12-01，决策 110）
+
+`default`（Sponza）场景，120 帧 × 2 次、剔前 10 帧、池化中位：
+
+| 臂 | Geometry ms | draws | triangles | vertices | 画面（vs 改动前基线） |
+| 默认（合并批） | 1.2868 | 2 | 203,296 | 609,888 | `mean 0.0116/255`，282 像素 >8 |
+| `--no-merged-buffers` | 1.1426 | 104 | 270,459 | 811,377 | 同上量级 |
+
+读法：
+- 与决策 109 那版基线（1.6342）相比各省 0.21~0.35 ms，收益全部来自 early-Z 恢复，与 draw 数无关。
+- 两臂之间的差距从 +16.7% 缩到 **+12.6%**，剩余部分仍与视图深度复杂度相关（render-scale 0.25 与正对墙机位都会让它消失）。
+- 两条臂的 `[Validation] errors=0 warnings=0`。

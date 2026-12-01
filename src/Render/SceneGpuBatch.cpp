@@ -174,6 +174,15 @@ SceneGpuBatch::~SceneGpuBatch()
     }
 }
 
+bool SceneGpuBatch::hasAlphaMaskedGroups() const
+{
+    for (const ModelGroup& group : modelGroups)
+    {
+        if (group.merged && group.alphaMasked) return true;
+    }
+    return false;
+}
+
 bool SceneGpuBatch::useGpuPath(const FrameInfo& frameInfo) const
 {
     if (!available || !frameInfo.settings.gpuSceneEnabled)
@@ -1136,6 +1145,7 @@ void SceneGpuBatch::buildInstances(FrameInfo& frameInfo)
                     if (placement != mergedPlacements.end())
                     {
                         newGroup.merged = true;
+                        newGroup.alphaMasked = subMesh.alphaMasked;
                         newGroup.mergedFirstIndex = placement->second.firstIndex + subMesh.firstIndex;
                         newGroup.mergedBaseVertex = static_cast<int32_t>(placement->second.baseVertex);
                     }
@@ -1280,6 +1290,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                 if (placement != mergedPlacements.end())
                 {
                     newGroup.merged = true;
+                    newGroup.alphaMasked = subMesh.alphaMasked;
                     newGroup.mergedFirstIndex = placement->second.firstIndex + subMesh.firstIndex;
                     newGroup.mergedBaseVertex = static_cast<int32_t>(placement->second.baseVertex);
                 }
@@ -1400,6 +1411,9 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         const ModelGroup& right = modelGroups[b];
         if (!mergedActive && left.model != right.model)
             return left.model < right.model;
+        // 决策 110：不透明组必须连续排在最前，后面才好在组的边界上切成两次 indirect。
+        if (mergedActive && left.alphaMasked != right.alphaMasked)
+            return !left.alphaMasked;
         if (left.materialSlot != right.materialSlot)
             return left.materialSlot < right.materialSlot;
         return a < b;
@@ -1417,6 +1431,13 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         sorted.push_back(group);
     }
     modelGroups.swap(sorted);
+    // 决策 110：排在最前的不透明组数 —— 合并批按这个边界切两次 indirect。
+    mergedOpaqueGroups = 0u;
+    for (const ModelGroup& group : modelGroups)
+    {
+        if (group.alphaMasked) break;
+        ++mergedOpaqueGroups;
+    }
     cullTotals.assembleMicros += lap();
     for (const ExternalRecordCache& cache : externalRecordCache)
     {
@@ -1900,7 +1921,7 @@ void SceneGpuBatch::recordDraw(VkCommandBuffer commandBuffer, FrameInfo& frameIn
 }
 
 void SceneGpuBatch::recordDrawView(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
-                                   uint32_t viewIndex)
+                                   uint32_t viewIndex, uint32_t firstGroup, uint32_t groupCount)
 {
     if (!reportedFirstBatch && stats.submitted > 0u)
     {
@@ -1917,24 +1938,31 @@ void SceneGpuBatch::recordDrawView(VkCommandBuffer commandBuffer, FrameInfo& fra
 
     const FrameResources& res = frames[frameInfo.frameInFlightIndex];
     const ViewResources& view = res.views[viewIndex];
-    const uint32_t groupCount = static_cast<uint32_t>(modelGroups.size());
+    const uint32_t totalGroups = static_cast<uint32_t>(modelGroups.size());
+    const uint32_t first = (firstGroup < totalGroups) ? firstGroup : totalGroups;
+    const uint32_t remaining = totalGroups - first;
+    const uint32_t count = (groupCount == 0u || groupCount > remaining) ? remaining : groupCount;
+    if (count == 0u)
+        return;
     {
         tiny::statecache::bindVertexBuffer(commandBuffer, mergedMesh.vertices.buffer, 0);
         tiny::statecache::bindIndexBuffer(commandBuffer, mergedMesh.indices.buffer, 0,
                                           VK_INDEX_TYPE_UINT32);
         // 一条 multidraw：命令里的 firstInstance 决定每个组件实例从哪条实例记录取变换。
-        vkCmdDrawIndexedIndirect(commandBuffer, view.commands.buffer, 0, groupCount,
-                                 kCommandWords * sizeof(uint32_t));
+        vkCmdDrawIndexedIndirect(commandBuffer, view.commands.buffer,
+                                 static_cast<VkDeviceSize>(first) * kCommandWords * sizeof(uint32_t),
+                                 count, kCommandWords * sizeof(uint32_t));
         // 反射视图只进 GPU 队列，不进主视角 telemetry（Validate 的 draw call 判据）。
-        if (viewIndex == 0u)
+        // 决策 110：分桶后同一份可见集合只记一次账（只有第一段计数）。
+        if (viewIndex == 0u && first == 0u)
         {
             stats.drawCalls += 1;
             // 与三角形/顶点同源（两帧前的回读）：这一帧真的提交了可见几何才算一次绘制。
             if (stats.visibleGroups > 0u)
                 frameInfo.telemetry.drawCalls += 1;
             frameInfo.telemetry.triangles += stats.visibleTriangles;
+            frameInfo.telemetry.vertices += stats.visibleVertices;
         }
-        frameInfo.telemetry.vertices += stats.visibleVertices;
     }
 }
 

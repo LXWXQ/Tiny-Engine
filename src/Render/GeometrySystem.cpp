@@ -609,6 +609,12 @@ void GeometrySystem::createPipelines()
 
     geometryPipeline = std::make_unique<Pipeline>(vulkanDevice,
         TINY_SHADER_DIR "mrt.vert.spv", TINY_SHADER_DIR "mrt.frag.spv", config);
+    // 决策 110：不透明几何管线。同一份 mrt.frag 用 -DTINY_EARLY_Z 编出的变体：
+    // 片元里没有 discard，且带 layout(early_fragment_tests) —— 整条管线因此能吃到
+    // early-Z / hi-Z（实测 default 场景两条提交路径各省 0.28~0.36 ms）。
+    // 含 discard 的材质（alpha-test、地形 LOD dither、水面裁剪）仍走上面那条管线。
+    geometryOpaquePipeline = std::make_unique<Pipeline>(vulkanDevice,
+        TINY_SHADER_DIR "mrt.vert.spv", TINY_SHADER_DIR "mrt_earlyz.frag.spv", config);
     gridPipeline = std::make_unique<Pipeline>(vulkanDevice,
         TINY_SHADER_DIR "grid_mrt.vert.spv", TINY_SHADER_DIR "grid_mrt.frag.spv", config);
 
@@ -1256,12 +1262,20 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
             }
         }
 
+        // 决策 110：不透明几何走 early-Z 管线。只要这份模型里有一个 alpha-test 子网格、
+        // 或者是地形（LOD dither）、或者处在水面裁剪视图（反射），就退回原管线。
+        // 决策 110：不透明几何走 early-Z 管线；alpha-test 子网格、地形 dither、
+        // 水面裁剪视图（反射）继续用带 discard 的原管线。按子网格逐条选，
+        // 避免一份模型里有一个 alpha 材质就把整份模型拖回慢管线。
+        const bool opaqueEligible = (viewOverride == nullptr || viewOverride->clipMode == 0u) && !isTerrain;
         auto* pipe = &geometryPipeline;
         if (isSkybox)    pipe = &skyboxPipeline;
         else if (isGrid) pipe = &gridPipeline;
         else if (isSkyGeometry) pipe = &skyGeometryPipeline;
+        else if (opaqueEligible) pipe = &geometryOpaquePipeline;
 
         (*pipe)->bind(commandBuffer);
+        Pipeline* boundPipe = pipe->get();
         // F2-f / V-04：地形与体素几何都在共享 arena 里（Model 只剩元数据），
         // 其余实体仍绑自己的缓冲。
         const bool terrainArenaBacked = isTerrain && terrain != nullptr &&
@@ -1299,6 +1313,12 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
 
         for (const SubMesh& subMesh : mesh->model->getSubMeshes())
         {
+            // 决策 110：逐子网格选管线（同一种管线连续出现时不重复绑定）。
+            if (opaqueEligible)
+            {
+                Pipeline* want = subMesh.alphaMasked ? geometryPipeline.get() : geometryOpaquePipeline.get();
+                if (want != boundPipe) { want->bind(commandBuffer); boundPipe = want; }
+            }
             if (isTerrain && subMesh.isTerrainChunk)
             {
                 if (terrainGpuEntity)
@@ -1508,6 +1528,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         batchTerrainPush.clipY = viewOverride != nullptr ? viewOverride->clipY : 0.0f;
         batchTerrainPush.clipMode = viewOverride != nullptr ? viewOverride->clipMode : 0u;
 
+        // 决策 110：地形合批带 LOD dither（片元里仍有 discard），必须留在原管线。
         geometryPipeline->bind(commandBuffer);
         tiny::statecache::bindVertexBuffer(commandBuffer,
             terrainMeshArena->getVertexBuffer(), 0);
@@ -1555,15 +1576,28 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         vkCmdPushConstants(commandBuffer, pipelineLayout,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
             0, geometryVertReflect::kPushBlockSize, &batchPush);
-        geometryPipeline->bind(commandBuffer);
-        // 地形合批会把 set 3 换成 chunk 实例表，这里必须换回场景实例表，
-        // 否则实例矩阵取到地形行，网格会被画到错误位置。
+        // 决策 110：组表已按「不透明在前、alpha-test 在后」排好，命令槽与组下标一一对应
+        // （scene_cull.comp 直接写在 groupIndex * 5 处，不可见的组实例数写 0），
+        // 于是可以在组边界上切两次 indirect：前一段走 early-Z 管线，后一段走原管线。
+        const uint32_t totalGroups = sceneGpuBatch->getGroupCount();
+        const uint32_t opaqueGroups = (batchPush.clipMode != 0u) ? 0u : sceneGpuBatch->getOpaqueGroupCount();
+        // 地形合批会把 set 3 换成 chunk 实例表，这里必须换回场景实例表，否则实例矩阵取到地形行。
         VkDescriptorSet sceneSets[] =
             { sceneGpuBatch->getInstanceSet(frameInfo.frameInFlightIndex, viewIndex) };
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 pipelineLayout, 3, 1, sceneSets, 0, nullptr);
         frameInfo.telemetry.descriptorBinds += 1u;
-        sceneGpuBatch->recordDrawView(commandBuffer, frameInfo, viewIndex);
+        if (opaqueGroups > 0u)
+        {
+            geometryOpaquePipeline->bind(commandBuffer);
+            sceneGpuBatch->recordDrawView(commandBuffer, frameInfo, viewIndex, 0u, opaqueGroups);
+        }
+        if (opaqueGroups < totalGroups)
+        {
+            geometryPipeline->bind(commandBuffer);
+            sceneGpuBatch->recordDrawView(commandBuffer, frameInfo, viewIndex, opaqueGroups,
+                                          totalGroups - opaqueGroups);
+        }
     }
 
     // V-04：体素 chunk 合批。实例矩阵/材质在 set 3 的专用实例表里，
@@ -1579,7 +1613,9 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         batchVoxelPush.clipY = viewOverride != nullptr ? viewOverride->clipY : 0.0f;
         batchVoxelPush.clipMode = viewOverride != nullptr ? viewOverride->clipMode : 0u;
 
-        geometryPipeline->bind(commandBuffer);
+        // 决策 110：体素批次没有 alpha-test 材质，水面裁剪视图除外。
+        (batchVoxelPush.clipMode != 0u ? geometryPipeline : geometryOpaquePipeline)
+            ->bind(commandBuffer);
         tiny::statecache::bindVertexBuffer(commandBuffer,
             terrainMeshArena->getVertexBuffer(), 0);
         tiny::statecache::bindIndexBuffer(commandBuffer,
