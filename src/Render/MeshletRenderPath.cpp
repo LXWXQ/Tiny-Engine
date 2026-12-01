@@ -34,6 +34,8 @@ namespace tiny::meshletrender
         VkShaderModule vertModule = VK_NULL_HANDLE;
         VkShaderModule fragModule = VK_NULL_HANDLE;
         uint32_t clusterCount = 0u;
+        float boundsRadius = 0.0f;
+        float boundsCenter[3] = {0.0f, 0.0f, 0.0f};
         uint32_t indexCount = 0u;
         uint32_t vertexCount = 0u;
 
@@ -101,6 +103,34 @@ namespace tiny::meshletrender
         impl->clusterCount = static_cast<uint32_t>(asset.clusters.size());
         impl->vertexCount = static_cast<uint32_t>(asset.positions.size() / 3u);
         impl->indexCount = static_cast<uint32_t>(asset.indices.size());
+        // 包围球半径：装配按它把整颗几何摆在相机前方（v1 没有模型矩阵，摆位只能靠这里算）。
+        float minBounds[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+        float maxBounds[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+        for (size_t i = 0u; i + 2u < asset.positions.size(); i += 3u)
+        {
+            for (uint32_t axis = 0u; axis < 3u; ++axis)
+            {
+                minBounds[axis] = std::min(minBounds[axis], asset.positions[i + axis]);
+                maxBounds[axis] = std::max(maxBounds[axis], asset.positions[i + axis]);
+            }
+        }
+        float boundsCenter[3] = {0.0f, 0.0f, 0.0f};
+        for (uint32_t axis = 0u; axis < 3u; ++axis)
+        {
+            boundsCenter[axis] = 0.5f * (minBounds[axis] + maxBounds[axis]);
+        }
+        float squaredRadius = 0.0f;
+        for (size_t i = 0u; i + 2u < asset.positions.size(); i += 3u)
+        {
+            const float dx = asset.positions[i + 0u] - boundsCenter[0];
+            const float dy = asset.positions[i + 1u] - boundsCenter[1];
+            const float dz = asset.positions[i + 2u] - boundsCenter[2];
+            squaredRadius = std::max(squaredRadius, dx * dx + dy * dy + dz * dz);
+        }
+        impl->boundsRadius = std::sqrt(squaredRadius);
+        impl->boundsCenter[0] = boundsCenter[0];
+        impl->boundsCenter[1] = boundsCenter[1];
+        impl->boundsCenter[2] = boundsCenter[2];
 
         if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(impl->vertexCount) * 3u * sizeof(float),
                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, impl->vertices, error))
@@ -311,6 +341,17 @@ namespace tiny::meshletrender
     uint32_t MeshletRenderPath::vertexCount() const
     {
         return impl_ ? impl_->vertexCount : 0u;
+    }
+
+    float MeshletRenderPath::boundsRadius() const
+    {
+        return impl_ ? impl_->boundsRadius : 0.0f;
+    }
+
+    const float* MeshletRenderPath::boundsCenter() const
+    {
+        static const float kZero[3] = {0.0f, 0.0f, 0.0f};
+        return impl_ ? impl_->boundsCenter : kZero;
     }
 
     VkBuffer MeshletRenderPath::indirectCommands() const

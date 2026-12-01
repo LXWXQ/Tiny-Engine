@@ -39,7 +39,7 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
-| P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp`、`src/Render/MeshletRenderPath*`、`shaders/meshlet.vert|.frag` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 第一步已落 `61df1d2`（自检 54.7% 覆盖、帧内 draw+1、VVL 0）；下一步接 `recordCull` 命令表 + 帧内像素取证 | 2026-12-01 |
+| P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp`、`src/Render/MeshletRenderPath*`、`shaders/meshlet.vert|.frag` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 已有 `61df1d2`（自检 + 帧内 draw+1、VVL 0）+ 决策 103 的帧内取证（`build\meshlet-on4.png` 茶壶铺满，draw 3 / +1337 三角）；下一步接 `recordCull` 命令表 | 2026-12-01 |
 | P6-1v2-法线 | dev | W-1 | `wt/p6-1v2` | `cc8fce1` | 无接缝（格式 v2 在任务包冻结） | `tools/meshlet/**` | `clusters.idx` v2：`fileFlags` bit0 = 带法线段，法线段附在索引段之后 | 交 v2 文件 + v1 逐字节不变 | 2026-12-01 |
 | P2-merged-regress | dev | W-2 | `wt/p2-merged-regress` | `4b13feb` | 无接缝 | `src/Render/SceneGpuBatch.{h,cpp}` | 归因「合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%）」，并把默认档退回到不退化 | 给出机制结论 + default 不慢于 `7e7bdd2`；累计口径两条日志改名 | 2026-12-01 |
 
@@ -70,7 +70,7 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | blocked on | owner | since | next action |
 |---|---|---|---|---|
-| P6-4 | 依赖 P6-3 装配：第一步已落 `61df1d2`（`GeometrySystem::render` 里读开关 + 整批簇一条间接命令），仍缺 `recordCull` 命令表接线与帧内像素取证 | I | 2026-12-01 | 命令表接上后与 p6-2m 一并实测 |
+| P6-4 | 依赖 P6-3 装配：`GeometrySystem::render` 已能整批簇画进 G-Buffer 且帧内可见（决策 103），仍缺 `recordCull` 的 GPU 命令表消费与 `COMPUTE → DRAW_INDIRECT` barrier | I | 2026-12-01 | 命令表接上后与 p6-2m 一并实测 |
 | draw 数下降的判据 | 需要同一台机、同一构建下的前后 telemetry `draw calls` 与 GPU pass 中位数；FPS 不作判据 | W-2 | 2026-12-01 | 前后各跑 2 次 `--selftest 120 --gpu-timing-csv` |
 | P6 验收分母 | 已建立（决策 94）；Release 档仍未测 | V | 2026-12-01 | 第四波合并后按同口径复测 Release |
 | 合并批判据脆弱点 | `kMergedBatchMinGroups` 判 `modelGroups.size()`，组未建好的帧会误判回 CPU（退化不报错）或画空一帧（断言仍绿） | W-2 | 2026-12-01 | 随「自检进默认回归」加一条组数 0 的用例 |

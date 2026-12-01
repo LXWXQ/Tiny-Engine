@@ -38,6 +38,12 @@ namespace tiny::meshletrender
         uint32_t clusterCount() const;
         uint32_t indexCount() const;
         uint32_t vertexCount() const;
+
+    // 资产包围球的半径（世界单位）。装配用它把整颗几何摆在相机前方合适距离。
+    float boundsRadius() const;
+
+    // 资产包围球中心（世界单位，v1 资产原点的偏移）。装配要先把几何平移到原点再缩放。
+    const float* boundsCenter() const;
         VkBuffer indirectCommands() const;
         uint32_t indirectCommandCount() const;
 

@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3402 行
+size: ~3492 行
 updated: 2026-12-01
 ---
 
@@ -3400,3 +3400,46 @@ P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没�
 2. **附件数量/格式不一致不会崩，会静默不画。** 1 个附件对 5 个附件时，验证层只报 `VUID-vkCmdDrawIndexedIndirect-colorAttachmentCount-06179`，帧率、日志、退出码全都正常，只有「屏幕上什么都没有」。这类问题必须靠 `--validation-jsonl` 的 `errors=N` 来发现，不能靠肉眼。
 3. **自检的作用域要和真实作用域同构。** 自检原先只建 1 个颜色附件，改管线后它照样「通过」（因为没开验证层），等于是拿一个假的作用域在测真管线。现在自检建 5 个 G-Buffer 附件 + 深度，读回 Albedo 做 half 解码比对。
 4. 读回 `R16G16B16A16_SFLOAT` 要在 CPU 侧做 half→float，别拿 `uint8` 的旧断言直接比对 —— 旧断言的 `exact` 计数会掉到 0。
+## 决策 103：P6-3 装配在帧里真的画出茶壶 —— 视图空间是 +Z 朝前，摆位要「先平移回原点再缩放」（2026-12-01）
+
+**背景**：`MeshletRenderPath` 的独立自检 9/9 通过（256×256 离屏、覆盖率 54.7%），接进
+`GeometrySystem::render` 后帧内 `telemetry.drawCalls` 也确实 +1，`--validation-jsonl` 全绿，
+但截图上零像素。这一条把「为什么静默不画」查清并落成可复现的摆位规则。
+
+**结论**：
+1. **本项目的视图空间是 +Z 朝前**。投影矩阵第三行是 `[0, 0, 1.00002, -0.1]`、第四行 `[0, 0, 1, 0]`，
+   也就是 `clip.w = z_view`：几何在相机前方时 `z_view > 0`、`w > 0`。所以相机朝向必须取
+   `glm::normalize(glm::vec3(glm::inverse(frameInfo.viewMatrix)[2]))`，**不能加负号**（负号是 OpenGL
+   的 −Z 朝前习惯）。写反的后果不是抛错，而是整颗几何落到相机背后：`w` 变负、`ndc.z ≈ 1.002`
+   越过远平面，被裁剪器整批丢弃。
+2. **资产顶点是原始模型坐标，不是"以原点为中心"**。teapot 的包围球中心是 `(0, 0, 2.11)`、半径 1042。
+   模型矩阵必须是 `T(placement) · S(scale) · T(−boundsCenter)`：先平移到原点，再缩放，再摆到相机前方。
+   直接 `T(placement) · S(scale)` 会让缩放围绕世界原点进行，几何被甩到离相机几十个单位之外。
+3. **预览摆位规则**（`--meshlet-render <clusters.idx>` 打开，默认关）：距离固定 50 单位
+   （近平面 0.1、远平面 5000，太远会顶到 `ndc.z → 1` 被裁），缩放取
+   `previewScale = 0.8 · tan(30°) · 50 / radius`，让包围球铺满视口高度的约 80%。
+
+**验证**（同一次构建）：
+- `build-ninja\Debug\TinyEngine.exe --selftest 40 --meshlet-render build\meshlet\teapot.idx
+  --screenshot build\meshlet-on4.png --validation-jsonl build\vvl-on5.jsonl` → 茶壶在画面正中央铺满，
+  `[Validation] errors=0 warnings=0`，exit 0。
+- `[SelfTest] telemetry`：关时 `draw calls 2 | triangles 48731 | vertices 146193`，
+  开时 `draw calls 3 | triangles 50068 | vertices 147266`（差正好是 teapot 的 4011/3 与 1073）。
+- 五个自检全部 exit 0：`--meshlet-render-selftest` 9 checks、`--meshlet-selftest` 9861 断言、
+  `--meshlet-cull-selftest` 26 checks、`--visibility-buffer-selftest` 15 checks、
+  `--draw-command-list-selftest` 50 checks。
+
+**代价与边界**：
+- 还没有逐实例变换（`clusters.idx` v1 不带模型矩阵），也不消费 `MeshletCullPass::recordCull` 的
+  GPU 命令表 —— 现在每次画的是"整批簇一条 CPU 侧间接命令"，剔除结果还没接进来，这是下一步。
+- `previewDistance = 50`、`fillRatio = 0.8` 是硬编码的取证参数，等 P6-4 接场景放置后再参数化。
+- Hi-Z 生产路径仍空转（`MeshletCullView` 不带深度金字塔）。
+
+**踩到的坑**：
+- **验证层全绿不等于有像素**。附件数量/格式不一致时 VVL 会报（决策 102），但矩阵写错时 VVL 一句不说，
+  只能靠截图 + 手算 NDC 判。
+- 把「作用域/栅格化」和「矩阵」两类故障分开的最快办法：①临时把 `depthTestEnable` 置 `VK_FALSE`；
+  ②把顶点着色器改成 `gl_Position = vec4(inPosition.xy * 0.0015, 0.5, 1.0)` 直接写裁剪空间。
+  前者出画说明深度挡了，后者出画说明矩阵错了 —— 本次是后者（洋红方块铺满屏幕）。
+- 只改 `shaders/*.vert|*.frag` 时，`ninja` 可能因为时间戳判定"无事可做"，要显式
+  `(Get-Item shaders\meshlet.vert).LastWriteTime = Get-Date` 再构建。
