@@ -1076,6 +1076,8 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
             geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(meshletPerClusterRequested);
         if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(meshletFullIndexRequested);
+        if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+            geometryPassPtr->getGeometrySystem()->setMeshletReplace(meshletReplaceRequested);
         // P6-3 装配：装载 clusters.idx 并打开整批簇路径。必须在 initAll 之后 ——
         // MeshletRenderPath 依赖 device 与已建好的几何管线布局；资产缺失时只关自己，不拦启动。
         if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
@@ -2275,6 +2277,18 @@ void FirstApp::setMeshletFullIndex(bool on)
         return;
     }
     geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(on);
+}
+
+void FirstApp::setMeshletReplace(bool on)
+{
+    meshletReplaceRequested = on;
+    // 同 setMeshletPerCluster：构造期注入块可能早于 setter，这里补一次转发。
+    // 替换绘制只影响「画哪颗」，与臂选择无关，所以不要求顺序。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletReplace(on);
 }
 
 void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)

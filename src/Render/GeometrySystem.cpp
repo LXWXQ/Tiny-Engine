@@ -13,6 +13,8 @@
 #include "Render/MeshletRenderPath.h"
 #include "Render/MeshletCullPass.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -651,6 +653,28 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
     }
     meshletRenderPath = std::move(renderPath);
 
+    // 决策 116：替换绘制的匹配键 = meshlet 资产文件名（去目录、去扩展名、转小写）。
+    // 场景里的实体带的是原始网格路径（p6-2m.obj），资产名（p6-2m.idx）与它同 stem。
+    {
+        std::string name(path != nullptr ? path : "");
+        const std::size_t slash = name.find_last_of("/\\");
+        if (slash != std::string::npos)
+        {
+            name.erase(0, slash + 1u);
+        }
+        const std::size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos)
+        {
+            name.erase(dot);
+        }
+        meshletReplaceKey.clear();
+        meshletReplaceKey.reserve(name.size());
+        for (char c : name)
+        {
+            meshletReplaceKey.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+    }
+
     // GPU 剔除：设备支持 drawIndirectCount 才有意义（vkCmdDrawIndexedIndirectCount 否则不可用）。
     if (vulkanDevice.supportsDrawIndirectCount())
     {
@@ -735,25 +759,98 @@ uint32_t GeometrySystem::meshletEmittedClusterCount() const
     return meshletCullPass->emittedClusterCount();
 }
 
+void GeometrySystem::resolveMeshletReplacement(FrameInfo& frameInfo)
+{
+    if (!meshletReplace || meshletReplacementFrame == frameInfo.frameNumber)
+    {
+        return;
+    }
+    meshletReplacementFrame = frameInfo.frameNumber;
+    meshletReplacementValid = false;
+    meshletReplacedModel = nullptr;
+    if (!meshletReplaceKey.empty())
+    {
+        auto view = frameInfo.registry.view<MeshComponent, WorldTransformComponent>();
+        for (entt::entity entity : view)
+        {
+            const MeshComponent& mesh = view.get<MeshComponent>(entity);
+            if (!mesh.model)
+            {
+                continue;
+            }
+            std::string source = mesh.model->getSourcePath();
+            std::transform(source.begin(), source.end(), source.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (source.find(meshletReplaceKey) == std::string::npos)
+            {
+                continue;
+            }
+            const WorldTransformComponent& world = view.get<WorldTransformComponent>(entity);
+            meshletReplacedModel = mesh.model.get();
+            meshletReplacementMatrix = world.matrix;
+            meshletReplacementValid = true;
+            break;
+        }
+    }
+    if (sceneGpuBatch != nullptr)
+    {
+        sceneGpuBatch->setExcludedModel(meshletReplacementValid ? meshletReplacedModel : nullptr);
+    }
+    if (!meshletReplaceLogged)
+    {
+        meshletReplaceLogged = true;
+        if (meshletReplacementValid)
+        {
+            std::cout << "[meshlet-render] replace draw | key " << meshletReplaceKey
+                      << " | excluded from merged batch, meshlet uses its world matrix" << std::endl;
+        }
+        else
+        {
+            std::cerr << "[meshlet-render] replace draw: 场景里没找到与 " << meshletReplaceKey
+                      << " 同名的模型，仍按预览摆位画" << std::endl;
+        }
+    }
+}
+
+glm::mat4 GeometrySystem::meshletModelMatrix(const FrameInfo& frameInfo) const
+{
+    if (meshletReplacementValid)
+    {
+        // 决策 116：替换绘制 —— 直接用被替换实体的世界矩阵。资产顶点本来就是模型空间，
+        // 所以既不加预览距离、也不做「移到原点」的居中平移。
+        return meshletReplacementMatrix;
+    }
+    // 预览摆位（P6-3 起的默认姿态）：整颗几何铺在相机正前方 50 单位处、占视口高度 80%。
+    // 视图空间是 +Z 朝前（投影矩阵 w = z_view），所以相机朝向取 inverseView 的第三列、不加负号。
+    const glm::mat4 inverseView = glm::inverse(frameInfo.viewMatrix);
+    const glm::vec3 cameraPosition(inverseView[3]);
+    const glm::vec3 cameraForward = glm::normalize(glm::vec3(inverseView[2]));
+    const float assetRadius = meshletRenderPath->boundsRadius() > 1.0e-3f
+                                  ? meshletRenderPath->boundsRadius()
+                                  : 1.0f;
+    const float previewDistance = 50.0f;
+    const float previewScale =
+        (0.8f * std::tan(glm::radians(30.0f)) * previewDistance) / assetRadius;
+    const glm::vec3 placement = cameraPosition + cameraForward * previewDistance;
+    // 资产顶点是照着原始模型坐标存的，包围球中心不在原点；先把它移到原点再缩放。
+    const float* assetCenter = meshletRenderPath->boundsCenter();
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), placement);
+    model = glm::scale(model, glm::vec3(previewScale));
+    model = glm::translate(model, glm::vec3(-assetCenter[0], -assetCenter[1], -assetCenter[2]));
+    return model;
+}
+
 void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent)
 {
     if (!meshletGpuCullReady() || commandBuffer == VK_NULL_HANDLE || !meshletRenderPath || !meshletRenderPath->ready())
     {
         return;
     }
-    // 与 render() 里的摆位必须是同一套算式：两处输入相同（frameInfo + 资产包围球），
-    // 所以算出来的矩阵一致；这里多算一遍而不是缓存，避免反射视图把主视图的矩阵带进去。
+    // 决策 116：摆位不再在两处各写一遍 —— 剔除与绘制共用 meshletModelMatrix()，
+    // 替换绘制时它是实体的世界矩阵，否则是预览姿态。
     const glm::mat4 inverseView = glm::inverse(frameInfo.viewMatrix);
     const glm::vec3 cameraPosition(inverseView[3]);
-    const glm::vec3 cameraForward = glm::normalize(glm::vec3(inverseView[2]));
-    const float assetRadius = meshletRenderPath->boundsRadius() > 1.0e-3f ? meshletRenderPath->boundsRadius() : 1.0f;
-    const float previewDistance = 50.0f;
-    const float previewScale = (0.8f * std::tan(glm::radians(30.0f)) * previewDistance) / assetRadius;
-    const glm::vec3 placement = cameraPosition + cameraForward * previewDistance;
-    const float* assetCenter = meshletRenderPath->boundsCenter();
-    glm::mat4 model = glm::translate(glm::mat4(1.0f), placement);
-    model = glm::scale(model, glm::vec3(previewScale));
-    model = glm::translate(model, glm::vec3(-assetCenter[0], -assetCenter[1], -assetCenter[2]));
+    const glm::mat4 model = meshletModelMatrix(frameInfo);
     const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
 
     tiny::meshlet::MeshletCullView cullView{};
@@ -1057,6 +1154,9 @@ void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
     {
         const MeshComponent* mesh = frameInfo.registry.try_get<MeshComponent>(entity);
         if (!mesh || !mesh->model)
+            continue;
+        // 决策 116：这颗模型已交给 meshlet 替换绘制，CPU 路径不要再画一遍。
+        if (meshletReplacementValid && mesh->model.get() == meshletReplacedModel)
             continue;
 
         const WorldTransformComponent* worldTransform =
@@ -1722,28 +1822,10 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
     // 因此对既有帧没有任何影响。反射视图不画（只有主视图有装配好的资产）。
     if (meshletRenderEnabled && !reflection && meshletRenderPath && meshletRenderPath->ready())
     {
-        // v1 资产没有逐实例模型矩阵，装配自己把整颗几何摆到相机正前方：
-        // 视图空间是 +Z 朝前（投影矩阵 w = z_view），所以相机朝向取 inverseView 的第三列，不加负号。
-        // 距离固定 50 单位（远平面 5000、近平面 0.1，太远会顶到深度 1.0 被裁掉），
-        // 用缩放把包围球铺成视口高度的 80%。
-        const glm::mat4 inverseView = glm::inverse(frameInfo.viewMatrix);
-        const glm::vec3 cameraPosition(inverseView[3]);
-        const glm::vec3 cameraForward = glm::normalize(glm::vec3(inverseView[2]));
-        const float assetRadius = meshletRenderPath->boundsRadius() > 1.0e-3f
-                                      ? meshletRenderPath->boundsRadius()
-                                      : 1.0f;
-        const float previewDistance = 50.0f;
-        const float fillRatio = 0.8f;
-        const float previewScale =
-            (fillRatio * std::tan(glm::radians(30.0f)) * previewDistance) / assetRadius;
-        const glm::vec3 placement = cameraPosition + cameraForward * previewDistance;
-
-        // 资产顶点是照着原始模型坐标存的，包围球中心不在原点；先把它移到原点再缩放，
-        // 否则"缩放 + 平移"的顺序会让几何飞到别处（第一版就是这么丢掉像素的）。
-        const float* assetCenter = meshletRenderPath->boundsCenter();
-        glm::mat4 model = glm::translate(glm::mat4(1.0f), placement);
-        model = glm::scale(model, glm::vec3(previewScale));
-        model = glm::translate(model, glm::vec3(-assetCenter[0], -assetCenter[1], -assetCenter[2]));
+        // 决策 116：摆位统一由 meshletModelMatrix 给 —— 替换绘制时是被替换实体的世界矩阵，
+        // 否则是「相机正前方 50 单位、占视口高度 80%」的预览姿态。剔除侧用的是同一个函数，
+        // 两处再也不会漂移。
+        const glm::mat4 model = meshletModelMatrix(frameInfo);
         const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
 
         float viewProjectionColumnMajor[16];

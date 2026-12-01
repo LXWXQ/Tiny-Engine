@@ -85,6 +85,10 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
     const uint32_t frame = frameInfo.frameInFlightIndex;
 
+    // 决策 116：替换绘制要在几何摊平之前定下「哪颗模型交给 meshlet」，
+    // 否则 SceneGpuBatch::prepare 会先把那颗网格收进合并批次、本帧画两遍。
+    geometrySystem->resolveMeshletReplacement(frameInfo);
+
     VkClearValue clearColor{};
     clearColor.color = { { 0.0f, 0.0f, 0.0f, 0.0f } };
     VkClearValue clearDepth{};

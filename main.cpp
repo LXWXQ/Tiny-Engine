@@ -219,6 +219,8 @@ bool audioSpatialTest = false;
     // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
     bool meshletPerCluster = false;
     bool meshletFullIndex = false;
+    // 决策 116：替换绘制 —— 场景里与 meshlet 资产同名的模型退出合并批次，改由 meshlet 画。
+    bool meshletReplace = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -330,6 +332,11 @@ bool audioSpatialTest = false;
     if (arg == "--meshlet-full-index")
     {
         meshletFullIndex = true;
+        continue;
+    }
+    if (arg == "--meshlet-replace")   // 决策 116：meshlet 替换绘制
+    {
+        meshletReplace = true;
         continue;
     }
     // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
@@ -981,6 +988,7 @@ diagOptions.cubeField = value;
     if (meshletCull) app.setMeshletCullEnabled(true);
     if (meshletPerCluster) app.setMeshletPerCluster(true);   // 必须在装载资产之前
     if (meshletFullIndex) app.setMeshletFullIndex(true);     // 必须在装载资产之前
+    if (meshletReplace) app.setMeshletReplace(true);         // 决策 116：替换绘制
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);

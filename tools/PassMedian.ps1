@@ -11,6 +11,8 @@ param(
     # visible cluster N times: cluster count unchanged, per-vertex work x N.
     [int]$MeshletInstances = 1,
     [switch]$MeshletFullIndex,
+    [switch]$MeshletReplace,
+    [string]$Camera = "",
     [switch]$MeshletPerCluster,
     [string]$OutDir = "",
     [string]$VulkanSdk = $env:VULKAN_SDK
@@ -68,6 +70,7 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "Executable not found: $exe (bui
 # Fixed establishing shot, same as bench.ps1: without it the camera comes from
 # config/engine.json and two runs would not measure the same picture.
 $camera = "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765"
+if ($Camera -ne "") { $camera = $Camera }
 $largeScene = Join-Path $repoRoot "build\assets\p6-2m.scene.json"
 $emptyScene = Join-Path $repoRoot "build\assets\p6-empty.scene.json"
 $teapotIdx = Join-Path $repoRoot "build\meshlet\teapot.idx"
@@ -102,6 +105,15 @@ $scenarios = [ordered]@{
     # drawing of the same 2M-triangle mesh.
     "p6-empty"           = @("--scene", $emptyScene)
     "p6-empty-meshlet"   = @("--scene", $emptyScene, "--meshlet-cull", "--meshlet-render", $largeIdx)
+    # Decision 116 acceptance: the same mesh is replaced by the meshlet path, so
+    # the frame contains the identical content exactly once. This is the arm in
+    # which meshlet is supposed to be cheaper than plain drawing.
+    "p6-2m-meshlet-replace" = @("--scene", $largeScene, "--meshlet-cull", "--meshlet-render", $largeIdx, "--meshlet-replace")
+    # Decision 116 multi-object: 512 injected cubes share the frame with the 2M
+    # heightfield. Plain draws both through the merged batch; the meshlet arm
+    # replaces the heightfield, so the frame is a mixed submission.
+    "p6-multi"              = @("--scene", $largeScene, "--cube-field", "512")
+    "p6-multi-meshlet-replace" = @("--scene", $largeScene, "--cube-field", "512", "--meshlet-cull", "--meshlet-render", $largeIdx, "--meshlet-replace")
 
 }
 if (-not $scenarios.Contains($Scenario)) {
@@ -116,6 +128,9 @@ if ($MeshletPerCluster) {
 }
 if ($MeshletFullIndex) {
     $engineArgs += @("--meshlet-full-index")
+}
+if ($MeshletReplace) {
+    $engineArgs += @("--meshlet-replace")
 }
 
 $missing = @()

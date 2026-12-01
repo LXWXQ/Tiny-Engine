@@ -250,6 +250,11 @@ cubeFieldBuilt = 0;
     // 模型被销毁后释放缓存的子网格 AABB，避免指针复用带来的错配。
     void forgetModel(const Model* model);
 
+    // 决策 116：把某个模型排除在摊平批次之外 —— meshlet 替换绘制时那颗网格改由
+    // meshlet 命令画，不能再进合并批次（否则一帧画两遍，几何价格直接翻倍）。
+    void setExcludedModel(const Model* model) { excludedModel = model; }
+    const Model* getExcludedModel() const { return excludedModel; }
+
 
     // 退出时打一行累计剔除统计（--stats-frame 调用）。回读值滞后两帧，这里只做观测。
     void logCullSummary() const;
@@ -444,6 +449,8 @@ float cubeFieldDistance = 26.0f;
     // P2 实例级剔除：开着时命令的实例区间换成紧凑区间，顶点着色器经 remap 取记录；
     // 关掉是整体回退（--no-instance-cull），画面应与开着时逐像素一致。
     bool instanceCullEnabled = true;
+    // 决策 116：被 meshlet 替换绘制的模型，摊平循环里跳过。
+    const Model* excludedModel = nullptr;
     // A2：反射视图的剔除只打一次日志，说明它真的跑起来了。
     bool reportedReflectionView = false;
 

@@ -447,3 +447,30 @@ Release / 120 帧 / 丢 10 帧 / 取中位；p6-2m 场景，同一构建同一�
 验证：三自测（`--meshlet-selftest` / `--meshlet-cull-selftest` / `--meshlet-render-selftest`）全 PASS；
 `[Validation] errors=0 warnings=0`；8 字节量化顶点与 16 字节版本的截图差 468/858,060 像素（0.055%，
 均值 0.03/通道），截图在 `build-ninja/passtime/arm115-shots/run.png`。
+
+
+### ④ 第六步：meshlet 替换绘制 + 多物体 + LOD 过渡（2026-12-01，决策 116）
+
+Release / 120 帧 / 丢 10 / 中位 / Runs 4 / p6-2m：
+
+| 臂 | Geometry | SceneGpuCull | draw calls | 三角形提交 |
+| plain `p6-2m` | 0.6499 | 0.0113 | 1 | 2,000,000 |
+| `p6-2m-meshlet-replace` | 0.4516 | 0.0853 | 1 | 491,538 |
+| `p6-multi`（+512 立方体） | 0.6913 | 0.0117 | 1 | 2,004,716 |
+| `p6-multi-meshlet-replace` | 0.4862 | 0.0952 | 2 | 4,716 + 491,538 |
+
+- 单物体 −30.5%、多物体 −29.7%；三角形提交与 VS 调用都降到原来的四分之一。
+- 替换位姿下可见集合被切成 591 个 run（预览姿态只有 1 个）。
+
+LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
+
+| 距离 | Geometry | emitted（L0/L1/L2） | 三角形 |
+| ×1 | 0.5876 | 7,649 / 331 / 0 | 491,538 |
+| ×4 | 0.5602 | 7,725 / 692 / 0 | 515,053 |
+| ×16 | 0.5152 | 5,767 / 2,299 / 0 | 477,857 |
+| ×32 | 0.1896 | 29 / 4,416 / 0 | 232,783 |
+| ×64 | 0.1024 | 0 / 5,034 / 0 | 263,044 |
+
+- 切换点很晚（16× → 32× 之间整层换掉）；第三层在 0~64× 全程没被选中。
+- 截图：`build-ninja\passtime\arm116-shots\{engine-plain,engine-replace,engine-replace-high}.png`。替换臂画面为探针着色（橙色、无雾），贴地相机下有一条黑带（球-近平面剔除挖洞），抬高到 y=20 后消失。
+- 自测：`--meshlet-selftest` / `--meshlet-cull-selftest` / `--meshlet-render-selftest build\meshlet\p6-2m.idx` 全 PASS；`[Validation] errors=0 warnings=0`。

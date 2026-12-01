@@ -50,6 +50,11 @@ public:
     void setMeshletFullIndex(bool on) { meshletFullIndex = on; }
     bool meshletPerCluster = false;
     bool meshletFullIndex = false;
+    // 决策 116（P6 ④ 第六步）：替换绘制。打开后场景里与 meshlet 资产同名的那颗模型
+    // 退出合并批次，改由 meshlet 用它的世界矩阵画 —— 这是「meshlet 代替普通绘制」
+    // 的验收臂，也是 LOD 过渡场景的基础。
+    void setMeshletReplace(bool on) { meshletReplace = on; }
+    bool meshletReplace = false;
     // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
     void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
     bool meshletRenderEnabled = false;
@@ -60,6 +65,11 @@ public:
     // 在 SceneGpuCull 那个无附件 pass 里调；随后 Geometry pass 里的 render() 只负责画。
     bool meshletGpuCullReady() const;
     void recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent);
+
+    // 决策 116：每帧第一次调用时把「被替换的那颗模型」找出来（按 meshlet 资产文件名匹配
+    // Model::getSourcePath()），缓存它的世界矩阵，并让 SceneGpuBatch 把它排除出摊平批次。
+    // 必须在几何摊平之前调用（GeometryPass::addToGraph 开头），否则第一帧会画两遍。
+    void resolveMeshletReplacement(FrameInfo& frameInfo);
 
     // 诊断：GPU 剔除那一臂实际画了多少簇、多少三角形。telemetry 数不到它们
     // （命令由 GPU 写、CPU 不回读），所以验收读数单独从这里取。
@@ -123,6 +133,15 @@ private:
     bool meshletSingleCommandReady = false;
     // 决策 114 起的缺省臂：run 合并命令（需要 indexBase 表 + 剔除侧 run 阶段）。
     bool meshletRunCommandReady = false;
+    // 决策 116：替换绘制的匹配键（meshlet 资产文件名，小写、去扩展名）与解析结果。
+    // 每帧最多解析一次，剔除与绘制两处共用同一矩阵（meshletModelMatrix）。
+    std::string meshletReplaceKey;
+    const Model* meshletReplacedModel = nullptr;
+    glm::mat4 meshletReplacementMatrix{ 1.0f };
+    bool meshletReplacementValid = false;
+    uint64_t meshletReplacementFrame = ~0ull;
+    bool meshletReplaceLogged = false;
+    glm::mat4 meshletModelMatrix(const FrameInfo& frameInfo) const;
     // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
     uint32_t meshletLastFrameIndex = 0u;
     std::unique_ptr<Pipeline> skyboxPipeline;

@@ -74,7 +74,7 @@ SPIR-V 反射生成 `reflect.h`（TM-12）、80 项回归。
 ### 0.4 进度总表（2026-12-01 复核）
 
 一句话：**P0/P1/P4/P5 已落地，P2 留着一处未结案的「每片元」回归，P3 只有命令表骨架与状态缓存，
-P6 差「替换绘制」最后一步，P7/P8 未开工。** 本节只记「是否达标 + 证据落点 + 未结项」；
+P6 主线完成（含替换绘制，差材质/雾与剔除边界），P7/P8 未开工。** 本节只记「是否达标 + 证据落点 + 未结项」；
 逐次实测数字在 [baseline](../70-status/baseline.md) 与 [milestones](../70-status/milestones.md)，
 单项技术的判定在 [borrowed-techniques](borrowed-techniques.md)，本节不复写。
 
@@ -86,7 +86,7 @@ P6 差「替换绘制」最后一步，P7/P8 未开工。** 本节只记「是�
 | P3 绘制命令与 PSO | **一半** | T-09 已落地一半：`src/Render/MeshDrawCommandList.{h,cpp}` 骨架 + `StateCache` 只接 `GeometryPass`（`[StateCache] saved=34.5%`、`pipelineBinds/frame=27.5 redundant=9.5`） | P3-3 把 `LightingPass` 也切到命令表；P3-4 `PSOCacheKey` + 启动后延迟预热 + 缺失计数（`src/RHI/PipelineCache.*` 现在是 `VkPipelineCache`，不是这套）；`MeshDrawCommandList` 目前**零消费者之外的路**，深度排序键也还没接进提交（决策 108 的下一步就压在它身上） |
 | P4 虚拟阴影图 | **完成** | P4-1~P4-6 + P4-4b/4c/4d/4e：`src/Render/SparsePageAllocator.{h,cpp}`、`src/Render/VirtualShadowMap.{h,cpp}`、`shaders/lighting.frag` 走页表采样（CSM 保留回退）；「P4 验收②」「P4-4e VSM 接管方向光阴影」已记入 milestones | 无（texel 密度「≥ CSM 8 倍」这一条没有单列测量） |
 | P5 成像链 | **完成** | `GBuffer.h:31 Velocity = R16G16_SFLOAT`（P5-1）；`mrt.vert`/`mrt.frag` 算当前/上一帧裁剪位置；`shaders/taa.frag:71-75` 用 velocity 重投影、`:42-49` YCoCg、`:103`/`:178-179` 薄几何与去遮挡启发式（P5-3）；`shaders/present.frag:25` 运动模糊改读 velocity（P5-4）；`src/Render/TemporalUpscaler.h` 接缝 + `TAAPass.cpp:368 getInputs()`（P5-5） | 验收「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」都没有量过；`--velocity-probe` 只有统计，不是判据 |
-| P6 meshlet 几何 | **主线完成，差替换绘制** | 决策 91~115：`src/Render/MeshletCullPass.*`（GPU 剔除，`SceneGpuCull` 0.0824 ms，42,347 簇 3 层 / 12 趟）、`src/Render/MeshletRenderPath.*`（run 合并单命令，命令 8,066 → 1）、`src/Render/VisibilityBuffer.*`（P6-5 探针）；空场景验收：meshlet 421,794 面 0.0828 ms（0.196 ns/面）vs plain 2M 面 0.6230 ms（0.312 ns/面）= **4.0× 便宜** | ① ④ 第六步「接进场景做替换绘制」未做 —— 基准场景里 meshlet 仍是叠加绘制，账面「+0.093 ms」不成立（决策 115）；② HZB 没有生产者（级联 HZB 已按决策 109 退役）；③ 可见性缓冲未接进 G-Buffer，P6-5 停在独立探针 |
+| P6 meshlet 几何 | **主线完成（含替换绘制）** | 决策 91~116：`src/Render/MeshletCullPass.*`（GPU 剔除，`SceneGpuCull` 0.0824 ms，42,347 簇 3 层 / 12 趟）、`src/Render/MeshletRenderPath.*`（run 合并单命令，命令 8,066 → 1）、`src/Render/VisibilityBuffer.*`（P6-5 探针）；替换绘制验收（决策 116）：Geometry 0.6499 → 0.4516 ms（单物体 **-30.5%**）、0.6913 → 0.4862（+512 立方体 -29.7%），三角形提交 2,000,000 → 491,538、VS 调用 6,000,000 → 1,474,614；空场景对照 421,794 面 0.0828 ms vs plain 2M 面 0.6230 ms | ① meshlet 臂仍是探针着色（橙色、无雾），还不能与 plain 逐像素比；② 贴地相机下球-近平面剔除挖洞；③ LOD 切换点在 32x 附近、第三层（2,017 簇）全程没被选中；④ HZB 没有生产者（按决策 109 退役）；⑤ 可见性缓冲未接进 G-Buffer |
 | P7 光照扩展 | **未开工** | 无 `src/Render/DistanceField.*`；P4-1 的页分配器已可直接复用 | P7-1~P7-5 全部（18 人日） |
 | P8 工具与工程化 | **未开工** | 无 `src/Core/CVar.h`、`src/Render/ViewExtension.h`、`src/RHI/PipelineStats.h` | P8-1~P8-4 全部；现状是**每加一个开关要改 4 处**（`main.cpp` / `Application.{h,cpp}` / `CliCatalog.cpp` / `tools/PassMedian.ps1`），决策 110~115 的截图比对还都是临时 Pillow 脚本 |
 
@@ -678,7 +678,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P6 meshlet 几何（22 人日）
 
 **目标**：几何细节不再受「draw 数 + 顶点着色器调用量」限制，
-**状态（2026-12-01）**：**主线完成，差替换绘制**。离线切分（3 层：32,264 / 8,066 / 2,017 簇）、打包位域往返 9,861 条断言、GPU 簇剔除（`SceneGpuCull` 0.3514 → 0.0824 ms）、串行压缩改确定性并行、可见性缓冲探针、单命令提交（决策 111~115）全部落地。未结项：④ 第六步「接进场景做替换绘制」（现在是叠加绘制，账面 +0.093 ms 不成立）；HZB 无生产者；可见性缓冲未接 G-Buffer。
+**状态（2026-12-01）**：**主线完成（含替换绘制）**。离线切分（3 层：32,264 / 8,066 / 2,017 簇）、打包位域往返 9,861 条断言、GPU 簇剔除（`SceneGpuCull` 0.3514 → 0.0824 ms）、串行压缩改确定性并行、可见性缓冲探针、单命令提交（决策 111~115）、接进场景做替换绘制（决策 116：Geometry 0.6499 → 0.4516 ms，单物体 -30.5%；+512 立方体混合帧 -29.7%）全部落地。未结项：① meshlet 臂仍是探针着色，不能与 plain 逐像素比；② 贴地相机下球-近平面剔除挖洞；③ LOD 切换点在 32x 附近、第三层全程没被选中；④ HZB 无生产者；⑤ 可见性缓冲未接进 G-Buffer。
 把「画什么」从 CPU 生成的间接参数交给 GPU 的 cluster 层级决定。
 
 **任务**
@@ -799,7 +799,7 @@ P4 -> P5 -> P7 是次关键路径，共 50 人日，可与主路径部分重叠�
 | P3 | 状态切换次数 | -40% | 最长帧 ≤ 中位帧 3 倍 | **-34.5%**（`[StateCache] saved=34.5%`、`pipelineBinds/frame=27.5 redundant=9.5`）；最长帧判据未量 |
 | P4 | 近处阴影 texel 密度 | ≥ CSM 的 8 倍 | 静态场景阴影 GPU 时间 -60% | VSM 已接管方向光阴影，阴影 Pass 时间与验收②记入 milestones；密度倍数未单列 |
 | P5 | velocity 误差 | < 0.5 像素 | 静态区域时域方差 -30% | 两条都**未量**；velocity 通路本身已进 TAA 与运动模糊 |
-| P6 | 几何阶段 GPU 时间 | -40% | 顶点着色器调用量 -60% | 叠加绘制下 0.7460 vs plain 0.6528 ms（不成立）；替换绘制按空场景推 ≈0.16 ms；VS 调用量 1,265,382 vs 6,000,000 = **-79%**（达标） |
+| P6 | 几何阶段 GPU 时间 | -40% | 顶点着色器调用量 -60% | 替换绘制 0.4516 vs plain 0.6499 ms = **-30.5%**（未到 -40%，单物体）；VS 调用量 1,474,614 vs 6,000,000 = **-75%**（达标） |
 | P7 | 远平面遮蔽方差 | ≥ SSAO 的 60% | 天空色差 < 2%；总增量 ≤ 3ms | 未开工 |
 | P8 | 新特性改动文件数 | ≤ 2 | — | 未开工；现状加一个开关要改 4 处 |
 

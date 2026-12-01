@@ -1073,6 +1073,11 @@ void SceneGpuBatch::buildInstances(FrameInfo& frameInfo)
         const MeshComponent& mesh = view.get<MeshComponent>(entity);
         const WorldTransformComponent& worldTransform = view.get<WorldTransformComponent>(entity);
         const Model* model = mesh.model.get();
+        // 决策 116：这颗模型由 meshlet 替换绘制，别再进合并批次。
+        if (excludedModel != nullptr && model == excludedModel)
+        {
+            continue;
+        }
         const std::vector<SubMesh>& subMeshes = model->getSubMeshes();
         const auto boundsStart = std::chrono::steady_clock::now();
         const std::vector<SubMeshBounds>& boundsList = subMeshBoundsFor(*model, frameInfo.frameNumber);
