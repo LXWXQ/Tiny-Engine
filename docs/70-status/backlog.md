@@ -26,14 +26,15 @@ updated: 2026-12-01
 | 任务 | 当前进展 | 下一步 |
 |---|---|---|
 | P6 验收分母（Release） | 已完成（决策 105）：`p6-2m` 单网格 200 万三角形 Geometry 中位 0.6557 ms / 6,000,000 顶点槽；分子由 `[meshlet] submitted clusters|triangles|vertex slots` 输出 | 验收按「几何阶段 ≤0.393 ms、VS 槽 ≤2.4M」判，同机同构建同统计窗口 |
-| P6-4 并行压缩 | `stageCompact` 由单 invocation 顺序扫簇，≈102.4 ns/簇（42,347 簇 = 4.3891 ms），比它省下的 3.13 ms 几何还贵 | 改确定性并行压缩（分块计数 + 前缀和 + 并行写，保留无原子可复现性质），目标 42k 簇 < 0.4 ms，然后重跑 `PassMedian.ps1` |
+| P6-4 并行压缩 | 已完成（决策 106）：stage 5..9 分块计数 + 超块扫描 + 并行写，无原子、顺序由簇索引唯一决定；`meshlet-2m-cull` 的 SceneGpuCull 4.3891 → 0.3313 ms，提交量 8,066 簇 / 421,794 三角形一格未变 | 8 条 parity case 带 `serial=same`；teapot 因 5 次 dispatch 固定成本 +0.0082 ms |
+| P6 几何收益归因 | 修完压缩后 `meshlet-2m-cull` 的 Geometry 2.2898 ms，仍是分母 0.6557 ms 的 3.5 倍、plain 路径 1.6343 ms 的 1.4 倍；而提交顶点槽只有 516,224（plain 609,888）—— 顶点更少却更慢 | 量「每簇/每三角形固定开销」与顶点复用率（簇内 64 顶点无跨簇复用、meshlet VS 解包成本），先拆开这两项再决定 P6 是否继续投 |
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 合并批回归 | 合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%） | 定位归因，使 default 不慢于 `7e7bdd2` |
 
 **已知阻塞**
 
-- 剔除 pass 的串行压缩本身已是瓶颈（决策 105）：42,347 簇 4.3891 ms，比它省下的几何还贵；并行压缩落地前，P6 的「−40%」不可能成立。
+- 剔除 pass 的串行压缩已解决（决策 106：4.3891 → 0.3313 ms），但几何阶段本身仍比 plain 路径慢（决策 106 结论 2），P6 的「−40%」取决于每簇固定开销能否压下去。
 - `[SelfTest] telemetry` 的 `triangles` 不含 GPU 命令表驱动的 meshlet 三角形（决策 104），拿它当分母会漏掉被剔除的那部分。
 - Hi-Z 金字塔没有生产者：`MeshletCullView` 不带深度内容，生产帧遮挡否决恒跳过，剔除只有视锥 + LOD 两级。
 - 「与 P3 命令表同帧可切」未达成：P6 走自建命令表，`MeshDrawCommandList` 仍无 GPU 消费端。

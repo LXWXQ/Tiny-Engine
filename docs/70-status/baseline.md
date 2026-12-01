@@ -4,7 +4,7 @@ title: 三场景性能基线
 type: status
 scope: tools/bench.ps1, src/RHI/FrameStats.h, src/RHI/FrameStats.cpp, src/RHI/ResourceStats.h, src/RHI/ResourceStats.cpp, src/RHI/RenderGraph.cpp, src/RHI/Pipeline.cpp, src/Render/SceneGpuBatch.cpp
 read-when: 改渲染图 / 屏障 / 管线绑定之前要一份可对比的数字，或怀疑性能回退时
-size: ~219 行
+size: ~228 行
 updated: 2026-12-01
 ---
 
@@ -216,4 +216,13 @@ P2 的验收口径因此定为：**Release 构建 + 稳态重建帧**（首帧�
 - `p6-2m` 是 P6 判据的**分母**（单网格直画 200 万三角形）：几何阶段 −40% 门槛 `0.393 ms`，VS 调用 −60% 门槛 `2,400,000` 个顶点槽。
 - `default` 的 203,296 个三角形比 2M 那档慢 2.5 倍 —— 几何时间不由三角形数决定（决策 99、105）。
 - meshlet 臂的三角形/槽数取自 `[meshlet] submitted ...`，不是 `[SelfTest] telemetry`（后者数不到 GPU 命令表那一笔，见决策 104）。
-- `meshlet-2m-cull` 的 `SceneGpuCull` 4.3891 ms 是串行压缩的代价（≈102.4 ns/簇），比它省下的 3.13 ms 几何还多。并行压缩落地后必须重测同一张表，不能拿旧的 pass 时间作对照。
+- `meshlet-2m-cull` 的 `SceneGpuCull` 4.3891 ms 是串行压缩的代价（≈102.4 ns/簇）。该段已改成并行（决策 106），上表的 4.3891 只作历史对照，现行数字见下一节。
+
+## P6-4 并行压缩后（Release，2026-12-01）
+
+| 场景 | Geometry ms | SceneGpuCull ms | draws | 提交三角形 | 提交 VS 槽 | GPU frame ms | FPS |
+|---|---|---|---|---|---|---|---|
+| `meshlet-2m-cull` | 2.2898 | 0.3313 | 3 | 421,794（8,066/42,347 簇） | 516,224 | 4.669 | 140.3 |
+| `meshlet-teapot-cull` | 1.6307 | 0.0636 | 3 | 1,006（13/21 簇） | 832 | 3.713 | 172.3 |
+
+读法：压缩段从 4.3891 降到 0.3313 ms（−92.5%），提交量一格未变；串行循环只剩 `numSupers` 次迭代（42k 簇 = 11 次），剩下的 0.33 ms 由 5 次 dispatch 的固定开销与簇表重复遍历决定。teapot 一档反而 +0.0082 ms，固定成本在小分母上要单报。

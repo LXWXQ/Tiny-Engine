@@ -19,8 +19,18 @@
 //   stage 1  bottom-up aggregation of the leaf demand (one dispatch per level)
 //   stage 2  top-down selection, one level per dispatch
 //   stage 3  serial compaction in cluster order (deterministic, matches the CPU
-//            reference byte for byte)
+//            reference byte for byte; kept as the reference the parallel path is
+//            validated against)
 //   stage 4  flat compaction for tables that are not level-major
+//   stage 5  per-chunk emitted counts (one invocation per 64-cluster chunk)
+//   stage 6  per-superchunk sums (one invocation per 64 chunks)
+//   stage 7  serial scan over the superchunk sums, plus the final counter write
+//   stage 8  per-chunk base offsets (superchunk base + intra-superchunk prefix)
+//   stage 9  parallel command writes at chunkBase + intra-chunk rank
+//
+// Stages 5..9 replace the single-invocation loop of stage 3. They keep the same
+// determinism contract: order is decided by ascending cluster index, no atomics
+// decide position, and the resulting command table is byte-identical to stage 3.
 //
 // Everything is deterministic: no atomics decide order, and the compaction pass
 // walks clusters in ascending index order just like cullCpu does after its sort.
@@ -52,6 +62,13 @@ layout(std430, set = 0, binding = 2) readonly buffer Hzb { float hzb[]; };
 layout(std430, set = 0, binding = 3) buffer State { uint state[]; };
 layout(std430, set = 0, binding = 4) readonly buffer Bands { uint bands[]; };
 layout(std430, set = 0, binding = 5) writeonly buffer Counters { uint counters[]; };
+
+// Deterministic parallel compaction scratch (stages 5..9), sized per cluster:
+//   [0, numChunks)                        per-chunk emitted counts
+//   [numChunks, 2*numChunks)              per-chunk base offsets
+//   [2*numChunks, 2*numChunks+numSupers)  per-superchunk sums
+//   ...                                   per-superchunk base offsets
+layout(std430, set = 0, binding = 6) buffer Scratch { uint scratch[]; };
 
 layout(push_constant) uniform Push
 {
@@ -407,6 +424,104 @@ DrawCommand makeCommand(uint index)
     return cmd;
 }
 
+// ------------------------------------------------- parallel compaction ------
+//
+// 与 stageCompact 同一判据、同一顺序，只是把「一个 invocation 顺序扫全表」拆成
+// 「分块计数 -> 块级前缀和 -> 并行写入」。块是 64 个簇，64 块合成一个超块，
+// 于是唯一的串行部分是超块数量的扫描（42k 簇只有 11 个）。
+const uint kCompactChunk = 64u;
+const uint kCompactSuper = 64u;
+
+uint compactNumChunks()
+{
+    return (pc.clusterCount + kCompactChunk - 1u) / kCompactChunk;
+}
+
+uint compactNumSupers()
+{
+    return (compactNumChunks() + kCompactSuper - 1u) / kCompactSuper;
+}
+
+bool takeCluster(uint index)
+{
+    return (pc.mode == 1u) ? ((state[index] & kStateEmitted) != 0u) : clusterVisible(index);
+}
+
+void stageChunkCount(uint chunk)
+{
+    uint begin = chunk * kCompactChunk;
+    uint end = min(begin + kCompactChunk, pc.clusterCount);
+    uint count = 0u;
+    for (uint i = begin; i < end; ++i)
+    {
+        count += takeCluster(i) ? 1u : 0u;
+    }
+    scratch[chunk] = count;
+}
+
+void stageSuperSum(uint super)
+{
+    uint numChunks = compactNumChunks();
+    uint begin = super * kCompactSuper;
+    uint end = min(begin + kCompactSuper, numChunks);
+    uint sum = 0u;
+    for (uint c = begin; c < end; ++c)
+    {
+        sum += scratch[c];
+    }
+    scratch[2u * numChunks + super] = sum;
+}
+
+void stageSuperScan()
+{
+    uint numChunks = compactNumChunks();
+    uint numSupers = compactNumSupers();
+    uint acc = 0u;
+    for (uint s = 0u; s < numSupers; ++s)
+    {
+        uint sum = scratch[2u * numChunks + s];
+        scratch[2u * numChunks + numSupers + s] = acc;
+        acc += sum;
+    }
+    // 总发射数只有这里知道，计数缓冲也就在这里落地（与 stageCompact 同值）。
+    counters[pc.viewIndex] = min(acc, pc.maxCommands);
+}
+
+void stageChunkOffset(uint chunk)
+{
+    uint numChunks = compactNumChunks();
+    uint super = chunk / kCompactSuper;
+    uint base = scratch[2u * numChunks + compactNumSupers() + super];
+    uint begin = super * kCompactSuper;
+    uint run = 0u;
+    for (uint c = begin; c < chunk; ++c)
+    {
+        run += scratch[c];
+    }
+    scratch[numChunks + chunk] = base + run;
+}
+
+void stageWrite(uint index)
+{
+    if (!takeCluster(index))
+    {
+        return;
+    }
+    uint numChunks = compactNumChunks();
+    uint chunk = index / kCompactChunk;
+    uint begin = chunk * kCompactChunk;
+    uint rank = 0u;
+    for (uint i = begin; i < index; ++i)
+    {
+        rank += takeCluster(i) ? 1u : 0u;
+    }
+    uint slot = scratch[numChunks + chunk] + rank;
+    if (slot < pc.maxCommands)
+    {
+        commands[pc.viewIndex * pc.maxCommands + slot] = makeCommand(index);
+    }
+}
+
 void stageCompact()
 {
     uint count = 0u;
@@ -472,6 +587,55 @@ void main()
             return;
         }
         stageCompact();
+        return;
+    }
+    if (pc.stage == 5u)
+    {
+        uint chunk = gl_GlobalInvocationID.x;
+        if (chunk >= compactNumChunks())
+        {
+            return;
+        }
+        stageChunkCount(chunk);
+        return;
+    }
+    if (pc.stage == 6u)
+    {
+        uint super = gl_GlobalInvocationID.x;
+        if (super >= compactNumSupers())
+        {
+            return;
+        }
+        stageSuperSum(super);
+        return;
+    }
+    if (pc.stage == 7u)
+    {
+        if (gl_GlobalInvocationID.x != 0u)
+        {
+            return;
+        }
+        stageSuperScan();
+        return;
+    }
+    if (pc.stage == 8u)
+    {
+        uint chunk = gl_GlobalInvocationID.x;
+        if (chunk >= compactNumChunks())
+        {
+            return;
+        }
+        stageChunkOffset(chunk);
+        return;
+    }
+    if (pc.stage == 9u)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        if (index >= pc.clusterCount)
+        {
+            return;
+        }
+        stageWrite(index);
         return;
     }
 }

@@ -89,6 +89,10 @@ namespace tiny::meshlet
         bool initGpu(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset);
         void shutdownGpu();
         bool recordCull(const MeshletCullInputs& inputs);
+
+        // 压缩阶段二选一：默认并行（确定性、无原子），true 走历史串行版本（stage 3）。
+        // 自检会把两条路径都跑一遍并逐字节比对，所以这个开关同时是 A/B 与回归入口。
+        void setSerialCompact(bool on) { serialCompact_ = on; }
         bool gpuReady() const { return gpuReady_; }
         // 纯 CPU 自检，不建窗口、不建设备；退出码就是判据。
         bool selfTest(std::string& report) const;
@@ -105,5 +109,6 @@ namespace tiny::meshlet
         std::vector<MeshletClusterPacked> clusters_;
         bool ready_ = false;
         bool gpuReady_ = false;
+        bool serialCompact_ = false;
     };
 }

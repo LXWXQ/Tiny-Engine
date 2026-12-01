@@ -581,6 +581,7 @@ namespace
 //   set 0, binding 3  state      uint[clusterCount]                   (scratch: visible/emitted/dead/demand/agg)
 //   set 0, binding 4  bands      uint[levelCount + 1]                 (level -> first cluster index)
 //   set 0, binding 5  counters   uint[viewCount]                      (commands written per view)
+//   set 0, binding 6  scratch    uint[2*numChunks + 2*numSupers]      (parallel compaction, stages 5..9)
 //
 // The Hi-Z buffer is a flat max-depth pyramid: level 0 is hzbTexelX x hzbTexelY,
 // every further level halves both dimensions (floor, clamped to 1) exactly like
@@ -777,6 +778,7 @@ struct MeshletCullPass::GpuState
     GpuBuffer commands;
     GpuBuffer counters;
     GpuBuffer hzbDummy;
+    GpuBuffer compact;
 
     std::vector<uint32_t> bandStarts;
     uint32_t clusterCount = 0;
@@ -792,6 +794,7 @@ struct MeshletCullPass::GpuState
         destroyGpuBuffer(dev, commands);
         destroyGpuBuffer(dev, counters);
         destroyGpuBuffer(dev, hzbDummy);
+        destroyGpuBuffer(dev, compact);
         if (pool != VK_NULL_HANDLE) { vkDestroyDescriptorPool(dev, pool, nullptr); pool = VK_NULL_HANDLE; }
         if (pipeline != VK_NULL_HANDLE) { vkDestroyPipeline(dev, pipeline, nullptr); pipeline = VK_NULL_HANDLE; }
         if (pipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(dev, pipelineLayout, nullptr); pipelineLayout = VK_NULL_HANDLE; }
@@ -1365,8 +1368,8 @@ bool MeshletCullPass::selfTest(std::string& report) const
         state->maxCommands = (state->clusterCount > 64u) ? state->clusterCount : 64u;
 
         // ---- descriptor set layout: 6 个 storage buffer ----
-        VkDescriptorSetLayoutBinding bindings[6]{};
-        for (uint32_t i = 0; i < 6u; ++i)
+        VkDescriptorSetLayoutBinding bindings[7]{};
+        for (uint32_t i = 0; i < 7u; ++i)
         {
             bindings[i].binding = i;
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1375,7 +1378,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
         }
         VkDescriptorSetLayoutCreateInfo setInfo{};
         setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        setInfo.bindingCount = 6u;
+        setInfo.bindingCount = 7u;
         setInfo.pBindings = bindings;
         if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &state->setLayout) != VK_SUCCESS)
         {
@@ -1438,7 +1441,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
 
         VkDescriptorPoolSize poolSize{};
         poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        poolSize.descriptorCount = 6u * kFramesInFlight;
+        poolSize.descriptorCount = 7u * kFramesInFlight;
         VkDescriptorPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         poolInfo.maxSets = kFramesInFlight;
@@ -1477,9 +1480,17 @@ bool MeshletCullPass::selfTest(std::string& report) const
                                           static_cast<VkDeviceSize>(state->maxCommands) * 20u, usage, visible, error);
         state->counters = createGpuBuffer(device, physicalDevice, 4u, usage, visible, error);
         state->hzbDummy = createGpuBuffer(device, physicalDevice, 4u, usage, visible, error);
+        {
+            // 并行压缩的 scratch：每个视图临时用一段，视图之间串行复用（屏障已保证顺序）。
+            const uint32_t numChunks = (state->clusterCount + 63u) / 64u;
+            const uint32_t numSupers = (numChunks + 63u) / 64u;
+            const VkDeviceSize compactBytes = static_cast<VkDeviceSize>(2u * numChunks + 2u * numSupers) * 4u;
+            state->compact = createGpuBuffer(device, physicalDevice, compactBytes, usage, visible, error);
+        }
         if (state->clusterTable.buffer == VK_NULL_HANDLE || state->state.buffer == VK_NULL_HANDLE ||
             state->bands.buffer == VK_NULL_HANDLE || state->commands.buffer == VK_NULL_HANDLE ||
-            state->counters.buffer == VK_NULL_HANDLE || state->hzbDummy.buffer == VK_NULL_HANDLE)
+            state->counters.buffer == VK_NULL_HANDLE || state->hzbDummy.buffer == VK_NULL_HANDLE ||
+            state->compact.buffer == VK_NULL_HANDLE)
         {
             gLastGpuError = error.empty() ? "buffer allocation failed" : error;
             state->destroy(device);
@@ -1500,17 +1511,18 @@ bool MeshletCullPass::selfTest(std::string& report) const
             writeGpuBuffer(device, state->commands, zeros.data(), zeros.size());
         }
 
-        VkDescriptorBufferInfo defaults[6];
+        VkDescriptorBufferInfo defaults[7];
         defaults[0] = VkDescriptorBufferInfo{ state->clusterTable.buffer, 0, VK_WHOLE_SIZE };
         defaults[1] = VkDescriptorBufferInfo{ state->commands.buffer, 0, VK_WHOLE_SIZE };
         defaults[2] = VkDescriptorBufferInfo{ state->hzbDummy.buffer, 0, VK_WHOLE_SIZE };
         defaults[3] = VkDescriptorBufferInfo{ state->state.buffer, 0, VK_WHOLE_SIZE };
         defaults[4] = VkDescriptorBufferInfo{ state->bands.buffer, 0, VK_WHOLE_SIZE };
         defaults[5] = VkDescriptorBufferInfo{ state->counters.buffer, 0, VK_WHOLE_SIZE };
+        defaults[6] = VkDescriptorBufferInfo{ state->compact.buffer, 0, VK_WHOLE_SIZE };
         for (uint32_t frame = 0u; frame < kFramesInFlight; ++frame)
         {
-            VkWriteDescriptorSet writes[6]{};
-            for (uint32_t i = 0; i < 6u; ++i)
+            VkWriteDescriptorSet writes[7]{};
+            for (uint32_t i = 0; i < 7u; ++i)
             {
                 writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[i].dstSet = state->sets[frame];
@@ -1519,7 +1531,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
                 writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 writes[i].pBufferInfo = &defaults[i];
             }
-            vkUpdateDescriptorSets(device, 6u, writes, 0u, nullptr);
+            vkUpdateDescriptorSets(device, 7u, writes, 0u, nullptr);
         }
 
         gpu_ = std::move(state);
@@ -1576,15 +1588,16 @@ bool MeshletCullPass::selfTest(std::string& report) const
 
         // 每个 frame-in-flight 使用独立 descriptor set：更新下一帧时，上一帧可能仍在 pending。
         const VkDescriptorSet descriptorSet = gpu_->sets[gpu_->setCursor];
-        VkDescriptorBufferInfo infos[6];
+        VkDescriptorBufferInfo infos[7];
         infos[0] = VkDescriptorBufferInfo{ clusterBuffer, 0, VK_WHOLE_SIZE };
         infos[1] = VkDescriptorBufferInfo{ commandBuffer, 0, VK_WHOLE_SIZE };
         infos[2] = VkDescriptorBufferInfo{ hzbBuffer, 0, VK_WHOLE_SIZE };
         infos[3] = VkDescriptorBufferInfo{ gpu_->state.buffer, 0, VK_WHOLE_SIZE };
         infos[4] = VkDescriptorBufferInfo{ gpu_->bands.buffer, 0, VK_WHOLE_SIZE };
         infos[5] = VkDescriptorBufferInfo{ counterBuffer, 0, VK_WHOLE_SIZE };
-        VkWriteDescriptorSet writes[6]{};
-        for (uint32_t i = 0; i < 6u; ++i)
+        infos[6] = VkDescriptorBufferInfo{ gpu_->compact.buffer, 0, VK_WHOLE_SIZE };
+        VkWriteDescriptorSet writes[7]{};
+        for (uint32_t i = 0; i < 7u; ++i)
         {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = descriptorSet;
@@ -1593,7 +1606,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &infos[i];
         }
-        vkUpdateDescriptorSets(gpu_->device, 6u, writes, 0u, nullptr);
+        vkUpdateDescriptorSets(gpu_->device, 7u, writes, 0u, nullptr);
 
         VkMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -1651,14 +1664,35 @@ bool MeshletCullPass::selfTest(std::string& report) const
                 }
             }
 
-            // compaction：单线程顺序扫簇索引，命令表与 cullCpu 的排序结果逐字节一致。
-            push.stage = 3u;
-            push.level = 0u;
-            vkCmdPushConstants(inputs.cmd, gpu_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u,
-                               static_cast<uint32_t>(sizeof(CullPushConstants)), &push);
-            vkCmdDispatch(inputs.cmd, 1u, 1u, 1u);
-            vkCmdPipelineBarrier(inputs.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0u, 1u, &barrier, 0u, nullptr, 0u, nullptr);
+            // compaction：默认并行确定性压缩（stage 5..9）。唯一的串行部分是超块数量的
+            // 扫描（42k 簇 = 662 块 = 11 个超块），不再是逐簇循环。顺序仍由簇索引升序
+            // 决定、没有任何原子，命令表与串行参考（stage 3）逐字节一致。
+            auto dispatchCompact = [&](uint32_t stage, uint32_t groupCount) {
+                push.stage = stage;
+                push.level = 0u;
+                vkCmdPushConstants(inputs.cmd, gpu_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u,
+                                   static_cast<uint32_t>(sizeof(CullPushConstants)), &push);
+                vkCmdDispatch(inputs.cmd, (groupCount > 0u) ? groupCount : 1u, 1u, 1u);
+                vkCmdPipelineBarrier(inputs.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0u, 1u, &barrier, 0u, nullptr, 0u,
+                                     nullptr);
+            };
+            if (serialCompact_)
+            {
+                dispatchCompact(3u, 1u);
+            }
+            else
+            {
+                const uint32_t numChunks = (gpu_->clusterCount + 63u) / 64u;
+                const uint32_t numSupers = (numChunks + 63u) / 64u;
+                const uint32_t chunkGroups = (numChunks + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+                const uint32_t superGroups = (numSupers + kCullWorkgroupSize - 1u) / kCullWorkgroupSize;
+                dispatchCompact(5u, chunkGroups);   // 每块发射数
+                dispatchCompact(6u, superGroups);   // 每超块求和
+                dispatchCompact(7u, 1u);            // 超块前缀和 + 计数落地
+                dispatchCompact(8u, chunkGroups);   // 每块基址
+                dispatchCompact(9u, groups);        // 逐簇写入命令
+            }
         }
         return true;
     }
@@ -1807,6 +1841,10 @@ namespace
         uint32_t cpuCount = 0u;
         std::vector<MeshletDrawCommand> gpuCommands;
         std::vector<MeshletDrawCommand> cpuCommands;
+        // 并行压缩（stage 5..9）与串行参考（stage 3）的逐字节对照。
+        bool serialRan = false;
+        bool serialOk = false;
+        uint32_t serialCount = 0u;
         std::string detail;
     };
 
@@ -1978,6 +2016,76 @@ namespace
                 std::snprintf(line, sizeof(line), "count mismatch (gpu %u, cpu %u)", result.gpuCount, result.cpuCount);
                 result.detail = line;
             }
+
+            // 同一条输入再跑一遍串行压缩（stage 3），命令表必须逐字节相同。
+            // 这条断言才是「并行化没有改变确定性与顺序」的证据：两边都不靠原子，
+            // 顺序都由簇索引升序决定。
+            pass.setSerialCompact(true);
+            VkCommandBuffer serialCmd = VK_NULL_HANDLE;
+            if (vkAllocateCommandBuffers(device.device, &allocateInfo, &serialCmd) == VK_SUCCESS)
+            {
+                vkBeginCommandBuffer(serialCmd, &beginInfo);
+                MeshletCullInputs serialInputs = inputs;
+                serialInputs.cmd = serialCmd;
+                bool serialRecorded = pass.recordCull(serialInputs);
+                if (serialRecorded)
+                {
+                    VkBufferMemoryBarrier serialBarrier{};
+                    serialBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                    serialBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    serialBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                    serialBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    serialBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    serialBarrier.buffer = commandBuffer.buffer;
+                    serialBarrier.offset = 0u;
+                    serialBarrier.size = VK_WHOLE_SIZE;
+                    vkCmdPipelineBarrier(serialCmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                         VK_PIPELINE_STAGE_HOST_BIT, 0u, 0u, nullptr, 1u, &serialBarrier, 0u,
+                                         nullptr);
+                    vkEndCommandBuffer(serialCmd);
+                    VkSubmitInfo serialSubmit{};
+                    serialSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                    serialSubmit.commandBufferCount = 1u;
+                    serialSubmit.pCommandBuffers = &serialCmd;
+                    serialRecorded = (vkQueueSubmit(device.queue, 1u, &serialSubmit, VK_NULL_HANDLE) == VK_SUCCESS);
+                    if (serialRecorded)
+                    {
+                        vkQueueWaitIdle(device.queue);
+                    }
+                }
+                else
+                {
+                    vkEndCommandBuffer(serialCmd);
+                }
+                if (serialRecorded)
+                {
+                    readGpuBuffer(device.device, counterBuffer, &result.serialCount, sizeof(result.serialCount));
+                    std::vector<MeshletDrawCommand> serialCommands(result.serialCount);
+                    if (result.serialCount > 0u)
+                    {
+                        readGpuBuffer(device.device, commandBuffer, serialCommands.data(),
+                                      static_cast<VkDeviceSize>(result.serialCount) * 20u);
+                    }
+                    result.serialRan = true;
+                    result.serialOk = (result.serialCount == result.gpuCount);
+                    for (uint32_t i = 0u; result.serialOk && i < result.serialCount; ++i)
+                    {
+                        result.serialOk = sameCommand(serialCommands[i], result.gpuCommands[i]);
+                        if (!result.serialOk)
+                        {
+                            char line[160];
+                            std::snprintf(line, sizeof(line),
+                                          "parallel compaction differs from serial at command %u (firstInstance %u vs %u)",
+                                          i, result.gpuCommands[i].firstInstance, serialCommands[i].firstInstance);
+                            result.detail = line;
+                            result.ok = false;
+                        }
+                    }
+                    result.ok = result.ok && result.serialOk;
+                }
+                vkFreeCommandBuffers(device.device, device.pool, 1u, &serialCmd);
+            }
+            pass.setSerialCompact(false);
         }
 
         destroyGpuBuffer(device.device, commandBuffer);
@@ -1994,6 +2102,8 @@ namespace
         text += std::to_string(result.gpuCount);
         text += " cpu=";
         text += std::to_string(result.cpuCount);
+        text += " serial=";
+        text += result.serialRan ? (result.serialOk ? "same" : "DIFFERS") : "skipped";
         if (!result.ok && !result.detail.empty())
         {
             text += " (";
