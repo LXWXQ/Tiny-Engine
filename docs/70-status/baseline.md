@@ -385,3 +385,28 @@ Release / 120 帧 / 丢 10 帧 / 取中位；p6-2m 场景，同一构建同一�
 图像：`--meshlet-run-commands` / 紧凑臂 与 `--meshlet-per-cluster` 40 帧截图 **0 像素差**（1135×756，5389 色）。
 自测：`--meshlet-selftest` 9861 checks / 0 failures；`--meshlet-cull-selftest` 26 checks PASS；
 `--meshlet-render-selftest` 9 checks PASS；`[Validation] errors=0 warnings=0`，各臂 exit 0。
+
+### ④ 收口：run 合并臂转默认 + 删紧凑路径 + telemetry 改真读数（2026-12-01，决策 114）
+
+| 臂 | Geometry | SceneGpuCull | 净几何成本 | 备注 |
+| --- | --- | --- | --- | --- |
+| plain `p6-2m`（无 meshlet） | 0.6528 | 0.0113 | — | 1 draw call |
+| **缺省（run 合并）** | **0.7475** | **0.3514** | **0.0947** | 1 条命令，0 拷贝 |
+| `--meshlet-per-cluster` | 1.3650 | 0.2780 | 0.7122 | 8,066 条命令 |
+| `--meshlet-full-index` | 0.9221 | 0.2766 | 0.2693 | 过全表 7.49M 索引 |
+
+- run 臂 cull 0.3792（决策 113）→ **0.3514**：run 模式下跳过 stage 5..9 的逐簇命令表扫描+写入
+  （那张表随后被 run 命令覆盖、没人读），值 0.028 ms。与 0.2780 的差 0.0734 = run 自己的 6 趟扫描（10..15）。
+- telemetry 口径修正：
+  - 旧 `[meshlet] submitted clusters 1 | triangles 421794 | vertex slots 64 | instances 1`
+  - 新 `[meshlet] draw commands 1 | visible clusters 8066 | triangles 421794 | vertex slots 1265382 | instances 1`
+  - `vertex slots = ΣindexCount`（顶点着色器真实调用数，1265382 = 421794 × 3）；`visible clusters`
+    从 `state[]` 的 emitted 位现数（host 读回），与逐簇臂的 8,066 条命令一致。
+  - **决策 111/112/113 表里的 vertex slots 列作废**（那是「命令数 × 64」的猜值）。
+- 代码收口：`shaders/cluster_cull.comp` 绑定 11 → 8（0..6 + 7 IndexBase），stage 10..14 删除、
+  run 阶段重编号 10..15；`MeshletRenderPath` 的 `compactIndices` / `singleCommand` /
+  `recordSingleCompact()` 删除；`--meshlet-run-commands`、`--meshlet-skip-index-copy` 两个开关下线。
+- 图像：三臂各截一帧（`build-ninja\passtime\arm114-shots\{run,percluster,fullindex}.png`，1135×756），
+  run / full-index 对逐簇臂 **0 像素差**（5389 色）。
+- 自测：`--meshlet-selftest` 9861 checks / 0 failures；`--meshlet-cull-selftest` PASS；
+  `--meshlet-render-selftest` 9 checks PASS；`[Validation] errors=0 warnings=0`，exit 0。

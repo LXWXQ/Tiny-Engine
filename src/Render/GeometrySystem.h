@@ -42,20 +42,14 @@ public:
     // 簇数不变而每簇顶点/图元工作翻 N 倍。默认 1；>1 时画面是错的，只用于计时。
     void setMeshletDebugInstances(uint32_t count) { meshletDebugInstances = (count == 0u) ? 1u : count; }
     uint32_t meshletDebugInstances = 1u;
-    // 决策 111 探针（--meshlet-per-cluster）：true = 逐簇间接命令（P6-3 对照臂）；
-    // false（默认）= 全索引单命令，剔除结果由 VS 读 state[] 退化不可见簇。
+    // 缺省臂（决策 114 起）：run 合并命令 —— 连续可见簇合一条 firstIndex 命令，
+    // 一帧不搬索引。下面两个开关是两条对照臂。
+    // --meshlet-per-cluster：逐簇间接命令（P6-3 原形）。
     void setMeshletPerCluster(bool on) { meshletPerCluster = on; }
-    // 决策 111 的对照臂：整批簇仍用「全索引单命令 + VS 读 state[] 退化」。
-    // 缺省是决策 112 的紧凑索引单命令（indexCount 由 GPU 写）。
+    // --meshlet-full-index：一条命令过全表索引，不可见簇靠 VS 读 state[] 退化。
     void setMeshletFullIndex(bool on) { meshletFullIndex = on; }
-    // 决策 113 归因探针：不跑 stage 14 的索引拷贝（渲染继续用上一帧的紧凑表）。
-    void setMeshletSkipIndexCopy(bool on) { meshletSkipIndexCopy = on; }
-    // 决策 113：run 合并命令臂（连续可见簇合一条命令，索引不搬）。
-    void setMeshletRunCommands(bool on) { meshletRunCommands = on; }
     bool meshletPerCluster = false;
     bool meshletFullIndex = false;
-    bool meshletSkipIndexCopy = false;
-    bool meshletRunCommands = false;
     // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
     void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
     bool meshletRenderEnabled = false;
@@ -69,8 +63,13 @@ public:
 
     // 诊断：GPU 剔除那一臂实际画了多少簇、多少三角形。telemetry 数不到它们
     // （命令由 GPU 写、CPU 不回读），所以验收读数单独从这里取。
-    bool meshletSubmittedStats(uint32_t& outClusters, uint32_t& outTriangles,
-                               uint32_t* outFirstInstanceCount = nullptr) const;
+    // 决策 114：口径改成「命令条数 / 三角形数 / 顶点槽数（ΣindexCount）/ 实例数」，
+    // 簇数改由 meshletEmittedClusterCount() 从 state[] 数，不再拿命令条数冒充。
+    bool meshletSubmittedStats(uint32_t& outDrawCommands, uint32_t& outTriangles,
+                               uint32_t* outFirstInstanceCount = nullptr,
+                               uint32_t* outVertexSlots = nullptr) const;
+    // 剔除侧真值：state[] 里 emitted 位的簇数（GPU 拷贝对等读回，扫描 42k 簇）。
+    uint32_t meshletEmittedClusterCount() const;
 
     // C1：第二遍（平面反射）用。覆盖 global set / 视图投影 / 相机位置，
     // 并开启水面以下的片元裁剪；主视角调用传 nullptr，行为完全不变。
@@ -122,7 +121,7 @@ private:
     bool meshletIndirectReady = false;
     // 单命令臂是否接好（展开表 + state[] 描述符都成功）：失败时 render() 退回逐簇命令表。
     bool meshletSingleCommandReady = false;
-    bool meshletIndexCompactionReady = false;
+    // 决策 114 起的缺省臂：run 合并命令（需要 indexBase 表 + 剔除侧 run 阶段）。
     bool meshletRunCommandReady = false;
     // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
     uint32_t meshletLastFrameIndex = 0u;

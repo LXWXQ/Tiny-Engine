@@ -11,8 +11,6 @@ param(
     # visible cluster N times: cluster count unchanged, per-vertex work x N.
     [int]$MeshletInstances = 1,
     [switch]$MeshletFullIndex,
-    [switch]$MeshletSkipIndexCopy,
-[switch]$MeshletRunCommands,
     [switch]$MeshletPerCluster,
     [string]$OutDir = "",
     [string]$VulkanSdk = $env:VULKAN_SDK
@@ -33,8 +31,6 @@ param(
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletInstances 2
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletPerCluster
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletFullIndex
-#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletSkipIndexCopy
-#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletRunCommands
 #
 # Method: --selftest N --gpu-timing-csv, then drop the first -DropFrames frames
 # (pipeline cache warmup, first-frame allocations, shader compile) and take the
@@ -108,12 +104,6 @@ if ($MeshletPerCluster) {
 if ($MeshletFullIndex) {
     $engineArgs += @("--meshlet-full-index")
 }
-if ($MeshletSkipIndexCopy) {
-    $engineArgs += @("--meshlet-skip-index-copy")
-}
-if ($MeshletRunCommands) {
-    $engineArgs += @("--meshlet-run-commands")
-}
 
 $missing = @()
 foreach ($a in $engineArgs) {
@@ -171,7 +161,7 @@ for ($i = 1; $i -le $Runs; $i++) {
     $tel = [regex]::Match($out, '\[SelfTest\] telemetry: (draw calls \d+ \| desc binds \d+ \| triangles \d+ \| vertices \d+)')
     $val = [regex]::Match($out, '\[Validation\] errors=(\d+) warnings=(\d+)')
     $stats = [regex]::Match($out, '\[SceneGpu\][^\r\n]*cull stats[^\r\n]*')
-    $mesh = [regex]::Match($out, '\[meshlet\] submitted clusters (\d+) \| triangles (\d+) \| vertex slots (\d+)')
+    $mesh = [regex]::Match($out, '\[meshlet\] draw commands (\d+) \| visible clusters (\d+) \| triangles (\d+) \| vertex slots (\d+)')
     $runRows += [pscustomobject]@{
         run      = $i
         exit     = $p.ExitCode
@@ -182,9 +172,9 @@ for ($i = 1; $i -le $Runs; $i++) {
         warnings = if ($val.Success) { $val.Groups[2].Value } else { "" }
         gpuFrameMs = if ($perFrame.Count -gt 0) { [math]::Round((Get-Median $perFrame.Values), 4) } else { $null }
         cull     = if ($stats.Success) { $stats.Value.Trim() } else { "" }
-        meshClusters  = if ($mesh.Success) { [int]$mesh.Groups[1].Value } else { $null }
-        meshTriangles = if ($mesh.Success) { [int]$mesh.Groups[2].Value } else { $null }
-        meshVertexSlots = if ($mesh.Success) { [int]$mesh.Groups[3].Value } else { $null }
+        meshClusters  = if ($mesh.Success) { [int]$mesh.Groups[2].Value } else { $null }
+        meshTriangles = if ($mesh.Success) { [int]$mesh.Groups[3].Value } else { $null }
+        meshVertexSlots = if ($mesh.Success) { [int]$mesh.Groups[4].Value } else { $null }
     }
 }
 

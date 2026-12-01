@@ -4000,3 +4000,85 @@ cull 增量从 +0.2452 收到 +0.1006。**但几何净成本地板 0.09 ms 不�
 3. 包头/包尾这类「前半段在 A 处写、后半段在 B 处补」的写法，两处必须用同一个「从头数」的口径
    （`runCountBefore(pos)`），各自用自己所在块的基址就会错开一条命令 —— 而且错得很安静：
    命令表里 `indexCount = 0`，画面上什么都没有，读数只剩 Geometry 略微变小。
+
+## 决策 114：④ 收口 —— run 合并臂转默认、删掉紧凑拷贝路径、把 telemetry 读数改对（2026-12-01）
+
+**问题**：决策 111/112/113 把「怎么提交」这段路探完了，但留下了三个尾巴：
+
+1. **三条臂并存**：逐簇命令表（`--meshlet-per-cluster`）、全索引单命令（`--meshlet-full-index`）、
+   run 合并命令（`--meshlet-run-commands`）。缺省仍是决策 112 的紧凑索引臂 —— 也就是三步里
+   **最慢的那条**（0.7434 ms），而最快的 run 臂要靠开关打开。
+2. **112 的拷贝路径整段还在**：shader 里 stage 10..14（按三角形数扫描 + 逐簇索引拷贝）、
+   `compactIndices` / `singleCommand` 两个 30 MB 级缓冲、`recordSingleCompact()`、以及
+   `--meshlet-skip-index-copy` 这个归因探针开关，全都留着给「以后可能有用」。
+3. **telemetry 读数是假的**：打印的是 `clusters = 命令条数`、`vertex slots = 命令条数 × 64`。
+   在 8,066 条命令的逐簇臂上凑巧接近，Run 臂只有 1 条命令时直接变成 `clusters=1 vertexSlots=64`
+   —— 决策 113 的读数表里那一列是真的不能用。
+
+**探针做法**：
+
+1. 删 112 的紧凑路径：`shaders/cluster_cull.comp` 的绑定从 11 个降到 8 个（0..6 + 7 IndexBase），
+   stage 10..14 整段删除，`kWeightTri` 一起删；run 阶段重编号为 10..15。
+2. C++ 侧同步删：`MeshletRenderPath` 的 `compactIndices` / `singleCommand` / `recordSingleCompact()` /
+   `setIndexCompactionEnabled()` / `indexCompactionReady()`；`MeshletCullInputs` 只剩
+   `indexBaseBuffer` + `runCommands`；`--meshlet-run-commands`、`--meshlet-skip-index-copy`
+   两个开关从 main/Application/CliCatalog/PassMedian 全部摘掉。
+3. run 臂转缺省：臂选择变成 逐簇 → 全索引 → **run**，`--meshlet-per-cluster` /
+   `--meshlet-full-index` 只作对照；索引基址表建不起来时退回全索引臂并打印原因。
+4. **顺手拿回 0.028 ms**：run 模式下 `recordCull` 原本仍跑完 stage 5..9（逐簇命令表扫描 + 写入），
+   写出来的表随后被 run 命令覆盖、完全没人读。改成 `else if (!(runCommands && viewIndex == 0u))`
+   整段跳过。
+5. telemetry 换成真读数：命令条数出自 GPU 计数器；三角形 = Σ(indexCount/3)；顶点槽数 = ΣindexCount
+   （= 顶点着色器被调用次数）；可见簇数从 `state[]` 的 emitted 位现数（`state` 是 host-visible，
+   打统计时 map + invalidate 扫一遍 42,347 个 word）。
+
+**读数（Release / 120 帧 / 丢 10 / 中位 / p6-2m 场景）**：
+
+| 臂 | Geometry | SceneGpuCull | 净几何成本 |
+| --- | --- | --- | --- |
+| plain `p6-2m`（无 meshlet） | 0.6528 ms | 0.0113 ms | — |
+| **缺省（run 合并）** | **0.7475 ms** | **0.3514 ms** | **0.0947 ms** |
+| `--meshlet-per-cluster`（对照） | 1.3650 ms | 0.2780 ms | 0.7122 ms |
+| `--meshlet-full-index`（对照） | 0.9221 ms | 0.2766 ms | 0.2693 ms |
+
+- run 臂的 cull 从决策 113 的 0.3792 降到 0.3514（跳过 stage 5..9 值 0.028）；
+  与 0.2780 的差 0.0734 就是 run 自己那 6 趟扫描（stage 10..15）。
+- 画面：三个臂各截一帧（`build-ninja\passtime\arm114-shots\{run,percluster,fullindex}.png`，
+  1135x756），run 与 full-index 对逐簇臂**都是 0 个不同像素**（5389 色）。
+- 读数对照：
+  - 旧：`[meshlet] submitted clusters 1 | triangles 421794 | vertex slots 64 | instances 1`
+  - 新：`[meshlet] draw commands 1 | visible clusters 8066 | triangles 421794 | vertex slots 1265382 | instances 1`
+  - `1265382 = 421794 × 3`，正好是这一帧顶点着色器真正处理的下标数；`visible clusters 8066`
+    与 `--meshlet-per-cluster` 臂的 8,066 条命令、以及剔除侧的 emitted 位一致。
+
+**结论**：④ 这条路收口了 —— 缺省臂就是最快的那条（几何净成本 0.095 ms，比逐簇臂省 0.62 ms），
+决策 112 的紧凑拷贝路径与两个归因开关全部删掉（shader −200 行、cull 绑定 11 → 8），
+telemetry 每一列都换成 GPU 侧真值。**剩下的两块不在「提交」里**：run 扫描 6 趟 ≈0.073 ms、
+cull 本体 0.278 ms。
+
+**代价与边界**：
+- 少了逐簇命令表后，`SceneGpuCull` 里「可见簇 → 命令」这条链只剩 run 一种表达；
+  要回到逐簇调试只能靠对照臂开关（代码还在）。
+- `emittedClusterCount()` 每次打印统计都要 map/invalidate/unmap 一次 170 KB 的 state 缓冲，
+  一次扫描 ≈0.2 ms；只在退出前的统计里调用，不在帧循环里。
+- telemetry 的顶点槽数现在是 ΣindexCount，不再是「命令数 × 64」；任何按旧口径比历史的读数
+  都要重新取基线（决策 111/112/113 表里的 vertex slots 列作废）。
+
+**下一步（按性价比排）**：
+1. run 扫描 6 趟 → 1~2 趟：`runStartOf()` 每元素读两次 `state[]`，可以把 emitted 位预折叠成
+   位图/字节，或者把 10..13 合成一趟子组前缀和（预期回收 ≈0.05 ms）。
+2. cull 本体 0.278 ms：42,347 簇仍要 9 趟 dispatch，visibility/select 两趟是主项。
+3. 几何净成本地板 0.0947 ms：`singleVertices` 16 B/顶点、簇内顶点全部重复，压缩到 8 B
+   （位置量化 + 簇 id 并入）或回共享顶点表（预期 0.03~0.05 ms）。
+4. 验收场景：现在 421,794 个可见三角形却要付 0.35 ms 剔除，缺一个「多层 LOD 真的让可见三角形
+   变少」的场景来证明这套剔除是赚钱的。
+
+**三条教训**：
+1. 读数错会让后面每一条 A/B 都白做：`vertex slots = 命令数 × 64` 在 8,066 条命令时看起来很合理，
+   换成 1 条命令就暴露成 64 —— **统计口径要跟着被统计的对象一起改**，否则最快的臂会显示成最省的、
+   最省的臂会显示成最贵的。
+2. 「省掉一整趟扫描」的收益要按 dispatch 数 × 每趟成本算：5 趟逐簇命令表只值 0.028 ms，
+   run 的 6 趟值 0.073 ms —— 都是小 dispatch 的固定开销，不是带宽。
+3. 收口必须连着删代码：删掉 112 的路径后，cull 的绑定 11 → 8、shader 少 200 行，
+   以后每次动 cull 都不用再问「这条 stage 还有没有人用」；留着「以后可能有用」的路径，
+   代价是每次改动都要为它付一次判断成本。

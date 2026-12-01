@@ -69,8 +69,12 @@ namespace tiny::meshletrender
         // 诊断：读回 GPU 剔除在某个帧槽里写下的「实际绘制数」与三角形数。
         // 计数缓冲与命令表都是 host-visible + coherent（不做 staging 拷贝），
         // 但槽里的值来自上一次用该槽提交的帧，调用点必须已经等过那一帧。
+        // outClusters 是这一帧真正提交的命令条数；outTriangles 是 Σ(indexCount/3)；
+        // outVertexSlots 是 Σ(indexCount)，也就是顶点着色器被调用的次数（决策 114：
+        // 以前这里按「命令数 × 64」猜，run 臂只剩 1 条命令时读数完全失真）。
         bool lastBatchCounts(uint32_t frameIndex, uint32_t& outClusters, uint32_t& outTriangles,
-                             uint32_t* outFirstInstanceCount = nullptr) const;
+                             uint32_t* outFirstInstanceCount = nullptr,
+                             uint32_t* outVertexSlots = nullptr) const;
 
         // ---- 决策 111 探针：④ 全索引单命令 ----
         // 默认关：关着就是 P6-3 的逐簇间接命令（每簇一条命令，8,066 条 ≈ 0.72 ms 的命令开销）。
@@ -86,19 +90,11 @@ namespace tiny::meshletrender
         // 一条命令画全表；state 里不可见的簇由 VS 退化掉。必须先 bindClusterState 成功。
         void recordSingle(VkCommandBuffer commandBuffer, const float viewProjection[16],
                           const float tint[4]) const;
-        // 决策 112：紧凑索引单命令臂。cull 的 compute 把可见簇的全局索引拷进紧凑表，
-        // 并把唯一的间接命令（indexCount 由 GPU 写）落地，这里只发一条 vkCmdDrawIndexedIndirect。
-        void setIndexCompactionEnabled(bool on);
-        bool indexCompactionEnabled() const;
-        bool indexCompactionReady() const;
-        VkBuffer globalIndexBuffer() const;
-        VkBuffer compactIndexBuffer() const;
-        VkBuffer singleCommandBuffer() const;
-        VkBuffer indexBaseBuffer() const;
-        void recordSingleCompact(VkCommandBuffer commandBuffer, const float viewProjection[16],
-                                 const float tint[4]) const;
-        // 决策 113：run 合并命令臂 —— 命令表与命令数都由 compute 写，索引缓冲直接用全表
+        // 决策 113/114：run 合并命令臂（缺省臂）—— 命令表与命令数都由 compute 写，
+        // 索引缓冲直接用全表
         // （每条命令的 firstIndex 指向一段连续可见簇），所以一帧不搬索引。
+        // 决策 113：每簇在展开索引表里的起点（uint32[clusterCount+1]，末项是哨兵）。
+        VkBuffer indexBaseBuffer() const;
         void recordSingleRuns(VkCommandBuffer commandBuffer, const float viewProjection[16], const float tint[4],
                               VkBuffer commands, VkBuffer counts, uint32_t maxCommands) const;
         // 独立自检：自己建无窗口设备，把 assetPath 指向的 clusters.idx 渲染到 256x256
@@ -107,7 +103,6 @@ namespace tiny::meshletrender
 
     private:
         bool singleCommandEnabled_ = false;
-        bool indexCompactionEnabled_ = false;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

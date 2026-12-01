@@ -1076,9 +1076,6 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
             geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(meshletPerClusterRequested);
         if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(meshletFullIndexRequested);
-        if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
-            geometryPassPtr->getGeometrySystem()->setMeshletSkipIndexCopy(meshletSkipIndexCopyRequested);
-    geometryPassPtr->getGeometrySystem()->setMeshletRunCommands(meshletRunCommandsRequested);
         // P6-3 装配：装载 clusters.idx 并打开整批簇路径。必须在 initAll 之后 ——
         // MeshletRenderPath 依赖 device 与已建好的几何管线布局；资产缺失时只关自己，不拦启动。
         if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
@@ -2268,26 +2265,6 @@ void FirstApp::setMeshletPerCluster(bool on)
     geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(on);
 }
 
-void FirstApp::setMeshletSkipIndexCopy(bool on)
-{
-    meshletSkipIndexCopyRequested = on;
-    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
-    {
-        return;
-    }
-    geometryPassPtr->getGeometrySystem()->setMeshletSkipIndexCopy(on);
-}
-
-void FirstApp::setMeshletRunCommands(bool on)
-{
-    meshletRunCommandsRequested = on;
-    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
-    {
-        return;
-    }
-    geometryPassPtr->getGeometrySystem()->setMeshletRunCommands(on);
-}
-
 void FirstApp::setMeshletFullIndex(bool on)
 {
     meshletFullIndexRequested = on;
@@ -2746,14 +2723,19 @@ throw std::runtime_error("GpuScene selfTest failed");
 // 读的是该帧槽上一次提交的值（最后一帧或倒数第二帧），统计口径够用。
 if (meshletRenderRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
 {
-uint32_t meshletClusters = 0u;
+uint32_t meshletCommands = 0u;
 uint32_t meshletTriangles = 0u;
 uint32_t meshletInstances = 0u;
-if (geometryPassPtr->getGeometrySystem()->meshletSubmittedStats(meshletClusters, meshletTriangles, &meshletInstances))
+uint32_t meshletVertexSlots = 0u;
+if (geometryPassPtr->getGeometrySystem()->meshletSubmittedStats(
+meshletCommands, meshletTriangles, &meshletInstances, &meshletVertexSlots))
 {
-std::cout << "[meshlet] submitted clusters " << meshletClusters
+// 决策 114：口径全部来自 GPU 命令表与剔除状态，不再拿命令条数冒充簇数、
+// 也不再按「命令数 × 64」猜顶点槽数（run 臂只有 1 条命令时那套读数是假的）。
+std::cout << "[meshlet] draw commands " << meshletCommands
+<< " | visible clusters " << geometryPassPtr->getGeometrySystem()->meshletEmittedClusterCount()
 << " | triangles " << meshletTriangles
-<< " | vertex slots " << (meshletClusters * 64u)
+<< " | vertex slots " << meshletVertexSlots
 << " | instances " << meshletInstances << std::endl;
 }
 }

@@ -72,14 +72,10 @@ namespace tiny::meshlet
         uint32_t maxCommands = 0;                 // 每视图段长，必须 >= clusterCount
         // 成本模型探针：命令的 instanceCount（默认 1）。> 1 时画面重复画同一簇，只用于计时。
         uint32_t debugInstances = 1u;
-        // 决策 112：紧凑索引单命令臂的四个附加绑定（stage 10..14）。四个都给齐才跑，
-        // 缺一个就只做命令表压缩（stage 5..9），行为与决策 111 之前完全一致。
-        VkBuffer globalIndexBuffer = VK_NULL_HANDLE;   // uint32[] 展开后的全局索引表（只读）
-        VkBuffer compactIndexBuffer = VK_NULL_HANDLE;  // uint32[] 可见簇的紧凑索引表（写）
-        VkBuffer singleCommandBuffer = VK_NULL_HANDLE; // 一条 VkDrawIndexedIndirectCommand（GPU 写）
+        // 决策 113：run 合并命令臂只需要一张索引基址表（binding 7）。
+        // 命令直接指全局索引表，连续被选中的簇合一条命令，一帧不搬索引（stage 10..15）。
+        // 走这条就不用 stage 5..9 的逐簇命令表，那趟扫描+写入整段跳过。
         VkBuffer indexBaseBuffer = VK_NULL_HANDLE;     // uint32[clusterCount+1] 每簇在全局表里的起点
-        // 决策 113：run 合并命令臂。不需要额外的表 —— 命令直接指全局索引表，
-        // 连续被选中的簇合一条命令（stage 15..19）。走这条就不跑 stage 10..14。
         bool runCommands = false;
     };
     class MeshletCullPass
@@ -104,10 +100,6 @@ namespace tiny::meshlet
         // 压缩阶段二选一：默认并行（确定性、无原子），true 走历史串行版本（stage 3）。
         // 自检会把两条路径都跑一遍并逐字节比对，所以这个开关同时是 A/B 与回归入口。
         void setSerialCompact(bool on) { serialCompact_ = on; }
-        // 决策 113 归因探针：关掉 stage 14 的逐簇索引拷贝，只留 10..13 的三角形数扫描，
-        // 用来把「扫描」和「拷贝」的成本拆开。渲染侧会继续用上一帧的紧凑表。
-        void setIndexCopyEnabled(bool on) { indexCopyEnabled_ = on; }
-        bool indexCopyEnabled() const { return indexCopyEnabled_; }
         bool gpuReady() const { return gpuReady_; }
         // 纯 CPU 自检，不建窗口、不建设备；退出码就是判据。
         bool selfTest(std::string& report) const;
@@ -116,6 +108,9 @@ namespace tiny::meshlet
         // 返回最近一次 recordCull 写过的状态缓冲；未 initGpu 时是 VK_NULL_HANDLE。
         VkBuffer stateBuffer() const;
         uint32_t stateClusterCount() const;
+        // 决策 114：剔除侧真值。state[] 是 host-visible 的，直接数 emitted 位，
+        // 比让 compute 再写一份统计简单，且只在打印统计时读一次。
+        uint32_t emittedClusterCount() const;
 
         // 构造/析构都在 .cpp 里定义：GpuState 是不完整类型，若让编译器在别的 TU
         // 里隐式生成，unique_ptr 的清理路径会要求 GpuState 完整（C2027/C2338）。
@@ -130,6 +125,5 @@ namespace tiny::meshlet
         bool ready_ = false;
         bool gpuReady_ = false;
         bool serialCompact_ = false;
-        bool indexCopyEnabled_ = true;
     };
 }

@@ -37,11 +37,10 @@ namespace tiny::meshletrender
         // 可以用一条 vkCmdDrawIndexed 画完；剔除结果由 VS 读 state[] 自己消化。
         Buffer singleVertices;   // 顶点 {float x,y,z; uint cluster}，16 字节
         Buffer singleIndices;    // uint32 全局下标（簇局部 u8 + 该簇展开基址）
-        // 决策 112（④ 第二步）：紧凑索引单命令。cull 的 compute 按簇升序把可见簇的
-        // 索引拷进 compactIndices，并把唯一那条间接命令（indexCount 由 GPU 写）落地。
-        Buffer indexBase;        // uint32[clusterCount+1]，每簇在 singleIndices 里的起点（末项是哨兵）
-        Buffer compactIndices;   // uint32[...]，只装可见簇的索引（GPU 每帧写满）
-        Buffer singleCommand;    // 一条 VkDrawIndexedIndirectCommand，indexCount 由 GPU 写
+        // 决策 113（④ 第三步）：run 合并命令。连续被选中的簇在簇序上连续、索引表也是按簇
+        // 累积的，所以一段连续可见簇的索引本身就是连续的 —— 命令用 firstIndex 直接指全表。
+        // indexBase 因此只需要「每簇第一段索引的起点」，末项是哨兵 singleIndexCount。
+        Buffer indexBase;        // uint32[clusterCount+1]
         VkPipeline singlePipeline = VK_NULL_HANDLE;
         VkDescriptorSetLayout stateSetLayout = VK_NULL_HANDLE;
         VkDescriptorPool stateSetPool = VK_NULL_HANDLE;
@@ -84,8 +83,6 @@ namespace tiny::meshletrender
             destroyBuffer(device, singleVertices);
             destroyBuffer(device, singleIndices);
             destroyBuffer(device, indexBase);
-            destroyBuffer(device, compactIndices);
-            destroyBuffer(device, singleCommand);
             if (layout != VK_NULL_HANDLE)
             {
                 vkDestroyPipelineLayout(device, layout, nullptr);
@@ -316,19 +313,9 @@ namespace tiny::meshletrender
                 impl->destroy();
                 return false;
             }
-            const uint32_t zeroCommand[5] = {0u, 0u, 0u, 0u, 0u};
-            const VkBufferUsageFlags compactUsage =
-                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-            const VkBufferUsageFlags commandUsage =
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
             if (!createTable(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, indexBase.data(),
                              static_cast<VkDeviceSize>(indexBase.size()) * sizeof(uint32_t),
-                             impl->indexBase) ||
-                !createTable(commandUsage, zeroCommand, sizeof(zeroCommand), impl->singleCommand) ||
-                !createDeviceBuffer(device, physicalDevice,
-                                    static_cast<VkDeviceSize>(expandedIndices.size()) * sizeof(uint32_t),
-                                    compactUsage, nullptr, impl->compactIndices, error, uploadQueue,
-                                    uploadQueueFamily))
+                             impl->indexBase))
             {
                 impl->destroy();
                 return false;
@@ -712,7 +699,8 @@ namespace tiny::meshletrender
     }
 
     bool MeshletRenderPath::lastBatchCounts(uint32_t frameIndex, uint32_t& outClusters,
-                                            uint32_t& outTriangles, uint32_t* outFirstInstanceCount) const
+                                            uint32_t& outTriangles, uint32_t* outFirstInstanceCount,
+                                            uint32_t* outVertexSlots) const
     {
         outClusters = 0u;
         outTriangles = 0u;
@@ -733,9 +721,15 @@ namespace tiny::meshletrender
         }
         const auto* written = static_cast<const VkDrawIndexedIndirectCommand*>(commands.mapped);
         uint64_t triangles = 0u;
+        uint64_t slots = 0u;
         for (uint32_t i = 0u; i < count; ++i)
         {
             triangles += written[i].indexCount / 3u;
+            slots += written[i].indexCount;
+        }
+        if (outVertexSlots != nullptr)
+        {
+            *outVertexSlots = static_cast<uint32_t>(slots);
         }
         if (outFirstInstanceCount != nullptr)
         {
@@ -831,67 +825,9 @@ namespace tiny::meshletrender
         return true;
     }
 
-    void MeshletRenderPath::setIndexCompactionEnabled(bool on)
-    {
-        indexCompactionEnabled_ = on;
-    }
-
-    bool MeshletRenderPath::indexCompactionEnabled() const
-    {
-        return indexCompactionEnabled_;
-    }
-
-    bool MeshletRenderPath::indexCompactionReady() const
-    {
-        return impl_ && impl_->singlePipeline != VK_NULL_HANDLE && impl_->singleIndices.buffer != VK_NULL_HANDLE &&
-               impl_->indexBase.buffer != VK_NULL_HANDLE && impl_->compactIndices.buffer != VK_NULL_HANDLE &&
-               impl_->singleCommand.buffer != VK_NULL_HANDLE;
-    }
-
-    VkBuffer MeshletRenderPath::globalIndexBuffer() const
-    {
-        return impl_ ? impl_->singleIndices.buffer : VK_NULL_HANDLE;
-    }
-
-    VkBuffer MeshletRenderPath::compactIndexBuffer() const
-    {
-        return impl_ ? impl_->compactIndices.buffer : VK_NULL_HANDLE;
-    }
-
-    VkBuffer MeshletRenderPath::singleCommandBuffer() const
-    {
-        return impl_ ? impl_->singleCommand.buffer : VK_NULL_HANDLE;
-    }
-
     VkBuffer MeshletRenderPath::indexBaseBuffer() const
     {
         return impl_ ? impl_->indexBase.buffer : VK_NULL_HANDLE;
-    }
-
-    void MeshletRenderPath::recordSingleCompact(VkCommandBuffer commandBuffer, const float viewProjection[16],
-                                                const float tint[4]) const
-    {
-        if (!ready() || commandBuffer == VK_NULL_HANDLE || impl_->singlePipeline == VK_NULL_HANDLE ||
-            impl_->stateBuffer == VK_NULL_HANDLE || !indexCompactionReady())
-        {
-            return;
-        }
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 1u,
-                                &impl_->stateSet, 0u, nullptr);
-        const VkDeviceSize offset = 0u;
-        vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
-        vkCmdBindIndexBuffer(commandBuffer, impl_->compactIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
-
-        float push[20];
-        std::memcpy(push, viewProjection, 16u * sizeof(float));
-        std::memcpy(push + 16u, tint, 4u * sizeof(float));
-        vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0u, sizeof(push), push);
-
-        // 一条间接命令：indexCount 由 stage 12 在 GPU 上写，CPU 不读回。
-        vkCmdDrawIndexedIndirect(commandBuffer, impl_->singleCommand.buffer, 0u, 1u,
-                                 sizeof(VkDrawIndexedIndirectCommand));
     }
 
     void MeshletRenderPath::recordSingleRuns(VkCommandBuffer commandBuffer, const float viewProjection[16],
