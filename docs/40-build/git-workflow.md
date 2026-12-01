@@ -4,8 +4,8 @@ title: 提交与推送流程（git bash）
 type: build
 scope: 空（仓库根与远程配置，不对应 src/ 下的代码）
 read-when: 用户说"提交代码"/"推送到远程"，或需要确认仓库根、远程地址与推送失败的处理方式
-size: ~93 行
-updated: 2026-11-30
+size: ~67 行
+updated: 2026-12-01
 ---
 
 # 提交与推送流程（git bash）
@@ -64,30 +64,3 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/DocCheck.ps1
 ```bash
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/SetupDependencies.ps1
 ```
-
-## 7. 多角色并行：worktree 与分支
-
-多角色协作的完整协议见 [agent-playbook](../00-meta/agent-playbook.md)，角色卡见 [agent-roles](../00-meta/agent-roles.md)，活动轨道见 [agent-board](../70-status/agent-board.md)。
-
-- **main 只由集成者（I）写。** worker（W）不直接 checkout main，也不在项目根改代码。
-- **一任务一分支一 worktree。** 分支名 `wt/<name>`，目录在仓库同级 `..\tiny-<name>`；同一分支不能同时被两个 worktree checkout。- 新开一个 W：
-
-```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/AgentWorktree.ps1 -Action New -Name scene-cull -Base main
-cd ../tiny-scene-cull
-```
-
-  脚本会自动给 `3rdParty/` 建 junction；没有 `3rdParty/` 时先在主工作区跑一次 `tools/SetupDependencies.ps1`。
-- **构建目录各用各的**：worktree 里的 `build-ninja/` 不会共享；不要把主工作区的 `build/` 指过去，否则并行构建会互相踩。
-- W 完成前必须 commit（Validate 会用 git checkout 还原 `Resources/Scenes/main.scene.json` 与 `config/engine.json`），然后交 SHA：
-
-```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/AgentHandoff.ps1 -Task T-001 -Role W -Allow "src/Render/**" -Base main
-```- 合并/打回/取消后由 I 清理 worktree；只删除已合并或已放弃的分支：
-
-```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/AgentWorktree.ps1 -Action Remove -Name scene-cull -DeleteBranch
-```
-
-- 需要复验某个 SHA 时用 detached worktree：`git worktree add --detach ../verify-<sha> <sha>`；不要为了复验去 checkout 别人的分支。
-- 越界或碰 locked 文件时 Guard 会返回 1：先停下来找 I 切接缝，不要自行扩大 `-Allow`。

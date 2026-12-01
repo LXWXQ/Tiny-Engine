@@ -4,8 +4,8 @@ title: 后续任务台账
 type: status
 scope: 空
 read-when: 准备开始下一项地形/规模化工作，或需要确认剩余任务顺序
-size: ~270 行
-updated: 2026-11-30
+size: ~287 行
+updated: 2026-12-01
 ---
 
 # 后续任务台账
@@ -20,6 +20,23 @@ updated: 2026-11-30
 2. 每项必须有可执行验收：回归测试、日志标记、文档与里程碑。
 3. 不把"看起来更快"当完成；必须有数字或可复现行为。
 4. 已完成的实现细节归档到 [milestones](milestones.md)，本页只保留状态与验收。
+
+## 当前进行中（2026-12-01）
+
+| 任务 | 当前进展 | 下一步 |
+|---|---|---|
+| P6-3 装配 | `61df1d2` 自检通过、帧内 draw+1、VVL 0；帧内取证 `build\meshlet-on4.png` | 把 `MeshletCullPass::recordCull` 命令表接进 `vkCmdDrawIndexedIndirect` |
+| P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
+| P2 合并批回归 | 合并批让 default Geometry 由 1.382 → 1.622 ms（+17.2%） | 定位归因，使 default 不慢于 `7e7bdd2` |
+
+**已知阻塞**
+
+- P6-4 需要 `recordCull` 命令表消费 + `COMPUTE → DRAW_INDIRECT` barrier。
+- draw 数判据需要同机同构建的 telemetry。
+- P6 验收分母（Release）尚未测。
+- `kMergedBatchMinGroups` 以 `modelGroups.size()` 判断，模型分组变化时会误判。
+- Hi-Z 金字塔目前没有消费者。
+- P6 第三波复测待做。
 
 ## 队列
 

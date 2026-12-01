@@ -4,8 +4,8 @@ title: 任务导向的最小阅读集
 type: meta
 scope: 空（纯索引）
 read-when: 新会话开始，或接到一个具体任务时
-size: ~135 行
-updated: 2026-11-30
+size: ~127 行
+updated: 2026-12-01
 ---
 
 # 阅读路径
@@ -106,15 +106,6 @@ updated: 2026-11-30
 > 也不要"顺手把界面整体美化一遍"：一批只动一个编号，见 playbook 第 5 节。
 
 
-### 1.12 "我要开多角色对话 / 并行推进"
-
-1. [agent-playbook](agent-playbook.md) §1~§7 ← 先确认角色、接缝、worktree、L1
-2. [agent-roles](agent-roles.md) ← 复制对应角色卡（I/W/V/R）
-3. [agent-board](../70-status/agent-board.md) ← 看当前有没有冲突轨道
-4. 再按具体任务走 1.2~1.11 的阅读集
-
-> 不要给一个对话同时赋两个角色；也不要接缝没切就并行开工。
-> 合并/打回/接缝请求的格式在 playbook §8。
 
 ## 2. 上下文预算参考
 
@@ -130,7 +121,7 @@ updated: 2026-11-30
 
 ## 3. 不允许的做法
 
-- 一次性读 `docs/` 下所有 `.md`（86 篇、约 2.1 万行，通读约 30 万 tokens，会挤掉代码本身的上下文）。
+- 一次性读 `docs/` 下所有 `.md`（82 篇、约 2.0 万行，通读约 30 万 tokens，会挤掉代码本身的上下文）。
 - 只读根 README 就开始改 `RenderGraph`（会漏掉子资源/语义校验的不变量）。
 - 读 [decisions](../10-architecture/decisions.md) 后凭记忆改代码而不读对应的实现文档
   —— 决策文档写的是"为什么"，具体接口在实现文档里。

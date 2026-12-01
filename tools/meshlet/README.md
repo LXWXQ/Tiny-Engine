@@ -2,7 +2,7 @@
 
 把三角网格切成 ≤64 顶点 / ≤124 三角形的簇，再按 LOD 误差聚成层级，输出 `clusters.idx` v1。
 自包含 C++17，仅用标准库；只读 `src/Render/Meshlet.h` 里的常量与 `MeshletClusterPacked` 布局，
-不 include 也不复制 `src/Render/MeshletPacking.cpp`（那是 P6-2 / W-2 的实现）。
+不 include 也不复制 `src/Render/MeshletPacking.cpp`（那是 P6-2 的实现）。
 
 ## 构建
 

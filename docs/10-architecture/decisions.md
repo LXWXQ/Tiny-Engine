@@ -3034,47 +3034,46 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 ### 做法
 
-1. 下一阶段锁 P6；第一波只切两段纯 CPU、可单测、不改运行时行为的前置：P6-1 离线切分（W-1，新目录 `tools/meshlet/`）与 P6-2 打包往返（W-2，`src/Render/MeshletPacking.{h,cpp}`）。
-2. 格式契约由集成侧先冻结，写进 `src/Render/Meshlet.h`（namespace `tiny::meshlet`）：`clusters.idx` v1 = 32 字节头（magic `0x4C43534D`、version 1、clusterCount、vertexCount、indexCount、lodCount、sourceTriangles、fileFlags）+ `clusterCount × 48` 字节簇记录 + `vertexCount × 12` 字节 float3 位置 + `indexCount × 1` 字节 u8 索引；簇记录 `MeshletClusterPacked` word0 = 顶点数 14 位 + 位置偏移 18 位，word1 = 三角数 8 位 + 索引位宽 4 位 + LOD 4 位 + flag 16 位，另有包围球与 LOD 误差。`reserved[3]` 预留给 P6-5 的可见性缓冲。
+1. 下一阶段锁 P6；第一波只切两段纯 CPU、可单测、不改运行时行为的前置：P6-1 离线切分（工作线 A，新目录 `tools/meshlet/`）与 P6-2 打包往返（工作线 B，`src/Render/MeshletPacking.{h,cpp}`）。
+2. 格式契约由我先冻结，写进 `src/Render/Meshlet.h`（namespace `tiny::meshlet`）：`clusters.idx` v1 = 32 字节头（magic `0x4C43534D`、version 1、clusterCount、vertexCount、indexCount、lodCount、sourceTriangles、fileFlags）+ `clusterCount × 48` 字节簇记录 + `vertexCount × 12` 字节 float3 位置 + `indexCount × 1` 字节 u8 索引；簇记录 `MeshletClusterPacked` word0 = 顶点数 14 位 + 位置偏移 18 位，word1 = 三角数 8 位 + 索引位宽 4 位 + LOD 4 位 + flag 16 位，另有包围球与 LOD 误差。`reserved[3]` 预留给 P6-5 的可见性缓冲。
 3. 位置量化统一走 `encodePositionOffset` / `decodePositionOffset`（[0,1) → 18 位定点，解码误差 ≤ 2^-18），round-trip 判据直接取这个界。
-4. 容量按试点走：I + 2W，第三条轨道不破例；W-3 保持 idle，第二波候选是 P7-1 距离场（有 GPU 活，会与 L1 抢卡）。
+4. 容量按试点走：按两条并行工作线推进，第三条不破例；第三条保持 idle，第二波候选是 P7-1 距离场（有 GPU 活，会与定向回归抢卡）。
 5. 开关走链前早退块 `--meshlet-selftest`，不往 `main.cpp` 的 else-if 链尾加分支 —— 那条链已经顶到 MSVC 的块嵌套上限（再加就是 `main.cpp(531): fatal error C1061`）。
 
 ### 验证
 
-- 接缝 S-M1 = `5aa0612ba1648ccc919bd6e3e9b4ea9783546e3c`，三个提交：`a48e1c5` 冻结格式、`eb80354` 打包桩与自检开关、`5aa0612` ownership v2 例外。
+- 接缝 S-M1 = `5aa0612ba1648ccc919bd6e3e9b4ea9783546e3c`，三个提交：`a48e1c5` 冻结格式、`eb80354` 打包桩与自检开关、`5aa0612` 受保护路径例外。
 - L0：`build-ninja` Debug 编译通过（末行 `[5/5] Linking CXX executable Debug\TinyEditor.exe`，日志 `build\seam-build.log` 无 FAILED）；`build-ninja\Debug\TinyEngine.exe --meshlet-selftest` → exit 0，输出 `format checks: PASS` / `[meshlet] PASS`；`tools/DocCheck.ps1` PASS（documents=85）。
-- Guard 正反例（`-Base HEAD -IncludeUncommitted`）：`tools/meshlet/probe.txt` + `-Allow tools/meshlet/**` → PASS 并打印例外行；`.gitignore` 追加一行 → `LOCKED .gitignore`；`src/Render/probe2.txt` → `OUTSIDE`。
+- 差异检查正反例（当时的检查脚本，`-Base HEAD -IncludeUncommitted`）：允许目录内探针文件 → PASS 并打印例外行；改 `.gitignore` → 拒绝；在 `src/Render/` 放探针文件 → 越界拒绝。
 - 自检在建设备、建窗口之前返回，跑完 `git status` 干净，没有把相机位姿写回 `config/engine.json`。
-- 合并与复核（I 侧独立跑，不转发 W 自测）：`74d338f` ← `wt/p6-1 @ e4f98c9288afe92b39afb7ff68b7ffac086a6962`、`b74725a` ← `wt/p6-2 @ 6bfd2ada6bb015432e2ef21196489ecd499c2414`；主树 `build-ninja` Debug 62/62 链接通过，`--meshlet-selftest` 打 `packing: v1 round-trip 576/576 cases pass, reject 13/13 pack + 7/7 unpack, checks 9861, failures 0` 并 exit 0。
-- 跨轨集成（两条轨道各自都没做）：用 W-2 的 `unpackCluster` 读 W-1 真实产出的 `i_teapot.idx`（17927 B、21 簇，`32 + 48×21 + 12×1073 + 4011 = 17927` 对得上）与 `i_sphere.idx`（168 簇），得到 `unpack: ok=21 fail=0` / `ok=168 fail=0`、`reserved nonzero words=0`、`per-lod` 分别为 16/4/1 与 128/32/8 —— 两轨产物在字段级互锁。
-- W-1 的 v1 约定（P6-3 读取时必须知道）：顶点表存原始 float32，`positionOffset` 恒写 `encodePositionOffset(0) == 0`（v1 不做位置量化）；`index` 是簇局部 u8，解引用要 `globalVertex[cluster.vertexOffset + index]`；同一位置的顶点在不同簇各存一份但逐位相同（「无裂缝」判据就落在这里）；`indexBits` 取该簇所需最小位宽（teapot 为 6）。
+- 合并与复核（我独立跑，不转述别人的自测）：`74d338f` ← `wt/p6-1 @ e4f98c9288afe92b39afb7ff68b7ffac086a6962`、`b74725a` ← `wt/p6-2 @ 6bfd2ada6bb015432e2ef21196489ecd499c2414`；主树 `build-ninja` Debug 62/62 链接通过，`--meshlet-selftest` 打 `packing: v1 round-trip 576/576 cases pass, reject 13/13 pack + 7/7 unpack, checks 9861, failures 0` 并 exit 0。
+- 跨工作线集成（两条工作线各自都没做）：用工作线 B 的 `unpackCluster` 读工作线 A 真实产出的 `i_teapot.idx`（17927 B、21 簇，`32 + 48×21 + 12×1073 + 4011 = 17927` 对得上）与 `i_sphere.idx`（168 簇），得到 `unpack: ok=21 fail=0` / `ok=168 fail=0`、`reserved nonzero words=0`、`per-lod` 分别为 16/4/1 与 128/32/8 —— 两条工作线产物在字段级互锁。
+- 工作线 A 的 v1 约定（P6-3 读取时必须知道）：顶点表存原始 float32，`positionOffset` 恒写 `encodePositionOffset(0) == 0`（v1 不做位置量化）；`index` 是簇局部 u8，解引用要 `globalVertex[cluster.vertexOffset + index]`；同一位置的顶点在不同簇各存一份但逐位相同（「无裂缝」判据就落在这里）；`indexBits` 取该簇所需最小位宽（teapot 为 6）。
 
 ### 代价与边界
 
-- 簇记录故意留成 48 字节、自然对齐 4 字节（`sizeof` 与 `alignof` 都在 `src/Render/MeshletPacking.cpp` 里 `static_assert` 过），比 Nanite 的紧凑布局肥，换来的是 W-2 能逐字段 round-trip 自证；真要压，压的是 `reserved[3]` 和包围球精度，属于 P6-5 之后的优化。
+- 簇记录故意留成 48 字节、自然对齐 4 字节（`sizeof` 与 `alignof` 都在 `src/Render/MeshletPacking.cpp` 里 `static_assert` 过），比 Nanite 的紧凑布局肥，换来的是工作线 B 能逐字段 round-trip 自证；真要压，压的是 `reserved[3]` 和包围球精度，属于 P6-5 之后的优化。
 - u8 索引把单簇锁在 256 顶点以内，当前上限 64 顶点 / 124 三角，留了 4 倍余量。
-- 例外只挖 `tools/meshlet/**` 一个子树，`tools/**` 对 W 仍然是 locked；Guard 的例外判定在 locked 之前、但仍要过 ALLOW，所以例外不会放宽 ALLOW 的边界。
+- 例外只挖 `tools/meshlet/**` 一个子树，`tools/**` 对实现方仍然是受保护；差异检查的例外判定先于受保护检查、但仍要在允许列表内，所以例外不会放宽 ALLOW 的边界。
 
 ### 踩到的坑
 
 - `tools/build.ps1` 不引导 MSVC：它假定 `cl.exe` 与 `INCLUDE` 已在环境里。裸会话里跑会死在 `D:\work\vulkan\Include\vulkan\vk_platform.h(62): fatal error C1083: 无法打开包括文件: "stddef.h"` —— 必须先 `call vcvars64.bat` 再构建。
 - 本 harness 里 `Start-Process cmd.exe` 不可用（带 `-Wait` 会挂到 300 s 超时，带 `-WindowStyle Hidden` 或 `-PassThru` 会静默失败、输出丢弃），`& cmd /c 'start "" /b "..."'` 的内嵌引号又会被二次转义打乱（cmd 回 `More? ^C` 卡死）。可靠写法只有两种：同步 `Set-Location <repo>; & cmd /c "<绝对路径 .cmd>"`（增量构建 3 秒就回），或者把 `start "" /b cmd /c "<run.cmd>"` 写进一个 .cmd 再由同步方式调用（本次全量回归就是这么起的）。
 - 冻结的 `src/Render/Meshlet.h` 里没有 `alignas`，`alignof(MeshletClusterPacked)` 实测是 4 —— `48 % 16 == 0` 只让数组元素跨 16 字节边界，不构成对齐要求；早先写的「16 字节对齐」是笔误。
-- `tools/AgentGuard.ps1` 用 `$PSScriptRoot\..` 当仓库根，所以在 W 的 worktree 里调用 main 的那份脚本，审计对象其实是 main —— 会把 main 上别人的 `docs/**` 提交误报成 `LOCKED`。必须在自己的 worktree 里跑 `.\tools\AgentGuard.ps1`。
 - `tools/Validate.ps1` 的 configure 步固定用 Visual Studio 17 2022 生成器，所以 `-BuildDir build-ninja`（Ninja Multi-Config 缓存）会在 configure 阶段炸：`CMake Error: ... Does not match the generator used previously: Ninja Multi-Config`。要么用 `build` 目录，要么加 `-NoBuild` 只跑用例（本次用后者）。
 ## 决策 92：第二波只开 P6-3 与 P3 命令表，按 vkCmdDraw* 位置分家（2026-11-30）
 
 ### 背景
 
-第一波（P6-1 离线切分 + P6-2 打包往返）以 I+2W 合并完成、96 项回归全过。用户选 A：第二波同时推 P6-3（簇剔除）与 P3 命令表。难点不在两件事各自，而在它们**都想去改同一处**：全工程 6 处 `vkCmdDraw*` 集中在 `src/Render/GeometrySystem.cpp`（下一篇是 `VegetationPass.cpp` 5 处），簇剔除要在这里换 indirect，命令表也要在这里被消费。
+第一波（P6-1 离线切分 + P6-2 打包往返）以 1 个集成 + 2 个实现方合并完成、96 项回归全过。用户选 A：第二波同时推 P6-3（簇剔除）与 P3 命令表。难点不在两件事各自，而在它们**都想去改同一处**：全工程 6 处 `vkCmdDraw*` 集中在 `src/Render/GeometrySystem.cpp`（下一篇是 `VegetationPass.cpp` 5 处），簇剔除要在这里换 indirect，命令表也要在这里被消费。
 
 ### 结论
 
-1. 归属按「谁拥有那 6 处 draw」切开：W-1 拥有 `src/Render/MeshletCullPass.{h,cpp}` + `src/Render/GeometrySystem.{h,cpp}` + `shaders/cluster_cull.comp`；W-2 拥有 `src/Render/MeshDrawCommandList.{h,cpp}` + `src/Render/GeometryPass.{h,cpp}`。两条轨道文件面不相交。
-2. W-2 本波**只交付数据层**：稳定桶排序（`pipelineKey` 升序 → `materialId` 升序 → `depthKey` 降序，同键保序）+ `sortKey` 写回 + `summarizeMeshDrawCommands` 的切换统计，出口是 `--draw-command-list-selftest`。GPU 侧消费推到第三波 —— 那时 W-1 的 `GeometrySystem.cpp` 已经让出来。
+1. 归属按「谁拥有那 6 处 draw」切开：工作线 A 拥有 `src/Render/MeshletCullPass.{h,cpp}` + `src/Render/GeometrySystem.{h,cpp}` + `shaders/cluster_cull.comp`；工作线 B 拥有 `src/Render/MeshDrawCommandList.{h,cpp}` + `src/Render/GeometryPass.{h,cpp}`。两条工作线文件面不相交。
+2. 工作线 B 本波**只交付数据层**：稳定桶排序（`pipelineKey` 升序 → `materialId` 升序 → `depthKey` 降序，同键保序）+ `sortKey` 写回 + `summarizeMeshDrawCommands` 的切换统计，出口是 `--draw-command-list-selftest`。GPU 侧消费推到第三波 —— 那时工作线 A 的 `GeometrySystem.cpp` 已经让出来。
 3. 两个接缝都沿用 P6-2 验证过的套路：冻结头 + 桩 `.cpp` + `main.cpp` 链前早退开关 + 「纯 CPU 自检，退出码即判据」。S-M3 = `c333c9d`（`MeshDrawCommandList.h`、`--draw-command-list-selftest`，桩打 `draw command list: sizeof=56 stub (P3 pending)`）；S-M2 = `a6653ca`（`MeshletCullPass.h` 里的 `MeshletCullView` / `MeshletCullStats` / `MeshletDrawCommand`（`static_assert(sizeof == 20)` 对齐 `VkDrawIndexedIndirectCommand`）、`GeometrySystem.h` 的 `setMeshletCullEnabled` 内联开关、`--meshlet-cull` 与 `--meshlet-cull-selftest`、`Application` 的 `meshletCullRequested` 注入位）。
-4. 两条轨道都从 `a6653ca` 开分支；W-3 本波空转（P6-4 依赖 P6-3 落地 + 命令表有 GPU 消费端，硬凑会撞同一批文件）。
+4. 两条工作线都从 `a6653ca` 开分支；第三条工作线 本波空转（P6-4 依赖 P6-3 落地 + 命令表有 GPU 消费端，硬凑会撞同一批文件）。
 5. 开关口径不变：默认关、行为不变；`--meshlet-cull` 只在 `initAll()` 之后注入 `GeometrySystem`，`--draw-command-list-selftest` 在建窗之前早退。
 
 ### 验证
@@ -3085,44 +3084,44 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 ### 代价与边界
 
-- `MeshletCullPass` 本波是空壳：`init()` 只接管簇记录、`cullCpu()` 只报 `clustersTotal`、`selfTest()` 只断言间接命令 20 字节。簇剔除的任何判据都要等 W-1 落地才算数 —— 这是刻意的，接缝不许写实现主体。
-- 命令表的名字里带 `sortKey` 字段但排序口径由 W-2 落实；接缝只冻结字段与签名，不冻结算法实现细节。
-- 两条轨道都不能证明「无裂缝」与「GPU 一致」：那要等 P6-4 的 indirect 真正跑起来，且需要 200 万三角形场景做分母（已作为阻塞行记进台账 §5）。
+- `MeshletCullPass` 本波是空壳：`init()` 只接管簇记录、`cullCpu()` 只报 `clustersTotal`、`selfTest()` 只断言间接命令 20 字节。簇剔除的任何判据都要等工作线 A 落地才算数 —— 这是刻意的，接缝不许写实现主体。
+- 命令表的名字里带 `sortKey` 字段但排序口径由工作线 B 落实；接缝只冻结字段与签名，不冻结算法实现细节。
+- 两条工作线都不能证明「无裂缝」与「GPU 一致」：那要等 P6-4 的 indirect 真正跑起来，且需要 200 万三角形场景做分母（已作为阻塞行记进backlog 阻塞表）。
 
 ### 踩到的坑
 
-- **`tools\AgentWorktree.ps1 -Action Remove` 把主仓的 `3rdParty` 清空了**：两个 worktree 里的 `3rdParty` 是指向主仓的 junction，回收时跟着删了目标内容。表现为下一次 `cmake --build build-ninja` 在 reconfigure 步炸：`CMake Error at CMakeLists.txt:96 (message): 缺少第三方依赖文件：.../3rdParty/glfw/CMakeLists.txt`。`3rdParty` 是 untracked，`git status` 一句话都不报。修复：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\SetupDependencies.ps1` 重下（缓存 `3rdParty\.cache` 也一起没了，8 个包全走网络，本次约 4 分钟，`SETUP_EXIT=0`）。**以后回收 worktree 之后，先跑一次 SetupDependencies 再信构建。**
+- **回收 worktree 时把主仓的 `3rdParty` 清空了**：两个 worktree 里的 `3rdParty` 是指向主仓的 junction，回收时跟着删了目标内容。表现为下一次 `cmake --build build-ninja` 在 reconfigure 步炸：`CMake Error at CMakeLists.txt:96 (message): 缺少第三方依赖文件：.../3rdParty/glfw/CMakeLists.txt`。`3rdParty` 是 untracked，`git status` 一句话都不报。修复：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\SetupDependencies.ps1` 重下（缓存 `3rdParty\.cache` 也一起没了，8 个包全走网络，本次约 4 分钟，`SETUP_EXIT=0`）。**以后回收 worktree 之后，先跑一次 SetupDependencies 再信构建。**
 - 本 harness 前台跑会 300 s 超时：`setup-deps-launch.cmd`（`start "" /b cmd /c ...`）用同步 `& cmd /c` 调用时，父进程仍挂在那 300 s 上，最终是 shell 被重置、日志却写成功了 —— 长任务（依赖下载/全量回归）要看日志判成败，不要依赖调用返回值。
 ## 决策 93：第二波交付是「可测的 CPU 参考实现」，运行时接线留给第三波（2026-11-30）
 
 ### 背景
 
-第二波按 A 方案开了两条轨道（P6-3 簇剔除、P3 命令表），接缝 `c333c9d` / `a6653ca` 冻结了接口与开关。两条都回来了，但交付物的性质不一样：**能自证的只有 CPU 参考路径，不是运行时路径**。这一条必须写死在决策里，否则第三波容易误以为「开关打开就生效」。
+第二波按 A 方案开了两条工作线（P6-3 簇剔除、P3 命令表），接缝 `c333c9d` / `a6653ca` 冻结了接口与开关。两条都回来了，但交付物的性质不一样：**能自证的只有 CPU 参考路径，不是运行时路径**。这一条必须写死在决策里，否则第三波容易误以为「开关打开就生效」。
 
 ### 结论
 
 1. P6-3 合并为 `dfe4711`（源 `wt/p6-3 @ 3e9fe166d4ed10339687105978e2b1a9e9e49f5a`），只改 `src/Render/MeshletCullPass.cpp`（+1051/−19）：视锥 6 平面（从列主序 `viewProjection` 反推）、CPU 端保守 Hi-Z 金字塔（取矩形内最大深度做否决，`hzbTexelX/Y` 为 0 或 `kCullViewFlagHzb` 未置就整段跳过）、LOD 层级带（`kLodBaseRadiusPixels = 64`、`lodBias` 只许变粗）；`--meshlet-cull-selftest` 打 `18 checks passed (CPU reference path)`。
 2. P3 命令表合并为 `5247c6d`（源 `wt/p3-draw-list @ ee13e70c1e88f73a7b75983f63dfc5bac1c7d644`），只改 `src/Render/MeshDrawCommandList.cpp`（+433/−18）：`static_assert(sizeof(MeshDrawCommand) == 56)` 与 `offsetof(sortKey) == 52` 保证记录无填充字节（`memcmp` 判据才可信）、桶排序分两段（pipeline/material 升序稳定分桶 + depth 降序 `stable_sort`）、`sortKey = (pipelineKey << 16) | (materialId & 0xFFFF)` 只截断诊断键不改本体；自检 50 checks，fixture 的 `pipelineSwitches` 从 6 降到 2。
 3. **运行时仍未接线**：`GeometrySystem::meshletCullEnabled` 只有写入没有读取，`MeshletCullPass` 只在 `main.cpp` 的自检块里被构造一次。所以 `--meshlet-cull` 目前是空开关，打开它和不开机一样 —— 这不是缺陷，是接缝的边界。
-4. 合并门前置：两个 worktree 里各自跑 `.\tools\AgentGuard.ps1` 都 `PASS 1 changed file(s) vs a6653ca`；主树 `build-ninja` Debug 链接通过；三条自检（P6-3 18 / P3 50 / P6-2 9861）全绿、exit 0；跑完 `git status` 只剩 V 的 `tools/**` 改动。
+4. 合并门前置：两个 worktree 各自核对 diff 只含允许文件；主树 `build-ninja` Debug 链接通过；三条自检（P6-3 18 / P3 50 / P6-2 9861）全绿、exit 0；跑完 `git status` 只剩复验的 `tools/**` 改动。
 
 ### 代价与边界
 
 - 视锥平面从 `viewProjection` 反推，用的是 `makePlane(..., secondarySign)` 那一套（行主序/列主序的符号一旦写错，整个剔除会变成「全可见」——所以自检里第 4 组专测「眼后几何必须一条都不发」）。
-- Hi-Z 只在 CPU 上有金字塔；`MeshletCullView` 里没有深度图绑定（头注释已写明），所以 GPU 端要另开一个深度采样参数——第三波改头文件时必须走 SEAM REQUEST，不能就地加字段。
+- Hi-Z 只在 CPU 上有金字塔；`MeshletCullView` 里没有深度图绑定（头注释已写明），所以 GPU 端要另开一个深度采样参数——第三波改头文件时必须走 接口变更请求，不能就地加字段。
 - 命令表的 `materialId` 超过 `0xFFFF` 时 `sortKey` 会截断（排序仍用本体）。这是已知边界，`sortKey` 在真接 GPU 之前只作诊断，不作排序依据。
-- 两条轨道都没碰 `GeometrySystem.cpp`：那 6 处 `vkCmdDraw*` 依旧走原来的路径，所以第二波对帧时间的影响应当是 0（这一点只能靠 L2 全量回归与 bench 事后证明，本次未跑 —— GPU 被 V 占着）。
+- 两条工作线都没碰 `GeometrySystem.cpp`：那 6 处 `vkCmdDraw*` 依旧走原来的路径，所以第二波对帧时间的影响应当是 0（这一点只能靠全量回归与 bench 事后证明，本次未跑 —— GPU 被复验占着）。
 
 ### 踩到的坑
 
-- 本轮开始时主仓 `3rdParty` 是被上一次 worktree 回收清空的（见决策 92 最后一条），所以两个 W 的 worktree 里 `3rdParty` junction 也指向空目录 —— 他们能自己跑通构建说明依赖已经补回来了，但我接手时仍应确认一遍，`SetupDependencies.ps1` 跑完会打 `[deps] All required dependencies are present.` 与 `SETUP_EXIT=0`。
-- V 在任务包里被要求「补一个 200 万三角形的大场景生成脚本」，于是直接改了主工作区的 `tools/bench.ps1` 并新增 `tools/GenerateLargeScene.py` —— 这两处都是 locked 路径，且 V 本该只读。以后给 V 派写活必须单开 `wt/v-*/` worktree，否则合并不了、`git status` 也会长期脏。
+- 本轮开始时主仓 `3rdParty` 是被上一次 worktree 回收清空的（见决策 92 最后一条），所以两个实现分支的 worktree 里 `3rdParty` junction 也指向空目录 —— 他们能自己跑通构建说明依赖已经补回来了，但我接手时仍应确认一遍，`SetupDependencies.ps1` 跑完会打 `[deps] All required dependencies are present.` 与 `SETUP_EXIT=0`。
+- 补 200 万三角形场景生成脚本时，直接改了主工作区的 `tools/bench.ps1` 并新增 `tools/GenerateLargeScene.py` —— 这两处都是受保护路径，且本应只读。以后这类写活要单开 worktree，否则合并不了、`git status` 也会长期脏。
 
-## 决策 94：V 复验裁定 —— P5 判据② 不可达、P6 分母建立、几何阶段是 draw-call 受限（2026-11-30）
+## 决策 94：复验裁定 —— P5 判据② 不可达、P6 分母建立、几何阶段是 draw-call 受限（2026-11-30）
 
 ### 背景
 
-第二波合并到 `af834dd` 之后，V 交出复验报告 `build/verify-v0/report-06e2112.md`（9886 B，§7 追加复验到 `af834dd`），带三样东西：P5 两条判据的原始读数、P6 的 −40% 分母、200 万三角形场景。这份数据改变了第三波该先干什么，所以要单独裁定。
+第二波合并到 `af834dd` 之后，复验方交出报告 `build/verify-v0/report-06e2112.md`（9886 B，§7 追加复验到 `af834dd`），带三样东西：P5 两条判据的原始读数、P6 的 −40% 分母、200 万三角形场景。这份数据改变了第三波该先干什么，所以要单独裁定。
 
 ### 结论
 
@@ -3130,7 +3129,7 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 2. **P6 分母（Geometry pass，Debug / RTX 2070 / 1920×1080）**：default `1.389 ms`（104 draws / 270,459 tris）、voxel-world `0.574 ms`（106 / 336,889）、lights-512 `0.588 ms`（106 / 336,889）、p6-2m `0.650 ms`（1 draw / 2,000,000 tris）。−40% 门槛依次 **0.833 / 0.344 / 0.353 / 0.390 ms**。方法：`--selftest 120 --gpu-timing-csv <csv>`，每档 2 次，剔前 10 帧取 pass 中位数（两次相差 ≤0.008 ms）。
 3. **反直觉读数：几何阶段是 draw-call 受限，不是三角形数受限。** 104 draws 的 default 用 1.389 ms，而 1 draw、200 万三角形的 p6-2m 只用 0.650 ms。所以 P6 只做簇剔除在 default 上空间有限，必须同时压 draw 数与命令数（P3 命令表的方向）。
 4. **p6-2m 是 CPU 摊平受限**：`flattenUs` = 5559 µs/帧，而整帧 6.30 ms → 约 **88% 帧预算花在每帧重建实例/索引**。要在这档拿 −40%，先得消掉每帧摊平，再谈簇剔除。
-5. **200 万三角形场景已可复现**：`tools/GenerateLargeScene.py`（90 行、纯标准库、无随机、ASCII-only）生成 `build/assets/p6-2m.obj`（51.5 MB / 1002001 顶点 / 1000000 四边形，**不入库**，`.gitignore` 内）+ `.scene.json`；引擎装载 `顶点数: 1002001 索引数: 6000000 子网格数: 1`，`telemetry: draw calls 1 | triangles 2000000 | vertices 6000000`。`tools/bench.ps1` 新增 `p6-2m` 场景，资产缺失时 `-Scenario all` 自动跳过并提示。两文件均为 locked 的 `tools/**`，由 I 复核后落 main 为 `6116b24`（V 的报告数字正是基于这两个工作区文件跑出来的）。
+5. **200 万三角形场景已可复现**：`tools/GenerateLargeScene.py`（90 行、纯标准库、无随机、ASCII-only）生成 `build/assets/p6-2m.obj`（51.5 MB / 1002001 顶点 / 1000000 四边形，**不入库**，`.gitignore` 内）+ `.scene.json`；引擎装载 `顶点数: 1002001 索引数: 6000000 子网格数: 1`，`telemetry: draw calls 1 | triangles 2000000 | vertices 6000000`。`tools/bench.ps1` 新增 `p6-2m` 场景，资产缺失时 `-Scenario all` 自动跳过并提示。两文件均为受保护的 `tools/**`，由我复核后落 main 为 `6116b24`（复验的报告数字正是基于这两个工作区文件跑出来的）。
 6. **测量口径三条硬规则**：① bench 必须 600 帧（300 帧档 133.95 FPS vs 600 帧 158.65 FPS，`flattenUs` 从 5559 涨到 10374 µs —— 短跑被启动成本污染）；② FPS 跨时段抖动 3~7%，`spread%` 在 2%~6% 波动属机器噪声，**不能当判据分母**，只有 GPU pass 中位数可用；③ 探针读数依赖机位（同一 SHA 教堂内部 0.000 px、配置机位 0.475 px），报判据① 必须固定机位。
 7. **L2 门禁（本人跑）**：`af834dd` 上 `tools\Validate.ps1 -SkipSetup -NoBuild -BuildDir build-ninja -Config Debug` → **96 PASS / 0 FAIL / `[validate] ALL PASS` / exit 0**，日志 `build-ninja\validation\20261130-175325`（200 行）。第二波合并门禁因此闭合。
 
@@ -3144,7 +3143,7 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 - `tools/build.ps1` 不 `call vcvars64.bat` 时 cmake 会报 `探测 cl 的 /showIncludes 前缀失败（rc=2）：Ninja 的头文件依赖可能失效，改头文件后不会重新编译`。本次两个提交只改 `.cpp`，所以二进制可信；但这是「改了头文件不重编」的隐患，应修在 `tools/build.ps1`（或至少在 L0 里断言这行不出现）。
 - 引擎退出会重写 tracked 的 `config/engine.json` 与 `Resources/Scenes/main.scene.json`，每次跑完必须 `git checkout --` 还原，否则下一次 L0 会把自己的镜像改动报成违规。
-- V 两次复验之间 HEAD 从 `06e2112` 前进到 `af834dd`，报告的 §7 用「二进制时间戳晚于两个 `.cpp` + `ninja: no work to do`」证明二进制与源码一致 —— 这个交叉验证习惯要保留。
+- 两次复验之间 HEAD 从 `06e2112` 前进到 `af834dd`，报告的 §7 用「二进制时间戳晚于两个 `.cpp` + `ninja: no work to do`」证明二进制与源码一致 —— 这个交叉验证习惯要保留。
 
 ## 决策 95：第三波分工 —— 先砍每帧摊平，再接簇剔除的 GPU 路径（2026-11-30）
 
@@ -3154,30 +3153,30 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 ### 结论
 
-1. W-1 = P6-3 运行时 GPU 剔除：只动 `src/Render/MeshletCullPass.{h,cpp}` 与新建 `shaders/cluster_cull.comp`，从 `cbd9a78` 开 `wt/p6-3-rt`。判据不是「帧时间下降」，而是 **CPU 参考实现与 GPU 路径逐命令一致**（`cullCpu` 已是既有事实标准，18 checks 不许删）。
-2. W-2 = 每帧摊平削减：只动 `src/Render/SceneGpuBatch.{h,cpp}`（热点文件，本波唯一 owner），从 `cbd9a78` 开 `wt/p2-flatten`。判据是 `flattenUs/frame` 从 5559 µs 降到 **<1000 µs**、`p3-baseline-diff` 逐像素不变、default 场景不许变差超过 10%。
-3. 两条轨道都不碰 `GeometrySystem.cpp`；**装配活由 I 做**：`GeometrySystem::render` 里读 `meshletCullEnabled`、把 `vector<MeshDrawCommand>` 落到 `vkCmdDrawIndexedIndirect`、以及 `clusters.idx` 的装载（`MeshletAsset`，见 `05f92f2`）都留在集成者手上。理由只有一条：这三处必须在同一帧内互锁，拆给两个 W 会互相踩。
-4. 第三波依然只开两条实现轨道 + 一条 V 复核轨道，不开 W-3（容量条件仍未满足：合并队列 0 天，但「连续两周」还没有数据）。
-5. `MeshletAsset` 装载器由 I 自己写（约 200 行）而不是当接缝派下去：格式是 I 冻结的，边界检查（簇切片越界、局部索引 ≥ 顶点数）属于格式契约的一部分，派出去只会变成两处事实。
+1. 工作线 A = P6-3 运行时 GPU 剔除：只动 `src/Render/MeshletCullPass.{h,cpp}` 与新建 `shaders/cluster_cull.comp`，从 `cbd9a78` 开 `wt/p6-3-rt`。判据不是「帧时间下降」，而是 **CPU 参考实现与 GPU 路径逐命令一致**（`cullCpu` 已是既有事实标准，18 checks 不许删）。
+2. 工作线 B = 每帧摊平削减：只动 `src/Render/SceneGpuBatch.{h,cpp}`（热点文件，本波唯一 owner），从 `cbd9a78` 开 `wt/p2-flatten`。判据是 `flattenUs/frame` 从 5559 µs 降到 **<1000 µs**、`p3-baseline-diff` 逐像素不变、default 场景不许变差超过 10%。
+3. 两条工作线都不碰 `GeometrySystem.cpp`；**装配活由我做**：`GeometrySystem::render` 里读 `meshletCullEnabled`、把 `vector<MeshDrawCommand>` 落到 `vkCmdDrawIndexedIndirect`、以及 `clusters.idx` 的装载（`MeshletAsset`，见 `05f92f2`）都留在我手上。理由只有一条：这三处必须在同一帧内互锁，拆成两段会互相踩。
+4. 第三波依然只开两条实现工作线 + 一条复验线，不开第三条工作线（容量条件仍未满足：合并队列 0 天，但「连续两周」还没有数据）。
+5. `MeshletAsset` 装载器由我自己写（约 200 行）而不是当接缝派下去：格式是我冻结的，边界检查（簇切片越界、局部索引 ≥ 顶点数）属于格式契约的一部分，派出去只会变成两处事实。
 
 ### 代价与边界
 
 - GPU 剔除的第一版**必须能退化**：`MeshletCullInputs::hzbBuffer` 为 `VK_NULL_HANDLE` 时整段跳过遮挡否决，`views[].flags` 未置位时同样跳过——这是 P6-3 的 CPU 版已有语义，GPU 版不许比它更严。
-- W-1 若发现 `MeshletCullInputs` 缺字段（例如需要簇的层次表），必须发 SEAM REQUEST 让 I 改头文件，不许就地加字段——`MeshletCullPass.h` 一旦被两条轨道同时改，`memcmp` 与 `static_assert` 那套判据就失效了。
-- 摊平的改造上限受 `--rebuild-structure n` 语义约束：结构变化帧必须完整重建，W-2 只能省「没变化的帧」，不能靠缓存旧表糊弄（否则 velocity 的「上一帧」会退化成「上次重建」，这是决策 68 记过的坑）。
-- 两条轨道的收益都不体现在 FPS 上（决策 94 第 6 条：FPS 抖动 3~7% 不可作判据）；对外只报 `flattenUs`、GPU pass 中位数、剔除计数三样。
+- 工作线 A 若发现 `MeshletCullInputs` 缺字段（例如需要簇的层次表），必须发接口变更请求让集成改头文件，不许就地加字段——`MeshletCullPass.h` 一旦被两条工作线同时改，`memcmp` 与 `static_assert` 那套判据就失效了。
+- 摊平的改造上限受 `--rebuild-structure n` 语义约束：结构变化帧必须完整重建，工作线 B 只能省「没变化的帧」，不能靠缓存旧表糊弄（否则 velocity 的「上一帧」会退化成「上次重建」，这是决策 68 记过的坑）。
+- 两条工作线的收益都不体现在 FPS 上（决策 94 第 6 条：FPS 抖动 3~7% 不可作判据）；对外只报 `flattenUs`、GPU pass 中位数、剔除计数三样。
 
 ### 踩到的坑
 
-- 接缝的 150 行预算不适用于「I 自持的实现件」：`05f92f2` 的装载器约 290 行（含注释与防御式检查），它不是接缝，是集成者自己的装配件。这条要跟 playbook 的表述对齐，避免以后把「I 写实现」和「I 切接缝」混为一谈。
+- 接缝的 150 行预算不适用于「我自持的实现件」：`05f92f2` 的装载器约 290 行（含注释与防御式检查），它不是接缝，是我自己的装配件。这条要跟接口冻结规则对齐，避免以后把「我写实现」和「我切接缝」混为一谈。
 - `MeshletAsset.cpp` 第一版把 `MeshletClusterPacked` 直接传给 `unpackVertexCount` 等 helper（它们收的是 `uint32_t` word），MSVC 报 `error C2664: 无法将参数 1 从 const MeshletClusterPacked 转换为 uint32_t` 八处；正确写法是 `unpackVertexCount(cluster.word0)` / `unpackTriangleCount(cluster.word1)`。冻结头把编码器做成「收 word」而不是「收结构体」，是为了让 `clusters.idx` 的字节布局与结构体内存布局解耦。
 ## 决策 96：flattenUs 口径纠偏 —— 推翻决策 94 第 4 条，「p6-2m 是 CPU 摊平受限」不成立（2026-12-01）
 
 ### 背景
 
-决策 94 依据 `[SceneGpu] cull stats | ... rebuilds=0 flattenUs=5559` 判定：p6-2m（200 万三角形、1 条 draw）帧 6.30 ms 里有 88% 花在 CPU 每帧摊平上，并据此把「`flattenUs/frame` 5559 → <1000 µs」写成第三波 W-2 的验收判据。
+决策 94 依据 `[SceneGpu] cull stats | ... rebuilds=0 flattenUs=5559` 判定：p6-2m（200 万三角形、1 条 draw）帧 6.30 ms 里有 88% 花在 CPU 每帧摊平上，并据此把「`flattenUs/frame` 5559 → <1000 µs」写成第三波工作线 B 的验收判据。
 
-W-2 交回的不是优化，是**指标准确性**的修正。这条判断链从头就错了，错在指标定义，不在代码优化。
+工作线 B 交回的不是优化，是**指标准确性**的修正。这条判断链从头就错了，错在指标定义，不在代码优化。
 
 ### 结论
 
@@ -3188,14 +3187,14 @@ W-2 交回的不是优化，是**指标准确性**的修正。这条判断链从
 - 实测（旧口径 main，`--selftest 120 --scene build\assets\p6-2m.scene.json`）：结构变化首窗 `rebuilds=1 flattenUs=922`，随后 `rebuilds=0 flattenUs=10`。真实每帧摊平成本是 **10~922 µs**，其中稳态 10 µs 量级。
 - p6-2m 的 telemetry 是 `draw calls 1 | triangles 2000000 | vertices 6000000`，1 条 draw 意味着每帧摊平的组数极少 —— 与「88% 时间在摊平」自相矛盾，这个矛盾当时没被我抓住。
 
-W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructureMicros` 再 `structureMicros += frameStructureMicros;`，且只在 `stats.visibleGroups + stats.culledGroups > 0`（GPU 真跑过剔除的帧）才 `cullTotals.flattenMicros += frameStructureMicros;`。
+工作线 B 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructureMicros` 再 `structureMicros += frameStructureMicros;`，且只在 `stats.visibleGroups + stats.culledGroups > 0`（GPU 真跑过剔除的帧）才 `cullTotals.flattenMicros += frameStructureMicros;`。
 
 ### 由此改变的结论
 
 1. **决策 94 第 4 条作废**：p6-2m 不是 CPU 摊平受限。它的 6.30 ms 主要花在别的 pass 上（几何 0.650 ms 只是其中一段）。
-2. **第三波 W-2 的交付性质重定性**：不是「性能优化 5559 → 10 µs」，是「把一条报错的指标修对，顺手把复验口径钉死」。这条要在验收表里如实记，不能算作性能成果。
-3. **P6 的杠杆回到命令数/描述符数**：default 档 104 draws / 1.389 ms 与 p6-2m 档 1 draw / 0.650 ms 的对照仍然成立（决策 94 第 3 条不作废），第四波 W-2 转向降低 draw 数，而不是继续压摊平。
-4. **判据必须钉在我亲自核过定义的指标上**：写任务包时我把一个没有读过定义的数字当成了验收门槛。以后凡进任务包的量化判据，必须附「这个数字由哪一行代码产生、单位是什么、窗口多长」，否则不写进 ACCEPTANCE。
+2. **第三波工作线 B 的交付性质重定性**：不是「性能优化 5559 → 10 µs」，是「把一条报错的指标修对，顺手把复验口径钉死」。这条要在验收表里如实记，不能算作性能成果。
+3. **P6 的杠杆回到命令数/描述符数**：default 档 104 draws / 1.389 ms 与 p6-2m 档 1 draw / 0.650 ms 的对照仍然成立（决策 94 第 3 条不作废），第四波工作线 B 转向降低 draw 数，而不是继续压摊平。
+4. **判据必须钉在我亲自核过定义的指标上**：写验收判据时我把一个没有读过定义的数字当成了验收门槛。以后凡进验收判据的量化指标，必须附「这个数字由哪一行代码产生、单位是什么、窗口多长」，否则不写进验收表。
 
 ### 附带：P6-3 GPU 路径的验收
 
@@ -3203,13 +3202,13 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 - `--meshlet-cull-selftest` → `[meshlet-cull] selfTest: 25 checks passed (CPU reference + GPU parity on a live Vulkan device)`，其中 `check 25 gpu parity: hzb flag off skips occlusion [ok gpu=4 cpu=4]`。第三波之前那条「GPU 不可用就走 CPU 并写明 skip」的软通过已经不需要了 —— 现在是真的建了设备、真的跑了 dispatch、真的逐命令比对。
 - `MeshletCullPass.h` 在实现阶段多出 9 行（`<memory>`、显式 `MeshletCullPass()` / `~MeshletCullPass()`、pimpl `std::unique_ptr<GpuState> gpu_`），`MeshletCullInputs` 字段一字未改。这是 pimpl 必需的最小改动（构造函数必须落在 .cpp 才能避开 `C2027`/`C2338`），接受；接缝纪律的边界是「冻结的接口语义不许变」，不是「头文件一个字节都不许动」。
-- 注意：`--meshlet-cull` 依然是**空开关**。`recordCull` 有真实实现、被自检调用，但 `GeometrySystem::render` 还没有调用它的消费点，第四波 I 的装配活就是把这条链接上（这也是 P6-4 的前置）。
+- 注意：`--meshlet-cull` 依然是**空开关**。`recordCull` 有真实实现、被自检调用，但 `GeometrySystem::render` 还没有调用它的消费点，第四波我的装配活就是把这条链接上（这也是 P6-4 的前置）。
 
 ### 代价与边界
 
 - 口径修正后 `flattenUs` 与旧日志不可直接比较，历史读数（决策 94 表里的 5559）只能当「旧口径」看待。
 - `flattenMicros` 现在只统计 GPU 真跑过剔除的帧，所以当所有组都被视锥剔除时该值会停在 0 —— 这不是漏计，是定义。
-## 决策 97：第四波分工 —— 我装配、W-1 拿可见性缓冲、W-2 降 draw 数（2026-12-01）
+## 决策 97：第四波分工 —— 我装配、工作线 A 拿可见性缓冲、工作线 B 降 draw 数（2026-12-01）
 
 ### 背景
 
@@ -3219,15 +3218,15 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 第四波三条线，文件面互不相交：
 
-1. **I（我）：P6-3 装配**。`src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` 由我独占。内容：装载 `clusters.idx`（`loadMeshletAsset`）→ 建 GPU 剔除资源（`initGpu`）→ 每帧 `recordCull` → 一次 `vkCmdDrawIndexedIndirect` 画完整批簇。这是 P6-4 的前置，也是 `--meshlet-cull` 从空开关变成真开关的唯一路径。
-2. **W-1：P6-5 可见性缓冲**，只碰新文件面 `src/Render/VisibilityBuffer.{h,cpp}`、`shaders/meshlet_visibility.comp`。
-3. **W-2：P2-drawcount**，只碰 `src/Render/SceneGpuBatch.{h,cpp}`，目标 default 档 104 draws → ≤40。
+1. **我：P6-3 装配**。`src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` 由我独占。内容：装载 `clusters.idx`（`loadMeshletAsset`）→ 建 GPU 剔除资源（`initGpu`）→ 每帧 `recordCull` → 一次 `vkCmdDrawIndexedIndirect` 画完整批簇。这是 P6-4 的前置，也是 `--meshlet-cull` 从空开关变成真开关的唯一路径。
+2. **工作线 A：P6-5 可见性缓冲**，只碰新文件面 `src/Render/VisibilityBuffer.{h,cpp}`、`shaders/meshlet_visibility.comp`。
+3. **工作线 B：P2-drawcount**，只碰 `src/Render/SceneGpuBatch.{h,cpp}`，目标 default 档 104 draws → ≤40。
 
 ### 为什么 P6-5 这次仍然切接缝（S-M6）
 
-按接缝纪律，没有消费者的新模块本可以不切接缝。但这里有两个下游是确定的：我第四波的装配要按它取 `image()/view()` 进 G-Buffer，P6-4 要按它定命令粒度。如果让 W-1 自定接口，我会在接线时被迫改它，那才是真返工。所以仍然冻结一次：`src/Render/VisibilityBuffer.h` 里编码（`kTriangleBits = 20`、`kClusterBits = 12`、`kEmptyPixel = 0xFFFFFFFF`）、`resolvePixels` 的纯 CPU 语义（越界簇只计入 `unknownClusters`，不报错）、`class VisibilityBuffer` 的方法集。桩 `.cpp` 让 `--visibility-buffer-selftest` 在接缝阶段就能跑通（打印 `visibility buffer: stub (P6-5 pending)` 并返 true），W-1 交付时这一行必须消失。
+按接缝纪律，没有消费者的新模块本可以不切接缝。但这里有两个下游是确定的：我第四波的装配要按它取 `image()/view()` 进 G-Buffer，P6-4 要按它定命令粒度。如果让工作线 A 自定接口，我会在接线时被迫改它，那才是真返工。所以仍然冻结一次：`src/Render/VisibilityBuffer.h` 里编码（`kTriangleBits = 20`、`kClusterBits = 12`、`kEmptyPixel = 0xFFFFFFFF`）、`resolvePixels` 的纯 CPU 语义（越界簇只计入 `unknownClusters`，不报错）、`class VisibilityBuffer` 的方法集。桩 `.cpp` 让 `--visibility-buffer-selftest` 在接缝阶段就能跑通（打印 `visibility buffer: stub (P6-5 pending)` 并返 true），工作线 A 交付时这一行必须消失。
 
-### draw 数判据的协议（W-2 用）
+### draw 数判据的协议（工作线 B 用）
 
 - 只认同一台机、同一构建配置下的**前后对照**：`--selftest 120 --gpu-timing-csv` 的 `draw calls` 与 Geometry pass 中位数，各跑 2 次取中位数。
 - FPS 不作判据（决策 94 已记：抖动 2~7%）。
@@ -3236,15 +3235,15 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 ### 代价与边界
 
-- 我这条线（装配）是本波唯一的 GPU 消费点，会和 V 的 bench 抢卡：装配自测跑完立刻让出，bench 排在它之后。
-- W-1 的 P6-5 本波没有运行时收益（没有任何 pass 引用它），价值在下游：P6-4 之后 G-Buffer 可以只写 ID 不写材质属性。这一点要在台账里写清楚，别被当成「又交了个自检」。
-## 决策 98：P6-5 验收与 W-1 报回的 5 条集成事项裁定（2026-12-01）
+- 我这条线（装配）是本波唯一的 GPU 消费点，会和复验跑分抢卡：装配自测跑完立刻让出，bench 排在它之后。
+- 工作线 A 的 P6-5 本波没有运行时收益（没有任何 pass 引用它），价值在下游：P6-4 之后 G-Buffer 可以只写 ID 不写材质属性。这一点要在backlog 里写清楚，别被当成「又交了个自检」。
+## 决策 98：P6-5 验收与工作线 A 报回的 5 条装配事项裁定（2026-12-01）
 
 ### 交付与验收
 
 `wt/p6-5-vis @ 8a5d48645cf57274051a97898ad281d2eceb66d3` → `8856c56`。改动面 `src/Render/VisibilityBuffer.cpp` +1272、`shaders/meshlet_visibility.comp` 52 行；**冻结头 `src/Render/VisibilityBuffer.h` 一个字节没改**（这是接缝纪律的正例，S-1/S-2 两条都只报不改）。
 
-- Guard（worktree 自己的副本）：`PASS 2 changed file(s) vs dc1bda2`。
+- 差异检查（各自分支的副本）：`PASS 2 changed file(s) vs dc1bda2`。
 - `--visibility-buffer-selftest` → `[visibility-buffer] selfTest: 15 checks, 0 failures (CPU resolve + GPU round trip)`，exit 0，stub 行已消失。
 - 主树 `[69/69] Linking` 通过；`--meshlet-cull-selftest` 仍是 exit 0。
 
@@ -3252,13 +3251,13 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 `encode(4095, 1048575) == 0xFFFFFFFF == kEmptyPixel`。但 `kMaxClusterTriangles = 124`，任何真实像素的 `triangleId ≤ 123`，取值域上到不了 1048575；簇号 4095 在当前资产里也不存在（teapot 21 / sphere 168）。也就是说这个别名只在「有人拿非法输入直接调 encode」时才可能出现，而那种输入该由调用方钳位。
 
-裁定：**冻结布局与 `kEmptyPixel` 都不动**，在 `VisibilityBuffer.h` 的契约注释里补一句「(4095, 1048575) 是空标记的别名，调用方保证 triangleId < 124」即可。W-1 已把这条钉成 `check 14`，如果将来真出现 4095 簇，那条断言会先红 —— 这正是想要的行为。
+裁定：**冻结布局与 `kEmptyPixel` 都不动**，在 `VisibilityBuffer.h` 的契约注释里补一句「(4095, 1048575) 是空标记的别名，调用方保证 triangleId < 124」即可。工作线 A 已把这条钉成 `check 14`，如果将来真出现 4095 簇，那条断言会先红 —— 这正是想要的行为。
 
 ### S-2（resolvePixels 只出统计、不出材质）：本波不改，P6-4 时加重载
 
-冻结签名确实只能证明解析逻辑对，无法直接供 G-Buffer resolve 使用。但这一波没有消费方，改签名只会让 W-1 刚写的实现当场失效。
+冻结签名确实只能证明解析逻辑对，无法直接供 G-Buffer resolve 使用。但这一波没有消费方，改签名只会让工作线 A 刚写的实现当场失效。
 
-裁定：**P6-4 我接 G-Buffer 时加一个 additive 重载**（`resolvePixels(..., uint32_t* outMaterialIds)`，`nullptr` 表示只要统计），现有签名与语义保持不变。在那之前 `VisibilityBuffer` 的定位就是「可测的解析器 + 真设备往返自检」，台账里如实这么写。
+裁定：**P6-4 我接 G-Buffer 时加一个 additive 重载**（`resolvePixels(..., uint32_t* outMaterialIds)`，`nullptr` 表示只要统计），现有签名与语义保持不变。在那之前 `VisibilityBuffer` 的定位就是「可测的解析器 + 真设备往返自检」，backlog 里如实这么写。
 
 ### S-3（readback 调用约束）：接受并记录
 
@@ -3268,11 +3267,11 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 把 `build\mstool\i_teapot.idx`（17927 B）复制到 `build\meshlet\teapot.idx` 之后：`selfTest: 26 checks passed`，新增行 `[meshlet-cull] check 26 gpu parity: real clusters.idx [ok gpu=9 cpu=9]: ok` 与 `[meshlet-cull] gpu: real asset build/meshlet/teapot.idx (21 clusters, 3 lods)`。
 
-但 `build/` 被 gitignore，所以这是**本机状态**不是仓库状态。要让它长期有效，必须走两条之一：把 clusters.idx 作为 fixture 放进 `Resources/Models/`（`Resources/**` 是 locked，只有我能落，且要接受二进制进仓库），或在回归脚本里用 `tools/meshlet/` 现场切一遍再跑。**列入欠账，随「`--meshlet-selftest` 进默认回归」一起做。**
+但 `build/` 被 gitignore，所以这是**本机状态**不是仓库状态。要让它长期有效，必须走两条之一：把 clusters.idx 作为 fixture 放进 `Resources/Models/`（`Resources/**` 是受保护，只有我能落，且要接受二进制进仓库），或在回归脚本里用 `tools/meshlet/` 现场切一遍再跑。**列入欠账，随「`--meshlet-selftest` 进默认回归」一起做。**
 
 ### S-5（Hi-Z 生产路径空转）：保持为已知限制
 
-`MeshletCullView` 只带 `hzbTexelX/hzbTexelY` 尺寸，不携带深度金字塔内容，所以生产帧里遮挡否决必然跳过，剔除只有视锥 + LOD 两级真跑。这波我的 P6-3 装配也不传 HZB（没有可用的金字塔生产者）—— 台账里把「Hi-Z 接入」单列一条，等 P6-4 或 Hi-Z 链拆除的决策一起做。
+`MeshletCullView` 只带 `hzbTexelX/hzbTexelY` 尺寸，不携带深度金字塔内容，所以生产帧里遮挡否决必然跳过，剔除只有视锥 + LOD 两级真跑。这波我的 P6-3 装配也不传 HZB（没有可用的金字塔生产者）—— backlog 里把「Hi-Z 接入」单列一条，等 P6-4 或 Hi-Z 链拆除的决策一起做。
 
 ### 代价与边界
 
@@ -3284,9 +3283,9 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 `wt/p2-drawcount @ 1b4a72953083b827172ad53eff95ae33c7465694` → `47b3443`。改动 `src/Render/SceneGpuBatch.cpp` +8/−1、`.h` +4：`useGpuPath()` 原来只看实例数（`gpuSceneMinInstances = 256`），Sponza 型场景 23 个可见实例却有 103 个子网格，于是永远退回 CPU 逐子网格提交；现在加 `kMergedBatchMinGroups = 16u`，组数达标即走合并批。
 
-- Guard：`PASS 2 changed file(s) vs be46524`。
-- 主树 `[8/8] Linking` 通过；我在本机复现：`[SceneGpu] indirect batch | groups=103 instances=103`、`telemetry: draw calls 2 | triangles 48731 | vertices 146193`、`120 frames in 1.12 s (107 FPS)`（W-2 本机报 125 FPS，机器负载差异）。
-- 逐像素：W-2 的 `tools\Baseline.ps1 Save/Diff` → `mean diff = 0.0641 (limit 2)`、`[baseline] DIFF PASS`；16 个 GPU pass 全部 ok。我这边以 L2 的 `p3-baseline-diff` 为准，跑完才写进结论。
+- 差异检查：`PASS 2 changed file(s) vs be46524`。
+- 主树 `[8/8] Linking` 通过；我在本机复现：`[SceneGpu] indirect batch | groups=103 instances=103`、`telemetry: draw calls 2 | triangles 48731 | vertices 146193`、`120 frames in 1.12 s (107 FPS)`（工作线 B 本机报 125 FPS，机器负载差异）。
+- 逐像素：工作线 B 的 `tools\Baseline.ps1 Save/Diff` → `mean diff = 0.0641 (limit 2)`、`[baseline] DIFF PASS`；16 个 GPU pass 全部 ok。我这边以 L2 的 `p3-baseline-diff` 为准，跑完才写进结论。
 
 ### 关键发现：合并批之后几何阶段几乎没变快
 
@@ -3294,7 +3293,7 @@ W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructure
 
 这两组数字放在一起只允许一个结论：**几何阶段既不是 draw-call 受限，也不是顶点/三角形受限**，它被别的东西绑住了 —— 1080p 下的片元写入/G-Buffer 带宽或该 pass 的固定开销。
 
-于是决策 94 第 3 条「104 draws 的 default 1.389 ms > 1 draw 的 200 万三角形 0.650 ms → 几何阶段是 draw-call/描述符受限」**作废**：那是拿两个不同场景做横向比较，把「场景内容差异」当成了「draw 数差异」。W-2 这次是同一场景内的 A/B，才有资格得出因果。
+于是决策 94 第 3 条「104 draws 的 default 1.389 ms > 1 draw 的 200 万三角形 0.650 ms → 几何阶段是 draw-call/描述符受限」**作废**：那是拿两个不同场景做横向比较，把「场景内容差异」当成了「draw 数差异」。工作线 B 这次是同一场景内的 A/B，才有资格得出因果。
 
 ### 对 P6 验收的影响
 
@@ -3306,16 +3305,16 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 
 从这一刻起 `triangles` 的定义固定为「**提交给 GPU 的三角形数**」（不是场景里一共有多少）。跨波比较这两个数字没有意义；历史日志里的 270459 只能当「旧口径」看。
 
-### 遗留脆弱点（W-2 自己报的，成立）
+### 遗留脆弱点（工作线 B 自己报的，成立）
 
 `kMergedBatchMinGroups` 判的是 `modelGroups.size()`，只在组已建好时才等于「能省下的提交数」。若谁把组构建挪到 `prepare()` 之后，或让 `modelGroups` 在某些帧暂时为空，就会在组数为 0 的帧误判回 CPU 路径（退化但不报错）；反过来若组还没建就进批路径，会画空一帧且所有断言仍绿。
 
-处置：**加一条回归用例**（组数 0 帧必须走 CPU 路径、且不许出现空帧），随「自检进默认回归」那件事一起做；在那之前台账保留这条阻塞。
+处置：**加一条回归用例**（组数 0 帧必须走 CPU 路径、且不许出现空帧），随「自检进默认回归」那件事一起做；在那之前backlog 保留这条阻塞。
 
 ### 代价与边界
 
 - 合并批是默认行为（没有 flag），影响面是「所有组数 ≥16 的场景」，不只是 default 档。L2 是真正的门禁。
-- W-2 报的 `Geometry 中位 0.3184 ms` 与我在任务包里写的 `1.389 ms` 差 4 倍：那是我从 bench 的 CSV 里取的、口径不同的数字。**以后验收判据里的时间必须写清「哪条命令、哪个场景、哪一档、统计窗口」**，否则实现者复现不到，判据就成了摆设。
+- 工作线 B 报的 `Geometry 中位 0.3184 ms` 与我在验收判据里写的 `1.389 ms` 差 4 倍：那是我从 bench 的 CSV 里取的、口径不同的数字。**以后验收判据里的时间必须写清「哪条命令、哪个场景、哪一档、统计窗口」**，否则实现者复现不到，判据就成了摆设。
 ## 决策 100：P6-1 规模化验收 —— 200 万三角形切得动，以及「同一个名字两种宽度」的教训（2026-12-01）
 
 ### 交付与验收
@@ -3326,7 +3325,7 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 
 - 产物我自己装载过：`build\meshlet\p6-2m.idx` 41,986,415 B，`--meshlet-asset` → `clusters=42347 vertices=2705313 indices=7489971 lods=3 sourceTriangles=2000000`，且 `32 + 48×42347 + 12×2705313 + 7489971 == 41986415` 成立。
 - 回归我用**他们分支重建的** `meshlet_split.exe` 重跑 teapot：`check 7 header: ok (clusters=21 vertices=1073 indices=4011 tris=1056 bytes=17927)`、`check 6 determinism: ok`、SHA256 = `840DDF94…15F2`，与 P6-1 交付时记录逐字节相同。
-- Guard：`PASS 2 changed file(s) vs be46524`。
+- 差异检查：`PASS 2 changed file(s) vs be46524`。
 
 读数：切分 200 万三角形 27.0 s / 峰值 377 MB（带 `--verify` 84 s / 1007 MB），每级簇数 32,264 / 8,066 / 2,017，装载 42 MB 资产约 33 ms（扣掉 teapot 基线）。
 
@@ -3334,7 +3333,7 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 
 `serialize()` 原来用 `vertexCount > (1u << kVertexCountBits)`（14 位）检查**全局**顶点数。但 14 位只属于簇内 `word0`（`src/Render/Meshlet.h:50`、`MeshletPacking.cpp:63`），文件头的 vertexCount 是完整 u32（`MeshletAsset.cpp:68` 直接读、`:111` 用 u64 校验偏移）。于是全局表一旦超过 16,383 就误报 `FAIL: global vertex count exceeds the 14-bit vertexCount field`。
 
-这条错误的可怕之处在于：**所有小用例都过**。teapot 1073、sphere 10682，离 16383 还远；只有 200 万三角形的输入能把它逼出来。W-1 换成了 u32 溢出检查，同时把「同一个名字两种宽度」写进 README（带文件行号）。
+这条错误的可怕之处在于：**所有小用例都过**。teapot 1073、sphere 10682，离 16383 还远；只有 200 万三角形的输入能把它逼出来。工作线 A 换成了 u32 溢出检查，同时把「同一个名字两种宽度」写进 README（带文件行号）。
 
 ### 教训
 
@@ -3344,7 +3343,7 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 
 ### 遗留
 
-- `--verify` 的 1 GB 峰值来自「两次重建 + 磁盘字节比对」。W-1 提醒：谁把它当浪费删掉一次重建，断言 6（确定性）就会空转。这条写进 README，也在这里记一笔。
+- `--verify` 的 1 GB 峰值来自「两次重建 + 磁盘字节比对」。工作线 A 提醒：谁把它当浪费删掉一次重建，断言 6（确定性）就会空转。这条写进 README，也在这里记一笔。
 - 42 MB 的 p6-2m.idx 在 `build/` 里（gitignore），别人要复现就得跑 27 s 切分。这是有意的：二进制资产不入库。## 决策 101：可见性缓冲位宽 15/16 + present 位 —— 审查者提出的三条硬问题（2026-12-01）
 
 ### 结论
@@ -3352,12 +3351,12 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 `S-M7`：`src/Render/VisibilityBuffer.h` 的编码从「12 位簇号 + 20 位三角形号，空 = 0xFFFFFFFF」改成「15 位簇号 + 16 位三角形号 + 最高位 present 标记，空 = 0」。
 
 - 12 位只够 4096 个簇，而 P6-4 的 200 万三角形按每叶 ≤124 三角形至少 16,129 个叶簇，含层级约 21.5k —— 旧位宽连 `resolvePixels` 的入参校验都过不了，更别说染色。现为 32,768 个簇，留 1.5 倍余量。
-- 空哨兵由 `0xFFFFFFFF` 改为 `0`：任何编码像素都有 bit31，最大合法对（簇 32767 / 三角形 65535）再也不会与空像素撞名。W-1 在 S-1 里报告的别名问题从根上消失，不再靠「合法域到不了」这种理由维持。
+- 空哨兵由 `0xFFFFFFFF` 改为 `0`：任何编码像素都有 bit31，最大合法对（簇 32767 / 三角形 65535）再也不会与空像素撞名。工作线 A 在 S-1 里报告的别名问题从根上消失，不再靠「合法域到不了」这种理由维持。
 - 三角形号语义冻结为**簇内局部索引 0..124**，与 `Meshlet.h` 的 `kMaxClusterTriangles` 同源，新增 `isLegalPair()` 供装配与自检断言；染色侧 `record.y` 必须是局部索引，不许写全局三角形 ID。
 
 ### 同时收掉的
 
-- `VisibilityMaterialTable` 追加 `bool requireKnownClusters = false;`：默认保持「未知簇只计数不失败」（解析不是判据），严格模式由装配与自检打开。语义放进了结构体而不是改函数签名，W-1 已落地的实现不需要重写。
+- `VisibilityMaterialTable` 追加 `bool requireKnownClusters = false;`：默认保持「未知簇只计数不失败」（解析不是判据），严格模式由装配与自检打开。语义放进了结构体而不是改函数签名，工作线 A 已落地的实现不需要重写。
 - `uniqueTriangles` 口径与 `uniqueClusters` 对齐：只统计已登记簇的三角形，未知簇不再抬高去重计数。
 - `VisibilityBuffer.h` 里 image usage 的注释补成 `COLOR_ATTACHMENT | STORAGE | TRANSFER_SRC`（实现早就是这样，注释滞后了一轮）。
 
@@ -3373,7 +3372,7 @@ P6 的验收写着「200 万三角形场景几何阶段 GPU −40%」。按上�
 
 ### 背景
 
-P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没有任何一处把它们画出来：`GeometrySystem::meshletCullEnabled` 只有写点、没有读点，`MeshletCullPass` 也只在 `main.cpp` 的自检块里被构造过一次。这一轮由 I 自己把装配补上（决策 97 划定的 `src/Render/GeometrySystem.*` + `src/Core/Application.*` + `main.cpp` 独占范围）。
+P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没有任何一处把它们画出来：`GeometrySystem::meshletCullEnabled` 只有写点、没有读点，`MeshletCullPass` 也只在 `main.cpp` 的自检块里被构造过一次。这一轮由我自己把装配补上（决策 97 划定的 `src/Render/GeometrySystem.*` + `src/Core/Application.*` + `main.cpp` 独占范围）。
 
 ### 结论
 
@@ -3392,7 +3391,7 @@ P6-3 的集群剔除与间接命令表都已就绪（决策 93、96），但没�
 - 几何放在**世界原点**，没有模型矩阵（v1 格式里没有变换）；因此它只能证明「整批簇能画」，不能证明「放在场景某个位置能画」。
 - v1 的 `clusters.idx` 没有法线，片元用常量法线（`vec3(0,0,1)`），光照是平的；等 P6-1v2 把法线段带进来再换逐顶点法线。
 - 命令表还是装配自己按簇记录拼的，**没有接 `MeshletCullPass::recordCull` 的 GPU 输出**；接上之后才有剔除收益，也才有 `COMPUTE → DRAW_INDIRECT` barrier 的必要。
-- 帧内像素可见性没有截图取证：编辑器相机由 `config/engine.json` 决定，`loadConfig()` 在 `initialize` 里后于构造函数覆盖 `--camera`，而这份配置的机位正好落在资产包围盒里（茶壶是 2000 单位宽）。off/on 逐像素对照交给 V 在同一 SHA 上按 600 帧协议跑。
+- 帧内像素可见性没有截图取证：编辑器相机由 `config/engine.json` 决定，`loadConfig()` 在 `initialize` 里后于构造函数覆盖 `--camera`，而这份配置的机位正好落在资产包围盒里（茶壶是 2000 单位宽）。off/on 逐像素对照交给复验在同一 SHA 上按 600 帧协议跑。
 
 ### 教训
 

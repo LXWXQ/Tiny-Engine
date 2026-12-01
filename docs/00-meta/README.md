@@ -4,13 +4,13 @@ title: 元文档索引
 type: meta
 scope: docs/00-meta
 read-when: 写文档、找代码对应文档、确定本次该读什么
-size: ~53 行
-updated: 2026-11-30
+size: ~50 行
+updated: 2026-12-01
 ---
 
 # 00-meta 元文档
 
-这一层描述**文档系统自身**与多角色协作协议，不描述引擎代码。六篇的分工是刻意分开的：
+这一层描述**文档系统自身**，不描述引擎代码。四篇的分工是刻意分开的：
 
 | 文档 | 回答 | 什么时候用 |
 |---|---|---|
@@ -18,15 +18,12 @@ updated: 2026-11-30
 | [doc-template](doc-template.md) | 新文档长什么样 | 新建文档时直接复制 |
 | [doc-map](doc-map.md) | 某个源文件对应哪几篇文档 | **改代码前必查** |
 | [reading-paths](reading-paths.md) | 本次任务最小阅读集 | **新会话第一步** |
-| [agent-playbook](agent-playbook.md) | 多角色怎么分工、切接缝、开 worktree、验证与合并 | 要并行推进 / 合并或打回一个分支时 |
-| [agent-roles](agent-roles.md) | I/W/V/R 四张可直接粘贴的角色卡 | 新建对话并赋予角色时 |
 
 ## 为什么不合并成一篇
 
 因为它们的使用时机不同且互斥：
 
 - 新会话只需要 `reading-paths`，不需要读规则；
-- 开多角色对话时才需要 `agent-playbook` / `agent-roles`；
 - 改代码时只需要 `doc-map` 的几行；
 - 只有真的在动文档时，才需要 `doc-rules` 的全部内容。
 

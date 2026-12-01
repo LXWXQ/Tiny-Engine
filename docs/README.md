@@ -4,8 +4,8 @@ title: 文档系统总纲
 type: meta
 scope: docs/
 read-when: 第一次接触本项目、或要新增/移动/删除文档
-size: ~290 行
-updated: 2026-11-30
+size: ~284 行
+updated: 2026-12-01
 ---
 # 文档系统总纲
 
@@ -61,9 +61,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── doc-rules.md               文档管理规则（详细版）
     │   ├── doc-template.md            新文档模板
     │   ├── doc-map.md                 代码 <-> 文档 反查表
-    │   ├── reading-paths.md           按任务给出的最小阅读集
-    │   ├── agent-playbook.md          多角色分工 / 接缝 / worktree / 验证与合并
-    │   └── agent-roles.md             I/W/V/R 角色卡
+    │   └── reading-paths.md           按任务给出的最小阅读集
     ├── 10-architecture/
     │   ├── README.md
     │   ├── layering.md                分层与依赖方向
@@ -128,8 +126,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── backlog.md                 后续任务台账
     │   ├── tech-debt.md               当前技术债
     │   ├── baseline.md                三场景性能基线（bench.ps1 实测）
-    │   ├── known-limits.md            已知边界
-    │   └── agent-board.md              多角色活动轨道台账
+    │   └── known-limits.md            已知边界
     ├── 80-roadmap/
     │   ├── README.md
     │   ├── roadmap.md                 F1~F7 主功能路线
@@ -216,8 +213,6 @@ updated: 2026-11-30
 | meta | [doc-template](00-meta/doc-template.md) | 新建文档时复制 |
 | meta | [doc-map](00-meta/doc-map.md) | **改代码前必查** |
 | meta | [reading-paths](00-meta/reading-paths.md) | **新会话第一步** |
-| meta | [agent-playbook](00-meta/agent-playbook.md) | 开多角色对话 / 合并或打回分支 |
-| meta | [agent-roles](00-meta/agent-roles.md) | 新建对话并赋予角色 |
 | architecture | [layering](10-architecture/layering.md) | 判断改动的归属层 |
 | architecture | [rendergraph](10-architecture/rendergraph.md) | 改 Pass 声明 / 屏障 / 子资源 |
 | architecture | [resource-lifetime](10-architecture/resource-lifetime.md) | 新增资源 / 改销毁顺序 / 帧槽位 |
@@ -269,7 +264,6 @@ updated: 2026-11-30
 | status | [tech-debt](70-status/tech-debt.md) | 决定下一步 |
 | status | [known-limits](70-status/known-limits.md) | 判断需求可行性 |
 | status | [baseline](70-status/baseline.md) | 要一份可对比的性能数字 |
-| status | [agent-board](70-status/agent-board.md) | 看多角色活动轨道 / 更新台账 |
 | roadmap | [roadmap](80-roadmap/roadmap.md) | 开新主功能前 |
 | roadmap | [terrain-plan](80-roadmap/terrain-plan.md) | 做地形 F2 / D-18 |
 | roadmap | [borrowed-techniques](80-roadmap/borrowed-techniques.md) | 决定下一项基础改造 |

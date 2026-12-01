@@ -133,7 +133,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/DocCheck.ps1
 | `id` 与路径一致 | `docs/10-architecture/x.md` 写 `id: arch/x` |
 | 父索引覆盖所有子文档 | 新增 `docs/30-systems/audio.md` 但没在 `30-systems/README.md` 登记 |
 | `docs/README.md` §2 树覆盖所有分类 | 新增分类没登记 |
-| 相对链接目标存在 | 链接到已删除的 `HANDOFF.md` |
+| 相对链接目标存在 | 链接到已删除的 `removed-note.md` |
 | （已取消）单文档行数上限 | 2026-11-04 起不再检查行数，只检查索引与链接 |
 
 该脚本已被 `tools/Validate.ps1` 调用，因此**文档不合规会让整条回归失败**。
