@@ -4,8 +4,8 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3172 行
-updated: 2026-11-30
+size: ~3211 行
+updated: 2026-12-01
 ---
 
 # 关键设计决策
@@ -3171,3 +3171,41 @@ P6（meshlet）规划 22 人日，验收是「200 万三角形场景几何阶段
 
 - 接缝的 150 行预算不适用于「I 自持的实现件」：`05f92f2` 的装载器约 290 行（含注释与防御式检查），它不是接缝，是集成者自己的装配件。这条要跟 playbook 的表述对齐，避免以后把「I 写实现」和「I 切接缝」混为一谈。
 - `MeshletAsset.cpp` 第一版把 `MeshletClusterPacked` 直接传给 `unpackVertexCount` 等 helper（它们收的是 `uint32_t` word），MSVC 报 `error C2664: 无法将参数 1 从 const MeshletClusterPacked 转换为 uint32_t` 八处；正确写法是 `unpackVertexCount(cluster.word0)` / `unpackTriangleCount(cluster.word1)`。冻结头把编码器做成「收 word」而不是「收结构体」，是为了让 `clusters.idx` 的字节布局与结构体内存布局解耦。
+## 决策 96：flattenUs 口径纠偏 —— 推翻决策 94 第 4 条，「p6-2m 是 CPU 摊平受限」不成立（2026-12-01）
+
+### 背景
+
+决策 94 依据 `[SceneGpu] cull stats | ... rebuilds=0 flattenUs=5559` 判定：p6-2m（200 万三角形、1 条 draw）帧 6.30 ms 里有 88% 花在 CPU 每帧摊平上，并据此把「`flattenUs/frame` 5559 → <1000 µs」写成第三波 W-2 的验收判据。
+
+W-2 交回的不是优化，是**指标准确性**的修正。这条判断链从头就错了，错在指标定义，不在代码优化。
+
+### 结论
+
+`flattenUs` 报的是**窗口累计值被当成单帧值**：
+
+- `src/Render/SceneGpuBatch.cpp:2059` 每 60 帧把 `structureMicros = 0ull;` 清零，`:2055` 打印 `flattenUs= structureMicros / 60`。
+- 但 `:1616` 是 `cullTotals.flattenMicros += structureMicros;`，在 `readStats()` 里**每帧**把当前窗口累计值整块加进去。60 帧下来 `flattenMicros` 累计 ≈ 60 × 窗口总量，再除以帧数就得到约 3~60 倍放大的假值。
+- 实测（旧口径 main，`--selftest 120 --scene build\assets\p6-2m.scene.json`）：结构变化首窗 `rebuilds=1 flattenUs=922`，随后 `rebuilds=0 flattenUs=10`。真实每帧摊平成本是 **10~922 µs**，其中稳态 10 µs 量级。
+- p6-2m 的 telemetry 是 `draw calls 1 | triangles 2000000 | vertices 6000000`，1 条 draw 意味着每帧摊平的组数极少 —— 与「88% 时间在摊平」自相矛盾，这个矛盾当时没被我抓住。
+
+W-2 的修法（`be46524`）：`prepare()` 里算出本帧增量 `frameStructureMicros` 再 `structureMicros += frameStructureMicros;`，且只在 `stats.visibleGroups + stats.culledGroups > 0`（GPU 真跑过剔除的帧）才 `cullTotals.flattenMicros += frameStructureMicros;`。
+
+### 由此改变的结论
+
+1. **决策 94 第 4 条作废**：p6-2m 不是 CPU 摊平受限。它的 6.30 ms 主要花在别的 pass 上（几何 0.650 ms 只是其中一段）。
+2. **第三波 W-2 的交付性质重定性**：不是「性能优化 5559 → 10 µs」，是「把一条报错的指标修对，顺手把复验口径钉死」。这条要在验收表里如实记，不能算作性能成果。
+3. **P6 的杠杆回到命令数/描述符数**：default 档 104 draws / 1.389 ms 与 p6-2m 档 1 draw / 0.650 ms 的对照仍然成立（决策 94 第 3 条不作废），第四波 W-2 转向降低 draw 数，而不是继续压摊平。
+4. **判据必须钉在我亲自核过定义的指标上**：写任务包时我把一个没有读过定义的数字当成了验收门槛。以后凡进任务包的量化判据，必须附「这个数字由哪一行代码产生、单位是什么、窗口多长」，否则不写进 ACCEPTANCE。
+
+### 附带：P6-3 GPU 路径的验收
+
+`05f92f2`（`MeshletAsset` 装载器）+ `cbd9a78`（`MeshletCullInputs` 冻结）+ `92cb80d`（GPU 剔除实现，源 `wt/p6-3-rt @ 20cf2a1a38d7c61f4a000e1d92089b98be26b7f3`）：
+
+- `--meshlet-cull-selftest` → `[meshlet-cull] selfTest: 25 checks passed (CPU reference + GPU parity on a live Vulkan device)`，其中 `check 25 gpu parity: hzb flag off skips occlusion [ok gpu=4 cpu=4]`。第三波之前那条「GPU 不可用就走 CPU 并写明 skip」的软通过已经不需要了 —— 现在是真的建了设备、真的跑了 dispatch、真的逐命令比对。
+- `MeshletCullPass.h` 在实现阶段多出 9 行（`<memory>`、显式 `MeshletCullPass()` / `~MeshletCullPass()`、pimpl `std::unique_ptr<GpuState> gpu_`），`MeshletCullInputs` 字段一字未改。这是 pimpl 必需的最小改动（构造函数必须落在 .cpp 才能避开 `C2027`/`C2338`），接受；接缝纪律的边界是「冻结的接口语义不许变」，不是「头文件一个字节都不许动」。
+- 注意：`--meshlet-cull` 依然是**空开关**。`recordCull` 有真实实现、被自检调用，但 `GeometrySystem::render` 还没有调用它的消费点，第四波 I 的装配活就是把这条链接上（这也是 P6-4 的前置）。
+
+### 代价与边界
+
+- 口径修正后 `flattenUs` 与旧日志不可直接比较，历史读数（决策 94 表里的 5559）只能当「旧口径」看待。
+- `flattenMicros` 现在只统计 GPU 真跑过剔除的帧，所以当所有组都被视锥剔除时该值会停在 0 —— 这不是漏计，是定义。

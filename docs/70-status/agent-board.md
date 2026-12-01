@@ -4,7 +4,7 @@ title: 多角色活动轨道台账
 type: status
 scope: 空（协作台账，不对应 src/ 代码）
 read-when: 每次开工前看有哪些活动轨道；合并/打回前确认状态；每周复盘时统计
-size: ~78 行
+size: ~80 行
 updated: 2026-11-30
 ---
 
@@ -39,17 +39,20 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | state | owner | branch | base | seam | allow | goal | next | updated |
 |---|---|---|---|---|---|---|---|---|---|
-| P6-3-运行时 | dev | W-1 | `wt/p6-3-rt` | `cbd9a78` | S-M4 = `cbd9a78` | `src/Render/MeshletCullPass.{h,cpp}`、`shaders/cluster_cull.comp` | 把簇剔除从 CPU 参考实现接到运行时：GPU 剔除 + 每簇间接命令，`--meshlet-cull` 真生效 | 等 S-M4 冻结 `MeshletCullInputs` | 2026-11-30 |
-| P2-摊平 | dev | W-2 | `wt/p2-flatten` | `cbd9a78` | 无接缝（纯文件内优化，`SceneGpuBatch.cpp:1644` 已有 `flattenUs/frame` 判据） | `src/Render/SceneGpuBatch.{h,cpp}` | 砍掉 p6-2m 每帧结构摊平（`flattenUs` 5559 µs → 目标 <1000 µs），画面逐像素不变 | 等 S-M5 冻结 breakdown 计数点 | 2026-11-30 |
-| V0 | done | V | — | — | — | `tools/bench.ps1`、`tools/GenerateLargeScene.py` | P5 两条判据裁定 + P6 分母 + 200 万三角形场景 | 已交报告，数字进决策 94 | 2026-11-30 |
+| P6-3-装配 | dev | I | main | `be46524` | — | `src/Render/GeometrySystem.*`、`src/Core/Application.*`、`main.cpp` | meshlet 资产装载 + `MeshletCullPass::recordCull` + 整批簇一次 `vkCmdDrawIndexedIndirect` | 落装配后自测 p6-2m 与 teapot | 2026-12-01 |
+| P6-5-可见性缓冲 | seam | W-1 | `wt/p6-5-vis` | `be46524` | S-M6（待切） | `src/Render/VisibilityBuffer.{h,cpp}`、`shaders/meshlet_visibility.comp` | R32_UINT 逐像素簇/三角 ID + 材质解析 + GPU 往返自检 | 等 S-M6 冻结接口 | 2026-12-01 |
+| P2-drawcount | dev | W-2 | `wt/p2-drawcount` | `be46524` | 无接缝 | `src/Render/SceneGpuBatch.{h,cpp}` | default 档 104 draws → ≤40，Geometry pass 中位数 1.389 → ≤1.0 ms | 交 L1 + 前后 telemetry 对照 | 2026-12-01 |
 
-> 第二波两条实现轨道已于 2026-11-30 合并（`dfe4711` P6-3、`5247c6d` P3 命令表），接缝为 `c333c9d`（S-M3）与 `a6653ca`（S-M2）；两条都只改了 ALLOW 里的一个 `.cpp`，Guard 在各自 worktree 里 PASS。
-> 第三波只开两条实现轨道：W-1 拿 `MeshletCullPass` 的 GPU 路径（与 P3 命令表不重叠文件），W-2 拿 `SceneGpuBatch` 的每帧摊平（热点文件，本波唯一 owner）。
-> **`GeometrySystem.cpp` 与 P3 命令表的 GPU 消费端由 I 自己做**：那是装配活，且必须与 P6-3 同帧切换，不能拆给两个 W 抢同一个文件。
+> 第三波两条轨道已于 2026-12-01 合并：`92cb80d`（P6-3 GPU 路径，源 `wt/p6-3-rt`）、`be46524`（flattenUs 口径纠偏，源 `wt/p2-flatten`）。
+> `--meshlet-cull-selftest` 现在是 **25 checks passed (CPU reference + GPU parity on a live Vulkan device)**，不再有「GPU 不可用就跳过」的软通过。
+> 第四波只开两条实现轨道：W-1 拿新文件面的 P6-5，W-2 独占 `SceneGpuBatch.{h,cpp}` 降低 draw 数；`GeometrySystem.cpp` 由 I 独占（装配），谁都不要碰。
+
 ## 4. 已完成（最近 20 条）
 
 | id | merged at | main commit | source branch @ sha | note |
 |---|---|---|---|---|
+| P6-3-运行时 | 2026-12-01 | `92cb80d` | `wt/p6-3-rt @ 20cf2a1a38d7c61f4a000e1d92089b98be26b7f3` | GPU 剔除真跑：`shaders/cluster_cull.comp` 477 行（视锥 + Hi-Z + LOD）、`MeshletCullPass.cpp` +1174 行（资源、dispatch、读回、逐命令比对）；自检 18 → **25 checks**，含 live device 上 GPU/CPU 逐命令一致 |
+| P2-摊平 | 2026-12-01 | `be46524` | `wt/p2-flatten @ 1a05d2c1293ec6cd0cb32f316116b32b4e5c9fe6` | 指标纠偏：`structureMicros` 是 60 帧窗口累计，`readStats` 每帧累加它把整窗成本重复计 → p6-2m 报表 5559 µs/frame 是假值，真实 `flattenUs=922 / 10 µs`；累加改到 `prepare()` 用本帧增量 |
 | V0 | 2026-11-30 | `6116b24`（交付物） | —（V 只读） | 复验报告 `build/verify-v0/report-06e2112.md`：判据① PASS（mean 0.475 / max 0.487 px / >0.5px 0.00%）、判据② 方差比 1.000000 不可达、P6 分母 1.389/0.574/0.588/0.650 ms、2M 场景 1 draw / 158.65 FPS @600 帧 / flattenUs 5559 µs |
 | P6-3 | 2026-11-30 | `dfe4711` | `wt/p6-3 @ 3e9fe166d4ed10339687105978e2b1a9e9e49f5a` | 簇剔除 CPU 参考：视锥（6 平面）/ Hi-Z（CPU 金字塔 + 保守矩形）/ LOD（层级带 + 单调）；`--meshlet-cull-selftest` 18 checks / exit 0 |
 | P3-命令表 | 2026-11-30 | `5247c6d` | `wt/p3-draw-list @ ee13e70c1e88f73a7b75983f63dfc5bac1c7d644` | 稳定桶排序（pipeline↑→material↑→depth↓）+ sortKey 写回 + 切换统计；fixture pipelineSwitches 6 → 2；自检 50 checks / exit 0 |
@@ -60,11 +63,11 @@ idle -> seam -> dev -> handoff -> verify -> merge -> done
 
 | id | blocked on | owner | since | next action |
 |---|---|---|---|---|
-| P6-3 运行时接线 | 缺 GPU 剔除路径与 `GeometrySystem::render` 里的消费点；`MeshletCullView` 没有深度图绑定（要改冻结头只能走 SEAM REQUEST） | I + W-1 | 2026-11-30 | I 切 S-M4（`MeshletAsset` 装载器 + `MeshletCullInputs` 契约），W-1 填 `shaders/cluster_cull.comp` 与 GPU 路径 |
-| p6-2m 每帧摊平 | `flattenUs` 5559 µs/帧占整帧 6.30 ms 的约 88%；`src/Render/SceneGpuBatch.cpp:1616` 累加、`:1701` 有 breakdown 输出 | W-2 | 2026-11-30 | I 切 S-M5 冻结计数点，W-2 先跑 breakdown 定位再砍 |
-| P3 GPU 消费端 | 命令表还没有 `GeometrySystem` 里的提交点 | I | 2026-11-30 | 第三波：与 P6-3 同帧把 `vector<MeshDrawCommand>` 落到 `vkCmdDrawIndexedIndirect` |
-| P6-4 | 依赖 P6-3 运行时接线 + 命令表消费端 | I | 2026-11-30 | 第三波之后 |
-| P6 验收分母 | 已建立（决策 94 四行）；Release 档未测 | V | 2026-11-30 | P6-4 落地后按同口径复测 |
+| P6-4 | 依赖 P6-3 装配（I 正在做）：`GeometrySystem::render` 里读开关、整批簇一条间接命令 | I | 2026-12-01 | 装配落地后与 p6-2m 一并实测 |
+| P6-5 接缝 | 需要 I 冻结 R32_UINT 图像契约与材质解析表（要动 `src/RHI/**` 就得更谨慎） | I | 2026-12-01 | 切 S-M6：只冻结接口 + 描述符形状，不写实现 |
+| draw 数下降的判据 | 需要同一台机、同一构建下的前后 telemetry `draw calls` 与 GPU pass 中位数；FPS 不作判据 | W-2 | 2026-12-01 | 前后各跑 2 次 `--selftest 120 --gpu-timing-csv` |
+| P6 验收分母 | 已建立（决策 94）；Release 档仍未测 | V | 2026-12-01 | 第四波合并后按同口径复测 Release |
+| V0 | 第三波复测待开工：p6-2m 600 帧 bench + 修正后的 `flattenUs` 对照 | V | 2026-12-01 | 等第四波两轨交回，一次跑完 |
 ## 6. 协议版本
 
 | 项 | 值 |
