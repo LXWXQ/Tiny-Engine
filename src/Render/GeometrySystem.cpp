@@ -94,6 +94,7 @@ GeometrySystem::GeometrySystem(Device& device, VkFormat depthFormat,
                                TerrainMeshArena* terrainMeshArena)
     : vulkanDevice(device), depthFormat(depthFormat),
       sceneGpuBatch(sceneGpuBatch), sceneInstanceSetLayout(sceneInstanceSetLayout),
+      globalSetLayout(globalSetLayout),
       terrainMeshArena(terrainMeshArena)
 {
     createPipelineLayout(globalSetLayout, materialSetLayout, terrainSetLayout, sceneInstanceSetLayout);
@@ -647,7 +648,7 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
                                       ? *uploadFamilies.graphicsFamily
                                       : 0u;
     if (!renderPath->init(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), asset, error,
-                          vulkanDevice.getGraphicsQueue(), uploadFamily))
+                          vulkanDevice.getGraphicsQueue(), uploadFamily, globalSetLayout))
     {
         return false;
     }
@@ -789,6 +790,9 @@ void GeometrySystem::resolveMeshletReplacement(FrameInfo& frameInfo)
             meshletReplacedModel = mesh.model.get();
             meshletReplacementMatrix = world.matrix;
             meshletReplacementValid = true;
+            // 决策 117：记下材质槽位（材质因子表下标），替换臂用它取 baseColor/metallic/roughness。
+            const MaterialComponent* materialComp = frameInfo.registry.try_get<MaterialComponent>(entity);
+            meshletReplacementMaterialSlot = materialComp ? materialComp->materialSetIndex : 0xFFFFFFFFu;
             break;
         }
     }
@@ -1831,6 +1835,13 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         float viewProjectionColumnMajor[16];
         std::memcpy(viewProjectionColumnMajor, glm::value_ptr(meshletViewProjection), sizeof(viewProjectionColumnMajor));
         const float tint[4] = { 0.85f, 0.45f, 0.20f, 1.0f };
+        // 决策 117：材质与雾。雾由延迟光照按 G-Buffer 位置算，meshlet 侧不用管；
+        // 这里把全局描述符集（set 0 binding 10 = 材质因子表）与材质槽位送进管线。
+        VkDescriptorSet meshletGlobalSet = (frameInfo.descriptorManager != nullptr)
+            ? frameInfo.descriptorManager->getGlobalSet(frameInfo.frameInFlightIndex)
+            : VK_NULL_HANDLE;
+        const bool meshletMaterialValid = meshletReplacementValid && meshletReplacementMaterialSlot != 0xFFFFFFFFu;
+        const uint32_t meshletMaterialId = meshletMaterialValid ? meshletReplacementMaterialSlot : 0u;
 
         // P6-3 装配第三步：先让 GPU 剔除写命令表与计数，再用 indirectCount 画。
         // 剔除用的是簇表的视图矩阵、不是 CPU 命令表；打开后 CPU 表里的命令会被覆盖。
@@ -1848,26 +1859,30 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                                                         frameInfo.frameInFlightIndex),
                                                     meshletRenderPath->gpuCounterBuffer(
                                                         frameInfo.frameInFlightIndex),
-                                                    meshletRenderPath->indirectCommandCount());
+                                                    meshletRenderPath->indirectCommandCount(),
+                                                    meshletGlobalSet, meshletMaterialId, meshletMaterialValid);
             }
             else if (meshletSingleCommandReady && meshletRenderPath->singleCommandEnabled())
             {
                 // 决策 111 探针：一条命令画全表，可见簇仍由 compute 写进 state[]。
-                meshletRenderPath->recordSingle(commandBuffer, viewProjectionColumnMajor, tint);
+                meshletRenderPath->recordSingle(commandBuffer, viewProjectionColumnMajor, tint, meshletGlobalSet,
+                                                meshletMaterialId, meshletMaterialValid);
             }
             else
             {
                 meshletRenderPath->recordIndirect(commandBuffer, viewProjectionColumnMajor, tint,
                                                   meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex),
                                                   meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex),
-                                                  meshletRenderPath->indirectCommandCount());
+                                                  meshletRenderPath->indirectCommandCount(), meshletGlobalSet,
+                                                  meshletMaterialId, meshletMaterialValid);
             }
             frameInfo.telemetry.drawCalls += 1u;
             drewByGpuCull = true;
         }
         if (!drewByGpuCull)
         {
-            meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint);
+            meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint, meshletGlobalSet,
+                                      meshletMaterialId, meshletMaterialValid);
             frameInfo.telemetry.drawCalls += 1u;
             frameInfo.telemetry.triangles += meshletRenderPath->indexCount() / 3u;
             frameInfo.telemetry.vertices += meshletRenderPath->vertexCount();

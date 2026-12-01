@@ -47,6 +47,13 @@ namespace tiny::meshletrender
         VkDescriptorSet stateSet = VK_NULL_HANDLE;
         VkBuffer stateBuffer = VK_NULL_HANDLE;
         uint32_t stateCount = 0u;
+        // 决策 117：set 0 让给渲染器的全局描述符集（材质因子表在 binding 10），剔除状态挪到 set 1。
+        // 自检等没有渲染器的调用点拿不到全局布局，就在 init 里造一个只含材质表的替代布局，
+        // 并写一份恒零的表进去 —— 片元着色器里那句 set 0 binding 10 永远合法。
+        VkDescriptorSetLayout globalSetLayout = VK_NULL_HANDLE;
+        bool ownsGlobalSetLayout = false;
+        VkDescriptorSet dummyGlobalSet = VK_NULL_HANDLE;
+        Buffer dummyMaterial;
         uint32_t singleIndexCount = 0u;
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkPipeline pipeline = VK_NULL_HANDLE;
@@ -86,9 +93,14 @@ namespace tiny::meshletrender
             destroyBuffer(device, singleVertices);
             destroyBuffer(device, singleIndices);
             destroyBuffer(device, indexBase);
+            destroyBuffer(device, dummyMaterial);
             if (layout != VK_NULL_HANDLE)
             {
                 vkDestroyPipelineLayout(device, layout, nullptr);
+            }
+            if (ownsGlobalSetLayout && globalSetLayout != VK_NULL_HANDLE)
+            {
+                vkDestroyDescriptorSetLayout(device, globalSetLayout, nullptr);
             }
             if (vertModule != VK_NULL_HANDLE)
             {
@@ -115,6 +127,9 @@ namespace tiny::meshletrender
             stateSetLayout = VK_NULL_HANDLE;
             stateSet = VK_NULL_HANDLE;
             stateBuffer = VK_NULL_HANDLE;
+            globalSetLayout = VK_NULL_HANDLE;
+            ownsGlobalSetLayout = false;
+            dummyGlobalSet = VK_NULL_HANDLE;
             vertModule = VK_NULL_HANDLE;
             fragModule = VK_NULL_HANDLE;
         }
@@ -128,7 +143,8 @@ namespace tiny::meshletrender
     }
 
     bool MeshletRenderPath::init(VkDevice device, VkPhysicalDevice physicalDevice, const MeshletAsset& asset,
-                                 std::string& error, VkQueue uploadQueue, uint32_t uploadQueueFamily)
+                                 std::string& error, VkQueue uploadQueue, uint32_t uploadQueueFamily,
+                                 VkDescriptorSetLayout globalSetLayout)
     {
         if (device == VK_NULL_HANDLE || physicalDevice == VK_NULL_HANDLE)
         {
@@ -430,10 +446,10 @@ namespace tiny::meshletrender
             }
             VkDescriptorPoolSize poolSize{};
             poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            poolSize.descriptorCount = 1u;
+            poolSize.descriptorCount = 2u;
             VkDescriptorPoolCreateInfo poolInfo{};
             poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-            poolInfo.maxSets = 1u;
+            poolInfo.maxSets = 2u;
             poolInfo.poolSizeCount = 1u;
             poolInfo.pPoolSizes = &poolSize;
             if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &impl->stateSetPool) != VK_SUCCESS)
@@ -453,18 +469,75 @@ namespace tiny::meshletrender
                 impl->destroy();
                 return false;
             }
+
+            if (globalSetLayout != VK_NULL_HANDLE)
+            {
+                impl->globalSetLayout = globalSetLayout;
+            }
+            else
+            {
+                VkDescriptorSetLayoutBinding materialBinding{};
+                materialBinding.binding = 10u;
+                materialBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                materialBinding.descriptorCount = 1u;
+                materialBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+                VkDescriptorSetLayoutCreateInfo materialLayoutInfo{};
+                materialLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+                materialLayoutInfo.bindingCount = 1u;
+                materialLayoutInfo.pBindings = &materialBinding;
+                if (vkCreateDescriptorSetLayout(device, &materialLayoutInfo, nullptr, &impl->globalSetLayout) !=
+                    VK_SUCCESS)
+                {
+                    setError(error, "meshlet render: vkCreateDescriptorSetLayout(material) failed");
+                    impl->destroy();
+                    return false;
+                }
+                impl->ownsGlobalSetLayout = true;
+
+                const float defaultFactors[8] = {1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+                if (!createHostBuffer(device, physicalDevice, sizeof(defaultFactors),
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, impl->dummyMaterial, error))
+                {
+                    impl->destroy();
+                    return false;
+                }
+                std::memcpy(impl->dummyMaterial.mapped, defaultFactors, sizeof(defaultFactors));
+
+                VkDescriptorSetAllocateInfo dummyAllocate{};
+                dummyAllocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+                dummyAllocate.descriptorPool = impl->stateSetPool;
+                dummyAllocate.descriptorSetCount = 1u;
+                dummyAllocate.pSetLayouts = &impl->globalSetLayout;
+                if (vkAllocateDescriptorSets(device, &dummyAllocate, &impl->dummyGlobalSet) != VK_SUCCESS)
+                {
+                    setError(error, "meshlet render: vkAllocateDescriptorSets(material) failed");
+                    impl->destroy();
+                    return false;
+                }
+                VkDescriptorBufferInfo materialInfo{impl->dummyMaterial.buffer, 0u, VK_WHOLE_SIZE};
+                VkWriteDescriptorSet materialWrite{};
+                materialWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                materialWrite.dstSet = impl->dummyGlobalSet;
+                materialWrite.dstBinding = 10u;
+                materialWrite.descriptorCount = 1u;
+                materialWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                materialWrite.pBufferInfo = &materialInfo;
+                vkUpdateDescriptorSets(device, 1u, &materialWrite, 0u, nullptr);
+            }
         }
 
         VkPushConstantRange pushRange{};
         pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         pushRange.offset = 0u;
         // 决策 115：mat4 + tint + 位置量化的 scale/bias 两组 vec4 = 112 字节。
-        pushRange.size = 28u * sizeof(float);
+        // 决策 117：材质槽位 + 有效位两个 float 接在量化参数后面，共 30 个。
+        pushRange.size = 30u * sizeof(float);
 
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        layoutInfo.setLayoutCount = 1u;
-        layoutInfo.pSetLayouts = &impl->stateSetLayout;
+        VkDescriptorSetLayout pipelineSetLayouts[2] = {impl->globalSetLayout, impl->stateSetLayout};
+        layoutInfo.setLayoutCount = 2u;
+        layoutInfo.pSetLayouts = pipelineSetLayouts;
         layoutInfo.pushConstantRangeCount = 1u;
         layoutInfo.pPushConstantRanges = &pushRange;
         if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &impl->layout) != VK_SUCCESS)
@@ -753,24 +826,33 @@ namespace tiny::meshletrender
     }
 
     void MeshletRenderPath::record(VkCommandBuffer commandBuffer, const float viewProjection[16],
-                                   const float tint[4]) const
+                                   const float tint[4], VkDescriptorSet globalSet, uint32_t materialId,
+                                   bool materialValid) const
     {
         if (!ready() || commandBuffer == VK_NULL_HANDLE)
         {
             return;
         }
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->pipeline);
+        // 决策 117：set 0 = 全局（材质因子表），set 1 = 剔除状态。
+        VkDescriptorSet drawSets[2] = {(globalSet != VK_NULL_HANDLE) ? globalSet : impl_->dummyGlobalSet,
+                                       impl_->stateSet};
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 2u, drawSets, 0u,
+                                nullptr);
         const VkDeviceSize offset = 0u;
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
 
-        float push[28];
+        float push[30];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
         push[23] = 0.0f;
         std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
         push[27] = 0.0f;
+        // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
+        push[28] = static_cast<float>(materialId);
+        push[29] = materialValid ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -779,7 +861,8 @@ namespace tiny::meshletrender
     }
     void MeshletRenderPath::recordIndirect(VkCommandBuffer commandBuffer, const float viewProjection[16],
                                            const float tint[4], VkBuffer indirectBuffer, VkBuffer countBuffer,
-                                           uint32_t maxCommands) const
+                                           uint32_t maxCommands, VkDescriptorSet globalSet, uint32_t materialId,
+                                           bool materialValid) const
     {
         if (!ready() || commandBuffer == VK_NULL_HANDLE || indirectBuffer == VK_NULL_HANDLE ||
             countBuffer == VK_NULL_HANDLE || maxCommands == 0u)
@@ -787,17 +870,25 @@ namespace tiny::meshletrender
             return;
         }
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->pipeline);
+        // 决策 117：set 0 = 全局（材质因子表），set 1 = 剔除状态。
+        VkDescriptorSet drawSets[2] = {(globalSet != VK_NULL_HANDLE) ? globalSet : impl_->dummyGlobalSet,
+                                       impl_->stateSet};
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 2u, drawSets, 0u,
+                                nullptr);
         const VkDeviceSize offset = 0u;
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
 
-        float push[28];
+        float push[30];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
         push[23] = 0.0f;
         std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
         push[27] = 0.0f;
+        // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
+        push[28] = static_cast<float>(materialId);
+        push[29] = materialValid ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -850,7 +941,8 @@ namespace tiny::meshletrender
 
     void MeshletRenderPath::recordSingleRuns(VkCommandBuffer commandBuffer, const float viewProjection[16],
                                             const float tint[4], VkBuffer commands, VkBuffer counts,
-                                            uint32_t maxCommands) const
+                                            uint32_t maxCommands, VkDescriptorSet globalSet, uint32_t materialId,
+                                            bool materialValid) const
     {
         if (!ready() || commandBuffer == VK_NULL_HANDLE || impl_->singlePipeline == VK_NULL_HANDLE ||
             impl_->stateBuffer == VK_NULL_HANDLE || impl_->indexBase.buffer == VK_NULL_HANDLE ||
@@ -859,21 +951,26 @@ namespace tiny::meshletrender
             return;
         }
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 1u,
-                                &impl_->stateSet, 0u, nullptr);
+        VkDescriptorSet drawSets[2] = {(globalSet != VK_NULL_HANDLE) ? globalSet : impl_->dummyGlobalSet,
+                                       impl_->stateSet};
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 2u, drawSets, 0u,
+                                nullptr);
         const VkDeviceSize offset = 0u;
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
         // 决策 113：直接绑全索引表。命令里的 firstIndex 指向某一段连续可见簇，
         // 所以这一臂一条索引都不搬。
         vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
 
-        float push[28];
+        float push[30];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
         push[23] = 0.0f;
         std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
         push[27] = 0.0f;
+        // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
+        push[28] = static_cast<float>(materialId);
+        push[29] = materialValid ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -883,7 +980,8 @@ namespace tiny::meshletrender
     }
 
     void MeshletRenderPath::recordSingle(VkCommandBuffer commandBuffer, const float viewProjection[16],
-                                         const float tint[4]) const
+                                         const float tint[4], VkDescriptorSet globalSet, uint32_t materialId,
+                                         bool materialValid) const
     {
         if (!ready() || commandBuffer == VK_NULL_HANDLE || impl_->singlePipeline == VK_NULL_HANDLE ||
             impl_->stateBuffer == VK_NULL_HANDLE)
@@ -891,19 +989,24 @@ namespace tiny::meshletrender
             return;
         }
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 1u,
-                                &impl_->stateSet, 0u, nullptr);
+        VkDescriptorSet drawSets[2] = {(globalSet != VK_NULL_HANDLE) ? globalSet : impl_->dummyGlobalSet,
+                                       impl_->stateSet};
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0u, 2u, drawSets, 0u,
+                                nullptr);
         const VkDeviceSize offset = 0u;
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
 
-        float push[28];
+        float push[30];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
         push[23] = 0.0f;
         std::memcpy(push + 24u, impl_->positionBias, 3u * sizeof(float));
         push[27] = 0.0f;
+        // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
+        push[28] = static_cast<float>(materialId);
+        push[29] = materialValid ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 

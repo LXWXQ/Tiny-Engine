@@ -4237,3 +4237,49 @@ meshlet 第一次以「替代普通绘制」的身份跑赢了同内容：单物
 2. **摆位算式写两处迟早漂移**。决策 111 起剔除与绘制各写了一份预览摆位，这次合成 `meshletModelMatrix()` 后，替换/预览两态只需改一处。
 3. **LOD 阶梯要按距离量一遍再宣称省钱**。1×~16× 全靠最细层扛着，第三层一次没被选中 —— 不量就不知道「三级 LOD」其实只有两级。
 
+
+## 决策 117：P6 ④ 第七步 —— 材质与雾接进 meshlet，替换臂终于和普通绘制同色（2026-12-01）
+
+**问题**
+
+决策 116 把 meshlet 接成「替换绘制」，读数站住了（单物体 −30.5%），但画出来是探针橙色：`shaders/meshlet.frag` 把 albedo 写死成 push constant 的 `tint`、PBR 写死 `(0, 0.6, 0, 1)`、法线写死 `vec3(0,0,1)`。这样的臂只能比时间，不能比画面，「切默认」这条线过不去。雾也看似缺失，但先要分清雾属于谁。
+
+**做法**
+
+1. **查清雾的归属**：雾不在几何 pass 里。`shaders/lighting.frag:460-463` 用 `ubo.fogParams`（起始 80 m、密度 0.00045）和 `SampleFogColor(V)`，按 G-Buffer 里的世界位置混合。⇒ meshlet 只要把 `outPosition` 写对，雾自动一致，不需要在 meshlet 侧复制一套。另一套体积雾（`fog_volume.frag` / `FogVolumePass`）与本路径无关。
+2. **材质走渲染器的材质因子表**：`layout(set = 0, binding = 10) readonly buffer MaterialFactorBlock { vec4 factors[]; }`，逻辑下标 `matId*2 = baseColor.rgba`、`matId*2+1 = (metallic, roughness, …)`。`shaders/meshlet.frag` 整文件重写：读该表取 albedo / metallic / roughness，写 `outAlbedo` / `outPBR = vec4(metallic, max(roughness, 0.04), 0, 1)`；材质无效时仍退回 `tint` + 粗糙度 0.6，保住自检与预览臂。
+3. **法线用屏幕导数**：资产 v1 的 `clusters.idx` 没有法线段，`meshlet.vert` 一直写常量法线。frag 里改用 `cross(dFdx(vWorldPosition), dFdy(vWorldPosition))`，长度退化（< 1e-20）时退回常量法线，并 `if (normal.y < 0) normal = -normal` 统一朝上。
+4. **set 0 让给全局描述符集**：meshlet 管线原来是单 set（0 = 剔除 state），要读材质表就得动。改为两 set：set 0 = 渲染器全局集（`DescriptorManager::getGlobalSet(frameInFlightIndex)`），set 1 = 剔除 state。`MeshletRenderPath::init` 增参 `VkDescriptorSetLayout globalSetLayout`；传空时本类自造一个只含 binding 10 的替代布局 + 恒零材质表，于是 `--meshlet-render-selftest` 这种没有渲染器状态的场景照旧能跑。
+5. **材质槽位跟实体走**：`GeometrySystem::resolveMeshletReplacement` 命中被替换实体时记下 `MaterialComponent::materialSetIndex`；`render()` 每帧取 `getGlobalSet`，把全局集 + `materialId` + `materialValid` 传给四条绘制路径（run 合并 / 全索引单命令 / 逐簇间接 / CPU 表）。push constant 从 112 B 扩到 120 B，尾部两个 float：`material.x = 槽位`、`material.y = 有效位`。
+
+**读数**（Release / 120 帧 / 丢 10 / 中位，`tools/PassMedian.ps1`）
+
+| 臂 | Geometry | SceneGpuCull | 备注 |
+| --- | --- | --- | --- |
+| plain `p6-2m` | 0.6492 | 0.0113 | 1 draw call，2,000,000 面 / 6,000,000 顶点 |
+| `p6-2m-meshlet-replace` | **0.4465** | 0.0860 | 1 draw call，591 条命令，491,538 面 / 1,474,614 VS |
+| `p6-multi-meshlet-replace` | **0.4809** | 0.0952 | 2 draw calls（场景 4,716 面 + meshlet 491,538 面） |
+
+⇒ 单物体 −31.2%、多物体 −25.9%。与决策 116 的 0.4516 / 0.4862 相比没有回退（材质查表比写死常量多一次 SSBO 读 + 导数法线，落在噪声里）。
+
+**视觉**
+
+`build-ninja\passtime\arm117-shots\replace.png`（1920×1080，`[Validation] errors=0 warnings=0`）：探针橙色消失，表面变成与 plain 同一色系的灰白，地平线上一圈雾带也回来了 —— 说明材质因子表读到了 `__EngineDefault`，`outPosition` 也喂对了。仍剩两处已知差异：贴地相机时那道贯穿黑带（球-近平面剔除，见决策 116 第 2 条未结项）与「每面法线」比 plain 的法线贴图更「刻」。
+
+**代价与边界**
+
+- set 0 是渲染器的公共位置：以后再有独立管线想读全局数据，都要照这个模式让出 set 顺序，别在 set 0 里塞自己的东西。
+- 材质只覆盖「因子表」这一层；贴图（set 1 的 bindless 数组）还没接，所以贴图材质会比 plain 更平。
+- 法线是逐面导数，没有顶点法线可用（资产 v1 缺陷）。要平滑得给资产加 normal 段（v2 格式 + 重跑 `tools/meshlet/meshlet_split.cpp`）。
+
+**下一步**
+
+1. 修球-近平面剔除（相机在包围球内 / 跨相机平面时按半径外扩），把这两种情况写进 `--meshlet-cull-selftest`。
+2. 给资产补法线段（v2），法线从顶点取，去掉导数近似。
+3. 贴图接进 meshlet frag（set 1 bindless），才能和 plain 做逐像素比对；做完这一步才谈「切默认」。
+
+**三条教训**
+
+1. **先问「这东西该谁算」再动手**。雾看着像 meshlet 缺的功能，其实是延迟光照按 G-Buffer 算的 —— 补了 albedo/position 就自动一致，真去 meshlet 里抄一套就是双重成本。
+2. **自检要能脱离渲染器状态**。set 0 让给全局集之后，自检没有 `DescriptorManager`，所以必须能自造替代布局 + 恒零表，否则一条命令行自检就挂。
+3. **缺数据时用导数，但要显式判退化**。`cross(dFdx, dFdy)` 在共面/退化三角形上会得到零向量，必须设长度阈值再退回常量法线，不然会出现 NaN 像素。

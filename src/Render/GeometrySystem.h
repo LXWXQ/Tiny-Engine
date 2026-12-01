@@ -121,6 +121,8 @@ private:
     // F1：普通网格的 GPU 驱动提交。裸指针不持有所有权，生命周期由 GeometryPass 管。
     SceneGpuBatch* sceneGpuBatch = nullptr;
     VkDescriptorSetLayout sceneInstanceSetLayout = VK_NULL_HANDLE;
+    // 决策 117：meshlet 管线要读 set 0 的材质因子表，所以把全局布局也存一份。
+    VkDescriptorSetLayout globalSetLayout = VK_NULL_HANDLE;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> geometryPipeline;
@@ -141,6 +143,8 @@ private:
     bool meshletReplacementValid = false;
     uint64_t meshletReplacementFrame = ~0ull;
     bool meshletReplaceLogged = false;
+    // 决策 117：被替换实体的材质槽位（材质因子表下标），kInvalidMaterialSlot 表示没材质。
+    uint32_t meshletReplacementMaterialSlot = 0xFFFFFFFFu;
     glm::mat4 meshletModelMatrix(const FrameInfo& frameInfo) const;
     // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
     uint32_t meshletLastFrameIndex = 0u;

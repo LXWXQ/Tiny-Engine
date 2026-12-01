@@ -474,3 +474,18 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 切换点很晚（16× → 32× 之间整层换掉）；第三层在 0~64× 全程没被选中。
 - 截图：`build-ninja\passtime\arm116-shots\{engine-plain,engine-replace,engine-replace-high}.png`。替换臂画面为探针着色（橙色、无雾），贴地相机下有一条黑带（球-近平面剔除挖洞），抬高到 y=20 后消失。
 - 自测：`--meshlet-selftest` / `--meshlet-cull-selftest` / `--meshlet-render-selftest build\meshlet\p6-2m.idx` 全 PASS；`[Validation] errors=0 warnings=0`。
+
+### ④ 第七步：材质与雾接进 meshlet（2026-12-01，决策 117）
+
+雾不在几何 pass（`lighting.frag:460-463` 按 G-Buffer 世界位置混），所以这一步只补材质：meshlet 管线让出 set 0 给渲染器全局集（材质因子表 binding 10），剔除 state 挪到 set 1；frag 用法线导数代替资产缺失的法线。
+
+| 臂 | Geometry | SceneGpuCull | draw calls | 面 / VS 调用 |
+| --- | --- | --- | --- | --- |
+| plain `p6-2m` | 0.6492 | 0.0113 | 1 | 2,000,000 / 6,000,000 |
+| `p6-2m-meshlet-replace` | **0.4465** | 0.0860 | 1 | 491,538 / 1,474,614 |
+| `p6-multi-meshlet-replace` | 0.4809 | 0.0952 | 2 | 4,716 + 491,538 |
+
+- 相对 plain：单物体 **−31.2%**、多物体 **−25.9%**；与决策 116（0.4516 / 0.4862）持平，材质查表没有可测成本。
+- 截图 `build-ninja\passtime\arm117-shots\replace.png`：铜橙探针色消失，表面与 plain 同色系、地平线雾带回归；`[Validation] errors=0 warnings=0`；`[meshlet] draw commands 591 | visible clusters 7980 | triangles 491538 | vertex slots 1474614 | instances 1`。
+- 自测：`--meshlet-render-selftest`（9 checks / 0 failures，走自造替代 set 0 的路径）、`--meshlet-cull-selftest`（26 checks PASS）。
+- 未结：贴地相机的球-近平面黑带、逐面法线比 plain 更「刻」、贴图未接。
