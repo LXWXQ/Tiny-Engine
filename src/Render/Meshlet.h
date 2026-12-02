@@ -27,8 +27,8 @@ inline constexpr uint32_t kFileFlagVertexAttributes = 1u << 0; // 决策 120：�
 inline constexpr uint32_t kNormalBytes = 4u;                   // int8 xyz + 1B 对齐
 inline constexpr uint32_t kUvBytes = 4u;                       // uint16 u/v
 
-inline constexpr uint32_t kMaxClusterVertices = 64u;
-inline constexpr uint32_t kMaxClusterTriangles = 124u;
+inline constexpr uint32_t kMaxClusterVertices = 128u;   // 决策 124：给父层顶点预算留头寸（仍是 8 位索引装得下的范围）
+inline constexpr uint32_t kMaxClusterTriangles = 255u;  // 决策 124：8 位字段满量程
 inline constexpr uint32_t kDefaultIndexBits = 8u;
 
 inline constexpr uint32_t kVertexCountBits = 14u;
@@ -65,8 +65,8 @@ struct MeshletClusterPacked
 
 static_assert(sizeof(MeshletClusterPacked) == kClusterBytes, "cluster 记录必须 48 字节");
 static_assert(kClusterBytes % 16u == 0u, "cluster 记录必须 16 字节对齐");
-static_assert(kMaxClusterVertices <= kVertexCountMask, "14 位装得下 64 顶点");
-static_assert(kMaxClusterTriangles <= kTriangleCountMask, "8 位装得下 124 三角形");
+static_assert(kMaxClusterVertices <= kVertexCountMask, "14 位装得下 128 顶点");
+static_assert(kMaxClusterTriangles <= kTriangleCountMask, "8 位装得下 255 三角形");
 static_assert(kDefaultIndexBits <= kIndexBitsMask, "4 位装得下 8 位索引宽度");
 
 // 位域读写只做掩码与移位；范围检查在 MeshletPacking.cpp（W-2）。

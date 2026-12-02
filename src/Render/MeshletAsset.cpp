@@ -179,7 +179,7 @@ namespace tiny::meshlet
         expect(kFileHeaderBytes == 32u, "header is 32 bytes");
         expect(kFileMagic == 0x4C43534Du, "magic is 'MSCL'");
         expect(kFileVersion == 1u, "file version is 1");
-        expect(kMaxClusterVertices == 64u && kMaxClusterTriangles == 124u, "cluster caps are 64 / 124");
+        expect(kMaxClusterVertices == 128u && kMaxClusterTriangles == 255u, "cluster caps are 128 / 255");
 
         // 位域往返：用冻结的编解码器拼一个簇，再逐字段读回来。
         MeshletClusterPacked probe = {};

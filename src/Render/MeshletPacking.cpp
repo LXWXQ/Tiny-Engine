@@ -19,9 +19,9 @@ static_assert(sizeof(MeshletClusterPacked) == kClusterBytes, "cluster 记录必�
 static_assert(alignof(MeshletClusterPacked) == 4u, "冻结头无 alignas，自然对齐只能是 4");
 static_assert(kClusterBytes % 16u == 0u, "48 字节跨距保持数组元素的 16 字节对齐");
 static_assert(offsetof(MeshletClusterPacked, word0) == 0u, "word0 必须在记录首字节");
-// ACCEPTANCE 7：簇顶点上限 64 => u8 索引最大 63，永远写不出 >255 的索引值。
+// ACCEPTANCE 7：簇顶点上限 kMaxClusterVertices（决策 124 起 128）=> u8 索引最大 255，永远写不出越界索引。
 // 索引数组由 tools/meshlet 落盘（W-1），本文件不写索引，只把这条契约钉在编译期。
-static_assert(kMaxClusterVertices < 256u, "u8 索引装得下簇内顶点下标");
+static_assert(kMaxClusterVertices <= 256u, "u8 索引装得下簇内顶点下标（256 需要 8 位表示 0..255）");
 
 constexpr uint32_t kMaxIndexBits = kDefaultIndexBits; // 格式只允许 1..8 位
 
@@ -38,8 +38,8 @@ bool finiteFloat(float v) { return std::isfinite(v); }
 // encodePositionOffset 内部会把越界值夹到 0 / 2^18-1，所以 [0,1) 必须在进来之前挡住。
 bool validateInput(const MeshletClusterInput& in, std::string& error)
 {
-    if (in.vertexCount > kMaxClusterVertices) { return fail(error, "vertexCount > 64"); }
-    if (in.triangleCount > kMaxClusterTriangles) { return fail(error, "triangleCount > 124"); }
+    if (in.vertexCount > kMaxClusterVertices) { return fail(error, "vertexCount > kMaxClusterVertices"); }
+    if (in.triangleCount > kMaxClusterTriangles) { return fail(error, "triangleCount > kMaxClusterTriangles"); }
     if (in.indexBits == 0u || in.indexBits > kMaxIndexBits) { return fail(error, "indexBits outside [1,8]"); }
     if (in.lodLevel > kLodLevelMask) { return fail(error, "lodLevel > 15"); }
     if (in.flags > kClusterFlagsMask) { return fail(error, "flags > 0xFFFF"); }
@@ -60,8 +60,8 @@ bool validateInput(const MeshletClusterInput& in, std::string& error)
 // 已 pack 的记录还落在合法域内吗：防脏数据/截断记录被当成有效簇读出去。
 bool validatePacked(const MeshletClusterPacked& in, std::string& error)
 {
-    if (unpackVertexCount(in.word0) > kMaxClusterVertices) { return fail(error, "word0.vertexCount > 64"); }
-    if (unpackTriangleCount(in.word1) > kMaxClusterTriangles) { return fail(error, "word1.triangleCount > 124"); }
+    if (unpackVertexCount(in.word0) > kMaxClusterVertices) { return fail(error, "word0.vertexCount > kMaxClusterVertices"); }
+    if (unpackTriangleCount(in.word1) > kMaxClusterTriangles) { return fail(error, "word1.triangleCount > kMaxClusterTriangles"); }
     const uint32_t indexBits = unpackIndexBits(in.word1);
     if (indexBits == 0u || indexBits > kMaxIndexBits) { return fail(error, "word1.indexBits outside [1,8]"); }
     if (!finiteFloat(in.boundsRadius) || in.boundsRadius < 0.0f) { return fail(error, "boundsRadius < 0 or not finite"); }
@@ -140,8 +140,8 @@ bool selfTest(std::string& report)
     expect(offsetof(MeshletClusterPacked, word0) == 0u, "layout: offsetof(word0) != 0");
 
     // ---- 1) 往返：6 个字段全笛卡尔组合 4*4*3*2*2*3 = 576 例（要求 >=200）----
-    const uint32_t vertexCounts[] = {0u, 1u, 63u, 64u};
-    const uint32_t triangleCounts[] = {0u, 1u, 123u, 124u};
+    const uint32_t vertexCounts[] = {0u, 1u, kMaxClusterVertices - 1u, kMaxClusterVertices};
+    const uint32_t triangleCounts[] = {0u, 1u, kMaxClusterTriangles - 1u, kMaxClusterTriangles};
     const uint32_t indexBitsSet[] = {1u, 4u, 8u};
     const uint32_t lodLevels[] = {0u, 15u};
     const uint32_t flagsSet[] = {0u, 0xFFFFu};
@@ -238,8 +238,10 @@ bool selfTest(std::string& report)
         {
             packRejects.push_back(RejectCase{name, in});
         };
-        { MeshletClusterInput x = legal; x.vertexCount = 65u; add("vertexCount=65", x); }
-        { MeshletClusterInput x = legal; x.triangleCount = 125u; add("triangleCount=125", x); }
+        { MeshletClusterInput x = legal; x.vertexCount = kMaxClusterVertices + 1u;
+      add("vertexCount=cap+1", x); }
+        { MeshletClusterInput x = legal; x.triangleCount = kMaxClusterTriangles + 1u;
+      add("triangleCount=cap+1", x); }
         { MeshletClusterInput x = legal; x.indexBits = 9u; add("indexBits=9", x); }
         { MeshletClusterInput x = legal; x.indexBits = 0u; add("indexBits=0", x); }
         { MeshletClusterInput x = legal; x.lodLevel = 16u; add("lodLevel=16", x); }
@@ -299,8 +301,14 @@ bool selfTest(std::string& report)
         {
             unpackRejects.push_back(PackedRejectCase{name, in});
         };
-        { MeshletClusterPacked x = legalPacked; x.word0 = packWord0(65u, 0u); add("word0.vertexCount=65", x); }
-        { MeshletClusterPacked x = legalPacked; x.word1 = packWord1(125u, 8u, 0u, 0u); add("word1.triangleCount=125", x); }
+        { MeshletClusterPacked x = legalPacked; x.word0 = packWord0(kMaxClusterVertices + 1u, 0u);
+      add("word0.vertexCount=cap+1", x); }
+        if (kMaxClusterTriangles < 255u) // 255 是 8 位字段的极限，此时装不出「超上限」的样本
+    {
+        MeshletClusterPacked x = legalPacked;
+        x.word1 = ((kMaxClusterTriangles + 1u) & 0xFFu) | (8u << 8);
+        add("word1.triangleCount=cap+1", x);
+    }
         { MeshletClusterPacked x = legalPacked; x.word1 = packWord1(0u, 0u, 0u, 0u); add("word1.indexBits=0", x); }
         { MeshletClusterPacked x = legalPacked; x.word1 = packWord1(0u, 9u, 0u, 0u); add("word1.indexBits=9", x); }
         { MeshletClusterPacked x = legalPacked; x.boundsRadius = -1.0f; add("boundsRadius=-1", x); }
@@ -341,7 +349,8 @@ bool selfTest(std::string& report)
     const uint64_t packRejectPass = static_cast<uint64_t>(packRejects.size()) - packRejectFails;
     const uint64_t unpackRejectPass = static_cast<uint64_t>(unpackRejects.size()) - unpackRejectFails;
 
-    report += "meshlet format v1: cluster=48B maxVertex=64 maxTriangle=124 indexBits=8\n";
+    report += "meshlet format v1: cluster=48B maxVertex=" + std::to_string(kMaxClusterVertices) +
+              " maxTriangle=" + std::to_string(kMaxClusterTriangles) + " indexBits=8\n";
     report += "packing: v1 round-trip " + std::to_string(roundTripPass) + "/" + std::to_string(roundTripCases) +
               " cases pass, reject " + std::to_string(packRejectPass) + "/" +
               std::to_string(packRejects.size()) + " pack + " + std::to_string(unpackRejectPass) + "/" +

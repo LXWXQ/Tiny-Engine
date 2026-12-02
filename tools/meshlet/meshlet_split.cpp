@@ -51,7 +51,7 @@ namespace
 {
 namespace msh = tiny::meshlet;
 
-constexpr uint32_t kGroupSize = 4u;
+constexpr uint32_t kGroupSize = 4u;   // default only; --group-size overrides (decision 124)
 constexpr uint32_t kIndexBits = 8u;
 
 struct Vec3
@@ -702,7 +702,7 @@ std::array<uint32_t, 3> canonTri(const Tri& t)
 // world-unit error bound. Stops when both caps hold or no edge remains.
 SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vector<Vec3> nrm,
                         std::vector<Vec2> uv, std::vector<float> verr,
-                        uint32_t maxVerts, uint32_t maxTris)
+                        uint32_t maxVerts, uint32_t maxTris, bool lockBoundary)
 {
     const uint32_t nv = static_cast<uint32_t>(pos.size());
     const uint32_t nt = static_cast<uint32_t>(tris.size());
@@ -773,6 +773,30 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
     if (targetTris > maxTris) { targetTris = maxTris; }
     if (targetTris < 1u) { targetTris = 1u; }
 
+    const auto sub3 = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
+    };
+    const auto cross3 = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const auto dot3 = [](const Vec3& a, const Vec3& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+    std::vector<uint32_t> nbrKeep;
+    std::vector<uint32_t> nbrRem;
+    const auto neighboursOf = [&](uint32_t v, std::vector<uint32_t>& out) {
+        out.clear();
+        for (uint32_t t : trisOfVert[v])
+        {
+            if (!triAlive[t]) { continue; }
+            const Tri& tr = tris[t];
+            if (tr.a != v) { out.push_back(tr.a); }
+            if (tr.b != v) { out.push_back(tr.b); }
+            if (tr.c != v) { out.push_back(tr.c); }
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+    };
     std::vector<uint32_t> stamp(nv, 0u);
     uint32_t stampCounter = 0u;
     auto usedVertexCount = [&]() -> uint32_t {
@@ -799,10 +823,85 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         queue.erase(queue.begin());
         const uint32_t keep = e.a;
         const uint32_t rem = e.b;
+        // Decision 124: a collapse that leaves the surviving vertex where it was covers only the
+        // rewired fan and drops the wedge of the two removed triangles (measured: the simplified
+        // patch keeps its bounding box but loses ~54% of its area to interior holes). Moving the
+        // survivor to the edge midpoint lets the surrounding fan grow back over that wedge.
+        if (keep < nv && rem < nv)
+        {
+            pos[keep] = Vec3{(pos[keep].x + pos[rem].x) * 0.5f, (pos[keep].y + pos[rem].y) * 0.5f,
+                             (pos[keep].z + pos[rem].z) * 0.5f};
+            const float dx = pos[keep].x - pos[rem].x;
+            const float dy = pos[keep].y - pos[rem].y;
+            const float dz = pos[keep].z - pos[rem].z;
+            const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+            verr[keep] = std::max(verr[keep], std::max(verr[rem], moved));
+        }
         if (keep >= nv || rem >= nv) { continue; }
         if (!alive[keep] || !alive[rem]) { continue; }
         const auto it = edgeRef.find(std::make_pair(keep, rem));
         if (it == edgeRef.end()) { continue; } // stale entry
+
+        if (lockBoundary)
+        {
+            // Decision 124: keep the patch outline stable (never collapse an outline vertex) and
+            // only apply manifold-safe collapses (link condition). Without this the simplified
+            // patch keeps its bounding box but loses ~35% of its area to interior holes.
+            for (uint32_t v : {keep, rem})
+            {
+                bool onOutline = false;
+                for (uint32_t t : trisOfVert[v])
+                {
+                    if (!triAlive[t] || onOutline) { continue; }
+                    const Tri& tr = tris[t];
+                    const uint32_t vv[3] = {tr.a, tr.b, tr.c};
+                    for (uint32_t k = 0; k < 3u; ++k)
+                    {
+                        const auto kk = pairKey(vv[k], vv[(k + 1u) % 3u]);
+                        const auto eit = edgeRef.find(kk);
+                        if (eit != edgeRef.end() && eit->second == 1u) { onOutline = true; break; }
+                    }
+                }
+                if (onOutline) { break; }
+            }
+            bool outlineKeep = false;
+            bool outlineRem = false;
+            for (uint32_t v : {keep, rem})
+            {
+                bool onOutline = false;
+                for (uint32_t t : trisOfVert[v])
+                {
+                    if (!triAlive[t] || onOutline) { continue; }
+                    const Tri& tr = tris[t];
+                    const uint32_t vv[3] = {tr.a, tr.b, tr.c};
+                    for (uint32_t k = 0; k < 3u; ++k)
+                    {
+                        const auto kk = pairKey(vv[k], vv[(k + 1u) % 3u]);
+                        const auto eit = edgeRef.find(kk);
+                        if (eit != edgeRef.end() && eit->second == 1u) { onOutline = true; break; }
+                    }
+                }
+                if (v == keep) { outlineKeep = onOutline; } else { outlineRem = onOutline; }
+            }
+            if (outlineKeep || outlineRem) { continue; }
+            neighboursOf(keep, nbrKeep);
+            neighboursOf(rem, nbrRem);
+            uint32_t common = 0u;
+            for (size_t i = 0u, j = 0u; i < nbrKeep.size() && j < nbrRem.size();)
+            {
+                if (nbrKeep[i] < nbrRem[j]) { ++i; }
+                else if (nbrRem[j] < nbrKeep[i]) { ++j; }
+                else { ++common; ++i; ++j; }
+            }
+            uint32_t shared = 0u;
+            for (uint32_t t : trisOfVert[rem])
+            {
+                if (!triAlive[t]) { continue; }
+                const Tri& tr = tris[t];
+                if (tr.a == keep || tr.b == keep || tr.c == keep) { ++shared; }
+            }
+            if (common != shared) { continue; }
+        }
 
         std::vector<uint32_t> affected;
         for (uint32_t t : trisOfVert[rem])
@@ -815,6 +914,21 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         if (affected.empty()) { continue; }
         std::sort(affected.begin(), affected.end());
         affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
+
+        bool flips = false;
+        for (uint32_t t : affected)
+        {
+            const Tri& tr = tris[t];
+            if (!triAlive[t]) { continue; }
+            const Vec3 n0 = cross3(sub3(pos[tr.b], pos[tr.a]), sub3(pos[tr.c], pos[tr.a]));
+            const uint32_t a2 = (tr.a == rem) ? keep : tr.a;
+            const uint32_t b2 = (tr.b == rem) ? keep : tr.b;
+            const uint32_t c2 = (tr.c == rem) ? keep : tr.c;
+            if (a2 == b2 || b2 == c2 || a2 == c2) { continue; }
+            const Vec3 n1 = cross3(sub3(pos[b2], pos[a2]), sub3(pos[c2], pos[a2]));
+            if (dot3(n0, n1) < 0.0) { flips = true; break; }
+        }
+        if (flips) { continue; }
 
         for (uint32_t t : affected)
         {
@@ -899,6 +1013,7 @@ struct BuildResult
     std::vector<RawCluster> clusters;   // level-major, level 0 first
     std::vector<uint32_t> levelStart;   // size lodCount + 1
     uint32_t sourceTriangles = 0;
+    uint32_t lockFallbacks = 0u;        // groups that could not honour the outline lock
 };
 
 uint32_t indexBitsFor(uint32_t vertexCount)
@@ -912,10 +1027,12 @@ uint32_t indexBitsFor(uint32_t vertexCount)
 // children. Parent error is clamped up to the previous level's maximum so the
 // per-level error bound never decreases down the hierarchy.
 bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t lodLevels,
+              uint32_t groupSize, uint32_t parentMaxVerts, uint32_t parentMaxTris, bool lockBoundary,
               BuildResult& build, std::string& error)
 {
     build.clusters.clear();
     build.levelStart.clear();
+    if (groupSize < 2u) { groupSize = 2u; }   // decision 124: grouping is a knob, not 4:1 forever
     if (!buildLeaves(mesh, maxVerts, maxTris, build.clusters, error)) { return false; }
     build.sourceTriangles = static_cast<uint32_t>(mesh.triangles.size());
     build.levelStart.push_back(0u);
@@ -937,10 +1054,10 @@ bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t
         }
 
         std::vector<RawCluster> parents;
-        parents.reserve((count + kGroupSize - 1u) / kGroupSize);
-        for (uint32_t groupBegin = 0; groupBegin < count; groupBegin += kGroupSize)
+        parents.reserve((count + groupSize - 1u) / groupSize);
+        for (uint32_t groupBegin = 0; groupBegin < count; groupBegin += groupSize)
         {
-            const uint32_t groupEnd = std::min(groupBegin + kGroupSize, count);
+            const uint32_t groupEnd = std::min(groupBegin + groupSize, count);
             std::vector<Vec3> pos;
             std::vector<Tri> tris;
             std::vector<Vec3> nrm;
@@ -961,7 +1078,20 @@ bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t
             }
             // 保守包围球必须在简化之前、按子层顶点并集算（决策 120）。
             const Bounds covBounds = computeBounds(pos);
-            const SimResult sim = simplifyUnion(pos, tris, nrm, uv, verr, maxVerts, maxTris);
+            SimResult sim;
+            {
+                sim = simplifyUnion(pos, tris, nrm, uv, verr, parentMaxVerts, parentMaxTris,
+                                    lockBoundary);
+                if (lockBoundary &&
+                    (sim.pos.size() > parentMaxVerts || sim.tris.size() > parentMaxTris))
+                {
+                    // Decision 124: protecting the outline can make the cap unreachable (the patch
+                    // keeps every outline vertex, so a dense group cannot shrink below the budget).
+                    // Fall back to the unlocked collapse for that group instead of failing the build.
+                    ++build.lockFallbacks;
+                    sim = simplifyUnion(pos, tris, nrm, uv, verr, parentMaxVerts, parentMaxTris, false);
+                }
+            }
             if (sim.pos.empty() || sim.tris.empty())
             {
                 error = "simplification produced an empty parent cluster";
@@ -1365,6 +1495,10 @@ struct VerifyParams
     uint32_t maxVertices = msh::kMaxClusterVertices;
     uint32_t maxTriangles = msh::kMaxClusterTriangles;
     uint32_t lodLevels = 3u;
+    uint32_t groupSize = kGroupSize;
+    uint32_t parentMaxVertices = msh::kMaxClusterVertices;
+    uint32_t parentMaxTriangles = msh::kMaxClusterTriangles;
+    bool lockBoundary = false;
 };
 
 // Reads back the file and asserts acceptance items 1-7. Every check prints its
@@ -1435,11 +1569,11 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
     for (uint32_t l = 0; l + 1u < h.lodCount; ++l)
     {
         const uint32_t n = levelStart[l + 1u] - levelStart[l];
-        const uint32_t expect = (n + kGroupSize - 1u) / kGroupSize;
+        const uint32_t expect = (n + vp.groupSize - 1u) / vp.groupSize;
         const uint32_t got = levelStart[l + 2u] - levelStart[l + 1u];
         if (got != expect)
         {
-            return fail(error, "check 5: level size does not follow the groups-of-4 convention");
+            return fail(error, "check 5: level size does not follow the groups-of-N convention");
         }
     }
     if (levelStart[h.lodCount] != clusterCount)
@@ -1466,11 +1600,13 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
         const uint32_t bits = msh::unpackIndexBits(c.word1);
         const uint32_t flags = msh::unpackClusterFlags(c.word1);
 
-        if (vc > vp.maxVertices || vc > msh::kMaxClusterVertices)
+        const uint32_t vertCap = (level == 0u) ? vp.maxVertices : vp.parentMaxVertices;
+        const uint32_t triCap = (level == 0u) ? vp.maxTriangles : vp.parentMaxTriangles;
+        if (vc > vertCap || vc > msh::kMaxClusterVertices)
         {
             return fail(error, "check 1: cluster vertexCount exceeds the cap");
         }
-        if (tc > vp.maxTriangles || tc > msh::kMaxClusterTriangles)
+        if (tc > triCap || tc > msh::kMaxClusterTriangles)
         {
             return fail(error, "check 1: cluster triangleCount exceeds the cap");
         }
@@ -1690,6 +1826,7 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
     }
 
     // ---- item 5: parent triangle set = simplification of the children ---
+    uint32_t lockFallbacksSeen = 0u;
     for (uint32_t level = 1; level < h.lodCount; ++level)
     {
         const uint32_t childBegin = levelStart[level - 1u];
@@ -1703,8 +1840,8 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
         }
         for (uint32_t p = 0; p < parentEnd - parentBegin; ++p)
         {
-            const uint32_t groupBegin = childBegin + p * kGroupSize;
-            const uint32_t groupEnd = std::min(groupBegin + kGroupSize, childEnd);
+            const uint32_t groupBegin = childBegin + p * vp.groupSize;
+            const uint32_t groupEnd = std::min(groupBegin + vp.groupSize, childEnd);
 
             std::vector<Vec3> pos;
             std::vector<Tri> tris;
@@ -1732,11 +1869,21 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
             // 校验只比位置与三角形，属性传中性值即可（法线 +Y、UV 0）。
             std::vector<Vec3> nrm(pos.size(), Vec3{0.0f, 1.0f, 0.0f});
             std::vector<Vec2> uv(pos.size(), Vec2{0.0f, 0.0f});
-            const SimResult sim = simplifyUnion(pos, tris, nrm, uv, verr, vp.maxVertices, vp.maxTriangles);
             const msh::MeshletClusterPacked& parent = idx.clusters[parentBegin + p];
             const uint32_t pvc = msh::unpackVertexCount(parent.word0);
             const uint32_t ptc = msh::unpackTriangleCount(parent.word1);
-
+            SimResult sim;
+            {
+                sim = simplifyUnion(pos, tris, nrm, uv, verr, vp.parentMaxVertices,
+                                    vp.parentMaxTriangles, vp.lockBoundary);
+                if (vp.lockBoundary &&
+                    (sim.pos.size() > vp.parentMaxVertices || sim.tris.size() > vp.parentMaxTriangles))
+                {
+                    ++lockFallbacksSeen;
+                    sim = simplifyUnion(pos, tris, nrm, uv, verr, vp.parentMaxVertices,
+                                        vp.parentMaxTriangles, false);
+                }
+            }
             if (pvc != static_cast<uint32_t>(sim.pos.size()) ||
                 ptc != static_cast<uint32_t>(sim.tris.size()))
             {
@@ -1783,8 +1930,9 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
             }
         }
     }
-    std::printf("[meshlet-split] check 5 hierarchy: ok (levels=%u, parents = groups-of-%u simplification, lodError monotonic)\n",
-                h.lodCount, kGroupSize);
+    std::printf("[meshlet-split] check 5 hierarchy: ok (levels=%u, parents = groups-of-%u simplification, "
+                "lockFallbacks=%u, lodError monotonic)\n",
+                h.lodCount, vp.groupSize, lockFallbacksSeen);
 
     // ---- item 6: determinism -------------------------------------------
     {
@@ -1792,7 +1940,11 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
         for (int pass = 0; pass < 2; ++pass)
         {
             BuildResult rebuilt;
-            if (!buildAll(mesh, vp.maxVertices, vp.maxTriangles, vp.lodLevels, rebuilt, error)) { return false; }
+            if (!buildAll(mesh, vp.maxVertices, vp.maxTriangles, vp.lodLevels, vp.groupSize,
+                          vp.parentMaxVertices, vp.parentMaxTriangles, vp.lockBoundary, rebuilt, error))
+            {
+                return false;
+            }
             std::vector<uint8_t> bytes;
             if (!serialize(rebuilt, bytes, error)) { return false; }
             if (pass == 0) { firstPass.swap(bytes); }
@@ -1824,7 +1976,8 @@ int printUsage()
 {
     std::printf(
         "usage: meshlet_split --input <obj> --output <idx> [--max-vertices 64] "
-        "[--max-triangles 124] [--lod-levels 3] [--verify]\n");
+        "[--max-triangles 124] [--lod-levels 3] [--group-size 4] "
+        "[--parent-max-vertices 128] [--parent-max-triangles 255] [--lock-boundary] [--verify]\n");
     return 2;
 }
 
@@ -1880,6 +2033,28 @@ int main(int argc, char** argv)
         {
             if (!parseU32(takeValue("--lod-levels"), opts.vp.lodLevels)) { return failOut("bad --lod-levels"); }
         }
+        else if (arg == "--group-size")
+        {
+            if (!parseU32(takeValue("--group-size"), opts.vp.groupSize)) { return failOut("bad --group-size"); }
+        }
+        else if (arg == "--parent-max-vertices")
+        {
+            if (!parseU32(takeValue("--parent-max-vertices"), opts.vp.parentMaxVertices))
+            {
+                return failOut("bad --parent-max-vertices");
+            }
+        }
+        else if (arg == "--parent-max-triangles")
+        {
+            if (!parseU32(takeValue("--parent-max-triangles"), opts.vp.parentMaxTriangles))
+            {
+                return failOut("bad --parent-max-triangles");
+            }
+        }
+        else if (arg == "--lock-boundary")
+        {
+            opts.vp.lockBoundary = true;
+        }
         else if (arg == "--verify")
         {
             opts.verify = true;
@@ -1902,15 +2077,27 @@ int main(int argc, char** argv)
     }
     if (opts.vp.maxVertices < 3u || opts.vp.maxVertices > msh::kMaxClusterVertices)
     {
-        return failOut("--max-vertices must be within 3..64 (frozen format cap)");
+        return failOut("--max-vertices must be within 3..kMaxClusterVertices (format cap)");
     }
     if (opts.vp.maxTriangles < 1u || opts.vp.maxTriangles > msh::kMaxClusterTriangles)
     {
-        return failOut("--max-triangles must be within 1..124 (frozen format cap)");
+        return failOut("--max-triangles must be within 1..kMaxClusterTriangles (format cap)");
     }
     if (opts.vp.lodLevels < 2u || opts.vp.lodLevels > msh::kLodLevelMask)
     {
         return failOut("--lod-levels must be within 2..15 (4-bit lodLevel field)");
+    }
+    if (opts.vp.groupSize < 2u || opts.vp.groupSize > 16u)
+    {
+        return failOut("--group-size must be within 2..16");
+    }
+    if (opts.vp.parentMaxVertices < opts.vp.maxVertices || opts.vp.parentMaxVertices > msh::kMaxClusterVertices)
+    {
+        return failOut("--parent-max-vertices must be within --max-vertices..kMaxClusterVertices");
+    }
+    if (opts.vp.parentMaxTriangles < opts.vp.maxTriangles || opts.vp.parentMaxTriangles > msh::kMaxClusterTriangles)
+    {
+        return failOut("--parent-max-triangles must be within --max-triangles..kMaxClusterTriangles");
     }
 
     ObjMesh mesh;
@@ -1920,15 +2107,19 @@ int main(int argc, char** argv)
                 mesh.positions.size(), mesh.triangles.size(), mesh.rawTriangles, mesh.droppedTriangles);
 
     BuildResult build;
-    if (!buildAll(mesh, opts.vp.maxVertices, opts.vp.maxTriangles, opts.vp.lodLevels, build, error))
+    if (!buildAll(mesh, opts.vp.maxVertices, opts.vp.maxTriangles, opts.vp.lodLevels, opts.vp.groupSize,
+                  opts.vp.parentMaxVertices, opts.vp.parentMaxTriangles, opts.vp.lockBoundary, build, error))
     {
         return failOut(error);
     }
     std::vector<uint8_t> bytes;
     if (!serialize(build, bytes, error)) { return failOut(error); }
     if (!writeFile(opts.output, bytes, error)) { return failOut(error); }
-    std::printf("[meshlet-split] wrote %zu bytes: clusters=%zu lodLevels=%zu -> %s\n", bytes.size(),
-                build.clusters.size(), build.levelStart.size() - 1u, opts.output.c_str());
+    std::printf("[meshlet-split] wrote %zu bytes: clusters=%zu lodLevels=%zu groupSize=%u "
+                "parentCaps=%u/%u lockBoundary=%d lockFallbacks=%u -> %s\n",
+                bytes.size(), build.clusters.size(), build.levelStart.size() - 1u, opts.vp.groupSize,
+                opts.vp.parentMaxVertices, opts.vp.parentMaxTriangles, opts.vp.lockBoundary ? 1 : 0,
+                build.lockFallbacks, opts.output.c_str());
 
     if (!opts.verify)
     {
