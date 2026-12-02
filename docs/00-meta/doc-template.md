@@ -1,7 +1,7 @@
 ---
 id: <分类>/<文件名>
 title: <中文短标题>
-type: <meta|architecture|pipeline|system|build|validation|debug|status|roadmap>
+type: <meta|architecture|pipeline|system|build|validation|debug|status|roadmap|reference>
 scope: <覆盖的代码路径，多个用逗号；纯说明写 "空（...）">
 read-when: <什么时候必须读这篇>
 size: ~N 行

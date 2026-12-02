@@ -30,6 +30,8 @@ updated: 2026-10-30
 `docs/` 下用数字前缀控制阅读顺序：`00-meta` / `10-architecture` / `20-pipeline` /
 `30-systems` / `40-build` / `50-validation` / `60-debug-profiling` / `70-status` / `80-roadmap`。
 
+另有 `RTR4-KB/` 作为外部参考库（不计入项目分类，章目录沿用原书章号 `01-intro`…`26-raytracing`）。
+
 新增分类需要同时改：`docs/README.md` §1 类型表、§2 目录树、根 `README.md` §4 索引表。
 
 ### 2.3 文件名
@@ -37,6 +39,7 @@ updated: 2026-10-30
 - 全小写、连字符分隔、`.md` 结尾：`resource-lifetime.md`，不要 `ResourceLifetime.md`。
 - 名字描述**读者的问题**，不是代码类名：写 `pass-order.md` 而不是 `IRenderPass.md`。
 - 每个目录必须有 `README.md` 作为索引。
+- 例外：`RTR4-KB/` 保留原书章节编号（如 `07-shadows/07.5-PCF.md`），便于与纸质书 / 原书 PDF 对照。
 
 ## 3. front-matter（强制）
 
@@ -46,7 +49,7 @@ updated: 2026-10-30
 ---
 id: <分类>/<文件名不含扩展名>     # 根与 docs/README.md 用 meta / docs 之类短 id
 title: <中文短标题>
-type: meta|architecture|pipeline|system|build|validation|debug|status|roadmap
+type: meta|architecture|pipeline|system|build|validation|debug|status|roadmap|reference
 scope: <覆盖的代码路径，多个用逗号；纯规则/纯说明写 "空（...）">
 read-when: <触发条件，写"什么时候必须读"，不写"内容是什么">
 size: ~N 行
@@ -61,6 +64,7 @@ updated: YYYY-MM-DD
 - `type` 必须在枚举内。
 - `read-when` 不能为空、不能写成"介绍XX"这类描述内容的句子。
 - `updated` 必须是 `YYYY-MM-DD`。
+- `type: reference` 专用于外部参考资料（如 `RTR4-KB/`），不描述本项目实现；其正文仍受链接与父索引校验。
 
 ## 4. 体量控制
 
@@ -76,6 +80,8 @@ updated: YYYY-MM-DD
 拆分时**不建子目录**，直接在分类目录里加文件即可（例如 `rendergraph.md` 拆成
 `rendergraph.md` + `rendergraph-subresource.md`）。只有某分类超过 8 篇时才建二级目录。
 
+参考库例外：`RTR4-KB/` 按原书章 / 节组织（最多 4 级、每章多节），不受「不建子目录 / 8 篇」限制；新增节文件仍需同步本章 `README.md`、`INDEX.md` 统计与 `MANIFEST.csv`。
+
 ## 5. 变更同步契约（最重要）
 
 ### 5.1 改文档时
@@ -83,6 +89,7 @@ updated: YYYY-MM-DD
 | 你做的事 | 必须同时更新 |
 |---|---|
 | 新增文档 | ① 所在分类的 `README.md` 索引 ② `docs/README.md` §2 树 + §5 完整索引 ③ 根 `README.md` §4 |
+| 新增 / 删除知识库节 | 本章 `RTR4-KB/<章>/README.md` 节表 + `RTR4-KB/INDEX.md` 统计 + `RTR4-KB/MANIFEST.csv` |
 | 删除文档 | 同上三处（移除条目），并全局搜索删除指向它的链接 |
 | 重命名 / 移动 | 同上三处 + 所有引用它的链接 + 它的 `id` |
 | 改职责范围 | 更新它自己的 `scope` / `read-when` + 父索引里的描述 + [doc-map](doc-map.md) |

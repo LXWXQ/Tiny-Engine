@@ -105,7 +105,15 @@ updated: 2026-12-01
 > 不要通读 `EditorLayer.cpp`（5393 行）。按 audit 的编号定位到函数即可。
 > 也不要"顺手把界面整体美化一遍"：一批只动一个编号，见 playbook 第 5 节。
 
+### 1.12 “我要做渲染效果 / 优化（先查 RTR4-KB）”
 
+1. [MAP-task](../RTR4-KB/MAP-task.md) ← 按任务找 2–3 个候选节（阴影 / PBR / IBL / 后处理 / 体积 / 加速…）
+2. [INDEX](../RTR4-KB/INDEX.md) ← 确认章号、页数与加载预算
+3. [章 README](../RTR4-KB/README.md) 的节表 → 只取需要的 2–3 个节文件
+4. 写 shader 时对照 [REF-formulas](../RTR4-KB/REF-formulas.md)（单位、坐标约定、常量）
+
+> 本库是**理论依据**，不描述本项目实现；落地前仍要读 `20-pipeline/` / `30-systems/` 对应文档确认现有约束（G-Buffer 布局、描述符槽位、Pass 顺序）。
+> 不要通读整库：日常 2–4k tokens，单章 2.5–10k。
 
 ## 2. 上下文预算参考
 
@@ -116,12 +124,13 @@ updated: 2026-12-01
 | + pitfalls | ~800 | 准备动手改代码 |
 | + 一个 architecture 文档 | ~1100 | 做该子系统内的改动 |
 | + 两个 architecture + 一个 pipeline | ~1700 | 跨子系统改动 |
+| RTR4-KB 章索引 + 2–3 个节文件 | ~120–250 | 做单个渲染效果 / 排查画质问题 |
 
 超过约 1500 行后，建议**先只读 front-matter 和目录**，定位到具体小节再展开。
 
 ## 3. 不允许的做法
 
-- 一次性读 `docs/` 下所有 `.md`（82 篇、约 2.0 万行，通读约 30 万 tokens，会挤掉代码本身的上下文）。
+- 一次性读 `docs/` 下所有 `.md`（83 篇项目文档 + RTR4-KB 222 篇，约 2.4 万行 / 约 33 万 tokens，会挤掉代码本身的上下文）。
 - 只读根 README 就开始改 `RenderGraph`（会漏掉子资源/语义校验的不变量）。
 - 读 [decisions](../10-architecture/decisions.md) 后凭记忆改代码而不读对应的实现文档
   —— 决策文档写的是"为什么"，具体接口在实现文档里。

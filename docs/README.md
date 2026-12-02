@@ -43,6 +43,7 @@ updated: 2026-12-01
 | **状态** | `70-status/` | 现在做到哪、欠了什么 | 小 |
 | **规划** | `80-roadmap/` | 下一步做什么、为什么是这个顺序 | 小 |
 | **编辑器** | `90-editor/` | 面板、撤销、序列化、视口交互怎么组织 | 中 |
+| **参考库** | `RTR4-KB/` | 渲染理论、公式、算法查表（外部书籍压缩条目） | 章索引小 / 节 1-2k tokens |
 
 **分类原则**：按"读者的问题"分，不按"代码目录"分。`RenderGraph` 的实现细节在
 `10-architecture/rendergraph.md`，但它在回归里的验收标准在 `50-validation/`——因为读它们的人
@@ -134,6 +135,14 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── ue-borrowing-plan.md       UE 借鉴改造总纲（分层 / 分类 / 分阶段）
     │   ├── terrain-plan.md            程序化地形实施方案（F2 / D-18）
     │   └── source-migration-plan.md   Source 迁移改造计划（M1）
+    ├── RTR4-KB/                       渲染知识库（外部参考，26 章 / 191 节）
+    │   ├── README.md                  入口：三级下钻与文件地图
+    │   ├── INDEX.md                   章目录、加载预算、已知局限
+    │   ├── MAP-task.md                任务 → 节文件映射
+    │   ├── REF-formulas.md            公式 / 常量 / 单位速查
+    │   ├── REF-terms.md               中英术语对照
+    │   ├── MANIFEST.csv               191 节机器清单
+    │   └── 01-intro/ … 26-raytracing/ 章索引 + 节文件
     └── 90-editor/
         ├── README.md                  编辑器总览与面板清单
         ├── architecture.md            EditorContext / EditorState / 接缝
@@ -157,6 +166,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
 - 层级最深 3 级（`docs/<分类>/<文档>`）。再深说明分类没分对。
 - 每篇必须能被"父索引 + 本页 front-matter"**唯一定位**。
 - 同一分类超过 8 篇时按 [doc-rules](00-meta/doc-rules.md) §4 建二级目录。
+- 例外：`RTR4-KB/` 是外部参考库，允许章 / 节 4 级与每章多节，不受上面两条限制；它同样必须满足 front-matter 与父索引规则。
 
 ---
 
@@ -180,7 +190,7 @@ updated: 2026-11-30
 |---|---|
 | `id` | 稳定标识，跨文档引用用；必须与路径匹配 |
 | `title` | 人读标题 |
-| `type` | 十种类型之一（见 §1） |
+| `type` | 十一种类型之一（见 §1） |
 | `scope` | 覆盖的代码路径；**空 scope 表示纯说明文档** |
 | `read-when` | **关键字段**：让 LLM 判断"这次要不要读这篇"；写触发条件，不写"介绍XX" |
 | `size` | 体量提示，帮助估算上下文成本 |
@@ -282,3 +292,8 @@ updated: 2026-11-30
 | editor | [ux-audit](90-editor/ux-audit.md) | 计划一轮友好性改造前 |
 | editor | [ux-playbook](90-editor/ux-playbook.md) | 让 AI 执行改造前，作任务书输入 |
 | editor | [milestones](90-editor/milestones.md) | 看编辑器做过哪些轮次 |
+| reference | [RTR4-KB](RTR4-KB/README.md) | 做渲染效果 / 优化前，查书上依据与算法 |
+| reference | [INDEX](RTR4-KB/INDEX.md) | 判断问题在哪一章、加载预算 |
+| reference | [MAP-task](RTR4-KB/MAP-task.md) | 带着具体需求找节文件 |
+| reference | [REF-formulas](RTR4-KB/REF-formulas.md) | 写 shader / 核对公式与单位 |
+| reference | [REF-terms](RTR4-KB/REF-terms.md) | 看英文资料 / 命名 API |

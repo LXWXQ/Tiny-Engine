@@ -244,7 +244,28 @@ updated: 2026-12-01
 | `src/Scene/Components.h` `NameComponent` | 实体名（层级面板 + 序列化） | [scene-ecs](../30-systems/scene-ecs.md)、[editor/serialization](../90-editor/serialization.md) |
 
 
-## 10. 新会话最短路径
+## 10. 渲染效果 / 优化 → RTR4-KB
+
+本表只回答“书上哪一章能回答”；项目实现仍以对应 pipeline / systems 文档为准。
+
+| 要做的事 | 书上先查 |
+|---|---|
+| 阴影质量 / 软阴影 / 级联 / 漏光 | [第7章 阴影](../RTR4-KB/07-shadows/README.md) · [shadow](../20-pipeline/shadow.md) |
+| PBR 材质 / BRDF / GGX / 能量守恒 | [第9章 PBR](../RTR4-KB/09-pbr/README.md) |
+| IBL / 环境光 / SH / 面光源 | [第10章 局部光照](../RTR4-KB/10-local-illum/README.md) · [ibl](../20-pipeline/ibl.md) |
+| AO / GI / SSR | [第11章 全局光照](../RTR4-KB/11-global-illum/README.md) |
+| Bloom / DoF / 运动模糊 / TAA | [第12章 图像空间](../RTR4-KB/12-image-space/README.md) · [pass-order](../20-pipeline/pass-order.md) |
+| 雾 / 云 / 体积 / 半透明 / SSS | [第14章 体积](../RTR4-KB/14-volumetric/README.md) |
+| 延迟 / 分块 / 聚类着色 | [第20章 高效着色](../RTR4-KB/20-efficient-shading/README.md) |
+| 剔除 / LOD / 大场景 | [第19章 加速](../RTR4-KB/19-acceleration/README.md) |
+| 带宽 / 占用率 / TBDR / 光追硬件 | [第23章 图形硬件](../RTR4-KB/23-hardware/README.md) |
+| 射线 / 包围体 / 拾取 | [第22章 相交](../RTR4-KB/22-intersection/README.md) |
+| 光线追踪 / 降噪 | [第26章 实时 RT](../RTR4-KB/26-raytracing/README.md) |
+| 术语 / 公式对不上 | [REF-terms](../RTR4-KB/REF-terms.md) · [REF-formulas](../RTR4-KB/REF-formulas.md) |
+
+完整任务映射见 [RTR4 MAP-task](../RTR4-KB/MAP-task.md)。
+
+## 11. 新会话最短路径
 
 1. 读根 [`README.md`](../../README.md)（201 行）——知道项目是什么、怎么跑。
 2. 读 [`reading-paths.md`](reading-paths.md)，按任务选 1~3 篇。

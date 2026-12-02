@@ -46,7 +46,7 @@ if ($rootMarkdown.Count -ne 1 -or $rootMarkdown[0] -ne "README.md") {
 # ---- 2) front-matter / id / size ---------------------------------------
 $requiredFields = @("id", "title", "type", "scope", "read-when", "size", "updated")
 $validTypes = @("meta", "architecture", "pipeline", "system", "build",
-                "validation", "debug", "status", "roadmap")
+                "validation", "debug", "status", "roadmap", "reference")
 
 function Get-FrontMatter([string]$Path) {
     $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)

@@ -152,6 +152,7 @@ cmake --build build --config Debug
 | [`docs/70-status/`](docs/70-status/README.md) | 里程碑、技术债、已知边界 | 决定"下一步做什么" |
 | [`docs/80-roadmap/`](docs/80-roadmap/README.md) | 主功能路线 F1~F7、可借鉴技术清单 TM、UE 借鉴改造总纲 | 开新主功能前 |
 | [`docs/90-editor/`](docs/90-editor/README.md) | 编辑器架构、撤销栈、场景序列化、面板布局、UX 判据与改造协议 | **改 `src/Editor/` 之前** |
+| [`docs/RTR4-KB/`](docs/RTR4-KB/README.md) | RTR4 渲染知识库：26 章 / 191 节压缩条目、任务映射、公式与术语速查 | 做渲染效果 / 优化前查书上依据 |
 
 ---
 
