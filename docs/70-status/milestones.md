@@ -939,3 +939,11 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
 - 法线用 `cross(dFdx, dFdy)` 的逐面导数（资产 v1 无法线段），退化时退回常量法线。
 - 读数：`p6-2m-meshlet-replace` 0.4465 / cull 0.0860（plain 0.6492 ⇒ **−31.2%**），`p6-multi-meshlet-replace` 0.4809（**−25.9%**）。
 - 未结：球-近平面剔除黑带、法线段（资产 v2）、贴图 bindless 进 meshlet。
+
+## ④ 第八步：黑带是父簇连坐，不是近平面判错（2026-12-02，决策 118）
+
+- 贴地相机下那条贯穿画面的黑带，先拿掉视锥剔除就消失（31,268 簇全画），再把 `stageSelect` 里 dead 条件中的 `!visible` 去掉也消失（8,037 簇）—— 真因是父簇被判不可见时标 `kStateDead`，子层读 `parentDead` 后整棵子树都不画，而粗层包围球对细层顶点并不保守。
+- 修复：`kStateDead` 收窄为「这条谱系已经有人画了」（`if (emit || parentDead)`），CPU 参考 `selectNode()` 同步改成不可见也继续下探。
+- 自测 26 → 30 checks：新增 `culled parent does not suppress its visible leaves`、`sphere containing the camera is not frustum culled` 及对应 GPU 一致性 case。
+- 读数：0.4465 → 0.4530（+57 簇 / +3,534 面 / +0.0065 ms），相对 plain −30.2%；逐簇臂 0.4522 与 run 臂齐平。
+- 未结：贴图 bindless、资产 v2 法线段、LOD 包围球保守重算。

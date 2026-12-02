@@ -486,13 +486,21 @@ namespace
             return;
         }
         const uint32_t clusterIndex = bandBegin(bands, level) + index;
-        if (clusterIndex >= clusters.size() || !visible[clusterIndex])
+        if (clusterIndex >= clusters.size())
         {
             return;
         }
-        if (agg[level][index] >= level || level == 0u)
+        // 决策 118：只有「本节点可见且被选中」才拦截子树。节点自己被剔除时继续往下问，
+        // 因为粗层的包围球不是细层顶点的保守上界（详见 shaders/cluster_cull.comp 的
+        // stageSelect 注释），把子层一起丢掉会让画面出现条带空洞。
+        const bool nodeVisible = visible[clusterIndex];
+        if (nodeVisible && (agg[level][index] >= level || level == 0u))
         {
             out.push_back(clusterIndex);
+            return;
+        }
+        if (level == 0u)
+        {
             return;
         }
         for (uint32_t child = 0; child < kGroupSize; ++child)
@@ -1310,6 +1318,54 @@ bool MeshletCullPass::selfTest(std::string& report) const
         const bool kept = stats.clustersHzbCulled == 0u && stats.clustersEmitted == 8u;
         if (!expect(kept, "Hi-Z keeps clusters in front of the pyramid")) { return fail("check 16"); }
         clearCpuHzb();
+    }
+
+    // 17. 决策 118：父节点被剔除不得连坐子节点。level 1 的父球放在视锥外
+    //     （x = 100），四个 level 0 叶子仍在视锥里 —— 旧实现在这里会一条命令都不发，
+    //     画面表现为条带空洞。现在必须把四个叶子都发出来。
+    {
+        SceneBuilder orphan;
+        for (uint32_t i = 0; i < 4u; ++i)
+        {
+            const float x = -0.6f + 0.4f * static_cast<float>(i);
+            orphan.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 64u, 40u, x, 0.0f, -20.0f, 0.5f, 0.0f);
+        }
+        // 父球故意远在视锥外（水平方向 100 个单位），半径不足以把叶子包进来。
+        orphan.add(1u, kClusterFlagHasParent, 512u, 768u, 64u, 20u, 100.0f, 0.0f, -20.0f, 0.5f, 1.0f);
+
+        MeshletCullPass pass;
+        pass.init(orphan.clusters.data(), static_cast<uint32_t>(orphan.clusters.size()));
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 16.0f / 9.0f, 0.1f, 100.0f);
+        view.viewportWidth = 1920u;
+        view.viewportHeight = 1080u;
+        view.flags = kCullViewFlagFrustum | kCullViewFlagLod;
+        std::vector<MeshletDrawCommand> commands;
+        MeshletCullStats stats;
+        pass.cullCpu(view, commands, stats);
+
+        bool leavesKept = commands.size() == 4u && stats.clustersFrustumCulled == 1u;
+        for (uint32_t i = 0; leavesKept && i < 4u; ++i)
+        {
+            leavesKept = commands[i].firstInstance == i;
+        }
+        if (!expect(leavesKept, "culled parent does not suppress its visible leaves"))
+        {
+            return fail("check 17");
+        }
+
+        // 18. 相机在簇包围球内：近平面那侧必须判可见（球跨过相机不是被剔除的理由）。
+        SceneBuilder straddle;
+        straddle.add(0u, kClusterFlagLeaf, 0u, 0u, 64u, 40u, 0.0f, 0.0f, 0.0f, 5.0f, 0.0f);
+        MeshletCullPass insidePass;
+        insidePass.init(straddle.clusters.data(), static_cast<uint32_t>(straddle.clusters.size()));
+        commands.clear();
+        insidePass.cullCpu(view, commands, stats);
+        const bool cameraInsideKept = commands.size() == 1u && stats.clustersFrustumCulled == 0u;
+        if (!expect(cameraInsideKept, "sphere containing the camera is not frustum culled"))
+        {
+            return fail("check 18");
+        }
     }
 
     // 19+: GPU 路径与 CPU 参考实现的一致性（没有可用设备时明确 skip，不静默通过）。
@@ -2430,6 +2486,40 @@ GpuParityReport runGpuParity()
             report.checks.emplace_back(result.ok, std::string("gpu parity: real clusters.idx [") +
                                                      describeCase(result) + "]");
         }
+    }
+
+    // --- case H: 决策 118 —— 父节点被剔除，子节点仍要发出来 ---
+    {
+        SceneBuilder orphan;
+        for (uint32_t i = 0; i < 4u; ++i)
+        {
+            const float x = -0.6f + 0.4f * static_cast<float>(i);
+            orphan.add(0u, kClusterFlagLeaf, i * 64u, i * 96u, 64u, 40u, x, 0.0f, -20.0f, 0.5f, 0.0f);
+        }
+        orphan.add(1u, kClusterFlagHasParent, 512u, 768u, 64u, 20u, 100.0f, 0.0f, -20.0f, 0.5f, 1.0f);
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 100.0f);
+        view.viewportWidth = 1920u;
+        view.viewportHeight = 1080u;
+        view.flags = kCullViewFlagFrustum | kCullViewFlagLod;
+        const ParityCase result = runParityCase(device, orphan.clusters, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok && result.cpuCount == 4u && result.gpuCount == 4u,
+                                   "gpu parity: culled parent keeps its visible leaves [" + describeCase(result) + "]");
+    }
+
+    // --- case I: 相机在包围球内的簇不能被近平面判掉 ---
+    {
+        SceneBuilder straddle;
+        straddle.add(0u, kClusterFlagLeaf, 0u, 0u, 64u, 40u, 0.0f, 0.0f, 0.0f, 5.0f, 0.0f);
+        MeshletCullView view;
+        fillPerspective(view.viewProjection, 1.0471976f, 1.7777778f, 0.1f, 100.0f);
+        view.viewportWidth = 1920u;
+        view.viewportHeight = 1080u;
+        view.flags = kCullViewFlagFrustum | kCullViewFlagLod;
+        const ParityCase result = runParityCase(device, straddle.clusters, view, nullptr, 0u, 0u);
+        report.checks.emplace_back(result.ok && result.cpuCount == 1u && result.gpuCount == 1u,
+                                   "gpu parity: sphere containing the camera survives the near plane [" +
+                                       describeCase(result) + "]");
     }
 
     destroyParityDevice(device);

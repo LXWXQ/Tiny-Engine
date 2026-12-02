@@ -424,7 +424,11 @@ void stageSelect(uint index)
     {
         bits |= kStateEmitted;
     }
-    if (!visible || emit || parentDead)
+    // 决策 118：kStateDead 的含义收窄成「这一条谱系已经有人画了」。
+    // 父节点被视锥剔除**不能**连坐子节点 —— 粗层的包围球是「简化后自己那几个顶点」的球，
+    // 不是细层顶点的保守上界，用它的可见性封锁子层会在画面里挖出条带空洞
+    // （p6-2m 贴地相机那道黑带就是这么来的，实测 57 个可见簇被误杀、3,534 个三角形凭空消失）。
+    if (emit || parentDead)
     {
         bits |= kStateDead;
     }

@@ -489,3 +489,22 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 截图 `build-ninja\passtime\arm117-shots\replace.png`：铜橙探针色消失，表面与 plain 同色系、地平线雾带回归；`[Validation] errors=0 warnings=0`；`[meshlet] draw commands 591 | visible clusters 7980 | triangles 491538 | vertex slots 1474614 | instances 1`。
 - 自测：`--meshlet-render-selftest`（9 checks / 0 failures，走自造替代 set 0 的路径）、`--meshlet-cull-selftest`（26 checks PASS）。
 - 未结：贴地相机的球-近平面黑带、逐面法线比 plain 更「刻」、贴图未接。
+
+### ④ 第八步：球-近平面黑带的真因是父簇连坐（2026-12-02，决策 118）
+
+| 臂 | Geometry (ms) | SceneGpuCull (ms) | 命令数 | 可见簇 / 三角形 |
+| --- | --- | --- | --- | --- |
+| plain `p6-2m` | 0.6492 | 0.0113 | 1 | 2,000,000 / 6,000,000 |
+| 修复前 `p6-2m-meshlet-replace`（决策 117） | 0.4465 | 0.0860 | 591 | 7,980 / 491,538 |
+| 修复后 `p6-2m-meshlet-replace`（缺省 run 臂） | **0.4530** | 0.0863 | 596 | 8,037 / 495,072 |
+| 修复后 `--meshlet-per-cluster` | 0.4522 | 0.0805 | 8,037 | 8,037 / 495,072 |
+| 修复后 `--meshlet-full-index` | 0.5796 | 0.0798 | 1 | 8,037 / 495,072 |
+| 预览臂 `p6-2m-meshlet-cull` | 0.7491 | 0.0832 | 8,066 | 8,066 / 421,794 |
+
+- 真因：`stageSelect()` 里 `kStateDead` 同时表示「不可见」和「谱系已画过」，父簇被视锥判掉就把它标 dead，子层读 `parentDead` 后整棵子树跳过；而粗层包围球对细层顶点并不保守。黑带宽度处粗层球滑到近平面后侧、细层仍在画面，于是留下空洞。决策 116 记的「球-近平面剔除失败」作废，`sphereOutsideFrustum` 本身是对的。
+- 探针：只拿掉 `kCullViewFlagFrustum` → 黑带消失、31,268 簇 / 1,935,392 面；只把 `stageSelect` 的 `!visible` 从 dead 条件里去掉（frustum 恢复）→ 黑带消失、8,037 簇 / 495,072 面。
+- 修复：`if (emit || parentDead) bits |= kStateDead;` + CPU 参考 `selectNode()` 同步下探；自测 26 → **30 checks**（新增 CPU check 17/18、GPU parity case H/I），`--meshlet-cull-selftest` PASS。
+- 截图 `build-ninja\passtime\arm118-shots\replace-fixed.png`（1920×1080，`[Validation] errors=0 warnings=0`）：黑带消失；与 `arm117-shots\nofrustum.png` 比 mean 0.0741 / >8 521 像素，与 `arm117-shots\replace.png` 比 mean 4.7653 / >8 22,839 像素。
+- 其余自测：`--meshlet-selftest`（9,861 checks / 0 failures）、`--meshlet-render-selftest build\meshlet\p6-2m.idx`（9 checks / 0 failures）。
+- 代价：+57 簇 / +3,534 面 / +0.0065 ms，相对 plain 从 −31.2% 变为 **−30.2%**。
+- 未结：贴图（set 1 bindless）未接、法线仍是逐面导数（资产 v2 缺法线段）、LOD 包围球未按子层保守重算。

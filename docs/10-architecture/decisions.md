@@ -4283,3 +4283,64 @@ meshlet 第一次以「替代普通绘制」的身份跑赢了同内容：单物
 1. **先问「这东西该谁算」再动手**。雾看着像 meshlet 缺的功能，其实是延迟光照按 G-Buffer 算的 —— 补了 albedo/position 就自动一致，真去 meshlet 里抄一套就是双重成本。
 2. **自检要能脱离渲染器状态**。set 0 让给全局集之后，自检没有 `DescriptorManager`，所以必须能自造替代布局 + 恒零表，否则一条命令行自检就挂。
 3. **缺数据时用导数，但要显式判退化**。`cross(dFdx, dFdy)` 在共面/退化三角形上会得到零向量，必须设长度阈值再退回常量法线，不然会出现 NaN 像素。
+
+## 决策 118：P6 ④ 第八步 —— 黑带不是近平面判错，是父簇被判掉时把子簇一起埋了（2026-12-02）
+
+**问题**
+
+决策 116/117 的替换绘制截图上，贴地相机总有一道贯穿画面的黑带：地平线以下竖直一条，宽约 15% 画幅，从地面一直拉到地平线。决策 116 把它猜成「球-近平面剔除失败」，记成未结项；这一条一直挂着，且挡住「替换绘制能不能当默认」的验收。
+
+**探针做法**
+
+1. 先按月牙猜的方向验证：把 `kCullViewFlagFrustum` 从 `src/Render/GeometrySystem.cpp` 的 `cullView.flags` 里拿掉（只留 `kCullViewFlagLod`），同机位重截图 —— 黑带消失，`visible clusters 31268 / triangles 1935392`（几乎全画）。说明是剔除造成的空洞，与着色、HiZ、深度无关。
+2. 再把怀疑点挪到 `kStateDead`：`shaders/cluster_cull.comp` 的 `stageSelect()` 里把 `if (!visible || emit || parentDead) bits |= kStateDead;` 改成 `if (emit || parentDead)`，frustum 恢复 —— 黑带同样消失，`8037 簇 / 495,072 面`，只比修复前多 57 簇 / 3,534 面。真因落定。
+3. 顺带核 `sphereOutsideFrustum`：`planes[4]` 是近平面 `(0,0,1,d)`、`planes[5]` 是远平面，判据 `dist < -radius`，相机在球内时 `dist > 0` 天然不剔除 —— 这个函数本来就是对的。
+
+**真因**
+
+- `stageSelect` 里两件事复用了同一个 `kStateDead` 位：「这条谱系已经有人画了」和「这个簇不可见」。父簇被视锥判掉 → 标 `kStateDead` → 子层读 `parentDead` 后整棵子树跳过。
+- 而粗层簇的包围球只是「它简化后那几个顶点」的球，**不是细层顶点的保守上界**。贴地相机时粗层球滑到近平面后侧，细层却还在画面里 —— 可见的细层被连坐，画面上就是一条粗层覆盖不到、细层又被禁掉的带。
+
+**修复**
+
+- `shaders/cluster_cull.comp` 的 `stageSelect()`：`if (emit || parentDead) bits |= kStateDead;`（`kStateDead` 收窄成「这条谱系已经有人画了」），加 6 行注释记明这次误杀 57 簇 / 3,534 面。
+- `src/Render/MeshletCullPass.cpp` 的 CPU 参考 `selectNode()` 同步：不可见时不再直接返回，继续下探子节点；只有 `level == 0u` 才结束。
+- 自测补两条 CPU check（`culled parent does not suppress its visible leaves`、`sphere containing the camera is not frustum culled`）与两条 GPU 一致性 case（`gpu parity: culled parent keeps its visible leaves`、`gpu parity: sphere containing the camera survives the near plane`），`--meshlet-cull-selftest` 26 → **30 checks**，全 PASS。
+
+**读数（Release / 120 帧 / 丢 10 / 中位）**
+
+| 臂 | Geometry | SceneGpuCull | 命令数 | 可见簇 / 三角形 |
+| --- | --- | --- | --- | --- |
+| plain `p6-2m` | 0.6492 | 0.0113 | 1 | 2,000,000 / 6,000,000 |
+| 修复前（决策 117） | 0.4465 | 0.0860 | 591 | 7,980 / 491,538 |
+| 修复后 run（缺省） | **0.4530** | 0.0863 | 596 | 8,037 / 495,072 |
+| 修复后 `--meshlet-per-cluster` | 0.4522 | 0.0805 | 8,037 | 8,037 / 495,072 |
+| 修复后 `--meshlet-full-index` | 0.5796 | 0.0798 | 1 | 8,037 / 495,072 |
+| 预览臂 `p6-2m-meshlet-cull` | 0.7491 | 0.0832 | 8,066 | 8,066 / 421,794 |
+
+- 修复代价：+57 簇 / +3,534 面 / **+0.0065 ms**，run 合并从 591 条涨到 596 条。相对 plain 仍是 **−30.2%**（决策 117 是 −31.2%）。
+- 逐簇臂与 run 臂在修复后依然齐平（0.4522 vs 0.4530），说明命令条数在簇表进显存后确实不再是瓶颈。
+
+**视觉**
+
+- `build-ninja\passtime\arm118-shots\replace-fixed.png`（1920×1080，`[Validation] errors=0 warnings=0`）：黑带消失，地面连续到地平线。
+- Pillow 逐像素：与「不剔除全画」的 `arm117-shots\nofrustum.png` 比 mean 0.0741、>8 只有 **521** 像素（补上的内容与全画一致）；与修复前的 `arm117-shots\replace.png` 比 mean 4.7653、>8 **22,839** 像素，差异集中在那条带上。
+- 三臂互比（同机位）：per-cluster 对 run 541 像素（0.026%）、full-index 对 run 231 像素（0.011%）—— 顶点表 float32 vs u16 量化、以及同深度上的 z-fighting 平局，不是内容差。
+
+**代价与边界**
+
+- 收窄 `kStateDead` 之后，父不可见不再阻止子层，理论上会多画「近处粗层被剔除、细层仍在画面」的簇；但细层自己也要过视锥 + LOD 判据，实测多出 0.7%。
+- 长期正解是让每层包围球对下一层保守（构建期按子层顶点重算），现在只是不再拿错的球去连坐。
+- `kStateDead` 的语义变了，若有别的 stage 依赖「不可见即 dead」，需要重审；目前只有 stage 2 写、stage 2 读。
+
+**下一步**
+
+1. 贴图（set 1 bindless）接进 `shaders/meshlet.frag`，才能和 plain 逐像素比 —— 用户排的第 2 项。
+2. 资产 v2 补法线段、重跑 `tools/meshlet/meshlet_split.cpp`，替掉 `cross(dFdx, dFdy)` 的导数近似。
+3. LOD 包围球按子层顶点保守重算（并入同一次资产重建）。
+
+**三条教训**
+
+1. 剔除类黑带先分成「判据错」和「连坐」两类再查：这次 `sphereOutsideFrustum` 完全正确，错在拿父的结论去否决子。
+2. 一个状态位复用两种语义（不可见 / 已画过）迟早出事；`kStateDead` 现在只说「这条谱系有人画了」。
+3. 探针要一次只动一个开关并重截图：先拿掉 frustum（证实是剔除）、再只改 `kStateDead`（定位到连坐），两步就把范围从整条渲染管线缩到一行 `if`。
