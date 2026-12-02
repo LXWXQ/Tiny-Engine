@@ -659,3 +659,18 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - G-Buffer 写：2.07M 像素 × 6 target ≈ 12.4M target-write / 0.316 ms ≈ 39 G/s ⇒ ROP 吞吐打满（8 ROP @ 1.7 GHz）。
 - 结论：meshlet 自身开销只有 0.105 ms（plain 0.65 的 16%），其余 0.32 是延迟渲染固有的 5 附件写成本；优化 meshlet shader 收益为零。
 - 探针开关：`--meshlet-cheap-frag`（`-DTINY_CHEAP_FRAG` 编 `meshlet_cheap.frag.spv`，缺省关闭）。
+
+### ④ 第十八步：meshlet 替换体补上逐像素速度（2026-12-02，决策 128）
+
+| 项目 | 数值 |
+| 静态场景 vs 决策 125 基准图 | diff>8 293 / 2,073,600 = 0.014%，mean 0.0358 |
+| 运动场景：关模糊 vs 逐像素模糊 | 19,957 px（0.962%），mean 1.6928 |
+| 运动场景：关模糊 vs 相机速度场 | 19,901 px（0.960%），mean 1.6848 |
+| 运动场景：逐像素 vs 相机速度场 | 158 px（0.008%），mean 0.0238 |
+| Geometry / SceneGpuCull（Runs 4） | 0.4254 / 0.0831（决策 125：0.4214 / 0.0835） |
+
+- 数据通路：set 2 binding 1 的 UBO 64 → 128 B（`normalMatrix` + `prevViewProjectionModel`），VS 输出 `vCurrClip`/`vPrevClip`，
+  FS 取半分辨率 NDC 差，与 `mrt.frag:558-561` 同口径；`GeometrySystem` 缓存上一帧的 `projection * view` 与 model。
+- 运动截图需临时把 `config/engine.json` 的 `motionBlur.enabled` / `taa.enabled` 打开（默认 false），测完必须还原。
+- 自测：`--meshlet-selftest` 9858 checks / 0 failures、`--meshlet-cull-selftest` 30 checks、`--meshlet-render-selftest` PASS。
+- 未结：上一帧 MVP 用 CPU 缓存，与 TAA 的 `previousProjectionView` 可能差一帧；逐簇臂速度仍为 0（不替换绘制）。

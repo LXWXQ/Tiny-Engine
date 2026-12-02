@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 // P6-3 装配第一步：把一份 MeshletAsset 画出来。
 //
 // 设计约束（来自装配预审）：
@@ -103,6 +103,8 @@ namespace tiny::meshletrender
         bool bindClusterState(VkBuffer stateBuffer, uint32_t stateCount, std::string& error);
         // 决策 120：资产 v2 的法线是物体空间 int8，VS 用这个矩阵（世界矩阵的逆转置）转成世界法线。
         void setNormalMatrix(const float matrix[16]);
+        // 决策 128：上一帧的 projection * view * model，喂给 set 2 binding 1 的第二块矩阵，速度用。
+        void setPreviousViewProjection(const float matrix[16]);
         // 单命令模式一条命令覆盖的索引数（= 全部簇的三角形 × 3）。
         uint32_t singleCommandIndexCount() const;
         // 一条命令画全表；state 里不可见的簇由 VS 退化掉。必须先 bindClusterState 成功。

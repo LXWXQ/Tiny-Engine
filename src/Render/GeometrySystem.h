@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "RHI/Device.h"
 #include "RHI/Pipeline.h"
 #include "Core/FrameInfo.h"
@@ -146,6 +146,9 @@ private:
     // 决策 121 探针：资产装载时留一份每簇包围球与层级，LOD 选择器就能在 CPU 侧复刻（只统计、不参与渲染）。
     bool meshletLodDebug = false;
     float meshletLodBasePixels = 128.0f; // decision 125
+    // 决策 128：上一帧的 projection * view 与被替换模型矩阵，拼出 meshlet 侧的速度基准。
+    glm::mat4 meshletPrevViewProjection{ 1.0f };
+    glm::mat4 meshletPrevModel{ 1.0f };
     std::vector<glm::vec4> meshletLodSpheres;
     std::vector<uint32_t> meshletLodLevels;
     uint32_t meshletLodLevelCount = 0u;

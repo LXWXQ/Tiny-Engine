@@ -43,6 +43,7 @@ updated: 2026-12-01
 | P6 ④ 第十四步：父层预算 + 简化守卫 | 已完成（决策 124）。簇上限 64/124 → 128/255；切分器 `--group-size` / `--parent-max-vertices` / `--parent-max-triangles` / `--lock-boundary`（轮廓锁定 + link 条件 + 翻折守卫 + 按组回退计数）；坍缩保留顶点改到边中点。`level 1` 面积 0.443 → **0.647**、`level 2` 0.135 → 0.212；2:1 分组（预算没绑）也只有 0.689 ⇒ 缺的不是预算，是「坍缩删边即删两个三角形、邻居不长大」的机制。base 128：三角形 −30%（515,850 → 363,392）、Geometry 0.4532 → 0.4171（−8%），但地平线仍见裂缝，缺省阈值保持 64 | 1) QEM + 顶点重定位 + 允许重连；2) 四叉树 / 空间划分分组，让「边界顶点数 ≤ 上限/2」成为构造不变式；3) L1 面积 ≥ 0.9 后再扫 `--meshlet-lod-base` |
 | P6 ④ 第十五步：QEM 简化 + 缺省 LOD 阈值 128 | 已完成（决策 125）。`simplifyUnion()` 换二次误差度量（面二次型 + 边界约束平面 + 最优点位移 + link + 翻折守卫 + 惰性队列），父层包围球改「子层并集 ∪ 简化切片」；`level 1/2` 面积 0.647/0.212 → **1.000/1.001**，`analyze_asset.py` 首次 0 WARN；缺省 `lodBasePixels` 64 → 128（对全 L0 差 0.56%、三角形 −24.6%、Geometry 0.4547 → 0.4214，替换臂相对 plain −35.1%） | 1) ~~同层相邻簇边界缝合~~ 已否（决策 126）；2) LOD 改屏幕空间误差累计；3) cull 11 趟 dispatch 合并 |
 | P6 ④ 第十六步：LOD 差异普查（洞 vs 着色差） | 已完成（决策 126）。全 L2 对全 L0 的 6.43% 里只有 0.093% 是针孔（缺省 128 下 0.038%），放大确认是单像素洞；裙边成本 L1 +212% / L2 +267% 三角形 ⇒ 不做边界缝合；`--lock-boundary` 在 2:1 下 8,064/8,066 回退、err 全 0 ⇒ 锁定支路封死 | 1) cull 派发合并（11 趟 → 更少，约 6 µs/趟固定开销）；2) LOD 改屏幕空间误差累计；3) 若接阴影/可见性缓冲再评估缝合 |
+| P6 ④ 第十八步：meshlet 替换体逐像素速度 | 已完成（决策 128）：set 2 binding 1 的 UBO 64 → 128 B（法线矩阵 + 上一帧 MVP），VS 输出 `vCurrClip`/`vPrevClip`，FS 取半分辨率 NDC 差；运动场景逐像素速度场与相机速度场只差 0.008%，静态场景对基准图差 0.014%，Geometry 0.4214 → 0.4254（噪声内）。| 1) 上一帧 MVP 与 TAA 的 `previousProjectionView` 对齐（现在差一帧的隐患）；2) 阴影侧让 meshlet 自己投影（备查设计见下） |
 | P6 ④ 第十七步：Geometry 耗时归因 | 已完成（决策 127）。`--render-scale` 扫描拟合 `0.105 + 0.316·s²`；常量片元探针（`--meshlet-cheap-frag`）证明片元着色 ≈0（−0.01 ms）；三角形 −33% 只换 −4% 时间 ⇒ 像素吞吐受限、0.316 ms 是光栅 + 6 个 target 的附件写（≈39 G target-write/s，ROP 打满）| 1) G-Buffer 瘦身立项（Position 16 B 最肥、Normal 可换 R16G16 八面体），收益同时给 plain；2) 顶点侧 0.105：更大簇或 8 B 顶点；3) 不再优化 meshlet.frag |
 | P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
@@ -313,3 +314,7 @@ P2-5 退役组级遮挡后，`scene_cull.comp` 不再声明 `hizPyramid`，但 `
 - 三级 clipmap 覆盖 76.8 米，比 CSM 的 90 米阴影距离短 13.2 米。P4-6 换掉 CSM 之前必须定远场归属
   （CSM 兜底 / 加第 4 级 / 按距离淡出），否则远处会出现一圈没有阴影。**已闭合**：P4-4d 取「加第 4 级」，307.2 米覆盖 ±153.6 米。
 - `main.cpp` 的参数解析是一条巨大的 `else if (arg == …)` 链，已经顶到 MSVC 的块嵌套上限：再加一条就 `main.cpp(531): fatal error C1061: 编译器限制: 块嵌套太深`。新增「只在启动阶段用一次」的开关要写成链前的早退块（`if (arg == …) { …; continue; }`），不要再往链尾塞。
+
+> 备查（未排期，性能轴）：`(a)` 阴影侧走粗 LOD —— `gpuCommands` 从单视图切片扩到「主视图 + 3 级联」4 份，
+> 新增 D32 深度专用管线（`meshlet_depth.frag`，配方照 `ShadowPass::createPipeline`），并把 `recordMeshletCull` 挪到 Shadow pass 之前
+> （现在由 `GeometryPass` 的 SceneGpuCull 驱动）。收益仅性能（阴影侧少画三角形），功能上没有缺口。

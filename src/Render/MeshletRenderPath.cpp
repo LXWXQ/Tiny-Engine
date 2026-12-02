@@ -76,6 +76,8 @@ namespace tiny::meshletrender
         float positionBias[3] = {0.0f, 0.0f, 0.0f};
         // 决策 119：资产 v1 没有 UV 段，先按包围盒 XZ 平面投影：uv = (p - bias) * scale，落在 [0,1]。
         Buffer normalMatrix;        // 决策 120：set 2 binding 1，世界法线变换（inverse-transpose）
+        float prevViewProjectionModelCache[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                                                    0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         float normalMatrixCache[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                                        0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         float uvBias[2] = {0.0f, 0.0f};
@@ -551,13 +553,16 @@ namespace tiny::meshletrender
                 return false;
             }
 
-            if (!createHostBuffer(device, physicalDevice, sizeof(impl->normalMatrixCache),
+            // 决策 128：set 2 binding 1 现在装两块矩阵（法线 + 上一帧 MVP），共 128 B。
+            if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(sizeof(float) * 32u),
                                   VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, impl->normalMatrix, error))
             {
                 impl->destroy();
                 return false;
             }
             std::memcpy(impl->normalMatrix.mapped, impl->normalMatrixCache, sizeof(impl->normalMatrixCache));
+            std::memcpy(static_cast<char*>(impl->normalMatrix.mapped) + sizeof(impl->normalMatrixCache),
+                        impl->prevViewProjectionModelCache, sizeof(impl->prevViewProjectionModelCache));
 
             if (globalSetLayout != VK_NULL_HANDLE)
             {
@@ -1107,7 +1112,7 @@ namespace tiny::meshletrender
         impl_->stateBuffer = stateBuffer;
         impl_->stateCount = stateCount;
         VkDescriptorBufferInfo info{stateBuffer, 0u, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo normalInfo{impl_->normalMatrix.buffer, 0u, sizeof(impl_->normalMatrixCache)};
+        VkDescriptorBufferInfo normalInfo{impl_->normalMatrix.buffer, 0u, static_cast<VkDeviceSize>(sizeof(float) * 32u)};
         VkWriteDescriptorSet writes[2]{};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet = impl_->stateSet;
@@ -1134,6 +1139,18 @@ namespace tiny::meshletrender
         }
         std::memcpy(impl_->normalMatrixCache, matrix, sizeof(impl_->normalMatrixCache));
         std::memcpy(impl_->normalMatrix.mapped, matrix, sizeof(impl_->normalMatrixCache));
+    }
+
+    // 决策 128：上一帧的 projection * view * model，velocity 用。
+    void MeshletRenderPath::setPreviousViewProjection(const float matrix[16])
+    {
+        if (!impl_ || matrix == nullptr || impl_->normalMatrix.mapped == nullptr)
+        {
+            return;
+        }
+        std::memcpy(impl_->prevViewProjectionModelCache, matrix, sizeof(impl_->prevViewProjectionModelCache));
+        std::memcpy(static_cast<char*>(impl_->normalMatrix.mapped) + sizeof(impl_->normalMatrixCache),
+                    matrix, sizeof(impl_->prevViewProjectionModelCache));
     }
 
     VkBuffer MeshletRenderPath::indexBaseBuffer() const

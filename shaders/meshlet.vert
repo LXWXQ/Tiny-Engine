@@ -24,6 +24,9 @@ layout(push_constant) uniform PushConstants
 layout(location = 0) out vec3 vWorldPosition;
 layout(location = 1) out vec3 vWorldNormal;
 layout(location = 2) out vec2 vUv;
+// 决策 128：velocity 在片元里按「本帧 / 上一帧」的裁剪位置做差，与 mrt.frag:559 同口径。
+layout(location = 3) out vec4 vCurrClip;
+layout(location = 4) out vec4 vPrevClip;
 
 #ifdef TINY_CLUSTER_STATE
 // 决策 111 探针（④ 全索引单命令）：本变体的顶点表已经按簇展开，每个顶点带自己的
@@ -32,13 +35,20 @@ layout(location = 2) out vec2 vUv;
 // 于是「一条命令画全表」不再需要 CPU 端逐簇写命令。
 // 决策 119：set 1 让给材质贴图集，剔除状态挪到 set 2。
 layout(std430, set = 2, binding = 0) readonly buffer ClusterState { uint state[]; };
-layout(std140, set = 2, binding = 1) uniform NormalMatrix { mat4 normalMatrix; };
+layout(std140, set = 2, binding = 1) uniform MeshletViewData
+{
+    mat4 normalMatrix;              // 物体空间法线 -> 世界
+    mat4 prevViewProjectionModel;   // 决策 128：上一帧的 projection * view * model
+} viewData;
 const uint kStateVisible = 1u << 0;
 const uint kStateEmitted = 1u << 1;
 #endif
 
 void main()
 {
+    // 先清零：逐簇臂（没有 TINY_CLUSTER_STATE）不做替换绘制，速度保持 0。
+    vCurrClip = vec4(0.0);
+    vPrevClip = vec4(0.0);
 #ifdef TINY_CLUSTER_STATE
     const uint inCluster = inPacked.w;
     const vec3 inPosition = pc.positionBias.xyz + vec3(inPacked.xyz) * pc.positionScale.xyz;
@@ -51,7 +61,7 @@ void main()
 #ifdef TINY_CLUSTER_STATE
     // 资产 v2 带逐顶点法线时用真法线（物体空间 -> 世界），否则留 0 让片元着色器退回逐面导数。
     const vec3 objectNormal = inNormalPacked.xyz;
-    vWorldNormal = (dot(objectNormal, objectNormal) > 1e-4) ? normalize(mat3(normalMatrix) * objectNormal)
+    vWorldNormal = (dot(objectNormal, objectNormal) > 1e-4) ? normalize(mat3(viewData.normalMatrix) * objectNormal)
                                                            : vec3(0.0);
 #else
     vWorldNormal = vec3(0.0, 0.0, 1.0);
@@ -67,4 +77,8 @@ void main()
     }
 #endif
     gl_Position = pc.viewProjection * vec4(inPosition, 1.0);
+#ifdef TINY_CLUSTER_STATE
+    vCurrClip = gl_Position;
+    vPrevClip = viewData.prevViewProjectionModel * vec4(inPosition, 1.0);
+#endif
 }

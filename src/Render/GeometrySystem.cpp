@@ -1,4 +1,4 @@
-﻿#include "RHI/RenderGraphBlackboard.h"
+#include "RHI/RenderGraphBlackboard.h"
 #include "Render/FramePayloads.h"
 #include "GeometrySystem.h"
 
@@ -1934,6 +1934,17 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                                             normalBasis[2][0], normalBasis[2][1], normalBasis[2][2], 0.0f,
                                             0.0f, 0.0f, 0.0f, 1.0f};
             meshletRenderPath->setNormalMatrix(normalMatrix);
+        }
+        // 决策 128：速度 = 本帧裁剪位置 - 上一帧裁剪位置。push constant 已顶格 120 B，
+        // 所以上一帧的 MVP 走 set 2 binding 1 的 UBO（和法线矩阵同块内存）。
+        {
+            const glm::mat4 previousModelViewProjection = meshletPrevViewProjection * meshletPrevModel;
+            float previousMvpColumnMajor[16];
+            std::memcpy(previousMvpColumnMajor, glm::value_ptr(previousModelViewProjection),
+                        sizeof(previousMvpColumnMajor));
+            meshletRenderPath->setPreviousViewProjection(previousMvpColumnMajor);
+            meshletPrevViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix;
+            meshletPrevModel = model;
         }
         const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
 

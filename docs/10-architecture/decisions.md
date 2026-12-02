@@ -4918,3 +4918,63 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
 - 每次配置跑 3 个 run、把样本合并取中位（只取 `frame > 10`），否则同一配置两次能差 0.05 ms。
 - `--render-scale 1.0` 与不带该开关等价（0.4253 vs 0.4222），可以放心用于对照。
 - CSV 的 pass 名是 `Geometry` / `SceneGpuCull`，先把整帧 pass 求和再算占比不必要，按 pass 取中位即可。
+
+## 决策 128：meshlet 替换体补上逐像素速度 —— 运动模糊与 TAA 不再拖影（2026-12-02）
+
+### 问题
+
+`shaders/meshlet.frag` 的 `outVelocity = vec2(0.0)` 从决策 117 起就没动过。替换臂（`--meshlet-replace`）
+画的是 meshlet 自己那条管线，G-Buffer 的 Velocity 附件因此恒为 0：相机一动，TAA 把新画面当「静止」混进历史，
+运动模糊也拿不到方向。这不是性能问题，是画面正确性问题，也是 ①「meshlet 功能补齐」里唯一真的缺口
+（阴影经查没有缺口：`ShadowPass::recordCascade` 的逐模型回退会画被排除的模型，见决策 127 之后的查证记录）。
+
+### 做法
+
+1. `shaders/meshlet.vert`：set 2 binding 1 的 `NormalMatrix` 扩成 `MeshletViewData { mat4 normalMatrix; mat4 prevViewProjectionModel; }`，
+   VS 多输出 `vCurrClip` / `vPrevClip`（`gl_Position` 与 `prevViewProjectionModel * vec4(inPosition, 1.0)`）。
+   逐簇臂（没有 `TINY_CLUSTER_STATE`）两个输出清零，行为与之前一致。
+2. `shaders/meshlet.frag`：`outVelocity = (vCurrClip.xy / vCurrClip.w - vPrevClip.xy / vPrevClip.w) * 0.5`，
+   与 `shaders/mrt.frag:558-561` 同口径（半分辨率 NDC 差 = UV 增量）；`w <= 1e-5` 时退回 0。
+3. `src/Render/MeshletRenderPath.cpp`：set 2 binding 1 的 host-visible 缓冲 64 B → 128 B，新增
+   `setPreviousViewProjection(const float matrix[16])` 写第二块矩阵；描述符 range 同步 128 B。
+4. `src/Render/GeometrySystem.cpp`：新增 `meshletPrevViewProjection` / `meshletPrevModel` 两个成员，每帧送
+   `prev = 上一帧(projection * view) * 上一帧 model`，随后更新缓存。push constant 已经 120 B 顶格（Vulkan 最小上限 128 B），
+   所以上一帧的 MVP 只能走 set 2 的 UBO。
+
+### 读数
+
+| 项目 | 数值 |
+| 静态场景 vs 决策 125 基准图（`arm125-shots\q-default.png`） | diff>8 **293 / 2,073,600 = 0.014%**，mean 0.0358，bbox 只有 56×11 的一小块 |
+| 运动场景（`--streaming-fly 6`）关掉模糊 vs 逐像素模糊 | 19,957 px（**0.962%**）、mean 1.6928 |
+| 运动场景 关掉模糊 vs `--motion-blur-matrix`（相机速度场） | 19,901 px（0.960%）、mean 1.6848 |
+| 运动场景 逐像素 vs 相机速度场 | **158 px（0.008%）**、mean 0.0238 |
+| Geometry / SceneGpuCull（`p6-2m-meshlet-replace`，Runs 4） | **0.4254 / 0.0831**（决策 125：0.4214 / 0.0835，噪声内） |
+
+第三、四行是本决策的关键：per-pixel 速度场与「相机整体速度场」几乎重合，说明写进 Velocity 附件的就是本帧/上一帧的
+真实裁剪位置差；若还是 0，第一行（关掉模糊 vs 逐像素模糊）会退化成 0 差异。
+
+### 验证
+
+- `--meshlet-selftest`：`checks 9858, failures 0`；`--meshlet-cull-selftest`：30 checks PASS；`--meshlet-render-selftest build\meshlet\p6-2m.idx`：PASS。
+- 静态截图 `build-ninja\passtime\arm128-shots\vel-default.png`（1920×1080，`errors=0 warnings=0`），
+  运动截图 `fly-meshlet-pixel.png` / `fly-meshlet-matrix.png` / `fly-mb-*.png` 同目录。
+
+### 代价与边界
+
+- UBO 64 B → 128 B，每帧多传 64 B；Geometry 在噪声内（+1%）。
+- 上一帧的 MVP 用 CPU 侧缓存（`meshletPrevViewProjection * meshletPrevModel`），没有读 TAA 用的 `ubo.previousProjectionView`，
+  两者在「跳帧/重投影开关」下可能差一帧 —— 目前没有场景会触发，留作已知边界。
+- 逐簇臂（`--meshlet-per-cluster`）不替换绘制，速度仍是 0，属预期。
+
+### 下一步
+
+1. 阴影侧让 meshlet 自己投影（用粗 LOD 画 shadow map，设计见 backlog 备查项）；现在是退化成逐模型画原始网格。
+2. 把 velocity 的「差一帧」边界跟 TAA 的 `previousProjectionView` 对齐，避免将来开重投影开关时出现一帧偏差。
+3. ① 补齐之后回到 ② P8-1 CVar 统一开关。
+
+### 三条教训
+
+1. 差分实验要先把被测特性打开：TAA 与 motionBlur 在 `config/engine.json` 里默认 `false`，第一轮 A/B 两组都是「没有模糊」，
+   差 252 / 245 个像素纯粹是噪声，等于白测一轮。凡是「A/B 一个特性」的实验，先确认特性本身是 on。
+2. push constant 顶格（120 B）之后，新数据只能进 descriptor set；不要为了省一次绑定去压 push constant 的注释性字段。
+3. 静态场景只能证明「没画坏」，证明「有数据」必须给激励（运动相机）并找对照组（相机速度场）。

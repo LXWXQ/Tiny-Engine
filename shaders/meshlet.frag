@@ -19,6 +19,9 @@
 layout(location = 0) in vec3 vWorldPosition;
 layout(location = 1) in vec3 vWorldNormal;
 layout(location = 2) in vec2 vUv;
+// 决策 128：与 mrt.vert 的 fragCurrClip / fragPrevClip 同一套数据，片元里做差出速度。
+layout(location = 3) in vec4 vCurrClip;
+layout(location = 4) in vec4 vPrevClip;
 
 // 决策 119：set 1 = 渲染器的材质贴图集（与 mrt.frag 的 4 个 bindless 数组同一布局），
 // 剔除状态因此挪到 set 2（见 meshlet.vert）。normalMaps 这一步不用（mrt.frag 里也关着）。
@@ -94,5 +97,9 @@ void main()
     outNormal = vec4(normal, 1.0);
     outAlbedo = vec4(albedo, 1.0);
     outPBR = vec4(metallic, max(roughness, 0.04), 0.0, 1.0);
-    outVelocity = vec2(0.0);
+    // 决策 128：半分辨率 NDC 差值 = UV 增量（与 mrt.frag:559 同口径）。
+    if (vCurrClip.w > 1e-5 && vPrevClip.w > 1e-5)
+        outVelocity = (vCurrClip.xy / vCurrClip.w - vPrevClip.xy / vPrevClip.w) * 0.5;
+    else
+        outVelocity = vec2(0.0);
 }
