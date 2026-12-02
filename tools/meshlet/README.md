@@ -78,6 +78,31 @@ build\meshlet\meshlet_split.exe --input Resources\Models\teapot.obj ^
 - 写文件前每簇顶点按位置位模式排序（canonicalizeCluster），父层从规范化后的子层构建；
 - 不读时间戳、不用随机数；--verify 会重建两遍并和磁盘字节逐字节比对。
 
+## 资产体检（analyze_asset.py）
+
+`meshlet_split --verify` 只保证**格式自洽**（切片在范围内、层级规模、逐字节确定性），
+看不到几何质量。`analyze_asset.py` 直接读 `.idx`，按层级统计「面积 / 折叠 / 边界 / 重复」
+四类指标，用来回答「这一层还能不能画」：
+
+```powershell
+python tools\meshlet\analyze_asset.py build\meshlet\p6-2m.idx
+```
+
+| 列 | 含义 | 健康值 |
+| --- | --- | --- |
+| `\|area\|` | 该层所有三角形面积之和 | 与 level 0 同量级 |
+| `area/ref` | 相对 level 0 的面积比 | 0.95 ~ 1.05 |
+| `signed/\|area\|` | 沿主轴的有向面积 / 绝对面积 | 接近 1（=0 说明折成一团） |
+| `boundary` | 只被一个三角形用到的边数 | ≈ 该层周长量级 |
+| `nonManifold` | 被 3 个以上三角形共用的边数 | 0 |
+| `dupTris` | 按位置去重后多出来的三角形 | 0 |
+
+实测（`p6-2m.idx`，决策 123）：level 1 面积只剩 0.443×、level 2 只剩 0.135×，
+折叠比 0.99 → 粗层不是「裂」，而是**整体缩水**（4:1 分组下 64 顶点装不下 248 个顶点
+覆盖的形状，边界顶点被坍缩拉进内部）。这就是 LOD 抬高阈值后画面出现大片黑缝的根因。
+
+退出码：0 = 无告警；1 = 有 `WARN` 行（面积比越界 / 折叠 / 非流形 / 重复三角形）。
+
 ## 验收映射
 
 | 条款 | 断言位置 |
