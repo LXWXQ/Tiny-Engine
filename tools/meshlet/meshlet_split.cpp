@@ -174,6 +174,30 @@ Bounds computeBounds(const std::vector<Vec3>& pos)
     return b;
 }
 
+// Decision 125: QEM can relocate a survivor outside the children's union, so a parent's
+// conservative sphere has to cover both the children and the simplified slice.
+Bounds mergeBounds(const Bounds& a, const Bounds& b)
+{
+    std::vector<Vec3> pts;
+    pts.reserve(16u);
+    for (const Bounds* p : {&a, &b})
+    {
+        for (int sx = -1; sx <= 1; sx += 2)
+        {
+            for (int sy = -1; sy <= 1; sy += 2)
+            {
+                for (int sz = -1; sz <= 1; sz += 2)
+                {
+                    pts.push_back(Vec3{p->center[0] + static_cast<float>(sx) * p->radius,
+                                       p->center[1] + static_cast<float>(sy) * p->radius,
+                                       p->center[2] + static_cast<float>(sz) * p->radius});
+                }
+            }
+        }
+    }
+    return computeBounds(pts);
+}
+
 struct Vec2
 {
     float x = 0.0f;
@@ -696,10 +720,97 @@ std::array<uint32_t, 3> canonTri(const Tri& t)
     return std::array<uint32_t, 3>{v[0], v[1], v[2]};
 }
 
-// Deterministic half-edge-collapse simplification of a union triangle set.
-// Collapses shortest live edges first (ties by vertex ids), keeps the lower id
-// endpoint, drops degenerate/duplicate results, and accumulates a conservative
-// world-unit error bound. Stops when both caps hold or no edge remains.
+// Decision 125: quadric error metric (QEM) simplification.
+//
+// The previous shortest-edge collapse (decision 124) dropped the two triangles that shared the
+// collapsed edge and never let the surrounding fan grow back, so a 4:1 parent kept its bounding
+// box but lost ~35% of its area to interior holes (measured: level 1 area/ref = 0.647 even with
+// the full 128/255 budget). QEM orders the collapses by geometric error and relocates the survivor
+// to the position that minimises the summed quadric, which is exactly the move that lets the
+// remaining fan expand over the removed wedge.
+struct Quadric
+{
+    double m[10] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+    void addPlane(double nx, double ny, double nz, double d, double w)
+    {
+        m[0] += w * nx * nx;
+        m[1] += w * nx * ny;
+        m[2] += w * nx * nz;
+        m[3] += w * nx * d;
+        m[4] += w * ny * ny;
+        m[5] += w * ny * nz;
+        m[6] += w * ny * d;
+        m[7] += w * nz * nz;
+        m[8] += w * nz * d;
+        m[9] += w * d * d;
+    }
+
+    void add(const Quadric& o)
+    {
+        for (uint32_t i = 0; i < 10u; ++i) { m[i] += o.m[i]; }
+    }
+
+    double eval(const Vec3& p) const
+    {
+        const double x = p.x;
+        const double y = p.y;
+        const double z = p.z;
+        return m[0] * x * x + 2.0 * m[1] * x * y + 2.0 * m[2] * x * z + 2.0 * m[3] * x +
+               m[4] * y * y + 2.0 * m[5] * y * z + 2.0 * m[6] * y +
+               m[7] * z * z + 2.0 * m[8] * z + m[9];
+    }
+};
+
+Quadric planeQuadric(const Vec3& a, const Vec3& b, const Vec3& c)
+{
+    const Vec3 u{b.x - a.x, b.y - a.y, b.z - a.z};
+    const Vec3 v{c.x - a.x, c.y - a.y, c.z - a.z};
+    const Vec3 n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    const double len = std::sqrt(static_cast<double>(n.x) * n.x + static_cast<double>(n.y) * n.y +
+                                 static_cast<double>(n.z) * n.z);
+    Quadric q;
+    if (!(len > 1e-20)) { return q; }
+    const double nx = n.x / len;
+    const double ny = n.y / len;
+    const double nz = n.z / len;
+    const double d = -(nx * a.x + ny * a.y + nz * a.z);
+    q.addPlane(nx, ny, nz, d, 0.5 * len); // area weighted
+    return q;
+}
+
+// Solves the 3x3 quadric system for the error-minimising position. Returns false when the system is
+// singular (flat neighbourhood) so the caller can fall back to the best of a few candidates.
+bool solveQuadricPosition(const Quadric& q, Vec3& out)
+{
+    const double a11 = q.m[0];
+    const double a12 = q.m[1];
+    const double a13 = q.m[2];
+    const double a22 = q.m[4];
+    const double a23 = q.m[5];
+    const double a33 = q.m[7];
+    const double b1 = -q.m[3];
+    const double b2 = -q.m[6];
+    const double b3 = -q.m[8];
+    const double det = a11 * (a22 * a33 - a23 * a23) - a12 * (a12 * a33 - a23 * a13) +
+                       a13 * (a12 * a23 - a22 * a13);
+    const double scale = std::max(std::max(std::fabs(a11), std::fabs(a22)), std::fabs(a33));
+    if (!(scale > 0.0) || std::fabs(det) <= 1e-12 * scale * scale * scale) { return false; }
+    const double dx = b1 * (a22 * a33 - a23 * a23) - a12 * (b2 * a33 - a23 * b3) +
+                      a13 * (b2 * a23 - a22 * b3);
+    const double dy = a11 * (b2 * a33 - a23 * b3) - b1 * (a12 * a33 - a13 * a23) +
+                      a13 * (a12 * b3 - b2 * a13);
+    const double dz = a11 * (a22 * b3 - a23 * b2) - a12 * (a12 * b3 - a13 * b2) +
+                      b1 * (a12 * a23 - a22 * a13);
+    out = Vec3{static_cast<float>(dx / det), static_cast<float>(dy / det), static_cast<float>(dz / det)};
+    return true;
+}
+
+// Deterministic QEM simplification of a union triangle set.
+// Picks the live edge with the smallest quadric error, relocates the survivor to the optimal
+// position (clamped to the edge length so a degenerate solve cannot teleport geometry), refuses
+// collapses that break the link condition, flip a triangle or leave a hole, and accumulates a
+// conservative world-unit error bound. Stops when both caps hold or no edge remains.
 SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vector<Vec3> nrm,
                         std::vector<Vec2> uv, std::vector<float> verr,
                         uint32_t maxVerts, uint32_t maxTris, bool lockBoundary)
@@ -726,24 +837,92 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
     }
 
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> edgeRef;
-    std::set<EdgeRec> queue;
     auto pairKey = [](uint32_t a, uint32_t b) {
         if (a > b) { std::swap(a, b); }
         return std::make_pair(a, b);
     };
-    auto len2Of = [&pos](uint32_t a, uint32_t b) {
-        const double dx = static_cast<double>(pos[a].x) - pos[b].x;
-        const double dy = static_cast<double>(pos[a].y) - pos[b].y;
-        const double dz = static_cast<double>(pos[a].z) - pos[b].z;
-        return dx * dx + dy * dy + dz * dz;
+
+    const auto sub3 = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
     };
+    const auto cross3 = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const auto dot3 = [](const Vec3& a, const Vec3& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+
+    // Quadrics: area-weighted face planes per vertex.
+    std::vector<Quadric> quad(nv);
+    for (uint32_t t = 0; t < nt; ++t)
+    {
+        if (!triAlive[t]) { continue; }
+        const Tri& tr = tris[t];
+        const Quadric q = planeQuadric(pos[tr.a], pos[tr.b], pos[tr.c]);
+        quad[tr.a].add(q);
+        quad[tr.b].add(q);
+        quad[tr.c].add(q);
+    }
+
+    struct EdgeRec
+    {
+        double cost = 0.0;
+        uint32_t a = 0;
+        uint32_t b = 0;
+
+        bool operator<(const EdgeRec& o) const
+        {
+            if (cost != o.cost) { return cost < o.cost; }
+            if (a != o.a) { return a < o.a; }
+            return b < o.b;
+        }
+    };
+    std::set<EdgeRec> queue;
+
+    // Optimal position + error for collapsing (a, b). Deterministic: the candidate order is fixed.
+    auto collapseCost = [&](uint32_t a, uint32_t b, Vec3& opt) -> double {
+        Quadric q = quad[a];
+        q.add(quad[b]);
+        Vec3 solved{0.0f, 0.0f, 0.0f};
+        const Vec3 mid{(pos[a].x + pos[b].x) * 0.5f, (pos[a].y + pos[b].y) * 0.5f,
+                       (pos[a].z + pos[b].z) * 0.5f};
+        bool havePos = solveQuadricPosition(q, solved);
+        if (havePos)
+        {
+            const double dx = static_cast<double>(solved.x) - mid.x;
+            const double dy = static_cast<double>(solved.y) - mid.y;
+            const double dz = static_cast<double>(solved.z) - mid.z;
+            const double radius2 = (static_cast<double>(pos[a].x) - pos[b].x) *
+                                       (static_cast<double>(pos[a].x) - pos[b].x) +
+                                   (static_cast<double>(pos[a].y) - pos[b].y) *
+                                       (static_cast<double>(pos[a].y) - pos[b].y) +
+                                   (static_cast<double>(pos[a].z) - pos[b].z) *
+                                       (static_cast<double>(pos[a].z) - pos[b].z);
+            if (!(dx * dx + dy * dy + dz * dz <= radius2)) { havePos = false; }
+        }
+        if (havePos)
+        {
+            opt = solved;
+            return q.eval(solved);
+        }
+        // Singular or runaway solve: pick the cheapest of midpoint / endpoint a / endpoint b.
+        double best = q.eval(mid);
+        opt = mid;
+        const double ca = q.eval(pos[a]);
+        if (ca < best) { best = ca; opt = pos[a]; }
+        const double cb = q.eval(pos[b]);
+        if (cb < best) { best = cb; opt = pos[b]; }
+        return best;
+    };
+
     auto incEdge = [&](uint32_t a, uint32_t b) {
         const auto k = pairKey(a, b);
         const auto it = edgeRef.find(k);
         if (it == edgeRef.end())
         {
             edgeRef.emplace(k, 1u);
-            queue.insert(EdgeRec{len2Of(k.first, k.second), k.first, k.second});
+            Vec3 opt{0.0f, 0.0f, 0.0f};
+            queue.insert(EdgeRec{collapseCost(k.first, k.second, opt), k.first, k.second});
         }
         else
         {
@@ -766,6 +945,43 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         incEdge(tris[t].a, tris[t].c);
     }
 
+    // Boundary constraint planes: a boundary edge owns a plane perpendicular to its single face, so
+    // collapsing along the outline cannot pull the patch inward (that is what kept creating holes).
+    for (const auto& kv : edgeRef)
+    {
+        if (kv.second != 1u) { continue; }
+        const uint32_t a = kv.first.first;
+        const uint32_t b = kv.first.second;
+        const Vec3 edge = sub3(pos[b], pos[a]);
+        const double edgeLen = std::sqrt(static_cast<double>(edge.x) * edge.x +
+                                         static_cast<double>(edge.y) * edge.y +
+                                         static_cast<double>(edge.z) * edge.z);
+        if (!(edgeLen > 1e-12)) { continue; }
+        for (uint32_t t : trisOfVert[a])
+        {
+            if (!triAlive[t]) { continue; }
+            const Tri& tr = tris[t];
+            const bool hasA = (tr.a == a || tr.b == a || tr.c == a);
+            const bool hasB = (tr.a == b || tr.b == b || tr.c == b);
+            if (!hasA || !hasB) { continue; }
+            const Vec3 fn = cross3(sub3(pos[tr.b], pos[tr.a]), sub3(pos[tr.c], pos[tr.a]));
+            const Vec3 axis = cross3(edge, fn);
+            const double axisLen = std::sqrt(static_cast<double>(axis.x) * axis.x +
+                                             static_cast<double>(axis.y) * axis.y +
+                                             static_cast<double>(axis.z) * axis.z);
+            if (!(axisLen > 1e-20)) { break; }
+            const double nx = axis.x / axisLen;
+            const double ny = axis.y / axisLen;
+            const double nz = axis.z / axisLen;
+            const double d = -(nx * pos[a].x + ny * pos[a].y + nz * pos[a].z);
+            Quadric bq;
+            bq.addPlane(nx, ny, nz, d, 4.0 * edgeLen);
+            quad[a].add(bq);
+            quad[b].add(bq);
+            break;
+        }
+    }
+
     float globalErr = 0.0f;
     for (float e : verr) { globalErr = std::max(globalErr, e); }
 
@@ -773,15 +989,6 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
     if (targetTris > maxTris) { targetTris = maxTris; }
     if (targetTris < 1u) { targetTris = 1u; }
 
-    const auto sub3 = [](const Vec3& a, const Vec3& b) {
-        return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
-    };
-    const auto cross3 = [](const Vec3& a, const Vec3& b) {
-        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-    };
-    const auto dot3 = [](const Vec3& a, const Vec3& b) {
-        return a.x * b.x + a.y * b.y + a.z * b.z;
-    };
     std::vector<uint32_t> nbrKeep;
     std::vector<uint32_t> nbrRem;
     const auto neighboursOf = [&](uint32_t v, std::vector<uint32_t>& out) {
@@ -815,6 +1022,7 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         return c;
     };
 
+    uint32_t staleReinserts = 0u;
     while (!queue.empty())
     {
         if (aliveTris <= targetTris && usedVertexCount() <= maxVerts) { break; }
@@ -823,33 +1031,25 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         queue.erase(queue.begin());
         const uint32_t keep = e.a;
         const uint32_t rem = e.b;
-        // Decision 124: a collapse that leaves the surviving vertex where it was covers only the
-        // rewired fan and drops the wedge of the two removed triangles (measured: the simplified
-        // patch keeps its bounding box but loses ~54% of its area to interior holes). Moving the
-        // survivor to the edge midpoint lets the surrounding fan grow back over that wedge.
-        if (keep < nv && rem < nv)
-        {
-            pos[keep] = Vec3{(pos[keep].x + pos[rem].x) * 0.5f, (pos[keep].y + pos[rem].y) * 0.5f,
-                             (pos[keep].z + pos[rem].z) * 0.5f};
-            const float dx = pos[keep].x - pos[rem].x;
-            const float dy = pos[keep].y - pos[rem].y;
-            const float dz = pos[keep].z - pos[rem].z;
-            const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
-            verr[keep] = std::max(verr[keep], std::max(verr[rem], moved));
-        }
         if (keep >= nv || rem >= nv) { continue; }
         if (!alive[keep] || !alive[rem]) { continue; }
-        const auto it = edgeRef.find(std::make_pair(keep, rem));
-        if (it == edgeRef.end()) { continue; } // stale entry
+        if (edgeRef.find(std::make_pair(keep, rem)) == edgeRef.end()) { continue; } // stale entry
+
+        Vec3 opt{0.0f, 0.0f, 0.0f};
+        const double cost = collapseCost(keep, rem, opt);
+        // Lazy queue: the entry is stale when either endpoint's quadric changed since it was pushed.
+        if (std::fabs(cost - e.cost) > 1e-12 * (1.0 + std::fabs(cost)) && staleReinserts < 8u * edgeRef.size() + 64u)
+        {
+            ++staleReinserts;
+            queue.insert(EdgeRec{cost, keep, rem});
+            continue;
+        }
 
         if (lockBoundary)
         {
-            // Decision 124: keep the patch outline stable (never collapse an outline vertex) and
-            // only apply manifold-safe collapses (link condition). Without this the simplified
-            // patch keeps its bounding box but loses ~35% of its area to interior holes.
+            bool onOutline = false;
             for (uint32_t v : {keep, rem})
             {
-                bool onOutline = false;
                 for (uint32_t t : trisOfVert[v])
                 {
                     if (!triAlive[t] || onOutline) { continue; }
@@ -857,51 +1057,33 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
                     const uint32_t vv[3] = {tr.a, tr.b, tr.c};
                     for (uint32_t k = 0; k < 3u; ++k)
                     {
-                        const auto kk = pairKey(vv[k], vv[(k + 1u) % 3u]);
-                        const auto eit = edgeRef.find(kk);
+                        const auto eit = edgeRef.find(pairKey(vv[k], vv[(k + 1u) % 3u]));
                         if (eit != edgeRef.end() && eit->second == 1u) { onOutline = true; break; }
                     }
                 }
-                if (onOutline) { break; }
             }
-            bool outlineKeep = false;
-            bool outlineRem = false;
-            for (uint32_t v : {keep, rem})
-            {
-                bool onOutline = false;
-                for (uint32_t t : trisOfVert[v])
-                {
-                    if (!triAlive[t] || onOutline) { continue; }
-                    const Tri& tr = tris[t];
-                    const uint32_t vv[3] = {tr.a, tr.b, tr.c};
-                    for (uint32_t k = 0; k < 3u; ++k)
-                    {
-                        const auto kk = pairKey(vv[k], vv[(k + 1u) % 3u]);
-                        const auto eit = edgeRef.find(kk);
-                        if (eit != edgeRef.end() && eit->second == 1u) { onOutline = true; break; }
-                    }
-                }
-                if (v == keep) { outlineKeep = onOutline; } else { outlineRem = onOutline; }
-            }
-            if (outlineKeep || outlineRem) { continue; }
-            neighboursOf(keep, nbrKeep);
-            neighboursOf(rem, nbrRem);
-            uint32_t common = 0u;
-            for (size_t i = 0u, j = 0u; i < nbrKeep.size() && j < nbrRem.size();)
-            {
-                if (nbrKeep[i] < nbrRem[j]) { ++i; }
-                else if (nbrRem[j] < nbrKeep[i]) { ++j; }
-                else { ++common; ++i; ++j; }
-            }
-            uint32_t shared = 0u;
-            for (uint32_t t : trisOfVert[rem])
-            {
-                if (!triAlive[t]) { continue; }
-                const Tri& tr = tris[t];
-                if (tr.a == keep || tr.b == keep || tr.c == keep) { ++shared; }
-            }
-            if (common != shared) { continue; }
+            if (onOutline) { continue; }
         }
+
+        // Link condition: a manifold-safe collapse needs the two vertex neighbourhoods to intersect
+        // in exactly the opposite vertices of the shared triangles.
+        neighboursOf(keep, nbrKeep);
+        neighboursOf(rem, nbrRem);
+        uint32_t common = 0u;
+        for (size_t i = 0u, j = 0u; i < nbrKeep.size() && j < nbrRem.size();)
+        {
+            if (nbrKeep[i] < nbrRem[j]) { ++i; }
+            else if (nbrRem[j] < nbrKeep[i]) { ++j; }
+            else { ++common; ++i; ++j; }
+        }
+        uint32_t shared = 0u;
+        for (uint32_t t : trisOfVert[rem])
+        {
+            if (!triAlive[t]) { continue; }
+            const Tri& tr = tris[t];
+            if (tr.a == keep || tr.b == keep || tr.c == keep) { ++shared; }
+        }
+        if (common != shared) { continue; }
 
         std::vector<uint32_t> affected;
         for (uint32_t t : trisOfVert[rem])
@@ -915,6 +1097,7 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         std::sort(affected.begin(), affected.end());
         affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
 
+        // Flip guard: evaluate the rewired fan at the new position, not at the old one.
         bool flips = false;
         for (uint32_t t : affected)
         {
@@ -925,7 +1108,10 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
             const uint32_t b2 = (tr.b == rem) ? keep : tr.b;
             const uint32_t c2 = (tr.c == rem) ? keep : tr.c;
             if (a2 == b2 || b2 == c2 || a2 == c2) { continue; }
-            const Vec3 n1 = cross3(sub3(pos[b2], pos[a2]), sub3(pos[c2], pos[a2]));
+            const Vec3 q0 = (tr.a == rem) ? opt : pos[tr.a];
+            const Vec3 q1 = (tr.b == rem) ? opt : pos[tr.b];
+            const Vec3 q2 = (tr.c == rem) ? opt : pos[tr.c];
+            const Vec3 n1 = cross3(sub3(q1, q0), sub3(q2, q0));
             if (dot3(n0, n1) < 0.0) { flips = true; break; }
         }
         if (flips) { continue; }
@@ -938,7 +1124,11 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
             decEdge(tr.a, tr.c);
         }
 
-        const double dist = std::sqrt(e.len2);
+        const float dx = opt.x - pos[keep].x;
+        const float dy = opt.y - pos[keep].y;
+        const float dz = opt.z - pos[keep].z;
+        const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+        pos[keep] = opt;
         for (uint32_t t : affected)
         {
             Tri& tr = tris[t];
@@ -965,9 +1155,10 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
             incEdge(tr.a, tr.c);
         }
         alive[rem] = 0;
-        verr[keep] = std::max(std::max(verr[keep], verr[rem]), static_cast<float>(dist));
+        quad[keep].add(quad[rem]);
+        verr[keep] = std::max(std::max(verr[keep], verr[rem]), moved);
         globalErr = std::max(globalErr, verr[keep]);
-        // 属性（决策 120）：法线取被合并两个顶点的平均，UV 保留 keep 端点那份。
+        // Attributes (decision 120): average the normals, keep the survivor's UV.
         nrm[keep] = normalize3(Vec3{nrm[keep].x + nrm[rem].x, nrm[keep].y + nrm[rem].y,
                                     nrm[keep].z + nrm[rem].z});
     }
@@ -1008,6 +1199,7 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
     result.error = globalErr;
     return result;
 }
+
 struct BuildResult
 {
     std::vector<RawCluster> clusters;   // level-major, level 0 first
@@ -1106,6 +1298,7 @@ bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t
             parent.covBounds = covBounds;
             parent.lodError = std::max(sim.error, prevMax);
             canonicalizeCluster(parent);
+            parent.covBounds = mergeBounds(covBounds, computeBounds(parent.pos));
             parents.push_back(std::move(parent));
         }
 

@@ -616,3 +616,21 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 视觉（俯视 `y=20`，对全 L0 参考逐像素）：base 128 = **4.37%**（地平线一带仍有可见裂缝）、强制全 L2 = 28.17%（决策 123 时为 20.23% / 38.39%，量化口径不同不可直接比）。
 - 自测：`--meshlet-selftest` 9,858 checks / 0 failures（自测向量改成 `kMaxClusterVertices ± 1`）、`--meshlet-cull-selftest` 30 checks PASS、`--meshlet-render-selftest build\meshlet\p6-2m.idx` 与 `teapot_v2.idx` 均 PASS。
 - 未结：QEM + 顶点重定位 + 四叉树分组（让「边界顶点数 ≤ 上限/2」成为构造不变式），L1 面积 ≥ 0.9 后再扫阈值。
+
+### ④ 第十五步：QEM 简化让粗层面积回到 1.000（2026-12-02，决策 125）
+
+`simplifyUnion()` 从「最短边坍缩」换成二次误差度量（QEM，面积加权面二次型 + 边界约束平面 + 最优点位移 + link 条件 + 翻折守卫 + 惰性优先队列），`--verify` 的父层包围球改成「子层并集 ∪ 简化后切片」的外接球。
+
+| 指标 | 最短边（决策 124） | QEM（决策 125） |
+| `level 1` 面积比 | 0.647 | **1.000** |
+| `level 2` 面积比 | 0.212 | **1.001** |
+| `level 1` 三角形 | 931,194 | 967,744 |
+| `analyze_asset.py` | 2 WARN / suspicious | **0 WARN / ok** |
+| 资产 | 78,382,193 B | 78,614,544 B |
+| 切分耗时 | 79 s | 95 s |
+
+- LOD 直方图（`--meshlet-lod-debug`，QEM 资产）：base 64 → L0 64.8% / L1 33.9% / L2 1.3%；base 128 → 38.3% / 26.5% / 35.2%（决策 121 时 base 64 是 96.4% L0，LOD 基本空转）。
+- 视觉（俯视 `y=20`，对全 L0 逐像素）：base 64 0.03%、**128 0.56%（新缺省）**、192 1.24%、256 2.20%、全 L2 6.43%（QEM 前 28.17%）。
+- 运行时（`p6-2m-meshlet-replace`，Release / 120 帧 / 中位 / 4 run）：base 64 0.4547 / 0.0860 / 525,884 三角；**base 128（新缺省）0.4214 / 0.0835 / 389,834 三角**；plain 0.6512 ⇒ 替换臂 **−35.1%**。
+- 自测：`--meshlet-selftest` 9,858 checks / 0 failures、`--meshlet-cull-selftest` 30 checks PASS（check 9 显式钉 `lodBasePixels = 64`）、`--meshlet-render-selftest` `p6-2m.idx` 与 `teapot_v2.idx` PASS。
+- 未结：同层相邻簇边界不逐位一致 ⇒ 针孔状细缝（全 L2 时的主要差异来源），需要裙边或按邻居层级缝合。

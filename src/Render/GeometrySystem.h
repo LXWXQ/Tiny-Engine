@@ -143,7 +143,7 @@ private:
     bool meshletRunCommandReady = false;
     // 决策 121 探针：资产装载时留一份每簇包围球与层级，LOD 选择器就能在 CPU 侧复刻（只统计、不参与渲染）。
     bool meshletLodDebug = false;
-    float meshletLodBasePixels = 64.0f;
+    float meshletLodBasePixels = 128.0f; // decision 125
     std::vector<glm::vec4> meshletLodSpheres;
     std::vector<uint32_t> meshletLodLevels;
     uint32_t meshletLodLevelCount = 0u;

@@ -116,7 +116,8 @@ const uint kStateVisible = 1u << 0;
 const uint kStateEmitted = 1u << 1;
 const uint kStateDead = 1u << 2;
 
-const float kLodBaseRadiusPixels = 64.0;
+// Decision 125: default LOD base raised with the QEM assets (see MeshletCullPass.cpp).
+const float kLodBaseRadiusPixels = 128.0;
 const float kDepthBias = 1.0e-5;
 const float kMinW = 1.0e-6;
 const uint kGroupSize = 4u;

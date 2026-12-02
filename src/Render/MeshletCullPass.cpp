@@ -47,7 +47,9 @@ namespace
     constexpr uint32_t kGroupSize = 4u;
 
     // Screen radius in pixels that maps to LOD 0. Every coarser level halves it.
-    constexpr float kLodBaseRadiusPixels = 64.0f;
+    // Decision 125: QEM assets made level 1/2 usable, so the default LOD base moved 64 -> 128 px
+// (measured: -24.6% submitted triangles for a 0.56% pixel difference against all-L0).
+constexpr float kLodBaseRadiusPixels = 128.0f;
 
     // Depths closer than this count as the same surface, so geometry sitting
     // exactly on an occluder keeps its stable decision.
@@ -1125,6 +1127,9 @@ bool MeshletCullPass::selfTest(std::string& report) const
         view.viewportWidth = 1920u;
         view.viewportHeight = 1080u;
         view.flags = kCullViewFlagFrustum | kCullViewFlagLod;
+        // Decision 125: the production default moved to 128 px, but this scene is authored for a
+        // 64 px base (near leaves stay at L0 below that). Pin it so the expectation cannot drift.
+        view.lodBasePixels = 64.0f;
         std::vector<MeshletDrawCommand> commands;
         MeshletCullStats stats;
         pass.cullCpu(view, commands, stats);

@@ -884,7 +884,7 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     cullView.viewportWidth = viewportExtent.width;
     cullView.viewportHeight = viewportExtent.height;
     cullView.lodBias = 0u;
-    cullView.lodBasePixels = (meshletLodBasePixels > 1.0f) ? meshletLodBasePixels : 64.0f;
+    cullView.lodBasePixels = (meshletLodBasePixels > 1.0f) ? meshletLodBasePixels : 128.0f;
     cullView.flags = tiny::meshlet::kCullViewFlagFrustum | tiny::meshlet::kCullViewFlagLod;
 
     // 决策 121 探针：LOD 选择器的输入分布（--meshlet-lod-debug，每 30 帧一次）。
