@@ -399,6 +399,19 @@ add_custom_command(
     VERBATIM
 )
 list(APPEND SHADER_OUTPUTS "${MESHLET_STATE_SPV}")
+
+# 决策 127 探针（几何耗时归因）：同一份 meshlet.frag 用 -DTINY_CHEAP_FRAG 编一份变体，
+# 片元里不采样贴图、不算导数法线，只写常量 —— 用来把「片元着色」从「光栅/附件写」里剥出来。
+set(MESHLET_CHEAP_SPV "${OUTPUT_SHADER_DIR}/meshlet_cheap.frag.spv")
+add_custom_command(
+    OUTPUT "${MESHLET_CHEAP_SPV}"
+    COMMAND ${GLSL_VALIDATOR} -V --target-env vulkan1.3 -DTINY_CHEAP_FRAG
+            "${SHADER_DIR}/meshlet.frag" -o "${MESHLET_CHEAP_SPV}"
+    DEPENDS "${SHADER_DIR}/meshlet.frag"
+    COMMENT "自动编译 Shader: meshlet.frag (TINY_CHEAP_FRAG 变体)"
+    VERBATIM
+)
+list(APPEND SHADER_OUTPUTS "${MESHLET_CHEAP_SPV}")
 add_custom_target(TinyShaders ALL DEPENDS ${SHADER_OUTPUTS})
 add_dependencies(TinyShaders SpirvReflect)
 # TM-12：引擎源码 include 生成的反射头，所以编译前必须先把 shader 与反射头生成出来。

@@ -223,6 +223,7 @@ bool audioSpatialTest = false;
     bool meshletReplace = false;
     // 决策 121 探针：打印 LOD 选择器的输入分布（每 30 帧一次）。
     bool meshletLodDebug = false;
+    bool meshletCheapFrag = false;   // 决策 127：几何耗时归因（片元只写常量）
     // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
     float meshletLodBasePixels = 64.0f;
 
@@ -347,6 +348,11 @@ bool audioSpatialTest = false;
     if (arg == "--meshlet-lod-base" && i + 1 < argc)   // 决策 121：LOD 0 的屏幕半径
     {
         meshletLodBasePixels = std::stof(argv[++i]);
+        continue;
+    }
+    if (arg == "--meshlet-cheap-frag")   // 决策 127：几何耗时归因（片元只写常量）
+    {
+        meshletCheapFrag = true;
         continue;
     }
     if (arg == "--meshlet-lod-debug")   // 决策 121：LOD 选择器输入分布
@@ -1004,6 +1010,7 @@ diagOptions.cubeField = value;
     if (meshletFullIndex) app.setMeshletFullIndex(true);     // 必须在装载资产之前
     if (meshletReplace) app.setMeshletReplace(true);         // 决策 116：替换绘制
     if (meshletLodDebug) app.setMeshletLodDebug(true);       // 决策 121：必须在装载资产之前
+    if (meshletCheapFrag) app.setMeshletCheapFrag(true);     // 决策 127：必须在装载资产之前
     if (meshletLodBasePixels != 64.0f) app.setMeshletLodBasePixels(meshletLodBasePixels);
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);

@@ -51,6 +51,11 @@ layout(location = 4) out vec2 outVelocity;
 
 void main()
 {
+    // 决策 127 归因探针：`-DTINY_CHEAP_FRAG` 时不算导数法线、不采样贴图，只写常量，
+    // 用来把几何耗时拆成「片元着色」与「光栅 / 附件写」两半。
+#ifdef TINY_CHEAP_FRAG
+    vec3 normal = vec3(0.0, 1.0, 0.0);
+#else
     // 决策 120：资产 v2 带逐顶点法线（vWorldNormal 已由 VS 转到世界空间）；
     // 没有属性段的 v1 资产里它是 0，这时退回世界位置的屏幕导数（逐面法线）。
     vec3 normal = vWorldNormal;
@@ -67,10 +72,12 @@ void main()
     {
         normal = -normal;
     }
+#endif
 
     vec3 albedo = pc.tint.rgb;
     float metallic = 0.0;
     float roughness = 0.6;
+#ifndef TINY_CHEAP_FRAG
     if (pc.material.y > 0.5)
     {
         const uint matId = uint(pc.material.x + 0.5);
@@ -81,6 +88,7 @@ void main()
         metallic = texture(metallicMaps[matId], uv).b * metalRough.x;
         roughness = clamp(texture(roughnessMaps[matId], uv).g * metalRough.y, 0.04, 1.0);
     }
+#endif
 
     outPosition = vec4(vWorldPosition, 1.0);
     outNormal = vec4(normal, 1.0);

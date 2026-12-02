@@ -1080,6 +1080,7 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
             geometryPassPtr->getGeometrySystem()->setMeshletReplace(meshletReplaceRequested);
         if (meshletLodDebugRequested)
             geometryPassPtr->getGeometrySystem()->setMeshletLodDebug(meshletLodDebugRequested);
+        if (meshletCheapFragRequested) geometryPassPtr->getGeometrySystem()->setMeshletCheapFrag(true);
         if (meshletLodBasePixelsRequested > 1.0f)
             geometryPassPtr->getGeometrySystem()->setMeshletLodBasePixels(meshletLodBasePixelsRequested);
         // P6-3 装配：装载 clusters.idx 并打开整批簇路径。必须在 initAll 之后 ——
@@ -2290,6 +2291,16 @@ void FirstApp::setMeshletLodDebug(bool on)
     if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
     {
         geometryPassPtr->getGeometrySystem()->setMeshletLodDebug(on);
+    }
+}
+
+void FirstApp::setMeshletCheapFrag(bool on)
+{
+    // 同 setMeshletLodDebug：构造期注入块可能早于 setter，这里补一次转发。
+    meshletCheapFragRequested = on;
+    if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+    {
+        geometryPassPtr->getGeometrySystem()->setMeshletCheapFrag(on);
     }
 }
 

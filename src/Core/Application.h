@@ -80,6 +80,7 @@ public:
     void setMeshletReplace(bool on);
     void setMeshletLodDebug(bool on);
     void setMeshletLodBasePixels(float pixels);
+    void setMeshletCheapFrag(bool on);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。
@@ -127,6 +128,7 @@ uint32_t meshletDebugInstancesRequested = 1u;
     bool meshletFullIndexRequested = false;
     bool meshletLodDebugRequested = false;
     float meshletLodBasePixelsRequested = 0.0f;
+    bool meshletCheapFragRequested = false;
     bool meshletReplaceRequested = false;
     bool meshletRenderRequested = false;
     std::string meshletRenderAssetPath;

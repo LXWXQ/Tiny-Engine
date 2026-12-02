@@ -11,6 +11,7 @@ param(
     # visible cluster N times: cluster count unchanged, per-vertex work x N.
     [int]$MeshletInstances = 1,
     [double]$MeshletLodBase = 0,
+    [switch]$MeshletCheapFrag,
     [switch]$MeshletLodDebug,
     [switch]$MeshletFullIndex,
     [switch]$MeshletReplace,
@@ -134,6 +135,9 @@ if ($MeshletFullIndex) {
 }
 if ($MeshletReplace) {
     $engineArgs += @("--meshlet-replace")
+}
+if ($MeshletCheapFrag) {
+    $engineArgs += @("--meshlet-cheap-frag")
 }
 if ($MeshletLodBase -gt 0) {
     $engineArgs += @("--meshlet-lod-base", [string]$MeshletLodBase)

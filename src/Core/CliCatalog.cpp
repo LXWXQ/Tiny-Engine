@@ -120,6 +120,7 @@ const std::vector<UsageLine> kCatalog = {
         { "渲染", "--meshlet-render-asset <path>", "只给 meshlet 资产路径，不打开绘制" },
         { "剖析", "--meshlet-render-selftest [path]", "整批簇绘制自检（9 条：资源 / 管线 / 离屏像素覆盖）" },
             { "剖析", "--meshlet-replace", "决策 116：替换绘制 —— 场景里与 meshlet 资产同名的那颗模型退出合并批次，改由 meshlet 用它的世界矩阵画（验收臂 p6-2m-meshlet-replace）" },
+    { "剖析", "--meshlet-cheap-frag", "决策 127 归因探针：meshlet 片元只写常量（不采样贴图、不算导数法线），用来把几何耗时拆成「片元着色」与「光栅/附件写」" },
     { "剖析", "--meshlet-lod-base <px>", "决策 121 标定探针：LOD 0 对应的屏幕半径（像素），越大越早切粗层（缺省 64）" },
     { "剖析", "--meshlet-lod-debug", "决策 121 探针：每 30 帧打印 LOD 选择器的输入分布（叶子簇的像素半径分位数 + 不同基数下的层级直方图）" },
     { "剖析", "--meshlet-full-index", "对照臂：整批簇用一条全索引命令画，不可见簇靠 VS 读 state[] 退化（缺省是决策 114 的 run 合并命令：连续可见簇合一条命令，索引不搬）" },

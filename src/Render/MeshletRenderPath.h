@@ -93,7 +93,9 @@ namespace tiny::meshletrender
         // 默认关：关着就是 P6-3 的逐簇间接命令（每簇一条命令，8,066 条 ≈ 0.72 ms 的命令开销）。
         // 打开后改成「一条 vkCmdDrawIndexed 画全表」：顶点表按簇展开（每顶点带簇号），
         // 索引表换成全局下标，剔除结果由 VS 读 state[] 自己消化（不可见簇压成退化点）。
-        void setSingleCommandEnabled(bool on) { singleCommandEnabled_ = on; }
+        void setCheapFragEnabled(bool on) { cheapFragEnabled_ = on; }
+    bool cheapFragEnabled() const { return cheapFragEnabled_; }
+    void setSingleCommandEnabled(bool on) { singleCommandEnabled_ = on; }
         bool singleCommandEnabled() const { return singleCommandEnabled_; }
         // 单命令模式要读 cluster_cull.comp 的 state[]：set 2 / binding 0 = uint state[stateCount]
         // （决策 117 把 set 0 让给全局描述符集，决策 119 把 set 1 让给材质贴图集）。
@@ -124,6 +126,7 @@ namespace tiny::meshletrender
 
     private:
         bool singleCommandEnabled_ = false;
+    bool cheapFragEnabled_ = false;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

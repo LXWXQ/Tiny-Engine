@@ -42,6 +42,8 @@ namespace tiny::meshletrender
         // indexBase 因此只需要「每簇第一段索引的起点」，末项是哨兵 singleIndexCount。
         Buffer indexBase;        // uint32[clusterCount+1]
         VkPipeline singlePipeline = VK_NULL_HANDLE;
+        VkPipeline singlePipelineCheap = VK_NULL_HANDLE;  // 决策 127 归因探针（常量片元）
+        VkShaderModule fragModuleCheap = VK_NULL_HANDLE;
         VkDescriptorSetLayout stateSetLayout = VK_NULL_HANDLE;
         VkDescriptorPool stateSetPool = VK_NULL_HANDLE;
         VkDescriptorSet stateSet = VK_NULL_HANDLE;
@@ -91,6 +93,10 @@ namespace tiny::meshletrender
             {
                 vkDestroyPipeline(device, pipeline, nullptr);
             }
+            if (singlePipelineCheap != VK_NULL_HANDLE)
+            {
+                vkDestroyPipeline(device, singlePipelineCheap, nullptr);
+            }
             if (singlePipeline != VK_NULL_HANDLE)
             {
                 vkDestroyPipeline(device, singlePipeline, nullptr);
@@ -128,6 +134,10 @@ namespace tiny::meshletrender
             {
                 vkDestroyShaderModule(device, vertModule, nullptr);
             }
+            if (fragModuleCheap != VK_NULL_HANDLE)
+            {
+                vkDestroyShaderModule(device, fragModuleCheap, nullptr);
+            }
             if (fragModule != VK_NULL_HANDLE)
             {
                 vkDestroyShaderModule(device, fragModule, nullptr);
@@ -145,6 +155,8 @@ namespace tiny::meshletrender
             pipeline = VK_NULL_HANDLE;
             layout = VK_NULL_HANDLE;
             singlePipeline = VK_NULL_HANDLE;
+            singlePipelineCheap = VK_NULL_HANDLE;
+            fragModuleCheap = VK_NULL_HANDLE;
             stateSetPool = VK_NULL_HANDLE;
             stateSetLayout = VK_NULL_HANDLE;
             stateSet = VK_NULL_HANDLE;
@@ -839,13 +851,36 @@ namespace tiny::meshletrender
             singleInfo.pVertexInputState = &singleVertexInput;
             const VkResult singleResult =
                 vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &singleInfo, nullptr, &impl->singlePipeline);
-            vkDestroyShaderModule(device, stateVertModule, nullptr);
             if (singleResult != VK_SUCCESS)
             {
                 setError(error, "meshlet render: vkCreateGraphicsPipelines failed for the single-command arm");
                 impl->destroy();
                 return false;
             }
+
+            // 决策 127：同一个 singleInfo 换常量片元，建一份「片元不干活」的管线做归因探针。
+            impl->fragModuleCheap = createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet_cheap.frag.spv", error);
+            if (impl->fragModuleCheap == VK_NULL_HANDLE)
+            {
+                impl->destroy();
+                return false;
+            }
+            VkPipelineShaderStageCreateInfo cheapStages[2] = {singleStages[0], singleStages[1]};
+            cheapStages[1].module = impl->fragModuleCheap;
+            VkGraphicsPipelineCreateInfo cheapInfo = singleInfo;
+            cheapInfo.pStages = cheapStages;
+            const VkResult cheapResult =
+                vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &cheapInfo, nullptr, &impl->singlePipelineCheap);
+            if (cheapResult != VK_SUCCESS)
+            {
+                const std::string cheapMessage = std::string("meshlet render: vkCreateGraphicsPipelines failed for the cheap-fragment probe (") +
+                                                 std::to_string(static_cast<int>(cheapResult)) + ")";
+                setError(error, cheapMessage.c_str());
+                impl->destroy();
+                return false;
+            }
+            // 两个管线都建完才能销毁 VS 模块（先销毁会让第二次 vkCreateGraphicsPipelines 拿到失效句柄，返回 VK_ERROR_UNKNOWN）。
+            vkDestroyShaderModule(device, stateVertModule, nullptr);
         }
 
         impl_ = std::move(impl);
@@ -1117,7 +1152,8 @@ namespace tiny::meshletrender
         {
             return;
         }
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->singlePipeline);
+    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                     cheapFragEnabled_ ? impl_->singlePipelineCheap : impl_->singlePipeline);
         VkDescriptorSet drawSets[3] = {(globalSet != VK_NULL_HANDLE) ? globalSet : impl_->dummyGlobalSet,
                                        (materialSet != VK_NULL_HANDLE) ? materialSet : impl_->dummyMaterialSet,
                                        impl_->stateSet};

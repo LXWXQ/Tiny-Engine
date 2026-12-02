@@ -48,8 +48,10 @@ public:
     void setMeshletPerCluster(bool on) { meshletPerCluster = on; }
     // --meshlet-full-index：一条命令过全表索引，不可见簇靠 VS 读 state[] 退化。
     void setMeshletFullIndex(bool on) { meshletFullIndex = on; }
+    void setMeshletCheapFrag(bool on) { meshletCheapFrag = on; }  // 决策 127 归因探针
     bool meshletPerCluster = false;
     bool meshletFullIndex = false;
+    bool meshletCheapFrag = false;
     // 决策 116（P6 ④ 第六步）：替换绘制。打开后场景里与 meshlet 资产同名的那颗模型
     // 退出合并批次，改由 meshlet 用它的世界矩阵画 —— 这是「meshlet 代替普通绘制」
     // 的验收臂，也是 LOD 过渡场景的基础。

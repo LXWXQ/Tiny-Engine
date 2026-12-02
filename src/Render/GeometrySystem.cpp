@@ -656,6 +656,8 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
         return false;
     }
     meshletRenderPath = std::move(renderPath);
+    // 决策 127：几何耗时归因探针 —— 片元只写常量，量「片元着色」与「光栅/附件写」的比例。
+    meshletRenderPath->setCheapFragEnabled(meshletCheapFrag);
 
     // 决策 121：把每簇的局部包围球与层级留一份在 CPU 侧 —— LOD 探针要复刻
     // shaders/cluster_cull.comp 的 leafTarget()，不改着色器也能拿到选择器的输入分布。
