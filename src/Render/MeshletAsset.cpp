@@ -74,7 +74,11 @@ namespace tiny::meshlet
         const uint64_t expected = static_cast<uint64_t>(kFileHeaderBytes) +
                                   static_cast<uint64_t>(clusterCount) * kClusterBytes +
                                   static_cast<uint64_t>(vertexCount) * 12u +
-                                  static_cast<uint64_t>(indexCount);
+                                  static_cast<uint64_t>(indexCount) +
+                                  (((header[7] & kFileFlagVertexAttributes) != 0u)
+                                       ? static_cast<uint64_t>(vertexCount) *
+                                             static_cast<uint64_t>(kNormalBytes + kUvBytes)
+                                       : 0u);
         if (static_cast<uint64_t>(bytes.size()) != expected)
         {
             error = "size mismatch: header says " + std::to_string(expected) + " bytes, file has " +
@@ -92,6 +96,25 @@ namespace tiny::meshlet
 
         std::vector<uint8_t> indices(indexCount);
         std::memcpy(indices.data(), cursor, indexCount);
+        cursor += indexCount;
+
+        // 决策 120（资产 v2）：属性段在 indices 之后，法线（4 B/顶点）再 UV（4 B/顶点）。
+        std::vector<int8_t> normals;
+        std::vector<uint16_t> uvs;
+        if ((header[7] & kFileFlagVertexAttributes) != 0u)
+        {
+            normals.resize(static_cast<size_t>(vertexCount) * 4u);
+            std::memcpy(normals.data(), cursor, static_cast<size_t>(vertexCount) * kNormalBytes);
+            cursor += static_cast<size_t>(vertexCount) * kNormalBytes;
+
+            uvs.resize(static_cast<size_t>(vertexCount) * 2u);
+            for (uint32_t i = 0; i < vertexCount; ++i)
+            {
+                uvs[static_cast<size_t>(i) * 2u + 0u] = static_cast<uint16_t>(cursor[0] | (cursor[1] << 8));
+                uvs[static_cast<size_t>(i) * 2u + 1u] = static_cast<uint16_t>(cursor[2] | (cursor[3] << 8));
+                cursor += kUvBytes;
+            }
+        }
 
         for (uint32_t i = 0; i < clusterCount; ++i)
         {
@@ -131,6 +154,8 @@ namespace tiny::meshlet
         out.clusters = std::move(clusters);
         out.positions = std::move(positions);
         out.indices = std::move(indices);
+        out.normals = std::move(normals);
+        out.uvs = std::move(uvs);
         out.lodCount = header[5];
         out.sourceTriangles = header[6];
         out.fileFlags = header[7];

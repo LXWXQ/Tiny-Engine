@@ -8,6 +8,9 @@
 //   [16] indexCount   | [20] lodCount| [24] sourceTriangles | [28] fileFlags
 //   [32] clusterCount*48B：MeshletClusterPacked（按 clusterIndex 顺序）
 //   随后 vertexCount*12B：float3 位置；随后 indexCount*1B：u8 索引（指向全局顶点数组）
+//   [fileFlags & kFileFlagVertexAttributes] 随后 vertexCount*4B 法线（int8 xyz + 1B 对齐）
+//                                          随后 vertexCount*4B UV（uint16 u/v，UNORM）
+//   属性段是决策 120 加的扩展：fileFlags 为 0 的旧资产照旧可读，version 保持 1。
 // 约束：一个 cluster ≤64 顶点、≤124 三角形（124*3=372 ≤512）；索引位宽固定 8 位。
 
 #include <cstddef>
@@ -20,6 +23,9 @@ inline constexpr uint32_t kFileMagic = 0x4C43534Du; // 'MSCL'
 inline constexpr uint32_t kFileVersion = 1u;
 inline constexpr uint32_t kFileHeaderBytes = 32u;
 inline constexpr uint32_t kClusterBytes = 48u;
+inline constexpr uint32_t kFileFlagVertexAttributes = 1u << 0; // 决策 120：法线 + UV 段
+inline constexpr uint32_t kNormalBytes = 4u;                   // int8 xyz + 1B 对齐
+inline constexpr uint32_t kUvBytes = 4u;                       // uint16 u/v
 
 inline constexpr uint32_t kMaxClusterVertices = 64u;
 inline constexpr uint32_t kMaxClusterTriangles = 124u;

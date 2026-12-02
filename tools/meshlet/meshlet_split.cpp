@@ -6,13 +6,19 @@
 // constants and MeshletClusterPacked layout from that header only; it does not
 // include or copy logic from src/Render/MeshletPacking.cpp (owned by W-2).
 //
-// File layout written by this tool (clusters.idx v1):
+// File layout written by this tool (clusters.idx v1 + 属性段):
 //   header 32B: magic, version, clusterCount, vertexCount, indexCount,
 //               lodCount, sourceTriangles, fileFlags
 //   clusterCount * 48B MeshletClusterPacked
 //   vertexCount * 12B float3 (global vertex table)
 //   indexCount  * 1B u8  (cluster-local index; resolves as
 //                         globalVertex[vertexOffset + localIndex])
+//   [fileFlags bit 0] vertexCount * 4B 法线：int8 x/y/z + 1B 对齐（-127..127 归一化）
+//   [fileFlags bit 0] vertexCount * 4B UV：uint16 u/v（UNORM，[0,1]）
+//
+// 属性段（决策 120）让切分器把「法线」和「UV」烘进资产：OBJ 有 vn/vt 就用文件里的，
+// 没有就用面积加权几何法线 + 包围盒 XZ 平面投影兜底。父层簇的法线由被合并顶点的
+// 法线平均得到，UV 取保留端点的那一份。
 //
 // Hierarchy convention (not encoded in v1 fields, documented here and in
 // tools/meshlet/README.md): clusters are stored level-major, level 0 first.
@@ -168,12 +174,58 @@ Bounds computeBounds(const std::vector<Vec3>& pos)
     return b;
 }
 
+struct Vec2
+{
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+Vec3 normalize3(const Vec3& v)
+{
+    const double len2 = static_cast<double>(v.x) * v.x + static_cast<double>(v.y) * v.y +
+                        static_cast<double>(v.z) * v.z;
+    if (!(len2 > 1e-24)) { return Vec3{0.0f, 1.0f, 0.0f}; }
+    const double inv = 1.0 / std::sqrt(len2);
+    return Vec3{static_cast<float>(v.x * inv), static_cast<float>(v.y * inv),
+                static_cast<float>(v.z * inv)};
+}
+
+// int8 归一化：clamp 到 [-1,1] 后乘 127 四舍五入。runtime 侧用 R8G8B8A8_SNORM 读回来。
+int8_t quantizeSNorm8(float v)
+{
+    if (!(v > -1.0f)) { return static_cast<int8_t>(-127); }
+    if (!(v < 1.0f)) { return static_cast<int8_t>(127); }
+    const int q = static_cast<int>(v * 127.0f + (v >= 0.0f ? 0.5f : -0.5f));
+    if (q > 127) { return static_cast<int8_t>(127); }
+    if (q < -127) { return static_cast<int8_t>(-127); }
+    return static_cast<int8_t>(q);
+}
+
+// 采样器的 address mode 是 REPEAT（见 src/RHI/Texture.cpp:536），所以 UV 先折回 [0,1)
+// 再量化：OBJ 里超出 0..1 的平铺 UV（茶壶的 vt 就是负数/大于一的）在重复采样下等价。
+uint16_t quantizeUNorm16(float v)
+{
+    if (!std::isfinite(v)) { return 0u; }
+    float wrapped = v - std::floor(v);
+    if (!(wrapped > 0.0f)) { return 0u; }
+    if (!(wrapped < 1.0f)) { return 65535u; }
+    return static_cast<uint16_t>(wrapped * 65535.0f + 0.5f);
+}
+
 struct ObjMesh
 {
     std::vector<Vec3> positions;   // welded positions; index = weld id
     std::vector<Tri> triangles;    // weld ids
     uint32_t rawTriangles = 0;     // fan triangles emitted by f lines
     uint32_t droppedTriangles = 0; // repeated index or zero area after welding
+
+    // 属性段（决策 120）：per welded vertex。
+    std::vector<uint32_t> cornerUv; // 3 per accepted triangle: index into vt list or UINT32_MAX
+    std::vector<uint32_t> cornerNrm; // 3 per accepted triangle: index into vn list or UINT32_MAX
+    std::vector<Vec3> normals;     // 单位长度；文件有 vn 用文件，否则面积加权几何法线
+    std::vector<Vec2> uvs;         // 文件有 vt 用文件，否则包围盒 XZ 平面投影
+    bool normalsFromFile = false;
+    bool uvsFromFile = false;
 };
 
 bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
@@ -187,6 +239,10 @@ bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
     std::map<PosKey, uint32_t> weld;
     std::vector<uint32_t> weldOfVertex;
     std::vector<uint32_t> face;
+    std::vector<std::array<float, 2>> vtList;
+    std::vector<Vec3> vnList;
+    std::vector<uint32_t> faceUv;
+    std::vector<uint32_t> faceNrm;
     char line[4096];
     while (std::fgets(line, static_cast<int>(sizeof(line)), file))
     {
@@ -197,7 +253,32 @@ bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
         }
         const char* p = line;
         while (*p == ' ' || *p == '\t') { ++p; }
-        if (p[0] == 'v' && (p[1] == ' ' || p[1] == '\t'))
+        if (p[0] == 'v' && p[1] == 't' && (p[2] == ' ' || p[2] == '\t'))
+        {
+            char* end = nullptr;
+            const char* q = p + 2;
+            const float u = std::strtof(q, &end);
+            if (end == q) { error = "bad vt line in input"; std::fclose(file); return false; }
+            q = end;
+            const float v = std::strtof(q, &end);
+            if (end == q) { error = "bad vt line in input"; std::fclose(file); return false; }
+            vtList.push_back(std::array<float, 2>{u, v});
+        }
+        else if (p[0] == 'v' && p[1] == 'n' && (p[2] == ' ' || p[2] == '\t'))
+        {
+            char* end = nullptr;
+            const char* q = p + 2;
+            const float x = std::strtof(q, &end);
+            if (end == q) { error = "bad vn line in input"; std::fclose(file); return false; }
+            q = end;
+            const float y = std::strtof(q, &end);
+            if (end == q) { error = "bad vn line in input"; std::fclose(file); return false; }
+            q = end;
+            const float z = std::strtof(q, &end);
+            if (end == q) { error = "bad vn line in input"; std::fclose(file); return false; }
+            vnList.push_back(Vec3{x, y, z});
+        }
+        else if (p[0] == 'v' && (p[1] == ' ' || p[1] == '\t'))
         {
             char* end = nullptr;
             const char* q = p + 1;
@@ -228,6 +309,8 @@ bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
         else if (p[0] == 'f' && (p[1] == ' ' || p[1] == '\t'))
         {
             face.clear();
+            faceUv.clear();
+            faceNrm.clear();
             const char* q = p + 1;
             while (*q)
             {
@@ -256,7 +339,38 @@ bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
                     return false;
                 }
                 face.push_back(weldOfVertex[static_cast<size_t>(resolved)]);
+                // v/vt/vn：只有 v 是必需的，其余缺失记 UINT32_MAX。
+                uint32_t uvId = UINT32_MAX;
+                uint32_t nrmId = UINT32_MAX;
                 q = end;
+                if (*q == '/')
+                {
+                    const char* t = q + 1;
+                    if (*t != '/')
+                    {
+                        char* endUv = nullptr;
+                        const long uv = std::strtol(t, &endUv, 10);
+                        if (endUv != t && uv > 0 &&
+                            uv <= static_cast<long>(vtList.size()))
+                        {
+                            uvId = static_cast<uint32_t>(uv - 1);
+                        }
+                        t = endUv;
+                    }
+                    if (*t == '/')
+                    {
+                        ++t;
+                        char* endNrm = nullptr;
+                        const long nrm = std::strtol(t, &endNrm, 10);
+                        if (endNrm != t && nrm > 0 &&
+                            nrm <= static_cast<long>(vnList.size()))
+                        {
+                            nrmId = static_cast<uint32_t>(nrm - 1);
+                        }
+                    }
+                }
+                faceUv.push_back(uvId);
+                faceNrm.push_back(nrmId);
                 while (*q && *q != ' ' && *q != '\t') { ++q; }
             }
             if (face.size() < 3)
@@ -281,10 +395,104 @@ bool loadObj(const std::string& path, ObjMesh& mesh, std::string& error)
                     continue;
                 }
                 mesh.triangles.push_back(t);
+                mesh.cornerUv.push_back(faceUv[0]);
+                mesh.cornerUv.push_back(faceUv[i]);
+                mesh.cornerUv.push_back(faceUv[i + 1]);
+                mesh.cornerNrm.push_back(faceNrm[0]);
+                mesh.cornerNrm.push_back(faceNrm[i]);
+                mesh.cornerNrm.push_back(faceNrm[i + 1]);
             }
         }
     }
     std::fclose(file);
+
+    // ---- 属性段（决策 120）：法线 + UV -------------------------------------
+    // 法线优先用文件里的 vn（按焊接顶点平均），没有就用面积加权的几何法线；
+    // UV 优先用文件里的 vt（每顶点取第一个引用它的角），没有就按包围盒 XZ 平面投影。
+    const size_t vertexTotal = mesh.positions.size();
+    mesh.normals.assign(vertexTotal, Vec3{0.0f, 0.0f, 0.0f});
+    std::vector<Vec3> fileNrm(vertexTotal, Vec3{0.0f, 0.0f, 0.0f});
+    std::vector<uint8_t> fileNrmCount(vertexTotal, 0u);
+    std::vector<Vec2> fileUv(vertexTotal, Vec2{0.0f, 0.0f});
+    std::vector<uint8_t> hasUv(vertexTotal, 0u);
+
+    for (size_t t = 0; t < mesh.triangles.size(); ++t)
+    {
+        const Tri& tr = mesh.triangles[t];
+        const Vec3 cr = cross3(sub3(mesh.positions[tr.b], mesh.positions[tr.a]),
+                               sub3(mesh.positions[tr.c], mesh.positions[tr.a]));
+        const uint32_t ids[3] = {tr.a, tr.b, tr.c};
+        for (uint32_t id : ids)
+        {
+            Vec3& acc = mesh.normals[id];
+            acc.x += cr.x; acc.y += cr.y; acc.z += cr.z;
+        }
+    }
+
+    // 角与顶点一一对应：corner 记录按 f 展开顺序（每三角形 3 个）排列。
+    for (size_t t = 0; t < mesh.triangles.size(); ++t)
+    {
+        const Tri& tr = mesh.triangles[t];
+        const uint32_t ids[3] = {tr.a, tr.b, tr.c};
+        for (uint32_t k = 0; k < 3u; ++k)
+        {
+            const size_t corner = t * 3u + k;
+            const uint32_t nrmId = mesh.cornerNrm[corner];
+            if (nrmId != UINT32_MAX && nrmId < vnList.size())
+            {
+                Vec3& acc = fileNrm[ids[k]];
+                acc.x += vnList[nrmId].x; acc.y += vnList[nrmId].y; acc.z += vnList[nrmId].z;
+                ++fileNrmCount[ids[k]];
+            }
+            const uint32_t uvId = mesh.cornerUv[corner];
+            if (uvId != UINT32_MAX && uvId < vtList.size() && hasUv[ids[k]] == 0u)
+            {
+                // 与 src/Scene/Model.cpp:955-960 同口径：Vulkan 的 UV 原点在左上，
+                // OBJ 在左下，装载时统一 v = 1 - v，这样 meshlet 与普通绘制的贴图朝向一致。
+                fileUv[ids[k]] = Vec2{vtList[uvId][0], 1.0f - vtList[uvId][1]};
+                hasUv[ids[k]] = 1u;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < vertexTotal; ++i)
+    {
+        if (fileNrmCount[i] > 0u) { mesh.normals[i] = fileNrm[i]; }
+        mesh.normals[i] = normalize3(mesh.normals[i]);
+        mesh.normalsFromFile = mesh.normalsFromFile || (fileNrmCount[i] > 0u);
+    }
+
+    mesh.uvs.assign(vertexTotal, Vec2{0.0f, 0.0f});
+    bool anyUv = false;
+    for (size_t i = 0; i < vertexTotal; ++i)
+    {
+        if (hasUv[i] != 0u) { mesh.uvs[i] = fileUv[i]; anyUv = true; }
+    }
+    mesh.uvsFromFile = anyUv;
+    if (!anyUv)
+    {
+        double mn[2] = {1e300, 1e300};
+        double mx[2] = {-1e300, -1e300};
+        for (const Vec3& v : mesh.positions)
+        {
+            const double xz[2] = {v.x, v.z};
+            for (int a = 0; a < 2; ++a)
+            {
+                if (xz[a] < mn[a]) { mn[a] = xz[a]; }
+                if (xz[a] > mx[a]) { mx[a] = xz[a]; }
+            }
+        }
+        for (int a = 0; a < 2; ++a)
+        {
+            if (!(mx[a] > mn[a])) { mx[a] = mn[a] + 1.0; }
+        }
+        for (size_t i = 0; i < vertexTotal; ++i)
+        {
+            mesh.uvs[i] = Vec2{static_cast<float>((mesh.positions[i].x - mn[0]) / (mx[0] - mn[0])),
+                               static_cast<float>((mesh.positions[i].z - mn[1]) / (mx[1] - mn[1]))};
+        }
+    }
+
     if (mesh.positions.empty())
     {
         error = "input has no vertices";
@@ -302,7 +510,12 @@ struct RawCluster
     uint32_t level = 0;
     std::vector<Vec3> pos;   // cluster-local vertex table
     std::vector<Tri> tris;   // indices into pos
+    std::vector<Vec3> nrm;   // per-vertex unit normal (attribute section, 决策 120)
+    std::vector<Vec2> uv;    // per-vertex uv (attribute section, 决策 120)
     float lodError = 0.0f;   // world-unit error bound; 0 for leaves
+    // 保守包围球（决策 120）：叶子用自己的顶点，父层用「被合并的子层顶点并集」，
+    // 保证父层的球一定罩住所有子层顶点。原来的实现用简化后的顶点算球，不保守。
+    Bounds covBounds;
 };
 
 // Sort a cluster's vertices by position bits and remap its triangles. This is
@@ -318,10 +531,16 @@ void canonicalizeCluster(RawCluster& c)
     });
     std::vector<uint32_t> remap(n);
     std::vector<Vec3> sorted(n);
+    std::vector<Vec3> sortedNrm(n);
+    std::vector<Vec2> sortedUv(n);
+    const bool hasNrm = (c.nrm.size() == n);
+    const bool hasUv = (c.uv.size() == n);
     for (size_t k = 0; k < n; ++k)
     {
         remap[order[k]] = static_cast<uint32_t>(k);
         sorted[k] = c.pos[order[k]];
+        if (hasNrm) { sortedNrm[k] = c.nrm[order[k]]; }
+        if (hasUv) { sortedUv[k] = c.uv[order[k]]; }
     }
     for (Tri& t : c.tris)
     {
@@ -330,6 +549,8 @@ void canonicalizeCluster(RawCluster& c)
         t.c = remap[t.c];
     }
     c.pos.swap(sorted);
+    if (hasNrm) { c.nrm.swap(sortedNrm); }
+    if (hasUv) { c.uv.swap(sortedUv); }
 }
 
 // Greedy connected clustering: seed = lowest unassigned triangle, grow through
@@ -417,11 +638,16 @@ bool buildLeaves(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris,
         std::sort(sortedUsed.begin(), sortedUsed.end());
         std::vector<uint32_t> newLocalOf(mesh.positions.size(), UINT32_MAX);
         cluster.pos.resize(sortedUsed.size());
+        cluster.nrm.resize(sortedUsed.size());
+        cluster.uv.resize(sortedUsed.size());
         for (size_t k = 0; k < sortedUsed.size(); ++k)
         {
             newLocalOf[sortedUsed[k]] = static_cast<uint32_t>(k);
             cluster.pos[k] = mesh.positions[sortedUsed[k]];
+            cluster.nrm[k] = mesh.normals[sortedUsed[k]];
+            cluster.uv[k] = mesh.uvs[sortedUsed[k]];
         }
+        cluster.covBounds = computeBounds(cluster.pos);
         cluster.tris.reserve(triList.size());
         for (uint32_t t : triList)
         {
@@ -444,6 +670,8 @@ struct SimResult
 {
     std::vector<Vec3> pos;
     std::vector<Tri> tris;
+    std::vector<Vec3> nrm;
+    std::vector<Vec2> uv;
     float error = 0.0f;
 };
 
@@ -472,7 +700,8 @@ std::array<uint32_t, 3> canonTri(const Tri& t)
 // Collapses shortest live edges first (ties by vertex ids), keeps the lower id
 // endpoint, drops degenerate/duplicate results, and accumulates a conservative
 // world-unit error bound. Stops when both caps hold or no edge remains.
-SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vector<float> verr,
+SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vector<Vec3> nrm,
+                        std::vector<Vec2> uv, std::vector<float> verr,
                         uint32_t maxVerts, uint32_t maxTris)
 {
     const uint32_t nv = static_cast<uint32_t>(pos.size());
@@ -624,6 +853,9 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
         alive[rem] = 0;
         verr[keep] = std::max(std::max(verr[keep], verr[rem]), static_cast<float>(dist));
         globalErr = std::max(globalErr, verr[keep]);
+        // 属性（决策 120）：法线取被合并两个顶点的平均，UV 保留 keep 端点那份。
+        nrm[keep] = normalize3(Vec3{nrm[keep].x + nrm[rem].x, nrm[keep].y + nrm[rem].y,
+                                    nrm[keep].z + nrm[rem].z});
     }
 
     std::vector<uint8_t> used(nv, 0);
@@ -645,10 +877,14 @@ SimResult simplifyUnion(std::vector<Vec3> pos, std::vector<Tri> tris, std::vecto
     std::vector<uint32_t> remap(nv, UINT32_MAX);
     SimResult result;
     result.pos.resize(usedList.size());
+    result.nrm.resize(usedList.size());
+    result.uv.resize(usedList.size());
     for (size_t k = 0; k < usedList.size(); ++k)
     {
         remap[usedList[k]] = static_cast<uint32_t>(k);
         result.pos[k] = pos[usedList[k]];
+        result.nrm[k] = nrm[usedList[k]];
+        result.uv[k] = uv[usedList[k]];
     }
     for (uint32_t t = 0; t < nt; ++t)
     {
@@ -707,6 +943,8 @@ bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t
             const uint32_t groupEnd = std::min(groupBegin + kGroupSize, count);
             std::vector<Vec3> pos;
             std::vector<Tri> tris;
+            std::vector<Vec3> nrm;
+            std::vector<Vec2> uv;
             std::vector<float> verr;
             for (uint32_t c = groupBegin; c < groupEnd; ++c)
             {
@@ -717,9 +955,13 @@ bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t
                 {
                     tris.push_back(Tri{t.a + base, t.b + base, t.c + base});
                 }
+                for (const Vec3& n : child.nrm) { nrm.push_back(n); }
+                for (const Vec2& t : child.uv) { uv.push_back(t); }
                 for (size_t i = 0; i < child.pos.size(); ++i) { verr.push_back(child.lodError); }
             }
-            const SimResult sim = simplifyUnion(pos, tris, verr, maxVerts, maxTris);
+            // 保守包围球必须在简化之前、按子层顶点并集算（决策 120）。
+            const Bounds covBounds = computeBounds(pos);
+            const SimResult sim = simplifyUnion(pos, tris, nrm, uv, verr, maxVerts, maxTris);
             if (sim.pos.empty() || sim.tris.empty())
             {
                 error = "simplification produced an empty parent cluster";
@@ -729,6 +971,9 @@ bool buildAll(const ObjMesh& mesh, uint32_t maxVerts, uint32_t maxTris, uint32_t
             parent.level = level + 1u;
             parent.pos = sim.pos;
             parent.tris = sim.tris;
+            parent.nrm = sim.nrm;
+            parent.uv = sim.uv;
+            parent.covBounds = covBounds;
             parent.lodError = std::max(sim.error, prevMax);
             canonicalizeCluster(parent);
             parents.push_back(std::move(parent));
@@ -796,7 +1041,7 @@ bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string&
     header.clusterCount = static_cast<uint32_t>(build.clusters.size());
     header.lodCount = static_cast<uint32_t>(build.levelStart.size()) - 1u;
     header.sourceTriangles = build.sourceTriangles;
-    header.fileFlags = 0u;
+    header.fileFlags = msh::kFileFlagVertexAttributes;
 
     std::vector<msh::MeshletClusterPacked> packed(header.clusterCount);
     std::vector<uint32_t> vertOffsets(header.clusterCount, 0u);
@@ -834,7 +1079,8 @@ bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string&
             error = "cluster needs more than 8 index bits";
             return false;
         }
-        const Bounds b = computeBounds(c.pos);
+        // 包围球用保守版本（决策 120）：父层罩住子层顶点并集，而不只是简化后的顶点。
+        const Bounds b = (c.covBounds.radius > 0.0f) ? c.covBounds : computeBounds(c.pos);
         msh::MeshletClusterPacked p{};
         p.word0 = msh::packWord0(static_cast<uint32_t>(c.pos.size()), 0u);
         p.word1 = msh::packWord1(static_cast<uint32_t>(c.tris.size()), vb, c.level, 0u);
@@ -867,7 +1113,8 @@ bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string&
 
     out.clear();
     out.reserve(msh::kFileHeaderBytes + static_cast<size_t>(header.clusterCount) * msh::kClusterBytes +
-                static_cast<size_t>(vertexCount64) * 12u + static_cast<size_t>(indexCount64));
+                static_cast<size_t>(vertexCount64) * 12u + static_cast<size_t>(indexCount64) +
+                static_cast<size_t>(vertexCount64) * (msh::kNormalBytes + msh::kUvBytes));
     putU32(out, header.magic);
     putU32(out, header.version);
     putU32(out, header.clusterCount);
@@ -909,6 +1156,29 @@ bool serialize(const BuildResult& build, std::vector<uint8_t>& out, std::string&
             out.push_back(static_cast<uint8_t>(t.c));
         }
     }
+    // 属性段（决策 120）：法线 int8 xyz + 1B 对齐，然后 UV uint16 u/v。
+    for (const RawCluster& c : build.clusters)
+    {
+        for (const Vec3& n : c.nrm)
+        {
+            out.push_back(static_cast<uint8_t>(quantizeSNorm8(n.x)));
+            out.push_back(static_cast<uint8_t>(quantizeSNorm8(n.y)));
+            out.push_back(static_cast<uint8_t>(quantizeSNorm8(n.z)));
+            out.push_back(0u);
+        }
+    }
+    for (const RawCluster& c : build.clusters)
+    {
+        for (const Vec2& t : c.uv)
+        {
+            const uint16_t u = quantizeUNorm16(t.x);
+            const uint16_t v = quantizeUNorm16(t.y);
+            out.push_back(static_cast<uint8_t>(u & 0xFFu));
+            out.push_back(static_cast<uint8_t>((u >> 8) & 0xFFu));
+            out.push_back(static_cast<uint8_t>(v & 0xFFu));
+            out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        }
+    }
     return true;
 }
 
@@ -940,6 +1210,8 @@ struct LoadedIdx
     std::vector<msh::MeshletClusterPacked> clusters;
     std::vector<float> verts;     // 3 floats per global vertex
     std::vector<uint8_t> indices; // global u8 index array
+    std::vector<int8_t> normals;  // 4 per global vertex (xyz + pad), fileFlags bit 0
+    std::vector<uint16_t> uvs;    // 2 per global vertex (u, v), fileFlags bit 0
     std::vector<uint8_t> raw;     // exact file bytes, for determinism compare
     uint64_t bytes = 0;
     std::vector<uint32_t> levelStart; // derived from lodLevel fields
@@ -988,10 +1260,15 @@ bool loadIdx(const std::string& path, LoadedIdx& idx, std::string& error)
     idx.header.sourceTriangles = getU32(p + 24);
     idx.header.fileFlags = getU32(p + 28);
 
+    const uint64_t attributeBytes =
+        ((idx.header.fileFlags & msh::kFileFlagVertexAttributes) != 0u)
+            ? static_cast<uint64_t>(idx.header.vertexCount) *
+                  static_cast<uint64_t>(msh::kNormalBytes + msh::kUvBytes)
+            : 0u;
     const uint64_t expected = static_cast<uint64_t>(msh::kFileHeaderBytes) +
                               static_cast<uint64_t>(idx.header.clusterCount) * msh::kClusterBytes +
                               static_cast<uint64_t>(idx.header.vertexCount) * 12u +
-                              static_cast<uint64_t>(idx.header.indexCount);
+                              static_cast<uint64_t>(idx.header.indexCount) + attributeBytes;
     if (expected != idx.bytes)
     {
         char buf[256];
@@ -1019,7 +1296,30 @@ bool loadIdx(const std::string& path, LoadedIdx& idx, std::string& error)
         idx.verts[static_cast<size_t>(i) * 3u + 2u] = getF32(raw.data() + cursor + 8);
         cursor += 12u;
     }
-    idx.indices.assign(raw.begin() + static_cast<long>(cursor), raw.end());
+    idx.indices.assign(raw.begin() + static_cast<long>(cursor),
+                       raw.begin() + static_cast<long>(cursor + idx.header.indexCount));
+    cursor += idx.header.indexCount;
+    if ((idx.header.fileFlags & msh::kFileFlagVertexAttributes) != 0u)
+    {
+        idx.normals.resize(static_cast<size_t>(idx.header.vertexCount) * 4u);
+        for (uint32_t i = 0; i < idx.header.vertexCount; ++i)
+        {
+            for (uint32_t k = 0; k < 4u; ++k)
+            {
+                idx.normals[static_cast<size_t>(i) * 4u + k] = static_cast<int8_t>(raw[cursor + k]);
+            }
+            cursor += 4u;
+        }
+        idx.uvs.resize(static_cast<size_t>(idx.header.vertexCount) * 2u);
+        for (uint32_t i = 0; i < idx.header.vertexCount; ++i)
+        {
+            idx.uvs[static_cast<size_t>(i) * 2u + 0u] =
+                static_cast<uint16_t>(raw[cursor + 0u] | (raw[cursor + 1u] << 8));
+            idx.uvs[static_cast<size_t>(i) * 2u + 1u] =
+                static_cast<uint16_t>(raw[cursor + 2u] | (raw[cursor + 3u] << 8));
+            cursor += 4u;
+        }
+    }
     return true;
 }
 
@@ -1096,9 +1396,9 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
     {
         return fail(error, "check 5/7: lodCount < 2");
     }
-    if (h.fileFlags != 0u)
+    if (h.fileFlags != msh::kFileFlagVertexAttributes)
     {
-        return fail(error, "check 7: fileFlags must be 0 for v1 output");
+        return fail(error, "check 7: fileFlags must be kFileFlagVertexAttributes for v2 output");
     }
     std::printf("[meshlet-split] check 7 header: ok (clusters=%u vertices=%u indices=%u lod=%u tris=%u bytes=%llu)\n",
                 h.clusterCount, h.vertexCount, h.indexCount, h.lodCount, h.sourceTriangles,
@@ -1243,10 +1543,33 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
         slice.reserve(vc);
         for (uint32_t k = 0; k < vc; ++k) { slice.push_back(vertexAt(idx.verts, c.vertexOffset + k)); }
         const Bounds b = computeBounds(slice);
-        if (b.center[0] != c.boundsCenter[0] || b.center[1] != c.boundsCenter[1] ||
-            b.center[2] != c.boundsCenter[2] || b.radius != c.boundsRadius)
+        if (level == 0u)
         {
-            return fail(error, "check 7: cluster bounds do not match its vertex slice");
+            // 叶子簇的球就是自己顶点算出来的，必须逐位相同。
+            if (b.center[0] != c.boundsCenter[0] || b.center[1] != c.boundsCenter[1] ||
+                b.center[2] != c.boundsCenter[2] || b.radius != c.boundsRadius)
+            {
+                return fail(error, "check 7: leaf cluster bounds do not match its vertex slice");
+            }
+        }
+        else
+        {
+            // 父层是「子层顶点并集」的保守球（决策 120）：判据只看每个顶点是否落在球内。
+            // 注意不能拿「切片自己的包围球」去比 (dist(center) + radius) —— 两个球都在
+            // 并集球里并不代表切片球被并集球包住（切片可以横跨并集球两侧）。
+            (void)b;
+            const double limit = static_cast<double>(c.boundsRadius) +
+                                 1e-4 * std::max(1.0, static_cast<double>(c.boundsRadius));
+            for (const Vec3& p : slice)
+            {
+                const double dx = static_cast<double>(p.x) - c.boundsCenter[0];
+                const double dy = static_cast<double>(p.y) - c.boundsCenter[1];
+                const double dz = static_cast<double>(p.z) - c.boundsCenter[2];
+                if (std::sqrt(dx * dx + dy * dy + dz * dz) > limit)
+                {
+                    return fail(error, "check 7: parent bounds do not contain its own vertex slice");
+                }
+            }
         }
 
         // Slice tables must be packed in file order (global table = concat).
@@ -1406,7 +1729,10 @@ bool verifyAll(const LoadedIdx& idx, const ObjMesh& mesh, const VerifyParams& vp
                 }
             }
 
-            const SimResult sim = simplifyUnion(pos, tris, verr, vp.maxVertices, vp.maxTriangles);
+            // 校验只比位置与三角形，属性传中性值即可（法线 +Y、UV 0）。
+            std::vector<Vec3> nrm(pos.size(), Vec3{0.0f, 1.0f, 0.0f});
+            std::vector<Vec2> uv(pos.size(), Vec2{0.0f, 0.0f});
+            const SimResult sim = simplifyUnion(pos, tris, nrm, uv, verr, vp.maxVertices, vp.maxTriangles);
             const msh::MeshletClusterPacked& parent = idx.clusters[parentBegin + p];
             const uint32_t pvc = msh::unpackVertexCount(parent.word0);
             const uint32_t ptc = msh::unpackTriangleCount(parent.word1);

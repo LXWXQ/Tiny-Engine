@@ -73,6 +73,9 @@ namespace tiny::meshletrender
         float positionScale[3] = {1.0f, 1.0f, 1.0f};
         float positionBias[3] = {0.0f, 0.0f, 0.0f};
         // 决策 119：资产 v1 没有 UV 段，先按包围盒 XZ 平面投影：uv = (p - bias) * scale，落在 [0,1]。
+        Buffer normalMatrix;        // 决策 120：set 2 binding 1，世界法线变换（inverse-transpose）
+        float normalMatrixCache[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                                       0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         float uvBias[2] = {0.0f, 0.0f};
         float uvScale[2] = {1.0f, 1.0f};
         uint32_t indexCount = 0u;
@@ -96,6 +99,7 @@ namespace tiny::meshletrender
             {
                 vkDestroyDescriptorPool(device, stateSetPool, nullptr);
             }
+            destroyBuffer(device, normalMatrix);
             if (stateSetLayout != VK_NULL_HANDLE)
             {
                 vkDestroyDescriptorSetLayout(device, stateSetLayout, nullptr);
@@ -276,11 +280,14 @@ namespace tiny::meshletrender
         // 决策 115：每顶点 8 字节 —— 位置按资产包围盒量化成 3 × uint16，簇号 1 × uint16
         // （42,347 簇，uint16 够）。16 字节版本每帧要被顶点阶段拉 20 MB。
         // 决策 119：再加 2 × uint16 的 UV（包围盒 XZ 投影），变成 12 字节。
+        // 决策 120（资产 v2）：再加上 4 × int8 的世界法线（w 是填充），16 字节。
+        // 法线全 0 表示资产没带属性段，着色器回退到逐面导数。
         struct PackedVertex
         {
             uint16_t position[3];
             uint16_t cluster;
             uint16_t uv[2];
+            int8_t normal[4];
         };
         std::vector<PackedVertex> expandedVertices;
         std::vector<uint32_t> expandedIndices;
@@ -311,13 +318,29 @@ namespace tiny::meshletrender
                         packed.position[axis] = static_cast<uint16_t>(clamped + 0.5f);
                     }
                     packed.cluster = static_cast<uint16_t>(c);
-                    for (uint32_t axis = 0u; axis < 2u; ++axis)
+                    const size_t globalVertex = static_cast<size_t>(cluster.vertexOffset) + v;
+                    if (asset.hasVertexAttributes() && asset.uvs.size() >= (globalVertex + 1u) * 2u)
                     {
-                        const uint32_t worldAxis = (axis == 0u) ? 0u : 2u;
-                        const float normalized =
-                            (asset.positions[source + worldAxis] - impl->uvBias[axis]) * impl->uvScale[axis];
-                        const float clamped = std::min(std::max(normalized, 0.0f), 1.0f);
-                        packed.uv[axis] = static_cast<uint16_t>(clamped * 65535.0f + 0.5f);
+                        packed.uv[0] = asset.uvs[globalVertex * 2u + 0u];
+                        packed.uv[1] = asset.uvs[globalVertex * 2u + 1u];
+                    }
+                    else
+                    {
+                        for (uint32_t axis = 0u; axis < 2u; ++axis)
+                        {
+                            const uint32_t worldAxis = (axis == 0u) ? 0u : 2u;
+                            const float normalized =
+                                (asset.positions[source + worldAxis] - impl->uvBias[axis]) * impl->uvScale[axis];
+                            const float clamped = std::min(std::max(normalized, 0.0f), 1.0f);
+                            packed.uv[axis] = static_cast<uint16_t>(clamped * 65535.0f + 0.5f);
+                        }
+                    }
+                    if (asset.hasVertexAttributes() && asset.normals.size() >= (globalVertex + 1u) * 4u)
+                    {
+                        packed.normal[0] = asset.normals[globalVertex * 4u + 0u];
+                        packed.normal[1] = asset.normals[globalVertex * 4u + 1u];
+                        packed.normal[2] = asset.normals[globalVertex * 4u + 2u];
+                        packed.normal[3] = 127;
                     }
                     expandedVertices.push_back(packed);
                 }
@@ -471,24 +494,33 @@ namespace tiny::meshletrender
             stateBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             stateBinding.descriptorCount = 1u;
             stateBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+            // 决策 120：binding 1 = 世界法线变换（std140 mat4），顶点阶段把 int8 法线转成世界法线。
+            VkDescriptorSetLayoutBinding normalBinding{};
+            normalBinding.binding = 1u;
+            normalBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            normalBinding.descriptorCount = 1u;
+            normalBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+            const VkDescriptorSetLayoutBinding stateBindings[2] = {stateBinding, normalBinding};
             VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
             setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            setLayoutInfo.bindingCount = 1u;
-            setLayoutInfo.pBindings = &stateBinding;
+            setLayoutInfo.bindingCount = 2u;
+            setLayoutInfo.pBindings = stateBindings;
             if (vkCreateDescriptorSetLayout(device, &setLayoutInfo, nullptr, &impl->stateSetLayout) != VK_SUCCESS)
             {
                 setError(error, "meshlet render: vkCreateDescriptorSetLayout failed");
                 impl->destroy();
                 return false;
             }
-            VkDescriptorPoolSize poolSize{};
-            poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            poolSize.descriptorCount = 2u;
+            VkDescriptorPoolSize poolSizes[2]{};
+            poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            poolSizes[0].descriptorCount = 2u;
+            poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            poolSizes[1].descriptorCount = 2u;
             VkDescriptorPoolCreateInfo poolInfo{};
             poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             poolInfo.maxSets = 2u;
-            poolInfo.poolSizeCount = 1u;
-            poolInfo.pPoolSizes = &poolSize;
+            poolInfo.poolSizeCount = 2u;
+            poolInfo.pPoolSizes = poolSizes;
             if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &impl->stateSetPool) != VK_SUCCESS)
             {
                 setError(error, "meshlet render: vkCreateDescriptorPool failed");
@@ -506,6 +538,14 @@ namespace tiny::meshletrender
                 impl->destroy();
                 return false;
             }
+
+            if (!createHostBuffer(device, physicalDevice, sizeof(impl->normalMatrixCache),
+                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, impl->normalMatrix, error))
+            {
+                impl->destroy();
+                return false;
+            }
+            std::memcpy(impl->normalMatrix.mapped, impl->normalMatrixCache, sizeof(impl->normalMatrixCache));
 
             if (globalSetLayout != VK_NULL_HANDLE)
             {
@@ -770,7 +810,7 @@ namespace tiny::meshletrender
             singleBinding.binding = 0u;
             singleBinding.stride = sizeof(PackedVertex);
             singleBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-            VkVertexInputAttributeDescription singleAttributes[2]{};
+            VkVertexInputAttributeDescription singleAttributes[3]{};
             singleAttributes[0].location = 0u;
             singleAttributes[0].binding = 0u;
             singleAttributes[0].format = VK_FORMAT_R16G16B16A16_UINT;
@@ -780,12 +820,17 @@ namespace tiny::meshletrender
             singleAttributes[1].binding = 0u;
             singleAttributes[1].format = VK_FORMAT_R16G16_UNORM;
             singleAttributes[1].offset = 8u;
+            singleAttributes[2].location = 2u;
+            singleAttributes[2].binding = 0u;
+            singleAttributes[2].format = VK_FORMAT_R8G8B8A8_SNORM;
+            singleAttributes[2].offset = 12u;
 
             VkPipelineVertexInputStateCreateInfo singleVertexInput{};
             singleVertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
             singleVertexInput.vertexBindingDescriptionCount = 1u;
             singleVertexInput.pVertexBindingDescriptions = &singleBinding;
             singleVertexInput.vertexAttributeDescriptionCount = 2u;
+            singleVertexInput.vertexAttributeDescriptionCount = 3u;
             singleVertexInput.pVertexAttributeDescriptions = singleAttributes;
 
             VkGraphicsPipelineCreateInfo singleInfo = pipelineInfo;
@@ -1027,16 +1072,33 @@ namespace tiny::meshletrender
         impl_->stateBuffer = stateBuffer;
         impl_->stateCount = stateCount;
         VkDescriptorBufferInfo info{stateBuffer, 0u, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet write{};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = impl_->stateSet;
-        write.dstBinding = 0u;
-        write.descriptorCount = 1u;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = &info;
-        vkUpdateDescriptorSets(impl_->device, 1u, &write, 0u, nullptr);
+        VkDescriptorBufferInfo normalInfo{impl_->normalMatrix.buffer, 0u, sizeof(impl_->normalMatrixCache)};
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = impl_->stateSet;
+        writes[0].dstBinding = 0u;
+        writes[0].descriptorCount = 1u;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[0].pBufferInfo = &info;
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = impl_->stateSet;
+        writes[1].dstBinding = 1u;
+        writes[1].descriptorCount = 1u;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[1].pBufferInfo = &normalInfo;
+        vkUpdateDescriptorSets(impl_->device, 2u, writes, 0u, nullptr);
         error.clear();
         return true;
+    }
+
+    void MeshletRenderPath::setNormalMatrix(const float matrix[16])
+    {
+        if (!impl_ || matrix == nullptr || impl_->normalMatrix.mapped == nullptr)
+        {
+            return;
+        }
+        std::memcpy(impl_->normalMatrixCache, matrix, sizeof(impl_->normalMatrixCache));
+        std::memcpy(impl_->normalMatrix.mapped, matrix, sizeof(impl_->normalMatrixCache));
     }
 
     VkBuffer MeshletRenderPath::indexBaseBuffer() const

@@ -99,6 +99,8 @@ namespace tiny::meshletrender
         // （决策 117 把 set 0 让给全局描述符集，决策 119 把 set 1 让给材质贴图集）。
         // stateCount 必须 >= clusterCount()，否则 VS 会越界读。失败返回 false 并写 error。
         bool bindClusterState(VkBuffer stateBuffer, uint32_t stateCount, std::string& error);
+        // 决策 120：资产 v2 的法线是物体空间 int8，VS 用这个矩阵（世界矩阵的逆转置）转成世界法线。
+        void setNormalMatrix(const float matrix[16]);
         // 单命令模式一条命令覆盖的索引数（= 全部簇的三角形 × 3）。
         uint32_t singleCommandIndexCount() const;
         // 一条命令画全表；state 里不可见的簇由 VS 退化掉。必须先 bindClusterState 成功。

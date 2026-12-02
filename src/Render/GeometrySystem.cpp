@@ -18,6 +18,7 @@
 #include <cstring>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 // P3-5：把几何 pass 的参数块交给构建期反射（TM-12 从 SSAO 扩到几何 pass）。
 // 下面这些常量由 tools/SpirvReflect.cpp 从 mrt.vert.spv / mrt.frag.spv 反射生成，
 // 是 GLSL 与 C++ 的唯一真值 —— 手写偏移一旦漂移就编译失败，而不是等画面错位。
@@ -1830,6 +1831,15 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         // 否则是「相机正前方 50 单位、占视口高度 80%」的预览姿态。剔除侧用的是同一个函数，
         // 两处再也不会漂移。
         const glm::mat4 model = meshletModelMatrix(frameInfo);
+        // 决策 120：资产 v2 的法线是物体空间 int8，VS 用世界矩阵的逆转置把它们转到世界空间。
+        {
+            const glm::mat3 normalBasis = glm::inverseTranspose(glm::mat3(model));
+            const float normalMatrix[16] = {normalBasis[0][0], normalBasis[0][1], normalBasis[0][2], 0.0f,
+                                            normalBasis[1][0], normalBasis[1][1], normalBasis[1][2], 0.0f,
+                                            normalBasis[2][0], normalBasis[2][1], normalBasis[2][2], 0.0f,
+                                            0.0f, 0.0f, 0.0f, 1.0f};
+            meshletRenderPath->setNormalMatrix(normalMatrix);
+        }
         const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
 
         float viewProjectionColumnMajor[16];

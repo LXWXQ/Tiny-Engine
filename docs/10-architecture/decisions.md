@@ -4415,3 +4415,88 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
 3. **逐像素验证要挑「口径应该一样」的那条对照臂**：这次用 UV=0 的逐簇臂对 plain（0.155%），
    而不是拿带贴图的 run 臂去对贴图前的截图（那本来就会全图在差，看不出到底是口径错还是内容本来就不同）。
 
+## 决策 120：P6 ④ 第十步 —— 资产 v2 把法线与 UV 写进文件，LOD 包围球改成保守球（2026-12-02）
+
+**问题**
+
+1. `clusters.idx v1` 只有位置和 u8 索引。法线靠片元里的 `cross(dFdx, dFdy)` 逐面重建，UV 靠运行时按包围盒做 XZ 平面投影
+   再乘一个手调的 `TINY_MESHLET_UV_TILING 8.0`。两者都是「猜」：曲面上的法线发刻、贴图比例与实际尺寸无关。
+2. 父层簇的包围球是「简化之后自己那几个顶点」算出来的，**不是子层顶点并集的保守球**。决策 118 的父簇连坐根因就在这里：
+   粗层的球可以比子层真实覆盖范围更小，判不可见时把整棵可见子树埋掉。
+3. 资产里没有 UV，就没法和普通绘制逐像素比；`p6-2m.obj` 更是连 `vt`/`vn` 都没有（`v=1002001 vt=0 vn=0`）。
+
+**做法（离线切分器 + 运行时各一半）**
+
+1. `src/Render/Meshlet.h` 加 `kFileFlagVertexAttributes = 1u << 0`、`kNormalBytes = 4u`、`kUvBytes = 4u`；
+   `kFileVersion` 仍是 1 —— 老资产 `fileFlags == 0` 照读，属性段由标志位决定。
+2. `tools/meshlet/meshlet_split.cpp`：`loadObj` 解析 `vt`/`vn`，每个接受的三角形记两个角索引；法线优先按文件 `vn`
+   在焊接顶点上平均、缺了才用面积加权几何法线；UV 取「每顶点第一个引用它的角」的文件 `vt`，并按
+   `src/Scene/Model.cpp:955-960` 的口径做 `v = 1 - v`；`v = 1 - v` 与「超出 0..1 的平铺 UV」都靠
+   `quantizeUNorm16()` 里的 `v - floor(v)` 折回（采样器 `addressMode` 是 REPEAT，见 `src/RHI/Texture.cpp:536`）。
+3. 父层保守球：`buildAll()` 在 `simplifyUnion()` **之前**先算 `computeBounds(子层顶点并集)`，存成 `RawCluster::covBounds`；
+   `serialize()` 写这个球（没有时回退 `computeBounds(c.pos)`）。`verifyAll` check 7 拆成两条：
+   叶子簇逐位等于自己切片算出来的球；父层只要求**每个切片顶点**都落在球内（不再拿「切片自己的球」去比 `dist + radius`，
+   两个球都在并集球里并不代表切片球被并集球包住）。
+4. 运行时 `src/Render/MeshletAsset.cpp` 按标志位多读两段（法线 `4 B/顶点`、UV `4 B/顶点`），`expected` 尺寸同步；
+   `MeshletAsset` 加 `normals`/`uvs`/`hasVertexAttributes()`。
+5. 运行时 `src/Render/MeshletRenderPath.cpp`：`PackedVertex` 12 → 16 字节（`pos 3×u16 + cluster u16 + uv 2×u16 + normal 4×i8`），
+   属性 loc 2 = `VK_FORMAT_R8G8B8A8_SNORM @ 12`；`set 2` 加 binding 1 = `mat4 normalMatrix`（`std140` UBO，host-visible，
+   每帧由 `GeometrySystem` 写 `glm::inverseTranspose(glm::mat3(model))`）。set 2 的池加 `UNIFORM_BUFFER`，
+   `bindClusterState()` 一次写两个描述符。
+6. 着色器：`meshlet.vert` 收 `inNormalPacked`，`vWorldNormal = normalize(mat3(normalMatrix) * objectNormal)`，
+   属性段缺失（全 0）时留 0；`meshlet.frag` 先看插值法线，长度为 0 才退回逐面导数。`TINY_MESHLET_UV_TILING` 8.0 → 1.0。
+
+**读数（Release / 120 帧 / 丢 10 / 中位 / 同一构建）**
+
+| 项 | 决策 119（v1 资产） | 决策 120（v2 资产） |
+| 资产字节 | 41,986,415 | 63,628,919（+21.6 MB = +8 B/顶点） |
+| 顶点 stride | 12 B | 16 B |
+| 全局顶点 | 2,705,313 | 2,705,313 |
+| plain `p6-2m` Geometry | 0.6533 | 0.6482 |
+| `p6-2m-meshlet-replace` Geometry | 0.4547 | **0.4479** |
+| `SceneGpuCull` | 0.0857 | **0.0852** |
+| GPU frame | — | 2.4686 vs plain 2.6316 |
+| 三角形 / 簇 / 命令 | 495,072 / 8,037 / 596 | 495,008 / 8,036 / 595 |
+
+⇒ 多带 4 字节顶点 + 逐顶点法线，几何反而快 0.007 ms（噪声内），相对 plain **-30.9%**。
+
+**视觉与校验**
+
+- `build-ninja\passtime\arm120-shots\replace-v2.png`（1920×1080，`[Validation] errors=0 warnings=0`）：
+  地面用真 UV 采样（`u` 0..0.999、`v` 0..0.999，1,000,000 个不同值），法线来自文件，不再有逐面「刻」的锯齿。
+- 与 plain 逐像素差 59.8% 是**预期的**：`p6-2m.obj` 没有 `vt`，普通绘制走 `Model.cpp:962-965` 的 `uv = (0,0)`，
+  整块地面采样同一个 texel；meshlet 臂用的是真实平面投影 UV。这条差异记录在 `--meshlet-per-cluster` 的对照里，
+  不能当成回归。
+- 法线口径对照：把插值法线临时关掉（`if (false && …)`）重渲染，与带法线版本只差 1,426 像素（0.069%）——
+  高度场这类几何上两种法线本来就接近，说明属性段没引入新的偏差。
+- 茶壶（有 `vt`/`vn`）：`teapot_v2.idx` 26,511 B / 21 簇 / 1,073 顶点；`--verify` 六项全 PASS；
+  属性段里有 528 个不同 UV，`f` 引用的 553 个 `vt` 里 156 个能逐位对上（其余是「同一焊接顶点的第二个 UV」被合并掉了）。
+- 向后兼容：`build\meshlet\teapot.idx` 与 `t_recheck.idx` 仍是 `fileFlags = 0` 的 v1 资产，在 v2 二进制下 `--meshlet-render-selftest`
+  依然 9 checks / 0 failures —— 属性段完全由标志位开关，老资产一行代码都不用改。
+- 自测：`--meshlet-selftest` 9,861 checks / 0 failures；`--meshlet-cull-selftest` 30 checks PASS；
+  `--meshlet-render-selftest build\meshlet\p6-2m.idx` 与 `…\teapot_v2.idx` 均 9 checks / 0 failures。
+
+**代价与边界**
+
+- 资产 +52%（21.6 MB），顶点表 12 → 16 B（每帧多拉 6 MB），换来的收益是法线与 UV 都变成资产里的真数据。
+- UV 接缝没处理：焊接键仍然只有位置，所以一个焊接顶点只能保留它第一个角的 UV。要在接缝处正确贴图，得把焊接键
+  扩成「位置 + uv 索引」，那会改簇的顶点数并影响 `check 2 sharing`。
+- 法线是物体空间 int8（±1/127 精度、每顶点归一化），法线矩阵走 set 2 binding 1；非均匀缩放下由逆转置保证正确。
+- `p6-2m` 仍没有真 UV（源网格没有 `vt`），它用的还是平面投影，只不过这次是离线写进资产、和运行时投影同构。
+
+**下一步**
+
+1. 焊接键加 UV 索引，解决接缝；顺带把「同一顶点多个 UV」的 397 个 `vt` 接回来。
+2. LOD 判据的第三层（2,017 簇）在 32x 之外仍选不中，需要按决策 116 的 `selectLodLevel` 重新标定 `kLodBaseRadiusPixels`。
+3. 阴影 / 可见性缓冲接 meshlet（决策 109 之后 HZB 没有生产者，这条是 P6 唯一还空着的验收项）。
+
+**三条教训**
+
+1. **能在格式里表达的信息不要留给运行时去猜**：法线和 UV 一旦进了资产，着色器里那句「用导数重建」就可以整段删掉，
+   而 UV tiling 这种手调常数也就跟着消失了。
+2. **校验要写「真正的语义」，不是「看起来相等的公式」**：包围球的包含性判据第一版写成
+   `dist(切片球心, 并集球心) + 切片半径 <= 并集半径`，数学上不成立（切片可以横跨并集球两侧），
+   一行一个顶点的判定才是对的。这次是靠 `--verify` 直接报错抓出来的。
+3. **压缩格式要在量化前把语义收敛好**：`uint16 UNORM` 装不下 0..1 之外的平铺 UV，但如果采样器是 REPEAT，
+   `v - floor(v)` 之后信息一点没丢 —— 先看采样器语义，再决定要不要换 `R16G16_SFLOAT`。
+

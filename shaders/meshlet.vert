@@ -5,6 +5,8 @@
 layout(location = 0) in uvec4 inPacked;
 // 决策 119：UV 也塞进顶点表（资产 v1 没有 UV 段，init 里按包围盒 XZ 投影成 uint16）。
 layout(location = 1) in vec2 inUv;
+// 决策 120：资产 v2 的逐顶点法线（int8 归一化），全 0 表示没有属性段。
+layout(location = 2) in vec4 inNormalPacked;
 #else
 layout(location = 0) in vec3 inPosition;
 #endif
@@ -30,6 +32,7 @@ layout(location = 2) out vec2 vUv;
 // 于是「一条命令画全表」不再需要 CPU 端逐簇写命令。
 // 决策 119：set 1 让给材质贴图集，剔除状态挪到 set 2。
 layout(std430, set = 2, binding = 0) readonly buffer ClusterState { uint state[]; };
+layout(std140, set = 2, binding = 1) uniform NormalMatrix { mat4 normalMatrix; };
 const uint kStateVisible = 1u << 0;
 const uint kStateEmitted = 1u << 1;
 #endif
@@ -45,7 +48,14 @@ void main()
 #endif
     vWorldPosition = inPosition;
     // v1 的 clusters.idx 还没有法线段，先用常量法线：等 P6-1v2 把法线带进来再换成逐顶点法线。
+#ifdef TINY_CLUSTER_STATE
+    // 资产 v2 带逐顶点法线时用真法线（物体空间 -> 世界），否则留 0 让片元着色器退回逐面导数。
+    const vec3 objectNormal = inNormalPacked.xyz;
+    vWorldNormal = (dot(objectNormal, objectNormal) > 1e-4) ? normalize(mat3(normalMatrix) * objectNormal)
+                                                           : vec3(0.0);
+#else
     vWorldNormal = vec3(0.0, 0.0, 1.0);
+#endif
 #ifdef TINY_CLUSTER_STATE
     // 要的是「本帧该画的那一批」= visible & emitted：visible 只是过了视锥，LOD 选中的是
     // emitted（cluster_cull.comp 的 stageSelect：emit = visible && !parentDead && agg >= level）。

@@ -523,3 +523,26 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 口径验证：`--meshlet-per-cluster`（`vUv` 恒 0）对 plain = mean 0.3953 / >8 3,217 像素（0.155%）⇒ 贴图采样与因子乘法与普通绘制一致。
 - 贴图成本：run 臂 +0.0017、逐簇 +0.0158（噪声内），full-index +0.018（每帧多拉 6 MB 顶点）。
 - 未结：UV 是包围盒平面投影（需资产 v2 真 UV）、normalMap 与 plain 一同关着、单材质槽位、emissive/AO 未接。
+
+### ④ 第十步：资产 v2 —— 法线 / UV 进文件，LOD 包围球改保守球（2026-12-02，决策 120）
+
+| 项 | 决策 119（v1） | 决策 120（v2） |
+|---|---|---|
+| `p6-2m.idx` | 41,986,415 B | 63,628,919 B |
+| 顶点 stride | 12 B | 16 B（pos 3×u16 + 簇 u16 + uv 2×u16 + 法线 4×i8） |
+| plain `p6-2m` Geometry | 0.6533 | 0.6482 |
+| `p6-2m-meshlet-replace` Geometry | 0.4547 | **0.4479**（相对 plain −30.9%） |
+| `SceneGpuCull` | 0.0857 | 0.0852 |
+| GPU frame | — | 2.4686（plain 2.6316） |
+| 三角形 / 簇 / 命令 | 495,072 / 8,037 / 596 | 495,008 / 8,036 / 595 |
+
+- 属性段：法线 `int8 ×4`（w 为填充）、UV `uint16 ×2`，都在 indices 之后；`fileFlags & kFileFlagVertexAttributes` 判定，v1 资产照读。
+- UV 量化前折回 `[0,1)`（采样器 REPEAT，`src/RHI/Texture.cpp:536`）；文件 `vt` 的 `v` 按 `src/Scene/Model.cpp:955-960` 取 `1 - v`。
+- 父层包围球改成「子层顶点并集」的球（`buildAll` 在 `simplifyUnion` 之前算），`--verify` 改成逐顶点包含判定。
+- 与 plain 逐像素差 59.8%：`p6-2m.obj` 没有 `vt`，普通绘制走 `uv = (0,0)`（`src/Scene/Model.cpp:962-965`）采样单 texel，
+  meshlet 用的是真平面投影 UV —— 预期差异，不是回归。
+- 法线口径对照（临时关掉插值法线）：1,426 像素 / 0.069% 差异。
+- 截图：`build-ninja\passtime\arm120-shots\replace-v2.png`、`replace-v2-deriv.png`、`plain.png`、`teapot-empty.png`。
+- 向后兼容：`teapot.idx` / `t_recheck.idx`（`fileFlags = 0`，v1）在 v2 二进制下 `--meshlet-render-selftest` 仍 9 checks / 0 failures。
+- 自测：`--meshlet-selftest` 9,861 / 0、`--meshlet-cull-selftest` 30 checks、`--meshlet-render-selftest`（p6-2m 与 teapot_v2）9 checks / 0。
+- 未结：UV 接缝（焊接键仍只有位置，一个顶点只留第一个角的 UV）、LOD 第三层 32x 之外选不中、阴影/可见性缓冲未接 meshlet。

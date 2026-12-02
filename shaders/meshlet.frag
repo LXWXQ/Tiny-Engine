@@ -5,7 +5,7 @@
 // 决策 119：UV 是按包围盒投影出来的归一化坐标（一个物体 = 0..1），乘这个系数才看得见图案。
 // 资产 v2 带上真 UV 之后，这里改回 1.0。
 #ifndef TINY_MESHLET_UV_TILING
-#define TINY_MESHLET_UV_TILING 8.0
+#define TINY_MESHLET_UV_TILING 1.0
 #endif
 
 // P6-3 装配：这批簇在几何 pass 的渲染作用域里画，所以必须按槽位写满
@@ -51,16 +51,17 @@ layout(location = 4) out vec2 outVelocity;
 
 void main()
 {
-    // 资产 v1 没有法线段（见 meshlet.vert 的注释）：用世界位置的屏幕导数算几何法线。
-    // 对高度场这一类几何它与逐顶点法线差别很小，比恒定的 (0,0,1) 强得多。
-    vec3 normal = cross(dFdx(vWorldPosition), dFdy(vWorldPosition));
-    if (dot(normal, normal) > 1.0e-20)
+    // 决策 120：资产 v2 带逐顶点法线（vWorldNormal 已由 VS 转到世界空间）；
+    // 没有属性段的 v1 资产里它是 0，这时退回世界位置的屏幕导数（逐面法线）。
+    vec3 normal = vWorldNormal;
+    if (dot(normal, normal) > 1.0e-8)
     {
         normal = normalize(normal);
     }
     else
     {
-        normal = normalize(vWorldNormal);
+        normal = cross(dFdx(vWorldPosition), dFdy(vWorldPosition));
+        normal = (dot(normal, normal) > 1.0e-20) ? normalize(normal) : vec3(0.0, 1.0, 0.0);
     }
     if (normal.y < 0.0)
     {
