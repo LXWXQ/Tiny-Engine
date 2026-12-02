@@ -13,6 +13,9 @@ param(
     [double]$MeshletLodBase = 0,
     [switch]$MeshletCheapFrag,
     [switch]$MeshletLodDebug,
+    # Decision 129: generic CVar assignments (name=value), forwarded as --set.
+    # One switch for every CVar, so a new tunable needs no new PassMedian parameter.
+    [string[]]$CVar = @(),
     [switch]$MeshletFullIndex,
     [switch]$MeshletReplace,
     [string]$Camera = "",
@@ -144,6 +147,9 @@ if ($MeshletLodBase -gt 0) {
 }
 if ($MeshletLodDebug) {
     $engineArgs += @("--meshlet-lod-debug")
+}
+foreach ($assignment in $CVar) {
+    $engineArgs += @("--set", $assignment)
 }
 
 $missing = @()

@@ -4978,3 +4978,58 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
    差 252 / 245 个像素纯粹是噪声，等于白测一轮。凡是「A/B 一个特性」的实验，先确认特性本身是 on。
 2. push constant 顶格（120 B）之后，新数据只能进 descriptor set；不要为了省一次绑定去压 push constant 的注释性字段。
 3. 静态场景只能证明「没画坏」，证明「有数据」必须给激励（运动相机）并找对照组（相机速度场）。
+
+## 决策 129：CVar 注册表落地 —— 一个 `--set` 覆盖所有可调项，坏参数在开窗口前就退出（2026-12-02）
+
+### 问题
+
+「加一个可调开关要改五处」是这一段的税：`main.cpp` 的解析分支、`Application` 的 `…Requested` 字段、
+`Application::initialize` 的注入、`src/Core/CliCatalog.cpp` 的说明行、`tools/PassMedian.ps1` 的专用开关。
+决策 127 的 `--meshlet-cheap-frag` 就漏过脚本那一处 —— 引擎能跑、基准脚本开不出来，A/B 直接做不了。
+而且这类开关**没有统一校验**：`--meshlet-lod-base abc` 会在 `std::stof` 抛异常，`--meshlet-instances 0`
+要到剔除 shader 里才出事。
+
+### 做法
+
+1. 新增 `src/Core/CVar.{h,cpp}`：`Registry` 单例持有 `Entry{ 名字 / 类型 / 默认值 / 范围 / 说明 / 当前值 }`，
+   `registerBool/registerInt/registerFloat/registerString` 四类；`set(name, text, error)` 是**唯一**的赋值入口
+   （类型解析 + 范围校验 + 未知名字），命令行、控制台、测试共用。
+2. `main.cpp` 加三个通用参数：`--set name=value`（可重复）、`--cvar-list`、`--cvar-selftest`。
+   `--set` 在**解析阶段**就校验并写入注册表，失败打印 `[cvar] …` 并 `return 2` —— 此时窗口、设备、
+   JobSystem 都还没建。
+3. 先迁三个 P6 分析开关验证通路：`r.meshlet.lodBase`（float 8~8192，缺省 128）、
+   `r.meshlet.cheapFrag`（bool）、`r.meshlet.lodDebug`（bool）。`Application::applyEngineCVars()` 把它们推给原
+   子系统，旧的 `--meshlet-lod-base` / `--meshlet-cheap-frag` / `--meshlet-lod-debug` 保持可用。
+4. `tools/PassMedian.ps1` 加 `-CVar "name=value"`（可多个），一次性转发成 `--set`。
+   从此**新加一个 CVar 不用动脚本**。
+
+### 读数与验证
+
+| 项目 | 结果 |
+| `--cvar-selftest` | `cvar: 26 checks, 0 failures`，exit 0 |
+| `--cvar-list` | 打印 3 项（名字 / 类型 / 当前值 / 说明） |
+| `--set r.meshlet.lodBase=192` vs `--meshlet-lod-base 192` | **完全同读数**：327 命令 / 3,654 簇 / 385,234 三角 / 1,155,702 VS |
+| `--set r.meshlet.cheapFrag=true` vs `--meshlet-cheap-frag` | 图差 431 px（0.021%，HUD 抖动级）；对贴图版差 61.5% ⇒ 通路真的生效 |
+| `--set r.meshlet.lodBase=99999` | `[cvar] "r.meshlet.lodBase" 超出范围 [8.000000, 8192.000000]：99999`，exit **2** |
+| `--set r.nope=1` | `[cvar] 未知的 CVar "r.nope"（用 --cvar-list 看全部 3 项）`，exit **2** |
+| PassMedian `-CVar` | 报告里 `- engine args: … --set r.meshlet.lodBase=192`，Geometry 0.4207 / cull 0.0849 |
+
+### 踩到的坑
+
+`Registry::registerX` 一开始每次都把「当前值」写成默认值。而 `applyEngineCVars()` 第一件事就是重新登记，
+于是 `--set` 刚写进去的 192 立刻被自己的登记打回 128 —— 现象是「命令没报错、读数就是不变」。
+改成 `fresh = (findIn(name) == nullptr)`，只有新建项才吃默认值；并把这条写进自检
+（`re-registration keeps current value`、`re-registration does not clobber a set value`）。
+
+### 代价与边界
+
+- 只迁了 3 个开关；其余 `--no-xxx` 仍在各自那五处，迁移是渐进的（每项：注册一行 + dispatch 一处）。
+- 控制台命令与 ini 持久化还没接（`Editor/panels/ConsolePanel.*` 现在只做日志过滤）。
+- 名字大小写不敏感，重复注册覆盖元数据但保留当前值 —— 这是热重载与 `applyEngineCVars` 的前提，测试里钉住了。
+
+### 下一步
+
+1. 把 meshlet 其余开关（`per-cluster` / `full-index` / `replace`）也迁进来，让 `PassMedian.ps1` 的 5 个专用
+   `-Meshlet*` 参数缩成一个 `-CVar`。
+2. 控制台接同一张表：输入 `r.meshlet.lodDebug 1` 直接生效（需要 `EditorState` 拿到 `FirstApp*`）。
+3. ini 持久化：把非默认值写回 `config/engine.json` 的 `cvar` 段，启动时先读文件再让命令行覆盖。

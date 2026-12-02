@@ -1,6 +1,7 @@
 #include "src/Core/Application.h"
 #include "src/Core/JobSystem.h"
 #include "Core/CliCatalog.h"
+#include "Core/CVar.h"
 #include "src/Core/Diagnostics.h"
 #include "src/Core/StartupLog.h"
 #include "src/Scene/EntityHandle.h"
@@ -226,7 +227,11 @@ bool audioSpatialTest = false;
     bool meshletCheapFrag = false;   // 决策 127：几何耗时归因（片元只写常量）
     // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
     float meshletLodBasePixels = 64.0f;
+    // 决策 129：--set name=value 收集起来，在装载资产之前统一经 CVar 注册表应用。
+    std::vector<std::string> cvarAssignments;
 
+    // 决策 129：CVar 表要在解析之前登记，--set 才能当场校验。
+    FirstApp::registerEngineCVars();
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -358,6 +363,56 @@ bool audioSpatialTest = false;
     if (arg == "--meshlet-lod-debug")   // 决策 121：LOD 选择器输入分布
     {
         meshletLodDebug = true;
+        continue;
+    }
+    // 决策 129：通用 CVar 入口。列表与自检都是早退块（不进窗口/设备）。
+    if (arg == "--cvar-list")
+    {
+        FirstApp::registerEngineCVars();
+        const auto& registry = tiny::cvar::Registry::instance();
+        std::printf("[cvar] %zu 项\n", registry.entries().size());
+        for (const tiny::cvar::Entry* entry : registry.sortedEntries())
+        {
+            std::string value;
+            switch (entry->type)
+            {
+            case tiny::cvar::Type::Bool:
+                value = entry->boolValue ? "true" : "false";
+                break;
+            case tiny::cvar::Type::Int:
+                value = std::to_string(entry->intValue);
+                break;
+            case tiny::cvar::Type::Float:
+                value = std::to_string(entry->floatValue);
+                break;
+            case tiny::cvar::Type::String:
+                value = entry->stringValue;
+                break;
+            }
+            std::printf("[cvar] %-24s %-7s = %-12s %s\n", entry->name.c_str(),
+                        tiny::cvar::Registry::typeName(entry->type), value.c_str(), entry->help.c_str());
+        }
+        return 0;
+    }
+    if (arg == "--cvar-selftest")
+    {
+        std::string report;
+        const bool ok = tiny::cvar::Registry::selfTest(report);
+        std::fputs(report.c_str(), ok ? stdout : stderr);
+        return ok ? 0 : 1;
+    }
+    if (arg == "--set" && i + 1 < argc)
+    {
+        // 解析阶段就校验（类型 / 范围 / 未知名），值先落进注册表：坏参数在开窗口、起线程之前
+        // 就返回 2，不会带着半套配置跑基准。
+        const std::string assignment = argv[++i];
+        std::string cvarError;
+        if (!tiny::cvar::Registry::instance().setFromAssignment(assignment, cvarError))
+        {
+            std::fprintf(stderr, "[cvar] %s\n", cvarError.c_str());
+            return 2;
+        }
+        cvarAssignments.push_back(assignment);
         continue;
     }
     if (arg == "--meshlet-instances" && i + 1 < argc)
@@ -1012,6 +1067,12 @@ diagOptions.cubeField = value;
     if (meshletLodDebug) app.setMeshletLodDebug(true);       // 决策 121：必须在装载资产之前
     if (meshletCheapFrag) app.setMeshletCheapFrag(true);     // 决策 127：必须在装载资产之前
     if (meshletLodBasePixels != 64.0f) app.setMeshletLodBasePixels(meshletLodBasePixels);
+    // 决策 129：--set 的赋值与上面的专用开关走同一条应用路径，所以「专用开关能做的事，
+    // --set 都能做」，脚本不必再为每个开关单独加参数。解析失败就早退：别带着半套配置跑基准。
+    if (!cvarAssignments.empty())
+    {
+        app.applyEngineCVars();
+    }
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);

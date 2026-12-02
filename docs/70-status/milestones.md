@@ -1009,3 +1009,9 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
 `shaders/meshlet.frag` 的 velocity 从决策 117 起一直是 0。这次把 set 2 的 UBO 扩到两块矩阵（法线 + 上一帧 MVP）、
 VS 输出本帧/上一帧裁剪位置、FS 做差；运动场景下逐像素速度场与相机速度场只差 0.008%，静态场景对基准图差 0.014%。
 阴影侧经查没有缺口（`recordCascade` 的逐模型回退会画被排除的模型），所以 ①「meshlet 功能补齐」到此为止。
+
+## ④ 第十九步：CVar 注册表落地，加开关从五处降到两处（2026-12-02，决策 129）
+
+`src/Core/CVar.{h,cpp}` 提供「名字 / 类型 / 默认值 / 范围 / 说明」一张表，`--set name=value` 是通用入口，
+解析阶段就校验（坏值 exit 2，不建窗口）。先迁 `r.meshlet.lodBase` / `cheapFrag` / `lodDebug` 验证：
+与专用开关读数逐项一致，`PassMedian -CVar` 让脚本从此不必为每个开关加参数。

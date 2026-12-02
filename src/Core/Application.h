@@ -80,6 +80,12 @@ public:
     void setMeshletReplace(bool on);
     void setMeshletLodDebug(bool on);
     void setMeshletLodBasePixels(float pixels);
+    // 决策 129：引擎级 CVar 注册表 —— "name=value" 通用入口，
+    // 专用开关与 --set 共用同一条应用路径（避免「加了开关忘了脚本」这类漂移）。
+    static void registerEngineCVars();
+    bool setCVar(const std::string& assignment, std::string& error);
+    // 把注册表里的当前值推给具体子系统（应用期调用，必须在装载资产之前）。
+    void applyEngineCVars();
     void setMeshletCheapFrag(bool on);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);

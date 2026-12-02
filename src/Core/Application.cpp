@@ -1,4 +1,5 @@
 #include "Application.h"
+#include "CVar.h"
 
 // Win32 文件对话框（编辑器 Open/Save 用）。
 // 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
@@ -2282,6 +2283,54 @@ void FirstApp::setMeshletFullIndex(bool on)
         return;
     }
     geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(on);
+}
+
+// 决策 129：CVar 表先落这几项（P6 的三个分析开关），验证「一条入口、五处同步」可行。
+// 其余开关按同样形状陆续迁过来：注册一行、dispatch 一行，就不再需要各自的命令行解析分支。
+void FirstApp::registerEngineCVars()
+{
+    auto& registry = tiny::cvar::Registry::instance();
+    registry.registerFloat("r.meshlet.lodBase", 128.0, 8.0, 8192.0,
+                           "LOD 0 对应的屏幕半径（像素）；越大越早切到粗层，缺省 128");
+    registry.registerBool("r.meshlet.cheapFrag", false,
+                          "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
+    registry.registerBool("r.meshlet.lodDebug", false,
+                          "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
+}
+
+void FirstApp::applyEngineCVars()
+{
+    registerEngineCVars();
+    const auto& registry = tiny::cvar::Registry::instance();
+    setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
+    setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
+    setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
+}
+
+bool FirstApp::setCVar(const std::string& assignment, std::string& error)
+{
+    registerEngineCVars();
+    auto& registry = tiny::cvar::Registry::instance();
+    if (!registry.setFromAssignment(assignment, error))
+    {
+        return false;
+    }
+    const std::size_t equals = assignment.find('=');
+    const std::string name = assignment.substr(0u, equals);
+    // 名字 -> 具体生效点。没列进来的 CVar 只更新注册表（纯观察项），不算错。
+    if (name == "r.meshlet.lodBase")
+    {
+        setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
+    }
+    else if (name == "r.meshlet.cheapFrag")
+    {
+        setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
+    }
+    else if (name == "r.meshlet.lodDebug")
+    {
+        setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
+    }
+    return true;
 }
 
 void FirstApp::setMeshletLodDebug(bool on)

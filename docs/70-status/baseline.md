@@ -674,3 +674,17 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 运动截图需临时把 `config/engine.json` 的 `motionBlur.enabled` / `taa.enabled` 打开（默认 false），测完必须还原。
 - 自测：`--meshlet-selftest` 9858 checks / 0 failures、`--meshlet-cull-selftest` 30 checks、`--meshlet-render-selftest` PASS。
 - 未结：上一帧 MVP 用 CPU 缓存，与 TAA 的 `previousProjectionView` 可能差一帧；逐簇臂速度仍为 0（不替换绘制）。
+
+### ④ 第十九步：CVar 注册表（2026-12-02，决策 129）
+
+| 项目 | 结果 |
+| `--cvar-selftest` | 26 checks / 0 failures |
+| `--set r.meshlet.lodBase=192` vs `--meshlet-lod-base 192` | 327 命令 / 3,654 簇 / 385,234 三角（完全一致） |
+| `--set r.meshlet.cheapFrag=true` vs legacy | 图差 431 px（0.021%），对贴图版差 61.5% |
+| 坏值 / 未知名 | `[cvar] …` + exit 2（窗口、设备、JobSystem 都未创建） |
+| PassMedian `-CVar` | `- engine args: … --set r.meshlet.lodBase=192`；Geometry 0.4207 / cull 0.0849 |
+
+- 收入 `src/Core/CVar.{h,cpp}`（注册表 + 唯一赋值入口），`main.cpp` 的 `--set` / `--cvar-list` / `--cvar-selftest`，
+  `Application::registerEngineCVars()` / `applyEngineCVars()`，`tools/PassMedian.ps1` 的 `-CVar`。
+- 已迁 3 项：`r.meshlet.lodBase`、`r.meshlet.cheapFrag`、`r.meshlet.lodDebug`；其余开关仍是各自五处。
+- 未结：控制台命令、ini 持久化、其余 meshlet 开关迁移。
