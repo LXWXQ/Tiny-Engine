@@ -30,6 +30,8 @@ namespace tiny::meshlet
         uint32_t viewportWidth = 0;
         uint32_t viewportHeight = 0;
         uint32_t lodBias = 0;
+        // 决策 121：LOD 0 对应的屏幕半径（像素）；<= 1 时用 64 的编译期默认。
+        float lodBasePixels = 64.0f;
         uint32_t flags = kCullViewFlagFrustum;
     };
 

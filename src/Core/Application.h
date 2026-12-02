@@ -78,6 +78,8 @@ public:
     void setMeshletFullIndex(bool on);
     // 决策 116：meshlet 替换绘制（场景里同名模型退出合并批次，由 meshlet 用它的世界矩阵画）。
     void setMeshletReplace(bool on);
+    void setMeshletLodDebug(bool on);
+    void setMeshletLodBasePixels(float pixels);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。
@@ -123,6 +125,8 @@ void setCsmEnabled(bool enabled);
 uint32_t meshletDebugInstancesRequested = 1u;
     bool meshletPerClusterRequested = false;
     bool meshletFullIndexRequested = false;
+    bool meshletLodDebugRequested = false;
+    float meshletLodBasePixelsRequested = 0.0f;
     bool meshletReplaceRequested = false;
     bool meshletRenderRequested = false;
     std::string meshletRenderAssetPath;

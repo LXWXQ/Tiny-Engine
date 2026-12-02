@@ -54,6 +54,10 @@ public:
     // 退出合并批次，改由 meshlet 用它的世界矩阵画 —— 这是「meshlet 代替普通绘制」
     // 的验收臂，也是 LOD 过渡场景的基础。
     void setMeshletReplace(bool on) { meshletReplace = on; }
+    // 决策 121 探针：LOD 选择器的输入分布（只打印，不影响渲染）。
+    void setMeshletLodDebug(bool on) { meshletLodDebug = on; }
+    // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
+    void setMeshletLodBasePixels(float pixels) { meshletLodBasePixels = pixels; }
     bool meshletReplace = false;
     // P6-3 装配（第二步）：整批簇的直接/间接绘制。默认关；关时 render() 里这段一行都不执行。
     void setMeshletRenderEnabled(bool enabled) { meshletRenderEnabled = enabled; }
@@ -137,6 +141,12 @@ private:
     bool meshletSingleCommandReady = false;
     // 决策 114 起的缺省臂：run 合并命令（需要 indexBase 表 + 剔除侧 run 阶段）。
     bool meshletRunCommandReady = false;
+    // 决策 121 探针：资产装载时留一份每簇包围球与层级，LOD 选择器就能在 CPU 侧复刻（只统计、不参与渲染）。
+    bool meshletLodDebug = false;
+    float meshletLodBasePixels = 64.0f;
+    std::vector<glm::vec4> meshletLodSpheres;
+    std::vector<uint32_t> meshletLodLevels;
+    uint32_t meshletLodLevelCount = 0u;
     // 决策 116：替换绘制的匹配键（meshlet 资产文件名，小写、去扩展名）与解析结果。
     // 每帧最多解析一次，剔除与绘制两处共用同一矩阵（meshletModelMatrix）。
     std::string meshletReplaceKey;

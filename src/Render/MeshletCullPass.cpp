@@ -170,7 +170,7 @@ namespace
     }
 
     // level 0 is the finest (leaves); a larger screen radius means a finer level.
-    uint32_t selectLodLevel(float pixelRadius, uint32_t lodBias, uint32_t levelCount)
+    uint32_t selectLodLevel(float pixelRadius, float basePixels, uint32_t lodBias, uint32_t levelCount)
     {
         if (levelCount <= 1u)
         {
@@ -179,7 +179,8 @@ namespace
         uint32_t level = 0u;
         if (pixelRadius > 0.0f && std::isfinite(pixelRadius))
         {
-            const float ratio = kLodBaseRadiusPixels / pixelRadius;
+            const float base = (basePixels > 1.0f) ? basePixels : kLodBaseRadiusPixels;
+            const float ratio = base / pixelRadius;
             while (level + 1u < levelCount && ratio >= static_cast<float>(1u << (level + 1u)))
             {
                 ++level;
@@ -620,10 +621,12 @@ namespace
         float hzbHeight;
         uint32_t mode;
         uint32_t debugInstances;
+        float lodBasePixels;
     };
-    static_assert(sizeof(CullPushConstants) == 116u, "cluster_cull.comp 的 push constant 必须是 116 字节");
+    static_assert(sizeof(CullPushConstants) == 120u, "cluster_cull.comp 的 push constant 必须是 120 字节");
     static_assert(offsetof(CullPushConstants, mode) == 108u, "mode 之后只剩 debugInstances 一个字段");
     static_assert(offsetof(CullPushConstants, debugInstances) == 112u, "debugInstances 必须在 mode 之后");
+    static_assert(offsetof(CullPushConstants, lodBasePixels) == 116u, "lodBasePixels 必须在 debugInstances 之后");
 
     struct GpuBuffer
     {
@@ -891,7 +894,7 @@ void MeshletCullPass::cullCpu(const MeshletCullView& view,
             }
             const float pixelRadius = screenRadiusPixels(view.viewProjection, leaf.boundsCenter, leaf.boundsRadius,
                                                          view.viewportHeight);
-            agg[0][i] = selectLodLevel(pixelRadius, view.lodBias, bands.count);
+            agg[0][i] = selectLodLevel(pixelRadius, view.lodBasePixels, view.lodBias, bands.count);
         }
         for (uint32_t level = 1u; level < bands.count; ++level)
         {
@@ -1741,6 +1744,7 @@ bool MeshletCullPass::selfTest(std::string& report) const
             push.maxCommands = inputs.maxCommands;
             push.flags = view.flags;
             push.lodBias = view.lodBias;
+    push.lodBasePixels = view.lodBasePixels;
             push.viewportHeight = static_cast<float>(view.viewportHeight);
             push.hzbWidth = useHzb ? view.hzbTexelX : 0.0f;
             push.hzbHeight = useHzb ? view.hzbTexelY : 0.0f;

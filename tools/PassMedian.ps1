@@ -10,6 +10,8 @@ param(
     # Cost-model probe forwarded to --meshlet-instances (1 = off). >1 draws each
     # visible cluster N times: cluster count unchanged, per-vertex work x N.
     [int]$MeshletInstances = 1,
+    [double]$MeshletLodBase = 0,
+    [switch]$MeshletLodDebug,
     [switch]$MeshletFullIndex,
     [switch]$MeshletReplace,
     [string]$Camera = "",
@@ -33,6 +35,7 @@ param(
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletInstances 2
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletPerCluster
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletFullIndex
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-replace -MeshletLodBase 192
 #
 # Method: --selftest N --gpu-timing-csv, then drop the first -DropFrames frames
 # (pipeline cache warmup, first-frame allocations, shader compile) and take the
@@ -131,6 +134,12 @@ if ($MeshletFullIndex) {
 }
 if ($MeshletReplace) {
     $engineArgs += @("--meshlet-replace")
+}
+if ($MeshletLodBase -gt 0) {
+    $engineArgs += @("--meshlet-lod-base", [string]$MeshletLodBase)
+}
+if ($MeshletLodDebug) {
+    $engineArgs += @("--meshlet-lod-debug")
 }
 
 $missing = @()

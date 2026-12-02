@@ -104,6 +104,8 @@ layout(push_constant) uniform Push
     // 簇数不变、每簇顶点/图元工作翻 N 倍，用来区分「每簇 fixed cost」与「每顶点成本」。
     // 默认 1；> 1 时画面是错的（同一簇画 N 遍），只用于计时。
     uint debugInstances;
+    // 决策 121：LOD 0 对应的屏幕半径（像素），0 表示用编译期默认 64。
+    float lodBasePixels;
 } pc;
 
 const uint kFlagFrustum = 1u << 0;
@@ -207,7 +209,8 @@ uint selectLodLevel(float pixelRadius, uint levelCount)
     uint level = 0u;
     if (pixelRadius > 0.0 && !isinf(pixelRadius) && !isnan(pixelRadius))
     {
-        float ratio = kLodBaseRadiusPixels / pixelRadius;
+        const float basePixels = (pc.lodBasePixels > 1.0) ? pc.lodBasePixels : kLodBaseRadiusPixels;
+        float ratio = basePixels / pixelRadius;
         while (level + 1u < levelCount && ratio >= float(1u << (level + 1u)))
         {
             ++level;

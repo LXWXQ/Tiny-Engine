@@ -221,6 +221,10 @@ bool audioSpatialTest = false;
     bool meshletFullIndex = false;
     // 决策 116：替换绘制 —— 场景里与 meshlet 资产同名的模型退出合并批次，改由 meshlet 画。
     bool meshletReplace = false;
+    // 决策 121 探针：打印 LOD 选择器的输入分布（每 30 帧一次）。
+    bool meshletLodDebug = false;
+    // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
+    float meshletLodBasePixels = 64.0f;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -340,6 +344,16 @@ bool audioSpatialTest = false;
         continue;
     }
     // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
+    if (arg == "--meshlet-lod-base" && i + 1 < argc)   // 决策 121：LOD 0 的屏幕半径
+    {
+        meshletLodBasePixels = std::stof(argv[++i]);
+        continue;
+    }
+    if (arg == "--meshlet-lod-debug")   // 决策 121：LOD 选择器输入分布
+    {
+        meshletLodDebug = true;
+        continue;
+    }
     if (arg == "--meshlet-instances" && i + 1 < argc)
     {
         meshletInstances = static_cast<std::uint32_t>(std::stoul(argv[++i]));
@@ -989,6 +1003,8 @@ diagOptions.cubeField = value;
     if (meshletPerCluster) app.setMeshletPerCluster(true);   // 必须在装载资产之前
     if (meshletFullIndex) app.setMeshletFullIndex(true);     // 必须在装载资产之前
     if (meshletReplace) app.setMeshletReplace(true);         // 决策 116：替换绘制
+    if (meshletLodDebug) app.setMeshletLodDebug(true);       // 决策 121：必须在装载资产之前
+    if (meshletLodBasePixels != 64.0f) app.setMeshletLodBasePixels(meshletLodBasePixels);
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
     if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);

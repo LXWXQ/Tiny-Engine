@@ -546,3 +546,25 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 向后兼容：`teapot.idx` / `t_recheck.idx`（`fileFlags = 0`，v1）在 v2 二进制下 `--meshlet-render-selftest` 仍 9 checks / 0 failures。
 - 自测：`--meshlet-selftest` 9,861 / 0、`--meshlet-cull-selftest` 30 checks、`--meshlet-render-selftest`（p6-2m 与 teapot_v2）9 checks / 0。
 - 未结：UV 接缝（焊接键仍只有位置，一个顶点只留第一个角的 UV）、LOD 第三层 32x 之外选不中、阴影/可见性缓冲未接 meshlet。
+
+### ④ 第十一步：LOD 阈值标定 —— 缺省 64 是在空转，抬上去却会裂（2026-12-02，决策 121）
+
+| base | 命令 | 可见簇 | 三角形 | Geometry | SceneGpuCull | 对全 L0 参考的差异 |
+|---|---|---|---|---|---|---|
+| 8（全 L0 参考） | — | 8,995 | 557,491 | — | — | 基准 |
+| **64（缺省）** | 595 | 8,036 | 495,008 | **0.4484** | 0.0846 | 0.14% |
+| 128 | 439 | 4,136 | 237,168 | 0.3917 | 0.0845 | 0.94% |
+| 192 | 449 | 3,355 | 184,897 | 0.3878 | 0.0878 | 1.89% |
+| 256 | 446 | 3,147 | 170,553 | — | — | 2.99% |
+
+- `--meshlet-lod-debug` 输入分布：`clusters/level: L0 32264 L1 8066 L2 2017`、`leaf pixelRadius px: med 30.43 p90 153.05`、
+  `base 64: L0 96.4% L1 3.6% L2 0.0%` ⇒ 缺省阈值下 LOD 基本空转。
+- 地形视角（`--camera -4.6485233,20,0.0523994,0.3507974,-17.3302765`）逐像素对全 L0 参考：
+  base 128 = 6.38%、base 192 = 11.67%、**强制全 L2 = 38.39%**，且都是黑色缝隙/碎块。
+- 真因在资产侧：`tools/meshlet/meshlet_split.cpp:703 simplifyUnion()` 只做最短边坍缩、没有边界锁定，
+  相邻组各简化共享边 ⇒ 粗层之间对不上。跨层 T-junction 只是叠加项。
+- 新探针：`--meshlet-lod-base <px>`（推常量 `lodBasePixels`，116 → 120 字节）与 `--meshlet-lod-debug`；
+  缺省仍是 64，因为抬上去的画面是坏的。
+- 截图：`build-ninja\passtime\arm121-shots\{base8,base64,base128,base192,base256}.png`、
+  `terrain{8,128,192,L2only}.png`、`cmp8-vs-128.png`、`cmp-terrain.png`、`cmp-L2only.png`。
+- 未结：切分器边界锁定 → 层内无缝；层间 T-junction 需裙边或缝合；两件都做完再重新扫阈值。

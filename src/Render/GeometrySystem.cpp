@@ -14,6 +14,8 @@
 #include "Render/MeshletCullPass.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cctype>
 #include <cstring>
 #include <glm/gtc/type_ptr.hpp>
@@ -655,6 +657,22 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
     }
     meshletRenderPath = std::move(renderPath);
 
+    // 决策 121：把每簇的局部包围球与层级留一份在 CPU 侧 —— LOD 探针要复刻
+    // shaders/cluster_cull.comp 的 leafTarget()，不改着色器也能拿到选择器的输入分布。
+    meshletLodSpheres.clear();
+    meshletLodLevels.clear();
+    meshletLodLevelCount = 0u;
+    meshletLodSpheres.reserve(asset.clusters.size());
+    meshletLodLevels.reserve(asset.clusters.size());
+    for (const tiny::meshlet::MeshletClusterPacked& cluster : asset.clusters)
+    {
+        meshletLodSpheres.push_back(glm::vec4(cluster.boundsCenter[0], cluster.boundsCenter[1],
+                                              cluster.boundsCenter[2], cluster.boundsRadius));
+        const uint32_t level = tiny::meshlet::unpackLodLevel(cluster.word1);
+        meshletLodLevels.push_back(level);
+        meshletLodLevelCount = std::max(meshletLodLevelCount, level + 1u);
+    }
+
     // 决策 116：替换绘制的匹配键 = meshlet 资产文件名（去目录、去扩展名、转小写）。
     // 场景里的实体带的是原始网格路径（p6-2m.obj），资产名（p6-2m.idx）与它同 stem。
     {
@@ -866,8 +884,83 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     cullView.viewportWidth = viewportExtent.width;
     cullView.viewportHeight = viewportExtent.height;
     cullView.lodBias = 0u;
+    cullView.lodBasePixels = (meshletLodBasePixels > 1.0f) ? meshletLodBasePixels : 64.0f;
     cullView.flags = tiny::meshlet::kCullViewFlagFrustum | tiny::meshlet::kCullViewFlagLod;
 
+    // 决策 121 探针：LOD 选择器的输入分布（--meshlet-lod-debug，每 30 帧一次）。
+    // 复刻 leafTarget()：pixelRadius = radius * 0.5 * viewportHeight * scaleY / clipW，
+    // 再按 ratio = base / pixelRadius 逐级下探。base 是手调常数，所以这里给出几组候选下的直方图。
+    if (meshletLodDebug && !meshletLodSpheres.empty() && (frameInfo.frameNumber % 30u) == 0u)
+    {
+        const float* vp = cullView.viewProjection;   // 列主序：vp[col * 4 + row]
+        const float scaleY = std::sqrt(vp[1] * vp[1] + vp[5] * vp[5] + vp[9] * vp[9]);
+        const float bases[5] = { 64.0f, 96.0f, 128.0f, 192.0f, 256.0f };
+        const uint32_t levelCount = (meshletLodLevelCount > 0u) ? meshletLodLevelCount : 1u;
+        std::vector<uint32_t> perLevel(levelCount, 0u);
+        std::vector<std::vector<uint32_t>> hist(5u, std::vector<uint32_t>(levelCount, 0u));
+        std::vector<float> radii;
+        radii.reserve(meshletLodSpheres.size() / 4u + 1u);
+        for (std::size_t cluster = 0u; cluster < meshletLodSpheres.size(); ++cluster)
+        {
+            ++perLevel[meshletLodLevels[cluster]];
+            if (meshletLodLevels[cluster] != 0u)
+            {
+                continue;   // 只统计叶子簇：GPU 也是先由叶子算目标层级，再向上聚合
+            }
+            const glm::vec4& sphere = meshletLodSpheres[cluster];
+            const float clipW = vp[3] * sphere.x + vp[7] * sphere.y + vp[11] * sphere.z + vp[15];
+            const float pixelRadius = (clipW > 1.0e-6f)
+                                          ? (sphere.w * 0.5f * static_cast<float>(cullView.viewportHeight) * scaleY / clipW)
+                                          : 0.0f;
+            radii.push_back(pixelRadius);
+            for (uint32_t candidate = 0u; candidate < 5u; ++candidate)
+            {
+                uint32_t level = 0u;
+                if (pixelRadius > 0.0f)
+                {
+                    const float ratio = bases[candidate] / pixelRadius;
+                    while (level + 1u < levelCount && ratio >= static_cast<float>(1u << (level + 1u)))
+                    {
+                        ++level;
+                    }
+                }
+                ++hist[candidate][level];
+            }
+        }
+        std::vector<float> sorted = radii;
+        std::sort(sorted.begin(), sorted.end());
+        auto percentile = [&sorted](float fraction) {
+            if (sorted.empty())
+            {
+                return 0.0f;
+            }
+            const std::size_t index =
+                static_cast<std::size_t>(fraction * static_cast<float>(sorted.size() - 1u) + 0.5f);
+            return sorted[std::min(index, sorted.size() - 1u)];
+        };
+        std::printf("[dbg121] viewport %ux%u | levels %u | clusters/level:", cullView.viewportWidth,
+                    cullView.viewportHeight, levelCount);
+        for (uint32_t level = 0u; level < levelCount; ++level)
+        {
+            std::printf(" L%u %u", level, perLevel[level]);
+        }
+        std::printf("\n");
+        std::printf("[dbg121] leaf pixelRadius px: min %.2f p10 %.2f med %.2f p90 %.2f max %.2f | leaves %u\n",
+                    percentile(0.0f), percentile(0.1f), percentile(0.5f), percentile(0.9f),
+                    percentile(1.0f), static_cast<uint32_t>(radii.size()));
+        for (uint32_t candidate = 0u; candidate < 5u; ++candidate)
+        {
+            const float total = static_cast<float>(radii.empty() ? 1u : radii.size());
+            std::printf("[dbg121] base %.0f:", bases[candidate]);
+            for (uint32_t level = 0u; level < levelCount; ++level)
+            {
+                const float share = 100.0f * static_cast<float>(hist[candidate][level]) / total;
+                std::printf(" L%u %.1f%%", level, share);
+            }
+            std::printf("\n");
+        }
+        std::fflush(stdout);
+    }
     tiny::meshlet::MeshletCullInputs inputs{};
     inputs.cmd = commandBuffer;
     inputs.clusterBuffer = meshletRenderPath->clusterBuffer();
