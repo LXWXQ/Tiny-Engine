@@ -1,4 +1,4 @@
-#include "RHI/RenderGraphBlackboard.h"
+﻿#include "RHI/RenderGraphBlackboard.h"
 #include "Render/FramePayloads.h"
 #include "GeometrySystem.h"
 
@@ -94,7 +94,7 @@ GeometrySystem::GeometrySystem(Device& device, VkFormat depthFormat,
                                TerrainMeshArena* terrainMeshArena)
     : vulkanDevice(device), depthFormat(depthFormat),
       sceneGpuBatch(sceneGpuBatch), sceneInstanceSetLayout(sceneInstanceSetLayout),
-      globalSetLayout(globalSetLayout),
+      globalSetLayout(globalSetLayout), materialSetLayout(materialSetLayout),
       terrainMeshArena(terrainMeshArena)
 {
     createPipelineLayout(globalSetLayout, materialSetLayout, terrainSetLayout, sceneInstanceSetLayout);
@@ -648,7 +648,7 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
                                       ? *uploadFamilies.graphicsFamily
                                       : 0u;
     if (!renderPath->init(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), asset, error,
-                          vulkanDevice.getGraphicsQueue(), uploadFamily, globalSetLayout))
+                          vulkanDevice.getGraphicsQueue(), uploadFamily, globalSetLayout, materialSetLayout))
     {
         return false;
     }
@@ -1840,6 +1840,11 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         VkDescriptorSet meshletGlobalSet = (frameInfo.descriptorManager != nullptr)
             ? frameInfo.descriptorManager->getGlobalSet(frameInfo.frameInFlightIndex)
             : VK_NULL_HANDLE;
+        // 决策 119：set 1 = 材质贴图集（4 个 bindless 数组），剔除状态在 set 2。
+        // 与普通绘制共用同一个 bindless 集（mrt.frag 与 meshlet.frag 的数组布局完全一致）。
+        VkDescriptorSet meshletMaterialSet = (frameInfo.descriptorManager != nullptr)
+            ? frameInfo.descriptorManager->getMaterialSet()
+            : VK_NULL_HANDLE;
         const bool meshletMaterialValid = meshletReplacementValid && meshletReplacementMaterialSlot != 0xFFFFFFFFu;
         const uint32_t meshletMaterialId = meshletMaterialValid ? meshletReplacementMaterialSlot : 0u;
 
@@ -1860,12 +1865,12 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                                                     meshletRenderPath->gpuCounterBuffer(
                                                         frameInfo.frameInFlightIndex),
                                                     meshletRenderPath->indirectCommandCount(),
-                                                    meshletGlobalSet, meshletMaterialId, meshletMaterialValid);
+                                                    meshletGlobalSet, meshletMaterialSet, meshletMaterialId, meshletMaterialValid);
             }
             else if (meshletSingleCommandReady && meshletRenderPath->singleCommandEnabled())
             {
                 // 决策 111 探针：一条命令画全表，可见簇仍由 compute 写进 state[]。
-                meshletRenderPath->recordSingle(commandBuffer, viewProjectionColumnMajor, tint, meshletGlobalSet,
+                meshletRenderPath->recordSingle(commandBuffer, viewProjectionColumnMajor, tint, meshletGlobalSet, meshletMaterialSet,
                                                 meshletMaterialId, meshletMaterialValid);
             }
             else
@@ -1873,7 +1878,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                 meshletRenderPath->recordIndirect(commandBuffer, viewProjectionColumnMajor, tint,
                                                   meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex),
                                                   meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex),
-                                                  meshletRenderPath->indirectCommandCount(), meshletGlobalSet,
+                                                  meshletRenderPath->indirectCommandCount(), meshletGlobalSet, meshletMaterialSet,
                                                   meshletMaterialId, meshletMaterialValid);
             }
             frameInfo.telemetry.drawCalls += 1u;
@@ -1881,7 +1886,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         }
         if (!drewByGpuCull)
         {
-            meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint, meshletGlobalSet,
+            meshletRenderPath->record(commandBuffer, viewProjectionColumnMajor, tint, meshletGlobalSet, meshletMaterialSet,
                                       meshletMaterialId, meshletMaterialValid);
             frameInfo.telemetry.drawCalls += 1u;
             frameInfo.telemetry.triangles += meshletRenderPath->indexCount() / 3u;

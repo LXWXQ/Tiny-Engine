@@ -1,5 +1,13 @@
 #version 450
 
+#extension GL_EXT_nonuniform_qualifier : require
+
+// 决策 119：UV 是按包围盒投影出来的归一化坐标（一个物体 = 0..1），乘这个系数才看得见图案。
+// 资产 v2 带上真 UV 之后，这里改回 1.0。
+#ifndef TINY_MESHLET_UV_TILING
+#define TINY_MESHLET_UV_TILING 8.0
+#endif
+
 // P6-3 装配：这批簇在几何 pass 的渲染作用域里画，所以必须按槽位写满
 // Position / Normal / Albedo / PBR / Velocity 五个附件，否则延迟光照读不到。
 //
@@ -10,6 +18,14 @@
 // 雾由延迟光照按 G-Buffer 位置算，所以只要位置写对就自动一致。
 layout(location = 0) in vec3 vWorldPosition;
 layout(location = 1) in vec3 vWorldNormal;
+layout(location = 2) in vec2 vUv;
+
+// 决策 119：set 1 = 渲染器的材质贴图集（与 mrt.frag 的 4 个 bindless 数组同一布局），
+// 剔除状态因此挪到 set 2（见 meshlet.vert）。normalMaps 这一步不用（mrt.frag 里也关着）。
+layout(set = 1, binding = 0) uniform sampler2D albedoMaps[];
+layout(set = 1, binding = 1) uniform sampler2D normalMaps[];
+layout(set = 1, binding = 2) uniform sampler2D metallicMaps[];
+layout(set = 1, binding = 3) uniform sampler2D roughnessMaps[];
 
 // 布局与 mrt.frag 的 MaterialFactorBlock 完全一致：
 // 下标 matId * 2 = baseColor，matId * 2 + 1 = (metallic, roughness, ...)。
@@ -57,10 +73,12 @@ void main()
     if (pc.material.y > 0.5)
     {
         const uint matId = uint(pc.material.x + 0.5);
-        albedo = materialFactors.factors[matId * 2u].rgb;
+        // 与 mrt.frag 同口径：albedo = 贴图 × baseColorFactor；metallic 取 B、roughness 取 G，再乘因子。
+        const vec2 uv = vUv * TINY_MESHLET_UV_TILING;
+        albedo = texture(albedoMaps[nonuniformEXT(matId)], uv).rgb * materialFactors.factors[matId * 2u].rgb;
         const vec2 metalRough = materialFactors.factors[matId * 2u + 1u].xy;
-        metallic = metalRough.x;
-        roughness = metalRough.y;
+        metallic = texture(metallicMaps[matId], uv).b * metalRough.x;
+        roughness = clamp(texture(roughnessMaps[matId], uv).g * metalRough.y, 0.04, 1.0);
     }
 
     outPosition = vec4(vWorldPosition, 1.0);

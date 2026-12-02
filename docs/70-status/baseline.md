@@ -508,3 +508,18 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 其余自测：`--meshlet-selftest`（9,861 checks / 0 failures）、`--meshlet-render-selftest build\meshlet\p6-2m.idx`（9 checks / 0 failures）。
 - 代价：+57 簇 / +3,534 面 / +0.0065 ms，相对 plain 从 −31.2% 变为 **−30.2%**。
 - 未结：贴图（set 1 bindless）未接、法线仍是逐面导数（资产 v2 缺法线段）、LOD 包围球未按子层保守重算。
+
+### ④ 第九步：材质贴图接进 meshlet（2026-12-02，决策 119）
+
+| 臂 | Geometry | SceneGpuCull | 备注 |
+| --- | --- | --- | --- |
+| plain `p6-2m` | 0.6533 | 0.0113 | 2,000,000 面 |
+| **缺省 run + 贴图** | **0.4547** | **0.0857** | 495,072 面 / 596 命令 / −30.4% |
+| `--meshlet-per-cluster` | 0.4680 | 0.0817 | `vUv` 恒 0（对照臂） |
+| `--meshlet-full-index` | 0.5980 | 0.0801 | 1,485,216 次 VS |
+| `p6-multi-meshlet-replace` | 0.4878 | 0.0961 | 多物体 |
+
+- 结构变化：set 0 全局（因子表）/ set 1 材质贴图（4 个 bindless）/ set 2 剔除状态；`PackedVertex` 8 → 12 字节（含 2×uint16 UV）。
+- 口径验证：`--meshlet-per-cluster`（`vUv` 恒 0）对 plain = mean 0.3953 / >8 3,217 像素（0.155%）⇒ 贴图采样与因子乘法与普通绘制一致。
+- 贴图成本：run 臂 +0.0017、逐簇 +0.0158（噪声内），full-index +0.018（每帧多拉 6 MB 顶点）。
+- 未结：UV 是包围盒平面投影（需资产 v2 真 UV）、normalMap 与 plain 一同关着、单材质槽位、emissive/AO 未接。

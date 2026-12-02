@@ -29,11 +29,13 @@ namespace tiny::meshletrender
         // 上传顶点（float3）、索引（u8 -> u16）、簇表，生成间接命令。asset 必须已装载成功。
         // uploadQueue 只用于把单命令臂的两张展开表搬到 device-local（一次性 staging 拷贝）；
         // 传空时退回 host-visible，功能相同但顶点阶段每帧走 PCIe，只适合自检。
-        // globalSetLayout 是渲染器的全局描述符集布局（set 0：相机/材质因子表等）。
-        // 传空时本类自造一个只含「材质因子表」的替代布局 + 一份恒零表，供自检使用。
+        // globalSetLayout 是渲染器的全局描述符集布局（set 0：相机/材质因子表等）；
+        // materialSetLayout 是 set 1（4 个 bindless 贴图数组，决策 119 从剔除状态手里接手）。
+        // 两者传空时本类各自造一个替代布局（材质因子表 + 一份恒零表；贴图数组只声明不写），供自检使用。
         bool init(VkDevice device, VkPhysicalDevice physicalDevice, const tiny::meshlet::MeshletAsset& asset,
                   std::string& error, VkQueue uploadQueue = VK_NULL_HANDLE, uint32_t uploadQueueFamily = 0u,
-                  VkDescriptorSetLayout globalSetLayout = VK_NULL_HANDLE);
+                  VkDescriptorSetLayout globalSetLayout = VK_NULL_HANDLE,
+                  VkDescriptorSetLayout materialSetLayout = VK_NULL_HANDLE);
         void shutdown();
         bool ready() const;
 
@@ -41,7 +43,8 @@ namespace tiny::meshletrender
         // 决策 117：后面三个参数是材质 —— globalSet 是渲染器的全局描述符集（set 0，
         // 里面有材质因子表），materialId 是材质槽位，materialValid 为假时退回 tint 着色。
         void record(VkCommandBuffer commandBuffer, const float viewProjection[16], const float tint[4],
-                    VkDescriptorSet globalSet = VK_NULL_HANDLE, uint32_t materialId = 0u,
+                    VkDescriptorSet globalSet = VK_NULL_HANDLE, VkDescriptorSet materialSet = VK_NULL_HANDLE,
+                    uint32_t materialId = 0u,
                     bool materialValid = false) const;
 
         uint32_t clusterCount() const;
@@ -71,7 +74,8 @@ namespace tiny::meshletrender
     // 画几条由 GPU 写进 countBuffer 的计数决定，CPU 不读回。
     void recordIndirect(VkCommandBuffer commandBuffer, const float viewProjection[16], const float tint[4],
                         VkBuffer indirectBuffer, VkBuffer countBuffer, uint32_t maxCommands,
-                        VkDescriptorSet globalSet = VK_NULL_HANDLE, uint32_t materialId = 0u,
+                        VkDescriptorSet globalSet = VK_NULL_HANDLE, VkDescriptorSet materialSet = VK_NULL_HANDLE,
+                    uint32_t materialId = 0u,
                         bool materialValid = false) const;
         uint32_t indirectCommandCount() const;
 
@@ -91,8 +95,8 @@ namespace tiny::meshletrender
         // 索引表换成全局下标，剔除结果由 VS 读 state[] 自己消化（不可见簇压成退化点）。
         void setSingleCommandEnabled(bool on) { singleCommandEnabled_ = on; }
         bool singleCommandEnabled() const { return singleCommandEnabled_; }
-        // 单命令模式要读 cluster_cull.comp 的 state[]：set 1 / binding 0 = uint state[stateCount]
-        // （决策 117 把 set 0 让给渲染器的全局描述符集）。
+        // 单命令模式要读 cluster_cull.comp 的 state[]：set 2 / binding 0 = uint state[stateCount]
+        // （决策 117 把 set 0 让给全局描述符集，决策 119 把 set 1 让给材质贴图集）。
         // stateCount 必须 >= clusterCount()，否则 VS 会越界读。失败返回 false 并写 error。
         bool bindClusterState(VkBuffer stateBuffer, uint32_t stateCount, std::string& error);
         // 单命令模式一条命令覆盖的索引数（= 全部簇的三角形 × 3）。
@@ -100,7 +104,8 @@ namespace tiny::meshletrender
         // 一条命令画全表；state 里不可见的簇由 VS 退化掉。必须先 bindClusterState 成功。
         void recordSingle(VkCommandBuffer commandBuffer, const float viewProjection[16],
                           const float tint[4], VkDescriptorSet globalSet = VK_NULL_HANDLE,
-                          uint32_t materialId = 0u, bool materialValid = false) const;
+                          VkDescriptorSet materialSet = VK_NULL_HANDLE, uint32_t materialId = 0u,
+                          bool materialValid = false) const;
         // 决策 113/114：run 合并命令臂（缺省臂）—— 命令表与命令数都由 compute 写，
         // 索引缓冲直接用全表
         // （每条命令的 firstIndex 指向一段连续可见簇），所以一帧不搬索引。
@@ -108,7 +113,8 @@ namespace tiny::meshletrender
         VkBuffer indexBaseBuffer() const;
         void recordSingleRuns(VkCommandBuffer commandBuffer, const float viewProjection[16], const float tint[4],
                               VkBuffer commands, VkBuffer counts, uint32_t maxCommands,
-                              VkDescriptorSet globalSet = VK_NULL_HANDLE, uint32_t materialId = 0u,
+                              VkDescriptorSet globalSet = VK_NULL_HANDLE, VkDescriptorSet materialSet = VK_NULL_HANDLE,
+                    uint32_t materialId = 0u,
                               bool materialValid = false) const;
         // 独立自检：自己建无窗口设备，把 assetPath 指向的 clusters.idx 渲染到 256x256
         // 目标并读回，断言覆盖率与颜色。设备建不起来返回 false 并写清原因。

@@ -947,3 +947,12 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
 - 自测 26 → 30 checks：新增 `culled parent does not suppress its visible leaves`、`sphere containing the camera is not frustum culled` 及对应 GPU 一致性 case。
 - 读数：0.4465 → 0.4530（+57 簇 / +3,534 面 / +0.0065 ms），相对 plain −30.2%；逐簇臂 0.4522 与 run 臂齐平。
 - 未结：贴图 bindless、资产 v2 法线段、LOD 包围球保守重算。
+
+## ④ 第九步：材质贴图接进 meshlet，替换臂与普通绘制同色（2026-12-02，决策 119）
+
+- 描述符集重排：set 0 全局（材质因子表）、set 1 材质贴图（4 个 bindless 数组）、set 2 剔除状态；管线布局 3 个 set。
+- 顶点表 8 → 12 字节：加 2×uint16 UV（资产 v1 没有 UV 段，按包围盒 XZ 投影）；顶点属性 loc 1 = `VK_FORMAT_R16G16_UNORM`。
+- 采样口径照抄 `mrt.frag`（albedo × 因子、metallic 取 B、roughness 取 G），`normalMaps` 与 plain 一样先不接。
+- 读数：0.4547 / 0.0857（决策 118 是 0.4530 / 0.0863）⇒ 贴图几乎不要钱；相对 plain −30.4%。
+- 逐像素验证挑了「口径应该一样」的对照臂：`--meshlet-per-cluster`（`vUv` 恒 0）对 plain = 0.155% 差异。
+- 未结：UV 仍是包围盒平面投影（资产 v2 真 UV 到位后把 `TINY_MESHLET_UV_TILING` 改回 1.0）、单材质槽位。

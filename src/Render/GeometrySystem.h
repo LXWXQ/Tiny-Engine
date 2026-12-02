@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "RHI/Device.h"
 #include "RHI/Pipeline.h"
 #include "Core/FrameInfo.h"
@@ -123,6 +123,8 @@ private:
     VkDescriptorSetLayout sceneInstanceSetLayout = VK_NULL_HANDLE;
     // 决策 117：meshlet 管线要读 set 0 的材质因子表，所以把全局布局也存一份。
     VkDescriptorSetLayout globalSetLayout = VK_NULL_HANDLE;
+    // 决策 119：set 1 = 材质贴图集（4 个 bindless 数组），meshlet 管线要把它绑进 layout。
+    VkDescriptorSetLayout materialSetLayout = VK_NULL_HANDLE;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> geometryPipeline;

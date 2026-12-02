@@ -4344,3 +4344,74 @@ meshlet 第一次以「替代普通绘制」的身份跑赢了同内容：单物
 1. 剔除类黑带先分成「判据错」和「连坐」两类再查：这次 `sphereOutsideFrustum` 完全正确，错在拿父的结论去否决子。
 2. 一个状态位复用两种语义（不可见 / 已画过）迟早出事；`kStateDead` 现在只说「这条谱系有人画了」。
 3. 探针要一次只动一个开关并重截图：先拿掉 frustum（证实是剔除）、再只改 `kStateDead`（定位到连坐），两步就把范围从整条渲染管线缩到一行 `if`。
+
+## 决策 119：P6 ④ 第九步 —— 把 set 1 的材质贴图接进 meshlet，替换臂不再是纯色板（2026-12-02）
+
+### 问题
+
+决策 117 只把材质因子（baseColor / metallic / roughness）接进了 `shaders/meshlet.frag`，贴图仍然是空的：
+替换臂画出来是一块均匀色块，和普通绘制并排一眼就能看出来。要让两边同色，必须把 set 1 的 4 个
+bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被剔除状态 `state[]` 占着（决策 111 抢的坑），
+而且资产的顶点只有位置和簇号，**没有 UV**。
+
+### 探针做法（6 步）
+
+1. **描述符集重排**：set 0 = 全局（材质因子表 binding 10），set 1 = 材质贴图集（4 个 bindless 数组），
+   set 2 = 剔除状态。`shaders/meshlet.vert` 的 `ClusterState` 从 set 1 挪到 set 2，管线布局变成 3 个 set。
+2. **顶点表 8 → 12 字节**：`struct PackedVertex { uint16_t position[3]; uint16_t cluster; uint16_t uv[2]; }`。
+   资产 v1 没有 UV 段（`p6-2m.obj` 连 `vt` 都没有），先按包围盒 XZ 平面投影：
+   `uv = (p - min) / extent ∈ [0,1]`，量化成 uint16 归一化；第二个顶点属性 loc 1 = `VK_FORMAT_R16G16_UNORM`。
+3. **采样口径照抄 `shaders/mrt.frag`**：`albedo = texture(albedoMaps[matId], uv).rgb * factors[matId*2].rgb`、
+   `metallic = texture(metallicMaps[matId], uv).b * factors[matId*2+1].x`、
+   `roughness = clamp(texture(roughnessMaps[matId], uv).g * factors[matId*2+1].y, 0.04, 1.0)`。
+   `normalMaps` 声明但不用 —— `mrt.frag` 里切线空间法线目前也是关着的（决策 117 的结论），两边一致。
+4. **UV 平铺**：投影出来的是归一化坐标，乘 `TINY_MESHLET_UV_TILING`（8.0）才看得见图案；
+   资产 v2 带上真 UV 之后把这个宏改回 1.0。
+5. **自检要能脱离渲染器**：`init` 多收一个 `materialSetLayout`，传空时造一个 4 个
+   `VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT` 绑定的替代布局 + 空池集合 —— 材质无效时着色器根本不采样。
+6. **共用同一个 bindless 集**：四处绘制入口多收一个 `materialSet`，
+   `GeometrySystem` 传 `frameInfo.descriptorManager->getMaterialSet()`。
+
+### 读数（Release / 120 帧 / 丢 10 / 中位，同一构建同一会话）
+
+| 臂 | Geometry | SceneGpuCull | 说明 |
+| --- | --- | --- | --- |
+| plain `p6-2m` | 0.6533 ms | 0.0113 ms | 2,000,000 面 |
+| **缺省 run（贴图）** | **0.4547 ms** | **0.0857 ms** | 495,072 面 / 596 命令，相对 plain **−30.4%** |
+| `--meshlet-per-cluster` | 0.4680 ms | 0.0817 ms | UV 恒 0 的对照臂（不带 UV 的顶点布局） |
+| `--meshlet-full-index` | 0.5980 ms | 0.0801 ms | 1,485,216 次 VS，顶点表 12 字节后 +0.018 ms |
+| `p6-multi-meshlet-replace` | 0.4878 ms | 0.0961 ms | 多物体，决策 117 是 0.4809 / 0.0952 |
+
+决策 118（贴图前）是 0.4530 / 0.0863 ⇒ 贴图几乎不要钱：run 臂 +0.0017 ms，逐簇臂 +0.0158 ms（都在噪声内），
+只有 full-index 臂（每帧多拉 6 MB 顶点）多出 0.018 ms。
+
+### 视觉
+
+- `build-ninja\passtime\arm119-shots\replace-tex.png`：贴图铺满整个地面（该场景的兜底材质是
+  `__EngineDefault`，OBJ 没有 per-submesh 材质时被换成 DamagedHelmet 的 hero 材质，平铺 8 次）。
+- **关键验证（口径而不是内容）**：`--meshlet-per-cluster` 走的是不带 UV 的顶点布局，`vUv` 恒 0，
+  于是它采样到的 texel 与 plain 完全相同 —— 两张图逐像素比 mean **0.3953** / >8 只有 **3,217** 像素（0.155%），
+  剩下的差异是 u16 量化与深度平局。说明贴图采样与因子乘法的手感已经和普通绘制一致。
+- 与决策 118 的贴图前截图比，UV=0 时 22.2% 像素不同 —— 因为基色不再是因子本身，而是「因子 × texel(0,0)」。
+
+### 代价与边界
+
+- 顶点表 8 → 12 字节：p6-2m 展开表 20 MB → 30 MB；对 VS 调用数最多的 full-index 臂 +0.018 ms。
+- UV 是包围盒平面投影：斜面、竖直面会拉花；真正的解法是资产 v2 带 UV 段。
+- 材质三件套之外没接：`normalMap`（与 plain 一致地关着）、emissive / AO、alphaMode。
+- 一次绘制只有一个材质槽位（替换臂取被替换实体的 `MaterialComponent`），多材质场景需要按命令携带槽位。
+
+### 下一步
+
+1. 资产 v2：UV 段 + 法线段 + LOD 包围球按子层保守重算，然后把 `TINY_MESHLET_UV_TILING` 改回 1.0、删掉投影那段。
+2. 材质槽位改成每条命令携带（现在是整臂一个），run 臂要按簇所属子网格分组才谈得上多材质。
+3. 顶点表再压：3×uint16 位置 + 2×uint16 UV + 1×uint16 簇号 = 12 B；要回 8 B 得把簇号折进索引（同簇索引连续）。
+
+### 三条教训
+
+1. **描述符集编号是稀缺资源，谁先用谁占坑**：决策 111 抢了 set 1 当剔除状态，决策 119 只能让 state 再挪一次。
+   一开始就按「全局 / 材质 / 私有」分层编号，就不用反复搬家。
+2. **自检要能脱离渲染器状态**：给替代布局 + `PARTIALLY_BOUND`，比让自检连带整个渲染器便宜得多。
+3. **逐像素验证要挑「口径应该一样」的那条对照臂**：这次用 UV=0 的逐簇臂对 plain（0.155%），
+   而不是拿带贴图的 run 臂去对贴图前的截图（那本来就会全图在差，看不出到底是口径错还是内容本来就不同）。
+

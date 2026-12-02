@@ -3,6 +3,8 @@
 #ifdef TINY_CLUSTER_STATE
 // 决策 115：单命令臂的顶点压到 8 字节 = 3 x uint16 量化位置 + 1 x uint16 簇号。
 layout(location = 0) in uvec4 inPacked;
+// 决策 119：UV 也塞进顶点表（资产 v1 没有 UV 段，init 里按包围盒 XZ 投影成 uint16）。
+layout(location = 1) in vec2 inUv;
 #else
 layout(location = 0) in vec3 inPosition;
 #endif
@@ -19,13 +21,15 @@ layout(push_constant) uniform PushConstants
 
 layout(location = 0) out vec3 vWorldPosition;
 layout(location = 1) out vec3 vWorldNormal;
+layout(location = 2) out vec2 vUv;
 
 #ifdef TINY_CLUSTER_STATE
 // 决策 111 探针（④ 全索引单命令）：本变体的顶点表已经按簇展开，每个顶点带自己的
 // 簇号，剔除状态（cluster_cull.comp 的 state[]）直接在这里读。
 // 不可见簇的顶点全部压到同一个裁剪空间点：三角形面积为零，光栅化不产生片元，
 // 于是「一条命令画全表」不再需要 CPU 端逐簇写命令。
-layout(std430, set = 1, binding = 0) readonly buffer ClusterState { uint state[]; };
+// 决策 119：set 1 让给材质贴图集，剔除状态挪到 set 2。
+layout(std430, set = 2, binding = 0) readonly buffer ClusterState { uint state[]; };
 const uint kStateVisible = 1u << 0;
 const uint kStateEmitted = 1u << 1;
 #endif
@@ -35,6 +39,9 @@ void main()
 #ifdef TINY_CLUSTER_STATE
     const uint inCluster = inPacked.w;
     const vec3 inPosition = pc.positionBias.xyz + vec3(inPacked.xyz) * pc.positionScale.xyz;
+    vUv = inUv;
+#else
+    vUv = vec2(0.0);
 #endif
     vWorldPosition = inPosition;
     // v1 的 clusters.idx 还没有法线段，先用常量法线：等 P6-1v2 把法线带进来再换成逐顶点法线。
