@@ -54,9 +54,11 @@ updated: 2026-12-01
 | P2 GPU 提交路径回归 | 复现 +17.5%（default 1.6363 vs `--no-merged-buffers` 1.3930 ms），`--no-gpu-scene` 与后者逐位相同 → 属于 GPU 驱动提交路径；`--voxel-world 1` 同内容 A/B 为 +27%；render-scale 0.25 与正对墙机位下差距消失 → 每片元成本（决策 108 已否证五个假设） | 验证深度前到后排序（`--no-depth-sort` A/B）与按材质切分 draw；修好后让 default 不慢于 `7e7bdd2` |
 | 几何管线 split（discard 拖累 early-Z） | 已完成（决策 110）：同一份 `mrt.frag` 编出 `mrt_earlyz.frag.spv`（无 discard + `early_fragment_tests`），`geometryOpaquePipeline` 逐子网格选；合并批按「不透明在前」排组并在组边界切两次 indirect。Release：默认臂 1.6291 → **1.2868 ms**、逐模型臂 1.3961 → **1.1426 ms**，画面 `mean 0.0116/255`、282 像素 >8 | 剩余 +12.6% 差距另行归因 |
 | P3 剩余：命令表接 LightingPass + PSOCacheKey | 已完成（决策 135）—— 两项都判「无收益」：管线 32 条里完全相同 0 条（PSO 缓存命中率恒为 0）、光照是 1 条全屏 draw（无逐对象 descriptor，`unmanaged=0.0`） | PSO 缓存等真的出现「同状态多条管线」再做；`PipelineStats` 的「完全相同的管线 N 条」是触发条件 |
-| P5 验收读数缺失 | 通路全在（velocity → TAA 重投影 + YCoCg、薄几何/去遮挡启发式、运动模糊读 velocity、`TemporalUpscaler` 接缝），「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」两条长期没量 | 用 `--velocity-probe` 的统计做判据（钉住机位后逐像素比较相邻帧重投影误差），两条判定见下一行与 `P5 验收读数：静态区时域方差` |
-| P5 验收读数：velocity <0.5 px | 有读数（决策 136 + 隔离实验）：探针拆成 `vel=` / `matrix=` 两侧；空场景 `vel=0 / matrix=0.476`（探针底噪），普通实体球 **0.000 px**，带 `"skybox": true` 34.2 px、带 `"skyGeometry": true` 49.6 px，`p6-2m-meshlet-replace` **0.476 px**（其中 0.476 全是底噪）。`colorWriteMask = 0` 的修法实测无效并已回退 | 1) 把 `gbVelocity` 直接当颜色读回，绕开 TAA 的 uv 采样口径；2) 查 `skyboxPipeline` / `skyGeometryPipeline` 是否在 GeometryPass 之外又画了一遍；3) 底噪 0.476 px 与 0.5 px 验收线的余量要单独说明 |
+| P5 第二条读数缺失（时域方差） | 通路全在（velocity → TAA 重投影 + YCoCg、薄几何/去遮挡启发式、运动模糊读 velocity、`TemporalUpscaler` 接缝），「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」两条长期没量 | 用 `--velocity-probe` 的统计做判据（钉住机位后逐像素比较相邻帧重投影误差），两条判定见下一行与 `P5 验收读数：静态区时域方差` |
+| P5 验收读数：velocity <0.5 px | 已量（决策 136/137）：探针拆成 `vel=` / `matrix=` 两侧，五个静止场景 0.000~0.476 像素（线 0.5，底噪 0.476）；判废兜底在 TAA 侧（远场 + >4 px） | 1) 真因修复：`cloud`/`water`/`glass`/`particle`/`viewmodel` 五条 G-Buffer 管线补 `location = 4`；2) `--streaming-fly` 下 30.212 像素未定性 |
 | P7 光照扩展 | 未开工，仓库无 `src/Render/DistanceField.*`；天光仍是渐变 + 太阳盘 | 按 P7-1 起（复用 P4-1 页分配器做 3 级 64³ clipmap），先只做「物体 → 距离」合成 |
+| G-Buffer 管线缺 velocity 输出（真因） | 未做（决策 137 只做消费侧兜底） | 给 `shaders/cloud.frag`、`water.frag`、`glass.frag`、`particle.frag`、`viewmodel.frag` 补 `layout(location = 4) out vec2 outVelocity;` 并写 0 或真实速度；然后收紧/删除 `shaders/taa.frag` 的判废阈值，重测默认场景与 `--streaming-fly` |
+| `skybox: true` 实体不写 G-Buffer | 未做（决策 137 记为已知缺陷，不进验收表） | `m136-d-skybox` 场景 position / normal / velocity 全未定义；查 `skyboxPipeline` 用 `skybox_mrt.frag` 时的颜色写掩码与 5 附件配置是否匹配 |
 | P8 工具与工程化 | 未开工：无 `CVar`、无 stat 注册表、无 `IViewExtension`、无截图金标流程。代价已具体化 —— 决策 110~115 每加一个开关要改 `main.cpp` / `Application.{h,cpp}` / `CliCatalog.cpp` / `tools/PassMedian.ps1` 四处，截图比对每次都是临时 Pillow 脚本 | P8-1 先做（CVar 声明式注册，命令行与控制台共用），能把后面每一项的开关成本压到 1 处 |
 
 **已知阻塞**

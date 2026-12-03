@@ -125,7 +125,7 @@ void TAAPass::createDescriptorLayout()
 void TAAPass::createProbeBuffer()
 {
     VkBufferCreateInfo info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    info.size = 10u * sizeof(uint32_t);
+    info.size = 11u * sizeof(uint32_t);
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(device.getDevice(), &info, nullptr, &probeBuffer) != VK_SUCCESS)
@@ -154,7 +154,7 @@ void TAAPass::createProbeBuffer()
 void TAAPass::resetProbe()
 {
     if (probeMapped != nullptr)
-        std::memset(probeMapped, 0, 10u * sizeof(uint32_t));
+        std::memset(probeMapped, 0, 11u * sizeof(uint32_t));
 }
 
 void TAAPass::readProbe()
@@ -178,7 +178,10 @@ void TAAPass::readProbe()
               << " matrix=" << matrixMeanPx << "px"
               << " | tex=" << words[6] << "x" << words[7]
               << " center=(" << *reinterpret_cast<const float*>(&words[8]) << ", "
-              << *reinterpret_cast<const float*>(&words[9]) << ")\n";
+              << *reinterpret_cast<const float*>(&words[9]) << ")"
+              << " | sky=" << std::setprecision(2)
+              << (100.0 * static_cast<double>(words[10]) / (static_cast<double>(pixels) + static_cast<double>(words[10])))
+              << "%\n";
     resetProbe();
 }
 

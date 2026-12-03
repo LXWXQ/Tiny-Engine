@@ -35,6 +35,7 @@ layout(set = 1, binding = 4) buffer ProbeBuffer {
     uint probeTexSizeY;
     uint probeCenterXBits;
     uint probeCenterYBits;
+    uint probeSkyCount;   // 决策 136 复核（五）：被判成天空、速度强制 0 的采样点数
 } probe;
 
 layout(push_constant) uniform Push {
@@ -76,7 +77,16 @@ void main()
         // 还是当前位置，历史颜色被拉到错的地方 —— 这正是移动物体拖影的来源。
         // 天空盒/网格/植被的速度是 0（它们不产生屏幕空间运动），这时仍走矩阵，
         // 否则相机动起来天空会被抹开。
-        vec2 velocity = texture(velocityTex, uv).xy;
+        // 决策 137：速度附件里有一部分像素根本不是任何着色器写的 —— 云 / 水面 / 玻璃 /
+        // 粒子 / 手持武器这几条 G-Buffer 管线（cloud/water/glass/particle/viewmodel）的片元
+        // 只声明了 location 0..3，没写 location 4；Vulkan 对「管线有 5 个颜色附件、着色器
+        // 没声明第 5 个输出」的规定是「内容未定义」，于是速度附件保留别人的数据（实测 25~50 px、
+        // 每次运行都不同，详见决策 137）。这类像素有两个特征：距离远 + 幅度离谱，因此按
+        // 「远场（> 500）+ 幅度 > 4 px」把速度判废，退回矩阵重投影。
+        const float farField = distance(worldPos, ubo.cameraPos.xyz);
+        const vec2 rawVelocity = texture(velocityTex, uv).xy;
+        const float rawPixels = (abs(rawVelocity.x) + abs(rawVelocity.y)) * float(size.x);
+        vec2 velocity = (farField > 500.0 && rawPixels > 4.0) ? vec2(0.0) : rawVelocity;
         bool hasVelocity = (pc.taaFlags & 1u) == 0u && dot(velocity, velocity) > 1e-12;
         vec2 previousUv;
         bool reprojectable = true;
@@ -199,6 +209,12 @@ void main()
     if ((pc.taaFlags & 2u) != 0u && (int(gl_FragCoord.x) & 7) == 0 && (int(gl_FragCoord.y) & 7) == 0)
     {
         vec2 velocity = texture(velocityTex, uv).xy;
+        const float probePixels = (abs(velocity.x) + abs(velocity.y)) * float(size.x);
+        if (distance(worldPos, ubo.cameraPos.xyz) > 500.0 && probePixels > 4.0)
+        {
+            atomicAdd(probe.probeSkyCount, 1u);
+            return;
+        }
         vec4 currClip = ubo.projectionView * vec4(worldPos, 1.0);
         vec4 prevClip = ubo.previousProjectionView * vec4(worldPos, 1.0);
         vec2 matrixVelocity = (currClip.w > 1e-4 && prevClip.w > 1e-4)

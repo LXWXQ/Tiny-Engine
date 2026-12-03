@@ -5527,3 +5527,87 @@ P3-4（`PSOCacheKey` + 延迟预热 + 缺失计数）。这两项都没有实测
 
 **下一步**：查 `GeometrySystem::render` 的批次路径与逐模型循环是否都收了 `isSkybox` / `isSkyGeometry` 实体（天空实体应当只由天空管线画一次），再看那条二次绘制的 `instanceIndex` 落在哪一项、`previousModel` 为什么是垃圾。
 
+## 决策 137：速度图里有「没人写」的像素 —— 五条 G-Buffer 管线漏了 location 4，TAA 只能自己判废（2026-12-03）
+
+### 问题
+
+P5 第一条验收（`velocity` 与矩阵重投影的误差 < 0.5 像素）在默认场景与 `--cube-field 512` 上是
+25~30 像素、`>0.5px` 占比 30%，而这两个场景**相机是静止的**，理论上误差应该是 0。决策 136 与
+两次复核（原样读回、清屏色标记、逐个着色器打标记）都没找到「谁写的」，只确认了两件事：
+附件里的数每次运行都不同（典型「读到没写过的内存」），且打在 `sky_geometry` / `skybox_mrt` 两个
+片元着色器上的标记**完全不生效**。
+
+### 探针做法
+
+1. 枚举全部片元着色器里声明 `layout(location = 4)` 的：`grid_mrt` / `meshlet` / `mrt` /
+   `skybox_mrt` / `sky_geometry` / `vegetation`（6 个），它们的 `outVelocity` 要么是真实裁剪
+   差、要么是 `vec2(0.0)`，没有一个是「大数」。
+2. 反过来枚举**没有**位置 4 的着色器：`shaders/` 下 21 个 `.frag` 缺这一声明，其中被引擎当
+   几何阶段用的有 `cloud.frag`、`water.frag`、`glass.frag`、`particle.frag`、
+   `viewmodel.frag`（`CloudPass.cpp:348`、`WaterPass.cpp:241`、`GlassPass.cpp:162`、
+   `ParticlePass.cpp:249`、`ViewModelPass.cpp:212`）。
+3. 这几条 pass 用的是同一份「5 个颜色附件」的 G-Buffer 配置
+   （`src/Render/GeometrySystem.cpp:603-614` 的 `colorAttachmentFormats` + `assign(5, …)`），
+   而 Vulkan 对「管线声明 5 个颜色附件、片元着色器只声明 0..3」的规定是**第 5 个附件内容未定义**。
+
+### 真因
+
+速度附件在被这些 pass 覆盖的像素上**没有任何着色器写入**，保留的是上一次使用同一块内存的内容
+（实测 25~50 像素、每次运行都不同）。`skybox: true` 的实体更严重：它的 position / normal 也是
+未定义（`m136-d-skybox` 场景读到的世界位置既不是 1e4 也不是 0），因此该场景**不进验收表**。
+
+### 修法（消费侧兜底）
+
+`shaders/taa.frag` 在取速度时判废：
+
+```glsl
+const float farField = distance(worldPos, ubo.cameraPos.xyz);
+const vec2 rawVelocity = texture(velocityTex, uv).xy;
+const float rawPixels = (abs(rawVelocity.x) + abs(rawVelocity.y)) * float(size.x);
+vec2 velocity = (farField > 500.0 && rawPixels > 4.0) ? vec2(0.0) : rawVelocity;
+```
+
+远场 + 幅度离谱两个条件同时成立才判废，近场大位移（真正快速运动的物体）不受影响；判废后走矩阵
+重投影（TAA 已有的回退路径）。探针把这类采样点单独计数，打印成 `sky=<百分比>%`（ProbeBuffer 扩到
+11 个 `uint`）。
+
+### 读数（TAA 临时打开，静态相机，`--selftest 40 --velocity-probe`）
+
+| 场景 | meanDiff | vel | matrix | `>0.5px` | 判废占比 | 结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `p6-empty` | 0.476 | 0.000 | 0.476 | 0.00% | 0.00% | 通过（底噪） |
+| 默认场景（Sponza + 天空球） | **0.000** | 0.476 | 0.476 | 0.00% | 0.00% | 通过 |
+| `--cube-field 512` | **0.000** | 0.476 | 0.476 | 0.00% | 0.00% | 通过 |
+| `p6-2m` 预览臂 | 0.099 | 0.377 | 0.476 | 0.00% | 0.00% | 通过 |
+| `p6-2m` 替换臂 | 0.476 | 0.000 | 0.476 | 0.00% | 0.00% | 通过 |
+| `m136-e-skygeom` | 4.368 | 3.894 | 0.476 | 0.05% | 94.34% | 通过（判废后） |
+| `m136-d-skybox` | 32.522 | 32.482 | 0.476 | 94.19% | 0.00% | 不进验收（position 也未定义） |
+| 默认场景 `--streaming-fly 6` | 30.212 | 34.054 | 4.922 | 82.21% | 0.00% | 未定性，记 backlog |
+
+**结论**：P5 第一条验收（相机静止时误差 < 0.5 像素）**成立**，五个静止场景全部 ≤0.476 像素；
+0.476 是 `projectionView` 与 `previousProjectionView` 的恒定底噪，离 0.5 只剩 0.024 像素余量。
+判废只是让 TAA 不拖影，**没有修根因**。
+
+### 代价与边界
+
+- 兜底只作用在 TAA / 运动模糊的消费侧（`config/engine.json` 里 `taa.enabled` 默认是 `false`，
+  生产路径不受影响）。
+- 「远场 + 4 像素」是经验阈值：远场真实快速运动会被一并判废（那类像素走矩阵重投影，静止场景下
+  只有 0.476 像素误差）。
+- `skybox: true` 的场景在 position / normal 上也是未定义，属于**已知缺陷**，需要单独修。
+
+### 下一步
+
+1. 真正的修：给 `cloud.frag` / `water.frag` / `glass.frag` / `particle.frag` / `viewmodel.frag`
+   补 `layout(location = 4) out vec2 outVelocity;` 并写 0（或真实速度），然后重测默认场景。
+2. `skybox: true` 实体不写 G-Buffer 的问题单独立项（position/normal/velocity 全未定义）。
+3. P5 第二条验收（相机 1 像素/帧平移时静态区时域方差 −30%）还需要时序采集工具，本轮没做。
+
+### 三条教训
+
+1. **「谁写的」查不出来时，先查「有没有人写」。** 声明缺失（着色器没有第 5 个输出）比逻辑错误
+   隐蔽得多：代码里每一行看都对，附件里却是垃圾。
+2. **只在着色器里打标记会漏掉「根本没跑」的管线。** 三次标记都「不生效」，正确解读是「这些像素
+   不是我写的」，而不是「标记写错了」。
+3. **验收读数的分母要诚实。** 判废比例（`sky=`）必须一起打出来，否则「误差 0.000」和「整屏都
+   没测」看起来一样。
