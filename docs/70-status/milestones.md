@@ -1,4 +1,4 @@
-﻿---
+---
 id: status/milestones
 title: 里程碑与实测基线
 type: status
@@ -1067,10 +1067,13 @@ PassMedian 只剩 `-CVar "name=value"`。
 
 ## ④ 第二十七步：速度图里有「没人写」的像素，TAA 自己判废（2026-12-03，决策 137）
 
-P5 第一条验收在静止场景报 25~30 像素，三轮探针后才定位：`cloud` / `water` / `glass` /
-`particle` / `viewmodel` 五条 G-Buffer pass 的片元着色器缺少 `location = 4` 输出，速度附件在
-它们覆盖的像素上未定义。TAA 侧按「远场 + 幅度离谱」判废后，五个静止场景全部 ≤0.476 像素
-（验收线 0.5）。真正的修法是给这五条 pass 补上 `outVelocity`，已记入 backlog。
+> **本节结论已撤回（决策 139）。** 当时判定的「五条 G-Buffer pass 缺 `location = 4`」不成立：`CloudPass` /
+> `WaterPass` / `GlassPass` / `ParticlePass` / `ViewModelPass` 都是 `attachmentCount = 1` 的 HDR pass，不写 G-Buffer；
+> 25~50 像素的读数来自 `--scene` 载入失败后的默认场景回退与 `build/assets` 被清空。保留原文只为记录探针过程。
+
+P5 第一条验收在静止场景报 25~30 像素，三轮探针后归因（结论已撤回）：五条 pass 的片元着色器缺少
+`location = 4` 输出，速度附件在它们覆盖的像素上未定义。TAA 侧按「远场 + 幅度离谱」判废后，五个静止
+场景全部 ≤0.476 像素（验收线 0.5）。
 
 ## ④ 第二十八步：velocity 验收第 1 条按生产场景通过，天空区域的未定义值仍未定位（2026-12-03，决策 138）
 
@@ -1081,3 +1084,12 @@ P5 第一条验收在静止场景报 25~30 像素，三轮探针后才定位：`
 上一轮「天空区域的附件内容被未知绘制覆盖」的整条结论撤回：两个环境原因（`--scene` 载入失败静默回退默认场景、`build/assets` 与 `build/meshlet` 被清空）让所有「最小隔离场景」实际量的是默认场景 + 天空机位。
 修成硬失败并把场景搬进 `tools/scenes/probe/`、资产用脚本重建后，默认场景天空机位连跑 5 次恒定 `0.000 px`，五个隔离场景全部 `0.000`，`center=(0.850,0.850)` 不再出现；`skybox: true` 实体不写 G-Buffer 一说同时撤回。
 同轮修掉真缺陷：meshlet 用未抖动投影绘制 ⇒ 替换模式下它是整屏唯一不抖的几何、速度恒 0（`vel=0.000` 对矩阵侧 `0.128`）。补上 `FrameInfo::renderProjectionMatrix` 后替换臂 `meanDiff 0.128 → 0.000`、`vel 0.126 = matrix 0.126`，与 plain 臂逐位同口径。
+
+## ④ 第三十步：静态区时域方差判过 48.16%，测量做成工具（2026-12-03，决策 141）
+
+P5 第 2 条验收「静态区域时域方差 -30%」第一次被量到：固定机位 + 逐帧抖动，同一套参数只把 TAA 的累积打开/关掉，
+`lit_mean_std` 从 3.6511 降到 1.8927，**reduction 48.16%**，判过 30% 的线；`lit_p99_std` 50.37 → 16.36（-67.5%），
+说明改善集中在中高频边缘而不是压平大块平面。对照臂（TAA 关）十张截图逐字节相同，证明仪器不会凭空造出方差。
+仪器 `tools/temporal_variance.py` 进库，两条踩坑记进 backlog：`sceneComponents` 不覆盖 `config/engine.json`、
+场景里的 `camera: true` 实体不驱动渲染相机（必须用 `--camera`）。
+判据的另一半「1 像素/帧平移下无可见鬼影」仍未量 —— CLI 缺匀速平移驱动。

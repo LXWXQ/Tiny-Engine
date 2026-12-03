@@ -1,4 +1,4 @@
-﻿---
+---
 id: status/baseline
 title: 三场景性能基线
 type: status
@@ -868,3 +868,17 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 - 性能（新资产）：`p6-2m-meshlet-replace` Geometry 0.4591 / SceneGpuCull 0.0752；抖动只改 UBO 里 8 字节，无新增绑定。
 - 自测：`--cvar-selftest` 27/0、`--meshlet-cull-selftest` 30/0、30 帧渲染无验证层报错。
 - 仍未量：P5 第 2 条（静态区域时域方差 −30%）。
+
+### ④ 第三十步：P5 第 2 条判过 48.16%，方差测量做成工具（2026-12-03，决策 141）
+
+| 臂 | TAA | `blend` | `mean_std` | `lit_mean_std` | `lit_p99_std` | `lit_frac_over1` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `nohistory`（基准） | 开 | 0.0 | 0.3823 | **3.6511** | 50.37 | 48.39% |
+| `accum`（累积） | 开 | 0.9 | 0.1982 | **1.8927** | 16.36 | 39.71% |
+| `taaoff`（对照） | 关 | — | 0.0000 | **0.0000** | 0.00 | 0.00% |
+
+- 判据「静态区时域方差 -30%」：**reduction 48.16%，PASS**（10 帧 / 1920x1080 / `lit` 掩码 10.47%）。
+- 仪器：`tools/temporal_variance.py`（`--dir` 量一臂、`--baseline/--current` 比两臂；退出码 0/1/2 都验过）。
+- 场景与机位：`tools/scenes/probe/m141-temporal-{accum,nohistory,taaoff}.scene.json` + `--camera "0,1,4.2,0,210"`；三臂只差 `config/engine.json` 的 `engineSettings.taa`。
+- 未覆盖：判据原文的「1 像素/帧平移下无鬼影」——CLI 没有匀速平移驱动，backlog 未结。
+- 踩坑：`sceneComponents` 不是渲染设置权威来源（第一版三臂哈希全同，0.2293 全是动画云）；场景 `camera: true` 实体不驱动渲染相机（不传 `--camera` 时 `draw calls 0`、全黑）。

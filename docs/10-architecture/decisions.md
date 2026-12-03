@@ -5819,3 +5819,59 @@ const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.v
 
 1. **「某个 pass 的速度恒 0」先问它用的是抖动前还是抖动后的矩阵**。这个引擎把抖动藏在 UBO 里，任何自己乘 `projectionMatrix` 的路径都会静默掉队。
 2. **给 `FrameInfo` 加字段要看初始化方式**：`Application.cpp:3717` 是 positional aggregate init，插在中间不会报错，只会把后面每个字段错位。新字段一律追加在末尾并显式赋值。
+
+## 决策 141：P5 第 2 条「静态区时域方差 -30%」判过 48.16%，测量本身做成工具（2026-12-03）
+
+### 背景
+
+P5 的两条量化验收里，第 2 条「静态区域时域方差 -30%」从决策 68 起一直标着「未量」：仓库里所有视觉仪器（`tools/image_diff.py`、`tools/Validate.ps1` 的 golden 项）都是**两帧**比较，没有任何东西能回答「同一机位连续 N 帧抖不抖」。决策 140 修完 meshlet 的抖动投影之后，逐帧抖动已经是真实存在的东西，可以开始量。
+
+### 仪器
+
+新增 `tools/temporal_variance.py`（PIL + numpy，ASCII-only，argparse，退出码 0 通过 / 1 未达目标 / 2 用法或 IO 错误）。把目录里的 N 张 PNG 堆成 `[N,H,W,3]` float32，逐像素算标准差：
+
+| 字段 | 定义 |
+| --- | --- |
+| `mean_std` | 全帧像素 std 的平均 |
+| `lit_mean_std` | 只在「时域均值亮度 > `--mask-min-luma`（缺省 1.0）」的像素上平均 |
+| `p99_std` / `lit_p99_std` | std 图的 99 分位（隔离最差的 1% 像素） |
+| `frac_over1` / `lit_frac_over1` | std > 1.0 的像素占比（肉眼可见的闪烁区域） |
+| `mean_frame` / `frame_mean_spread` | 逐帧均值的均值与极差（看曝光漂移） |
+
+两臂比较用 `--baseline a.json --current b.json --target-reduction 0.30 --metric lit_mean_std`，输出 `reduction` 与 PASS/FAIL。
+
+为什么要 lit 掩码：本轮机位里只有 **10.47%** 的像素是头盔，其余是纯黑背景；纯黑像素的 std 恒为 0，会把全帧均值稀释近 10 倍（`mean_std` 0.3823 对 `lit_mean_std` 3.6511）。两个口径的**比值一致**（都是 48.16%），但对外引用「静态区」用 lit 口径。
+
+### 测量装置
+
+- 场景：`tools/scenes/probe/m141-temporal-{accum,nohistory,taaoff}.scene.json`，只放一个 `Models/DamagedHelmet/DamagedHelmet.obj`（`parent` 必须是 `-1`），不放相机实体。
+- 机位：`--camera "0,1,4.2,0,210"`（`x,y,z,pitch,yaw`），头盔居中，占屏约 10%。
+- 三臂只改 `config/engine.json` 的 `engineSettings.taa`：`nohistory` = 开 + `blend 0.0`（每帧全新抖动、不累积，作基准臂）、`accum` = 开 + `blend 0.9`、`taaoff` = 关（对照臂，应恒为 0）；三臂都关 `clouds` / `water` / `vegetation` / `fog` / `motionBlur`，保证「静态区」里没有别的东西在动。
+- 采集驱动：`python tools/capture_temporal.py --out build-ninja/passtime/arm141 --scene tools/scenes/probe/m141-temporal-accum.scene.json --camera "0,1,4.2,0,210" --frames 40-49`。它按臂改写 `config/engine.json`（`taa` 三项 + 关掉 `clouds`/`water`/`vegetation`/`fog`/`motionBlur`），每帧起一个 `TinyEngine.exe --scene … --selftest 52 --screenshot-frame <40..49> --screenshot <臂>\f<帧>.png --camera … --set r.ui.panels=0 --hidden`，结束时把 `config/engine.json` 原样还原。30 个进程的参数只差截图帧号，运行确定（`taaoff` 臂十张截图哈希完全相同）⇒ 等价于一次连续 30 帧。用这个驱动重跑一遍（`build-ninja/passtime/arm141e`）复现了同样的 `3.6511 / 1.8927 / 0.0000`。
+
+### 读数
+
+| 臂 | TAA | `blend` | `mean_std` | `lit_mean_std` | `lit_p99_std` | `lit_frac_over1` | 不同帧数 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `nohistory`（基准） | 开 | 0.0 | 0.3823 | **3.6511** | 50.37 | 48.39% | 10/10 |
+| `accum`（累积） | 开 | 0.9 | 0.1982 | **1.8927** | 16.36 | 39.71% | 10/10 |
+| `taaoff`（对照） | 关 | — | 0.0000 | **0.0000** | 0.00 | 0.00% | 1/10 |
+
+- **reduction = 1 - 1.8927 / 3.6511 = 48.16%**，判据 30% ⇒ **PASS**。`lit_p99_std` 50.37 → 16.36（-67.5%），改善集中在中高频边缘，不是靠压平大块平面。
+- 对照臂给出仪器下限：TAA 关掉后十张截图逐字节相同（`mean_std` 精确 `0.0000`）。这不是「测不到」，而是没有抖动时本来就没有逐帧变化，同时说明脚本不会凭空造出方差。
+- 失败路径也验过：同一组数据传 `--target-reduction 0.60` 输出 `FAIL` 并返回 1；目录不足两张时返回 2。
+
+### 判据覆盖到哪一半
+
+roadmap 原文是「相机以 1 像素/帧平移时，静态区域无可见鬼影（对比截图 + 时域方差下降 >= 30%）」。本轮量的是**固定机位 + 抖动**这一半，即累积相对不累积把静态区时域方差降了 48.16%；「1 像素/帧平移」那一半没量 —— 当前 CLI 没有匀速平移开关（`--camera` 是静态位姿，只有 `--streaming-fly` 一套流式演示的自动飞行），要量得先给相机加一个「每帧固定像素位移」的驱动。backlog 保持未结。
+
+### 踩坑
+
+1. **场景里的 `sceneComponents` 不是渲染设置的权威来源。** 第一版把 `scene.taa.{enabled,blend}` 写进场景，三臂（含 `taaoff`）十张截图**哈希完全相同**、`mean_std` 都是 0.2293 —— 那 0.2293 全来自当时还开着的**动画云**。改 `config/engine.json` 之后三臂才分开：引擎启动读 engine.json，场景组件不覆盖它。
+2. **场景里的 `camera: true` 实体不驱动渲染相机。** 只写场景相机、不传 `--camera` 时实体被剔除（`[SelfTest] telemetry: draw calls 0`、截图全黑、`mean_frame 0.000`）。判据里的机位必须走 `--camera`。
+3. **`config/engine.json` 每次退出会被引擎回写**：每张截图前重写一遍，测完 `git checkout -- config/engine.json`，备份文件不要留在工作树里。
+4. 用 `subprocess` 读引擎 stdout 要给 `encoding="utf-8", errors="replace"`，否则读取线程在 GBK 控制台上抛 `UnicodeDecodeError`（本次真踩到，`proc.stdout` 变成 `None`）。
+
+### 代价
+
+30 次进程约 40 s；脚本对 10 张 1920x1080 约 1.5 s。没有并进 `tools/Validate.ps1`：它会改写 `config/engine.json`，混进通用自检套件会污染用户配置，需要时按上面的命令行手动跑。

@@ -1,4 +1,4 @@
-﻿---
+---
 id: status/backlog
 title: 后续任务台账
 type: status
@@ -55,8 +55,9 @@ updated: 2026-12-01
 | 几何管线 split（discard 拖累 early-Z） | 已完成（决策 110）：同一份 `mrt.frag` 编出 `mrt_earlyz.frag.spv`（无 discard + `early_fragment_tests`），`geometryOpaquePipeline` 逐子网格选；合并批按「不透明在前」排组并在组边界切两次 indirect。Release：默认臂 1.6291 → **1.2868 ms**、逐模型臂 1.3961 → **1.1426 ms**，画面 `mean 0.0116/255`、282 像素 >8 | 剩余 +12.6% 差距另行归因 |
 | P3 剩余：命令表接 LightingPass + PSOCacheKey | 已完成（决策 135）—— 两项都判「无收益」：管线 32 条里完全相同 0 条（PSO 缓存命中率恒为 0）、光照是 1 条全屏 draw（无逐对象 descriptor，`unmanaged=0.0`） | PSO 缓存等真的出现「同状态多条管线」再做；`PipelineStats` 的「完全相同的管线 N 条」是触发条件 |
 | P5 已知问题：天空区域的速度附件内容未定义 | **已撤回（决策 139）** —— 测量假象，不是引擎缺陷：`--scene` 载入失败静默回退默认场景 + `build/assets`/`build/meshlet` 被清空，两个原因叠加让「最小隔离场景」量到的是默认场景 + 天空机位。修掉静默回退（`src/Core/Application.cpp:225-242` 改成 `throw`）并重建资产后，默认场景天空机位连跑 5 次恒定 `0.000 px`，`center=(0.850,0.850)` 不再出现 | —— |
-| P5 第二条读数缺失（时域方差） | 通路全在（velocity → TAA 重投影 + YCoCg、薄几何/去遮挡启发式、运动模糊读 velocity、`TemporalUpscaler` 接缝），「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」两条长期没量 | 用 `--velocity-probe` 的统计做判据（钉住机位后逐像素比较相邻帧重投影误差），两条判定见下一行与 `P5 验收读数：静态区时域方差` |
-| P5 验收读数：velocity <0.5 px | 第 1 条已判定（决策 139/140）：`p6-2m` 三条臂都是 `meanDiff 0.000~0.006 px / >0.5px 0.00%`，`vel≈matrix≈0.128 px`（这部分是探针口径的抖动偏差，不再是「0.476 px 底噪」）；替换臂补上抖动投影后从 `0.128 px` 降到 `0.000 px`（决策 140） | 1) 把 `previousProjectionView` 改成按当帧投影推，压掉 `vel/matrix` 的口径差；2) 量第 2 条（静态区时域方差 −30%） |
+| P5 第二条读数缺失（时域方差） | 通路全在（velocity → TAA 重投影 + YCoCg、薄几何/去遮挡启发式、运动模糊读 velocity、`TemporalUpscaler` 接缝），「velocity 误差 < 0.5 像素」已判定（决策 139/140）、「静态区时域方差 -30%」已量到 -48.16%（决策 141），只剩判据里的「1 像素/帧平移机位」没量 | 用 `--velocity-probe` 的统计做判据（钉住机位后逐像素比较相邻帧重投影误差），两条判定见下一行与 `P5 验收读数：静态区时域方差` |
+| P5 验收读数：velocity <0.5 px | 第 1 条已判定（决策 139/140）：`p6-2m` 三条臂都是 `meanDiff 0.000~0.006 px / >0.5px 0.00%`，`vel≈matrix≈0.128 px`（这部分是探针口径的抖动偏差，不再是「0.476 px 底噪」）；替换臂补上抖动投影后从 `0.128 px` 降到 `0.000 px`（决策 140） | 1) 把 `previousProjectionView` 改成按当帧投影推，压掉 `vel/matrix` 的口径差；2) 第 2 条已由决策 141 判过 48.16%，剩下的「1 像素/帧平移下无鬼影」见下一行 |
+| P5 判据缺「匀速平移」机位 | roadmap 的判据原文要求相机以 1 像素/帧平移，而当前 CLI 只有静态 `--camera` 与流式演示的 `--streaming-fly`，没有「每帧固定像素位移」的驱动 | 给相机加 `--camera-pan <px>`（每帧按屏幕像素位移前进），再用 `tools/temporal_variance.py` 量鬼影与方差 |
 | P7 光照扩展 | 未开工，仓库无 `src/Render/DistanceField.*`；天光仍是渐变 + 太阳盘 | 按 P7-1 起（复用 P4-1 页分配器做 3 级 64³ clipmap），先只做「物体 → 距离」合成 |
 | 速度附件里的未定义内容（真因未定位） | **已撤回（决策 139）**：只在旧环境下复现；资产重建 + `--scene` 硬失败后不复现。决策 137 的「五条 pass 缺 `location = 4`」与 `positionTex.a` 覆盖实验都不成立 | —— |
 | `skybox: true` 实体不写 G-Buffer | **已撤回（决策 139）**：`m136-d-skybox` 在真实载入（日志出现 `[Scene] 已载入场景文件 …（N 个实体）`）后读 `0.000 px`，说明 `skybox_mrt.frag` 的 5 附件写入正常；旧读数 30.7~34.2 px 来自场景回退 | —— |
