@@ -27,6 +27,9 @@ layout(set = 1, binding = 4) buffer ProbeBuffer {
     uint probeBigCount;
     uint probeSumUnits;   // 1/32 像素为单位
     uint probeMaxMilli;
+    // 决策 136：把两个来源的幅度分开累加，才能判断差值是「速度图错」还是「矩阵错」
+    uint probeVelUnits;   // sum |velocity| * size，1/32 像素为单位
+    uint probeMatrixUnits; // sum |matrixVelocity| * size，同上
 } probe;
 
 layout(push_constant) uniform Push {
@@ -204,6 +207,10 @@ void main()
             atomicAdd(probe.probeBigCount, 1u);
         atomicAdd(probe.probeSumUnits, units);
         atomicMax(probe.probeMaxMilli, milliMax);
+        vec2 velPx = abs(velocity) * vec2(size);
+        vec2 matPx = abs(matrixVelocity) * vec2(size);
+        atomicAdd(probe.probeVelUnits, uint(min((velPx.x + velPx.y) * 32.0, 65000.0)));
+        atomicAdd(probe.probeMatrixUnits, uint(min((matPx.x + matPx.y) * 32.0, 65000.0)));
     }
 
     outColor = vec4(result, worldRadius);

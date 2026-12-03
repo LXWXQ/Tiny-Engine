@@ -1221,7 +1221,12 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
             record.draw = glm::uvec4(0u);   // 命令由 compute 写，这里不再塞绘制参数
             // 上一帧的世界矩阵直接从插值组件取：previousMatrix 就是上一次 tick 的实体变换，
             // 乘同一个 nodeMatrix 之后与 instanceMatrix 同一口径（P5-1 的 velocity 要用它）。
-            record.previousModel = worldTransform.previousMatrix * nodeMatrix;
+            // 决策 136：只有「本 tick 真的动过」的实体才拿 previousMatrix 当上一帧位姿；
+            // 静态实体的 previousMatrix 是陈旧的（RenderInterpolation.h:32-40 记过这条坑），
+            // 直接乘进来会让整片静态几何报出「上一帧在别处」，TAA 必定留鬼影。
+            record.previousModel = interpolateEntity
+                ? worldTransform.previousMatrix * nodeMatrix
+                : instanceMatrix;
             ++historyInstances;
             if (std::memcmp(&record.model, &record.previousModel, sizeof(glm::mat4)) != 0)
                 ++historyMoved;

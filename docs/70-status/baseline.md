@@ -770,3 +770,21 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 | LightingPass 命令表 | — | 1 条全屏 draw、`unmanaged=0.0` ⇒ P3-3 不适用 |
 
 `FrameStats` 新增 `@frame N` 定位与 `[FrameTime] hitch first | … verdict=PASS/FAIL` 一行。
+
+### ④ 第二十六步：velocity 验收第一次有数（2026-12-03，决策 136）
+
+| 场景（静态相机，1/64 采样，30 帧累加） | `vel=` | `matrix=` | 差值 | >0.5px |
+|---|---|---|---|---|
+| `p6-empty` | 0.000 | 0.476 | 0.476 | 0.00% |
+| `p6-2m`（地形） | 0.279 | 0.476 | **0.197** | **0.00%** |
+| 默认 Sponza | 26.396 | 0.476 | 26.729 | 30.89% |
+| Sponza `--no-merged-buffers` | 8.934 | 0.000 | 8.934 | 27.72% |
+| cube-field 512（静态） | 27.155 | 0.476 | 27.489 | 30.92% |
+| cube-field + motion 2000 | 27.603 | 0.476 | 27.879 | 36.38% |
+| Sponza + `--streaming-fly 6` | 23.144 | 5.346 | 18.793 | 74.08% |
+
+- 探针改动：`shaders/taa.frag` 的 ProbeBuffer 4 → 6 个 uint，新增 `probeVelUnits` / `probeMatrixUnits`；`src/Render/TAAPass.cpp` 缓冲 24 B、`readProbe()` 打印 `vel=` / `matrix=`。
+- 顺带修：`src/Render/SceneGpuBatch.cpp:1222-1228` 静态实体不再继承陈旧的 `previousMatrix`（读数未变，属隐患清理）。
+- 结论：第一条验收在地形内容上通过（0.197 px），默认场景/cube-field 不通过（26~28 px，矩阵侧恒 0.476 px ⇒ 错在速度图）；`--no-merged-buffers` 把 26.4 → 8.9 px，主体在实例/合并路径，另有 8.9 px 残留未定位。
+- TAA 在 `config/engine.json` 默认关闭，测量时临时开启并已还原。
+- 未结：第二条验收（静态区时域方差 -30%）需要多帧连拍 + 抖动与 TAA 解耦，仍缺基础设施。

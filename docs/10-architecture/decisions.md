@@ -5424,3 +5424,49 @@ P3-4（`PSOCacheKey` + 延迟预热 + 缺失计数）。这两项都没有实测
 1. **计划书里的「未做」不等于「值得做」**：P3-3 的前提（逐对象 descriptor）在本项目根本不成立，读一遍 `LightingPass.cpp` 就能发现。
 2. **省了计数不等于省了时间**：状态切换 −28.5% 换来 0% 帧时间，A/B 一遍才知道；验收表必须两列都写。
 3. **监控项要能定位**：只报「最长帧 9.96 ms」无法行动，报「第 1 帧 9.96 ms」立刻指向首帧一次性开销。
+
+## 决策 136：velocity 验收第一次量出数来 —— 地形上 0.197 px 通过，默认场景 26 px 不通过（2026-12-03）
+
+**问题**
+
+1. P5 的两条验收（「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」）从落地起就没有量过，总纲里一直写「未量」。
+2. 现成的 `--velocity-probe` 只报一个「速度图与矩阵重投影的差」，看不出是哪一侧错：如果错的是矩阵（`previousProjectionView` 没更新），修速度图的代码；如果错的是速度图，修顶点/实例侧。两种病一个读数，没法下手。
+3. `config/engine.json` 的 `"taa": { "enabled": false }` —— TAA 默认是关的，探针又跑在 TAA pass 里，所以这条通路平时根本不执行，错误也就从来没人看见。
+
+**探针做法**
+
+1. 把探针缓冲从 4 个 uint 扩到 6 个：除原来的 `pixelCount / bigCount / sumUnits / maxMilli` 外，分别累计 `|velocity|` 与 `|matrixVelocity|` 的像素幅度，读数里打印 `vel=` 与 `matrix=`。这样一次运行就能判断错在哪一侧。
+2. 临时把 `config/engine.json` 的 `taa.enabled` 改成 true（测完立即还原，`git diff -- config/engine.json` 为空）。
+3. 跑七组：空场景、地形场景、默认 Sponza、`--no-merged-buffers` 的 Sponza、静态 cube-field、带 `--cube-field-motion 2000` 的 cube-field、相机飞行（`--streaming-fly 6`）。
+4. 顺手查静态实体为什么会有速度：`SceneGpuBatch.cpp` 早前无条件写 `record.previousModel = worldTransform.previousMatrix * nodeMatrix`，而 `WorldTransformComponent::previousMatrix` 只在实体真的被改写时才滚动（`src/Scene/RenderInterpolation.h:32-40` 明确记过「静态实体拿着陈旧的 previousMatrix」）。改成只有 `interpolateEntity` 为真时用 previousMatrix。
+
+**读数（静态相机，采样 1/64，30 帧累加，单位像素）**
+
+| 场景 | `vel=` | `matrix=` | 差值 | >0.5px |
+|---|---|---|---|---|
+| `p6-empty`（只有天空） | 0.000 | 0.476 | 0.476 | 0.00% |
+| `p6-2m`（地形） | 0.279 | 0.476 | **0.197** | **0.00%** |
+| 默认 Sponza | 26.396 | 0.476 | 26.729 | 30.89% |
+| Sponza `--no-merged-buffers` | 8.934 | 0.000 | 8.934 | 27.72% |
+| cube-field 512（静态） | 27.155 | 0.476 | 27.489 | 30.92% |
+| cube-field + `--cube-field-motion 2000` | 27.603 | 0.476 | 27.879 | 36.38% |
+| Sponza + `--streaming-fly 6` | 23.144 | 5.346 | 18.793 | 74.08% |
+
+**结论**
+
+1. 第一条验收**在地形内容上通过**：速度图 0.279 px、矩阵重投影 0.476 px、两者差 0.197 px，>0.5 像素的点 0.00%。
+2. 但在默认场景与 cube-field 上**不通过**：速度图 26~28 px，而矩阵侧始终 0.476 px —— 矩阵是对的，错在速度图这一侧。
+3. `--no-merged-buffers` 把 26.4 px 降到 8.9 px ⇒ 主体在 GPU 场景的实例/合并路径上；另有约 8.9 px 的残留不在那条路上，尚未定位。
+4. 静态实体继承陈旧 `previousMatrix` 的写法修掉之后读数**没有变化**（26.7 px），说明它不是主因；保留这处修改是因为它去掉了一条「依赖陈旧数据」的隐患。
+
+**代价与边界**
+
+- 探针是 1/64 抽样、30 帧累加，读的是平均值与最大值，不能给出空间分布；要知道错在哪些像素得导出速度图。
+- TAA 默认关闭（`config/engine.json`），所以这条通路平时不在渲染循环里；测量时临时开启，已还原。
+- 第二条验收（静态区时域方差 -30%）仍然没量：需要「一次运行连拍多帧」加「抖动与 TAA 解耦」（当前 jitter 只在 `taaEnabled` 时产生，TAA 关掉就没有可比的噪声），这两件基础设施都还没有。
+
+**下一步**
+
+1. 导出速度图与位置图（PNG/NPY），把 8.9 px 的残留定位到具体 pass。
+2. 补多帧连拍（`--screenshot-sequence`）与 `r.taa.forceJitter`，第二条验收才有可比口径。
+3. 修完再做「3 个已知变换」的定点测试，把第一条验收的数字固化成回归项。

@@ -1057,3 +1057,5 @@ PassMedian 只剩 `-CVar "name=value"`。
 （没有逐对象 descriptor 要搬），所以两项都不做。顺带给 hitch 判据补上帧号：卡顿发生在**第 1 帧**
 （cube 1.57×、default 2.78×，都 PASS 但 default 只剩 8% 余量）；StateCache 省下 28.5% 的状态切换，
 帧时间变化在噪声内（3.62 vs 3.62 ms）。
+
+## ④ 第二十六步：velocity 验收第一次有数 —— 地形 0.197 px 通过，默认场景 26 px 不通过（2026-12-03，决策 136）

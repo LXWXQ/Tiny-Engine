@@ -125,7 +125,7 @@ void TAAPass::createDescriptorLayout()
 void TAAPass::createProbeBuffer()
 {
     VkBufferCreateInfo info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    info.size = 4u * sizeof(uint32_t);
+    info.size = 6u * sizeof(uint32_t);
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(device.getDevice(), &info, nullptr, &probeBuffer) != VK_SUCCESS)
@@ -154,7 +154,7 @@ void TAAPass::createProbeBuffer()
 void TAAPass::resetProbe()
 {
     if (probeMapped != nullptr)
-        std::memset(probeMapped, 0, 4u * sizeof(uint32_t));
+        std::memset(probeMapped, 0, 6u * sizeof(uint32_t));
 }
 
 void TAAPass::readProbe()
@@ -168,10 +168,14 @@ void TAAPass::readProbe()
     const double meanPx = static_cast<double>(words[2]) / (32.0 * static_cast<double>(pixels));
     const double maxPx = static_cast<double>(words[3]) / 1000.0;
     const double bigPct = 100.0 * static_cast<double>(words[1]) / static_cast<double>(pixels);
+    const double velMeanPx = static_cast<double>(words[4]) / (32.0 * static_cast<double>(pixels));
+    const double matrixMeanPx = static_cast<double>(words[5]) / (32.0 * static_cast<double>(pixels));
     std::cout << "[Velocity] probe | pixels=" << pixels
               << " meanDiff=" << std::fixed << std::setprecision(3) << meanPx << "px"
               << " maxDiff=" << maxPx << "px"
-              << " | sampled=1/64 >0.5px=" << std::setprecision(2) << bigPct << "%\n";
+              << " | sampled=1/64 >0.5px=" << std::setprecision(2) << bigPct << "%"
+              << " | vel=" << std::setprecision(3) << velMeanPx << "px"
+              << " matrix=" << matrixMeanPx << "px\n";
     resetProbe();
 }
 

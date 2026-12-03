@@ -55,6 +55,7 @@ updated: 2026-12-01
 | 几何管线 split（discard 拖累 early-Z） | 已完成（决策 110）：同一份 `mrt.frag` 编出 `mrt_earlyz.frag.spv`（无 discard + `early_fragment_tests`），`geometryOpaquePipeline` 逐子网格选；合并批按「不透明在前」排组并在组边界切两次 indirect。Release：默认臂 1.6291 → **1.2868 ms**、逐模型臂 1.3961 → **1.1426 ms**，画面 `mean 0.0116/255`、282 像素 >8 | 剩余 +12.6% 差距另行归因 |
 | P3 剩余：命令表接 LightingPass + PSOCacheKey | 已完成（决策 135）—— 两项都判「无收益」：管线 32 条里完全相同 0 条（PSO 缓存命中率恒为 0）、光照是 1 条全屏 draw（无逐对象 descriptor，`unmanaged=0.0`） | PSO 缓存等真的出现「同状态多条管线」再做；`PipelineStats` 的「完全相同的管线 N 条」是触发条件 |
 | P5 验收读数缺失 | 通路全在（velocity → TAA 重投影 + YCoCg、薄几何/去遮挡启发式、运动模糊读 velocity、`TemporalUpscaler` 接缝），但「velocity 误差 < 0.5 像素」「静态区时域方差 -30%」两条从未量过 | 用 `--velocity-probe` 的统计做判据（钉住机位后逐像素比较相邻帧重投影误差），把两个数字写进 baseline |
+| P5 验收读数：velocity <0.5 px | 部分完成（决策 136）：探针拆成 `vel=` / `matrix=` 两侧后，地形场景 0.197 px、0.00% 超 0.5 px **通过**；默认 Sponza / cube-field 26~28 px **不通过**，`--no-merged-buffers` 后 8.9 px ⇒ 主体在实例/合并路径 | 1) 导出速度图定位 8.9 px 残留；2) 修完做 3 个已知变换的定点测试；3) 静态区时域方差 -30% 仍需多帧连拍 + 抖动解耦 |
 | P7 光照扩展 | 未开工，仓库无 `src/Render/DistanceField.*`；天光仍是渐变 + 太阳盘 | 按 P7-1 起（复用 P4-1 页分配器做 3 级 64³ clipmap），先只做「物体 → 距离」合成 |
 | P8 工具与工程化 | 未开工：无 `CVar`、无 stat 注册表、无 `IViewExtension`、无截图金标流程。代价已具体化 —— 决策 110~115 每加一个开关要改 `main.cpp` / `Application.{h,cpp}` / `CliCatalog.cpp` / `tools/PassMedian.ps1` 四处，截图比对每次都是临时 Pillow 脚本 | P8-1 先做（CVar 声明式注册，命令行与控制台共用），能把后面每一项的开关成本压到 1 处 |
 
