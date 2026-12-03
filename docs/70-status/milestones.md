@@ -1030,3 +1030,11 @@ PassMedian 只剩 `-CVar "name=value"`。
 `tools/Validate.ps1` 增加 `p8-golden-diff`（阈值 mean ≤ 0.5、over8 ≤ 0.5%，金标
 `tools/golden/p6-2m-replace.png`）；`tools/Baseline.ps1` 的 `Get-ImageMeanDiff` 优先调新工具
 （`visual: mean diff = 0.01` → `DIFF PASS`），无 Python 时回退旧采样。
+
+## ④ 第二十二步：金标从 1 张变 4 张，视觉账带上「洞」与包围盒（2026-12-03，决策 132）
+
+四条臂（`p6-2m-replace` / `p6-2m-plain` / `p6-multi-replace` / `p6-empty-teapot`）全部用
+`-Mode viewport`（`--editor --screenshot-viewport`）出金标，两次运行 `diff_px 0`；
+`Validate.ps1 -Only p8-golden-diff` 表驱动跑完 4/4 PASS；`Baseline.ps1` 新增
+`Get-ImageDiffRecord` 与 `-MaxHoleLike` 门，`diff.json` 记 `visual {source, diffPx, over8, holeLike, bbox}`。
+顺带修掉 `p6-multi-replace` 预设指向不存在场景文件的错误。

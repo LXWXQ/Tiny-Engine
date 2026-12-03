@@ -8,6 +8,7 @@ param(
     [int]$Frame = 90,
     [int]$WarmupFrames = 30,
     [double]$MaxMeanDiff = 2.0,
+    [int]$MaxHoleLike = -1,
     [double]$MaxPassRegressionPct = 25.0,
     [double]$MaxPassRegressionMs = 0.5,
     [int]$MaxWarningsIncrease = 0,
@@ -125,14 +126,23 @@ function Resolve-PythonExe {
 # Full-resolution mean diff. Prefers tools/image_diff.py (every pixel, and it
 # also reports holes); falls back to the old every-other-pixel sampler when
 # Python/Pillow is unavailable, so this stays usable on a bare machine.
-function Get-ImageMeanDiff([string]$a, [string]$b) {
+function Get-ImageDiffRecord([string]$a, [string]$b) {
     $python = Resolve-PythonExe
     if (-not [string]::IsNullOrWhiteSpace($python) -and (Test-Path -LiteralPath $imageDiffScript)) {
         $json = & $python @($imageDiffScript, "--baseline", $a, "--current", $b, "--json") 2>$null
         if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($json)) {
             try {
                 $record = ($json | Select-Object -Last 1 | ConvertFrom-Json)
-                if ($null -ne $record.mean) { return [double]$record.mean }
+                if ($null -ne $record.mean) {
+                    return [ordered]@{
+                        source    = "image_diff.py"
+                        mean      = [double]$record.mean
+                        diffPx    = [int]$record.diff_px
+                        over8     = [int]$record.over8
+                        holeLike  = [int]$record.hole_like
+                        bbox      = $record.bbox
+                    }
+                }
             } catch { }
         }
     }
@@ -151,9 +161,21 @@ function Get-ImageMeanDiff([string]$a, [string]$b) {
                 $n++
             }
         }
-        return [math]::Round($sum / [Math]::Max($n, 1), 4)
+        return [ordered]@{
+            source   = "sampled"
+            mean     = [math]::Round($sum / [Math]::Max($n, 1), 4)
+            diffPx   = $null
+            over8    = $null
+            holeLike = $null
+            bbox     = $null
+        }
     }
     finally { $ba.Dispose(); $bb.Dispose() }
+}
+
+# Kept for callers that only need the scalar.
+function Get-ImageMeanDiff([string]$a, [string]$b) {
+    return [double](Get-ImageDiffRecord $a $b).mean
 }
 
 $baseDir = Join-Path $buildRoot "baseline\$Name"
@@ -227,9 +249,17 @@ foreach ($row in $gpuRows) {
 
 # --- visual ---
 $visualDiff = $null
+$visualRecord = $null
 if ((Test-Path -LiteralPath $refPng) -and (Test-Path -LiteralPath $cur.pngPath)) {
-    $visualDiff = Get-ImageMeanDiff $refPng $cur.pngPath
+    $visualRecord = Get-ImageDiffRecord $refPng $cur.pngPath
+    $visualDiff = [double]$visualRecord.mean
+    $bboxText = if ($null -eq $visualRecord.bbox) { "-" } else { "({0},{1})-({2},{3})" -f $visualRecord.bbox[0], $visualRecord.bbox[1], $visualRecord.bbox[2], $visualRecord.bbox[3] }
+    Write-Host ("[baseline] visual: mean diff = {0} (limit {1}) | diff_px={2} over8={3} hole_like={4} bbox={5} [{6}]" -f `
+        $visualDiff, $MaxMeanDiff, $visualRecord.diffPx, $visualRecord.over8, $visualRecord.holeLike, $bboxText, $visualRecord.source)
     if ($visualDiff -gt $MaxMeanDiff) { $problems += "visual mean diff $visualDiff > $MaxMeanDiff" }
+    if ($MaxHoleLike -ge 0 -and $null -ne $visualRecord.holeLike -and $visualRecord.holeLike -gt $MaxHoleLike) {
+        $problems += ("visual hole_like {0} > {1}" -f $visualRecord.holeLike, $MaxHoleLike)
+    }
 } else { $problems += "screenshot missing for visual diff" }
 
 $diff = [ordered]@{
@@ -238,6 +268,9 @@ $diff = [ordered]@{
     validation     = [ordered]@{ base_errors = $base.validation.errors; base_warnings = $base.validation.warnings; cur_errors = $cur.errors; cur_warnings = $cur.warnings }
     gpuTiming      = $gpuRows
     visualMeanDiff = $visualDiff
+    visual         = if ($null -eq $visualRecord) { $null } else { [ordered]@{
+                         source = $visualRecord.source; diffPx = $visualRecord.diffPx; over8 = $visualRecord.over8
+                         holeLike = $visualRecord.holeLike; bbox = $visualRecord.bbox } }
     problems       = $problems
 }
 $diff | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $curDir "diff.json") -Encoding UTF8
@@ -249,7 +282,6 @@ foreach ($row in ($gpuRows | Sort-Object { if ($null -ne $_.delta_ms) { [double]
     Write-Host ("  {0,-18} {1,8} -> {2,8}  {3,8} ms {4}  {5}" -f $row.pass, $row.base_ms, $row.cur_ms, $row.delta_ms, $pctTxt, $row.flag)
 }
 Write-Host ("validation: errors {0}->{1}  warnings {2}->{3}" -f $base.validation.errors, $cur.errors, $base.validation.warnings, $cur.warnings)
-Write-Host ("visual    : mean diff = {0}  (limit {1})" -f $visualDiff, $MaxMeanDiff)
 Write-Host ("[baseline] diff report -> {0}\diff.json" -f $curDir)
 
 if ($problems.Count -gt 0) {

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$BuildDir = "build",
     [string]$Config = "Debug",
@@ -573,29 +573,39 @@ else { Write-Host "[validate] PASS p3-debug-bundle (stderr=0 bytes)" -Foreground
 
 # P8-4: golden screenshot diff. Full-resolution compare that separates shading
 # differences from new holes; the editor viewport path is bit-identical between
-# runs, so a non-zero diff means the renderer changed.
+# runs, so any diff means the renderer changed.
 if (-not $targeted -or ($Only -contains "p8-golden-diff")) {
     Write-Host "[validate] Test: p8-golden-diff"
-    $golden = Join-Path $repoRoot "tools\golden\p6-2m-replace.png"
-    if (-not (Test-Path -LiteralPath $golden)) {
-        Write-Host "[validate] SKIP p8-golden-diff (golden missing: $golden)"
-    } else {
-        $shotScript = Join-Path $PSScriptRoot "Screenshot.ps1"
-        $shotOut = Join-Path $logDir "golden-p6-2m-replace.png"
+    $goldenDir = Join-Path $repoRoot "tools\golden"
+    $goldenCases = @(
+        @{ Preset = "p6-2m-replace"; Image = "p6-2m-replace.png" },
+        @{ Preset = "p6-2m-plain"; Image = "p6-2m-plain.png" },
+        @{ Preset = "p6-multi-replace"; Image = "p6-multi-replace.png" },
+        @{ Preset = "p6-empty-teapot"; Image = "p6-empty-teapot.png" }
+    )
+    $shotScript = Join-Path $PSScriptRoot "Screenshot.ps1"
+    foreach ($goldenCase in $goldenCases) {
+        $golden = Join-Path $goldenDir $goldenCase.Image
+        if (-not (Test-Path -LiteralPath $golden)) {
+            Write-Host ("[validate] SKIP p8-golden-diff/{0} (golden missing)" -f $goldenCase.Preset)
+            continue
+        }
+        $stem = "golden-" + $goldenCase.Preset
+        $shotOut = Join-Path $logDir ($stem + ".png")
         $shotArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $shotScript,
-                      "-Preset", "p6-2m-replace", "-BuildDir", $BuildDir, "-Config", $Config,
+                      "-Preset", $goldenCase.Preset, "-BuildDir", $BuildDir, "-Config", $Config,
                       "-Frame", "40", "-Out", $shotOut, "-Golden", $golden,
                       "-MaxMeanDiff", "0.5", "-MaxOver8Percent", "0.5",
-                      "-DiffImage", (Join-Path $logDir "golden-p6-2m-replace.diff.png"))
+                      "-DiffImage", (Join-Path $logDir ($stem + ".diff.png")))
         $shotLine = ($shotArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
         $shot = Start-Process -FilePath "powershell" -ArgumentList $shotLine -WorkingDirectory $repoRoot `
-            -RedirectStandardOutput (Join-Path $logDir "p8-golden-diff.log") `
-            -RedirectStandardError (Join-Path $logDir "p8-golden-diff.err") -Wait -PassThru -NoNewWindow
+            -RedirectStandardOutput (Join-Path $logDir ($stem + ".log")) `
+            -RedirectStandardError (Join-Path $logDir ($stem + ".err")) -Wait -PassThru -NoNewWindow
         if ($shot.ExitCode -ne 0) {
-            $failed += "p8-golden-diff: exited $($shot.ExitCode)"
-            Get-Content -LiteralPath (Join-Path $logDir "p8-golden-diff.log") -Tail 20
+            $failed += ("p8-golden-diff/{0}: exited {1}" -f $goldenCase.Preset, $shot.ExitCode)
+            Get-Content -LiteralPath (Join-Path $logDir ($stem + ".log")) -Tail 20
         } else {
-            Write-Host "[validate] PASS p8-golden-diff" -ForegroundColor Green
+            Write-Host ("[validate] PASS p8-golden-diff/{0}" -f $goldenCase.Preset) -ForegroundColor Green
         }
     }
 }

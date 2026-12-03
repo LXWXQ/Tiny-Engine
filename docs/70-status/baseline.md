@@ -725,3 +725,14 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
   8 个预设 + `-Mode viewport|runtime` + `-Golden`、`tools/Validate.ps1` 的 `p8-golden-diff`、
   `tools/golden/p6-2m-replace.png`（1135×756）。
 - 旧口径作废：`Screenshot.ps1` 原先的 `step = 2` 采样 `pct_pixels_over_8` 不再代表整帧比例。
+
+### ④ 第二十二步：视觉回归补齐四条臂（2026-12-03，决策 132）
+
+| 项 | 结果 |
+| 金标（`-Mode viewport`，1135×756） | `p6-2m-replace`（已有）/ `p6-2m-plain` / `p6-multi-replace` / `p6-empty-teapot` |
+| 四张金标复跑 | 全部 `diff_px 0`、`mean 0.0000` |
+| `Validate -Only p8-golden-diff` | 4/4 PASS |
+| `Baseline -Action Diff` | `mean diff = 0.0062 / diff_px=159 / over8=145 / hole_like=45 / bbox=(109,119)-(157,129)`（窗口截图，FPS 文本计入 hole_like） |
+| `diff.json` | 新增 `visual { source, diffPx, over8, holeLike, bbox }` 与 `-MaxHoleLike` 门（缺省 -1 关闭） |
+
+- 预设修正：`p6-multi-replace` 原先指向不存在的 `build\assets\p6-multi.scene.json`，改为 `p6-2m` 场景 + `--cube-field 512`（与 PassMedian 的 `p6-multi` 一致）。

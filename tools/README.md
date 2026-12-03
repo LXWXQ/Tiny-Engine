@@ -93,6 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/Validate.ps1 -Only p8-
 - `image_diff.py` 输出 `mean` / `mean_diff` / `max_diff` / `diff_px` / `over8` / `hole_like` / `bbox`；
   `hole_like` = 变了且当前帧接近黑色，即真缺陷（决策 126 的单像素针孔属于这一类）。
 - 金标 `tools/golden/*.png` 随仓库提交，反映当前机器 + 驱动 + `config/engine.json`；换机器要重新出图并重定阈值。
+- 采集日志写到 `%TEMP%\TinyEngineScreenshot\`（不落在输出图旁边，`tools/golden/` 只放 PNG）。
 - 引擎侧：`--screenshot <path>` + `--screenshot-frame <n>`（不指帧则自检 `min(frames,60)`），
   `--screenshot-viewport` 只在 `--editor` 下拍纯 3D 视口。
 

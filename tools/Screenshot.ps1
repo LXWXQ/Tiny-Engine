@@ -47,7 +47,6 @@ $cameraStandard = "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765"
 $cameraElevated = "-4.6485233,20,0.0523994,0.3507974,-17.3302765"
 
 $sceneLarge = "build\assets\p6-2m.scene.json"
-$sceneMulti = "build\assets\p6-multi.scene.json"
 $sceneEmpty = "build\assets\p6-empty.scene.json"
 $meshLarge = "build\meshlet\p6-2m.idx"
 $meshTeapot = "build\meshlet\teapot_v2.idx"
@@ -61,7 +60,8 @@ $presets = [ordered]@{
     "p6-2m-replace-elevated"= @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
     "p6-2m-lod2"            = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=100000") }
     "p6-2m-lodbase8"        = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=8") }
-    "p6-multi-replace"      = @{ Scene = $sceneMulti; Camera = $cameraStandard; Args = @("--cube-field", "512", "--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
+    # Same scene as p6-2m plus 512 extra cubes (matches PassMedian "p6-multi").
+    "p6-multi-replace"      = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @("--cube-field", "512", "--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
     "p6-empty-teapot"       = @{ Scene = $sceneEmpty; Camera = $cameraStandard; Args = @("--meshlet-cull", "--meshlet-render", $meshTeapot) }
 }
 
@@ -143,8 +143,13 @@ if ([string]::IsNullOrWhiteSpace($Out)) {
 $outDir = Split-Path -Parent $Out
 if (-not [string]::IsNullOrWhiteSpace($outDir)) { New-Item -ItemType Directory -Force $outDir | Out-Null }
 
-$stdout = [IO.Path]::ChangeExtension($Out, ".stdout.log")
-$stderr = [IO.Path]::ChangeExtension($Out, ".stderr.log")
+# Logs go to the temp dir, not next to the capture: goldens live under tools/golden
+# and every capture used to leave a .stdout.log/.stderr.log sibling behind.
+$logDir = Join-Path ([IO.Path]::GetTempPath()) "TinyEngineScreenshot"
+New-Item -ItemType Directory -Force $logDir | Out-Null
+$logStem = [IO.Path]::GetFileNameWithoutExtension($Out) + "-" + (Get-Date -Format "HHmmss")
+$stdout = Join-Path $logDir ($logStem + ".stdout.log")
+$stderr = Join-Path $logDir ($logStem + ".stderr.log")
 $frames = [Math]::Max($Frame + 5, 20)
 
 Write-Host ("[screenshot] preset={0} scene={1}" -f $(if ($Preset) { $Preset } else { "-" }), $Scene)

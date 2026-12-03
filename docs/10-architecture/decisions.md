@@ -5193,3 +5193,59 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
    0.022% —— 差的那部分就是 ImGui 的 FPS 文本。工具要先证明自己可复现，再谈阈值。
 3. **一个数字不够，要能分开「该变的」和「不该变的」**：粗层着色差是 LOD 的正常表现，
    近黑针孔才是 bug；`hole_like` 这一列就是为这条教训存在的。
+
+## 决策 132：视觉回归补齐到四条臂 —— 金标从 1 张变 4 张，账里带上「洞」与包围盒（2026-12-03）
+
+**问题**
+
+1. 决策 131 只给 `p6-2m-replace` 出了金标，plain / 多物体 / 茶壶预览三条臂仍没有任何自动视觉护栏；
+   决策 125 之后缺省阈值从 64 变 128，这三条臂的画面其实都动过，却没人能自动发现。
+2. `tools/Baseline.ps1` 的视觉结果只有一个 `mean`，`diff.json` 里也只有 `visualMeanDiff`：
+   看出「变了」之后还要手工再跑一次比对脚本才知道变了多少像素、有没有洞、变在哪。
+
+**做法**
+
+1. 新增三张金标（`tools/golden/`）：`p6-2m-plain.png`、`p6-multi-replace.png`、`p6-empty-teapot.png`，
+   与已有的 `p6-2m-replace.png` 合成四条臂；全部用 `-Mode viewport`（`--editor --screenshot-viewport`，1135×756）生成。
+2. 修掉一个预设错误：`p6-multi-replace` 原来指向 `build\assets\p6-multi.scene.json`，**该文件根本不存在**
+   （PassMedian 的 `p6-multi` 是 `--scene p6-2m + --cube-field 512`）。改成同一场景 + 512 个立方体。
+3. `tools/Validate.ps1` 的 `p8-golden-diff` 从单例改成表驱动循环（4 个 preset ↔ 4 张金标），
+   单张缺失时打 SKIP 而不是整体失败；`-Only p8-golden-diff` 仍然可用。
+4. `tools/Baseline.ps1` 新增 `Get-ImageDiffRecord`（优先 `image_diff.py --json`，缺失时回退旧采样），
+   `Get-ImageMeanDiff` 变成它的标量包装；`diff.json` 增加
+   `visual { source, diffPx, over8, holeLike, bbox }`；新增 `-MaxHoleLike` 门（缺省 -1 = 不启用）。
+
+**读数**
+
+| 项 | 结果 |
+| 四张金标两次运行的差 | 全部 `diff_px 0`、`mean 0.0000`、`max 0`（`-Mode viewport` 逐位一致） |
+| `Validate -Only p8-golden-diff` | `PASS p8-golden-diff/{p6-2m-replace, p6-2m-plain, p6-multi-replace, p6-empty-teapot}`，ALL PASS |
+| `Baseline -Action Diff`（默认场景，窗口截图） | `visual: mean diff = 0.0062 (limit 2) | diff_px=159 over8=145 hole_like=45 bbox=(109,119)-(157,129) [image_diff.py]` |
+| `diff.json` 新字段 | `{"source": "image_diff.py", "diffPx": 159, "over8": 145, "holeLike": 45, "bbox": [109, 119, 157, 129]}` |
+
+**结论**
+
+四条臂现在都有金标，且 `Validate.ps1` 一次跑完全部四张；`Baseline` 的视觉结果从「一个数字」
+变成「数字 + 分类 + 位置」，回归报告第一次能直接说「变了 159 像素、其中 45 个是近黑、全在左上角」。
+
+**代价与边界**
+
+1. `tools/golden/` 现在 4 张 PNG（约 120~400 KB/张），随仓库提交；仍只反映本机 + 当前驱动 +
+   `config/engine.json`。
+2. 窗口截图（`-Mode runtime`）里 ImGui 的 FPS 文本本身会在 `hole_like` 里计入（上表 45 个像素就是它），
+   所以 `-MaxHoleLike` 门只在 editor viewport 金标上有意义；缺省 -1 关闭，避免把既有流水线打红。
+3. `p6-empty-teapot` 走的是预览摆位（没有材质槽位），它守的是几何装载与剔除，不是材质。
+4. 采集日志改写到临时目录（`%TEMP%\TinyEngineScreenshot`）：原先每次截图都会在输出图旁边留
+   `.stdout.log` / `.stderr.log`，把 `tools/golden/` 弄脏（本轮清掉 6 个残留文件后才提交）。
+
+**下一步**
+
+1. 给 `p6-2m-lod2` / `p6-2m-lodbase8` 也出金标，把 LOD 切换纳入自动护栏（注意这两张全靠 `--set r.meshlet.lodBase`）。
+2. `Validate.ps1` 的 `p8-golden-diff` 之后可以再加一项「金标自检」：两次截图互相比较，证明流水线本身可复现。
+3. 转 P3 剩余（命令表接 `LightingPass` + `PSOCacheKey`）。
+
+**三条教训**
+
+1. **预设里的每个路径都要实测一次**：`p6-multi.scene.json` 从来不存在，`-ListPresets` 好看不等于能跑。
+2. **结构化记录 > 标量**：`mean` 只能告诉你「变了」，`holeLike + bbox` 才告诉你「变了什么、在哪」。
+3. **新门默认关**：`-MaxHoleLike` 缺省 -1，先让数据积累几轮再决定阈值，否则第一周就会被自己的噪声打红。
