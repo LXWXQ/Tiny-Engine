@@ -890,3 +890,17 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 - 鬼影校验（同帧「累积 vs 无历史真值」）：静止 `diff_px 7.626% / over8 1.878% / hole_like 0.026%`；1 像素/帧 `7.105% / 1.722% / 0.027%` ⇒ 运动不劣化，**PASS**。
 - 运动下 `lit_mean_std` 只作参考：`nohistory 16.21` → `accum 12.85`（-20.7%），被运动主导，不是判据。
 - 构建踩坑：往 `main.cpp` 的 if/else-if 链里加分支直接 `C1061: 块嵌套太深`，改早退块才过。
+
+### ④ 第三十二步：P2 的提交顺序实验（否证），差距收窄到 12.7%（2026-12-03，决策 143）
+
+同一构建、`-Scenario default -Runs 4` 的 Geometry 中位：
+
+| 提交顺序 | Geometry (ms) | telemetry |
+|---|---|---|
+| 材质桶序（缺省） | 1.2817 | 2 draws / 203,296 tri |
+| 组级前到后（`r.gpuscene.depthSort=1`） | 1.3372 | 2 draws / 203,296 tri |
+| 组级 + 实例前到后（`=2`） | 1.3370 | 2 draws / 203,296 tri |
+| 逐模型臂 `--no-merged-buffers` | 1.1368 | 104 draws / 270,459 tri |
+
+⇒ 深度序慢 4.3%（否证）；GPU 臂对 CPU 臂的差距由决策 108 的 +17.5% 收窄到 **+12.7%**，
+仍未收口。下一个候选：按材质切分 draw（`MeshDrawCommandList`）。

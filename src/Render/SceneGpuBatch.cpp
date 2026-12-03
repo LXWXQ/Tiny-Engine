@@ -9,6 +9,7 @@
 
 #include "AssetPaths.h"
 #include "Core/MaterialSlot.h"
+#include "Core/CVar.h"
 #include "RHI/CommandUtils.h"
 #include "Scene/Model.h"
 
@@ -1412,18 +1413,51 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
     cullTotals.externalRecordMicros += externalRecordMicros;
     cullTotals.externalPushMicros += externalPushMicros;
     cullTotals.externalMicros += lap();
+    // 决策 143（P2 候选 A）：把提交顺序也做成可 A/B 的量。
+    // 0 = 只按材质分桶（决策 108 之前的行为），1 = 组级前到后深度序，2 = 组级 + 组内实例级前到后。
+    // 深度用视空间 -z（沿视线向前的距离），越小越近 —— 近的先提交，early-Z 才有机会早拒。
+    const int depthSortMode = static_cast<int>(tiny::cvar::Registry::instance().getInt("r.gpuscene.depthSort"));
+    // 读数自证：模式只打印一次，免得「以为改了、其实没读到」（决策 108 的教训：A/B 要能自证同内容）。
+    static int loggedDepthSortMode = -1;
+    if (loggedDepthSortMode != depthSortMode)
+    {
+        loggedDepthSortMode = depthSortMode;
+        std::printf("[SceneGpu] depth sort mode = %d%s\n", depthSortMode,
+                    depthSortMode == 0 ? " (material buckets)" : (depthSortMode == 1 ? " (group front-to-back)" : " (group + instance front-to-back)"));
+    }
+    const glm::mat4 depthView = frameInfo.viewMatrix;
+    auto viewDepth = [&depthView](const glm::vec3& worldCenter)
+    {
+        return -(depthView * glm::vec4(worldCenter, 1.0f)).z;
+    };
+    auto groupDepth = [&](uint32_t groupIndex)
+    {
+        const ModelGroup& group = modelGroups[groupIndex];
+        if (group.hasBounds)
+            return viewDepth((group.boundsMin + group.boundsMax) * 0.5f);
+        if (!buckets[groupIndex].empty())
+            return viewDepth(glm::vec3(buckets[groupIndex].front().model[3]));
+        return 0.0f;
+    };
     std::vector<uint32_t> order(modelGroups.size());
     for (uint32_t i = 0; i < static_cast<uint32_t>(order.size()); ++i)
         order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [this](uint32_t a, uint32_t b)
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b)
     {
         const ModelGroup& left = modelGroups[a];
         const ModelGroup& right = modelGroups[b];
-        if (!mergedActive && left.model != right.model)
+        if (!mergedActive && depthSortMode == 0 && left.model != right.model)
             return left.model < right.model;
         // 决策 110：不透明组必须连续排在最前，后面才好在组的边界上切成两次 indirect。
         if (mergedActive && left.alphaMasked != right.alphaMasked)
             return !left.alphaMasked;
+        if (depthSortMode >= 1)
+        {
+            const float leftDepth = groupDepth(a);
+            const float rightDepth = groupDepth(b);
+            if (leftDepth != rightDepth)
+                return leftDepth < rightDepth;
+        }
         if (left.materialSlot != right.materialSlot)
             return left.materialSlot < right.materialSlot;
         return a < b;
@@ -1435,6 +1469,16 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
     for (uint32_t index : order)
     {
         ModelGroup group = modelGroups[index];
+        // 决策 143：实例级前到后。只在组内重排 —— 组与实例的范围（firstInstance/instanceCount）
+        // 是这个表的所有使用者共同的前置条件，跨组重排会把它打散。
+        if (depthSortMode >= 2 && buckets[index].size() > 1)
+        {
+            std::stable_sort(buckets[index].begin(), buckets[index].end(),
+                [&viewDepth](const InstanceRecord& lhs, const InstanceRecord& rhs)
+                {
+                    return viewDepth(glm::vec3(lhs.model[3])) < viewDepth(glm::vec3(rhs.model[3]));
+                });
+        }
         group.firstInstance = static_cast<uint32_t>(instanceScratch.size());
         group.instanceCount = static_cast<uint32_t>(buckets[index].size());
         instanceScratch.insert(instanceScratch.end(), buckets[index].begin(), buckets[index].end());

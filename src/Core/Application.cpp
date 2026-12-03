@@ -2345,6 +2345,9 @@ void FirstApp::registerEngineCVars()
     registry.registerBool("r.meshlet.replace", false,
                           "替换绘制：meshlet 顶替同名模型，并从合并批次里排除它（决策 116）");
     // 决策 130 复核：旧参数没有上限，64 太窄（决策 107 的曲线用了 1/2/4/8，但探针允许更大倍数）。
+    // 决策 143（P2 候选 A）：GPU 驱动提交臂的提交顺序探针。
+    registry.registerInt("r.gpuscene.depthSort", 0, 0, 2,
+                         "P2 探针：GPU 场景提交顺序（0=材质桶序，1=组级前到后深度序，2=组级+组内实例深度序）");
     registry.registerInt("r.meshlet.instances", 1, 1, 1024,
                          "成本模型探针：同簇数下把每簇 instanceCount 乘 N（决策 107，范围 1..1024）");
 }
