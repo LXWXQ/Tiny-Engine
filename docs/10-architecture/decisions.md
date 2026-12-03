@@ -5470,3 +5470,20 @@ P3-4（`PSOCacheKey` + 延迟预热 + 缺失计数）。这两项都没有实测
 1. 导出速度图与位置图（PNG/NPY），把 8.9 px 的残留定位到具体 pass。
 2. 补多帧连拍（`--screenshot-sequence`）与 `r.taa.forceJitter`，第二条验收才有可比口径。
 3. 修完再做「3 个已知变换」的定点测试，把第一条验收的数字固化成回归项。
+
+### 复核修正（2026-12-03，加了速度差可视化之后）
+
+第一版读数把「26 px 不通过」归因成实例/合并路径，并据此改了 `previousModel` 的取值条件。加可视化后实测**归因不成立**：
+
+| 探针 | 改动 | 默认场景读数 |
+|---|---|---|
+| 原始 | — | `meanDiff=25.158px vel=25.158px matrix=0.000px` |
+| PROBE136 | `record.previousModel` 无条件等于当前帧矩阵 | `vel=26.451px`（不变） |
+| PROBE136B | 外部实例路径同样钉成当前帧 | `vel=24.391px`（不变） |
+| PROBE136C | `mrt.frag` 强制 `outVelocity = vec2(0.0)` | `vel=97.571px`（反而变大） |
+| PROBE136D | `mrt.frag` 强制 `outVelocity = vec2(0.5, 0.5)` | `vel=99.619px`（球面区域变红，地面仍是黑） |
+
+- 速度差可视化（`r.debug.velocityDiff`：红 = 速度图与矩阵重投影不一致、绿 = 有速度但一致、蓝 = 静止）：`p6-2m` 换替换臂后**整屏蓝**；默认场景与 `--cube-field 512` 则是一块**球面形状的大红区**，约占 31% 视野。
+- 关键反证：把 `mrt.frag` 的 `outVelocity` 强制成常数后，地面与 Sponza 依然是黑（≈0），只有那块球变红 ⇒ 那块球的速度**不是** `mrt.frag` 写的；而其余写 `location = 4` 的着色器（`shaders/skybox_mrt.frag:82`、`shaders/sky_geometry.frag:42`、`shaders/grid_mrt.frag:52`、`shaders/vegetation.frag:94`）全是 `outVelocity = vec2(0.0);`。
+- 所以「默认场景 26 px」目前**不能归因**：不是 `previousModel`（两次强钉无效），也不是 `mrt.frag`（强制常数后该区域照旧）。要定性需要下一步二分：① 逐个实体开关（空场景 + 单独加天空球/演示球）；② 把 `gbVelocity` 直接当颜色输出，绕开 TAA 的 uv 采样口径；③ 查 `GeometryPass` 里同一个球是否被两条管线各写一次（后写覆盖前写）。
+- **结论口径修正**：P5 第一条验收在 `p6-2m`（真替换绘制路径）上**通过**（0.197 px、0.00% 超 0.5 px）；默认场景的 26 px 记为「未定性异常」，不再声称是实例路径的锅。可视化开关与双均值探针保留为常备工具。

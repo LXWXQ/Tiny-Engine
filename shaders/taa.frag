@@ -213,6 +213,24 @@ void main()
         atomicAdd(probe.probeMatrixUnits, uint(min((matPx.x + matPx.y) * 32.0, 65000.0)));
     }
 
+    // 决策 136：速度差可视化 —— 红 = 速度图与矩阵重投影不一致（乘以 10 放大），
+    // 绿 = 两者一致但速度非零（相机运动），蓝 = 完全静止。定位「哪片几何写错速度」用。
+    if ((pc.taaFlags & 8u) != 0u)
+    {
+        vec4 diffCurr = ubo.projectionView * vec4(worldPos, 1.0);
+        vec4 diffPrev = ubo.previousProjectionView * vec4(worldPos, 1.0);
+        vec2 diffMatrix = (diffCurr.w > 1e-4 && diffPrev.w > 1e-4)
+            ? (diffCurr.xy / diffCurr.w - diffPrev.xy / diffPrev.w) * 0.5
+            : vec2(0.0);
+        vec2 diffVel = texture(velocityTex, uv).xy;
+        vec2 diffPxAll = abs(diffVel - diffMatrix) * vec2(size);
+        float mag = clamp((diffPxAll.x + diffPxAll.y) * 0.1, 0.0, 1.0);
+        float motion = clamp((abs(diffVel.x) + abs(diffVel.y)) * 100.0, 0.0, 1.0);
+        outColor = vec4(mag, motion * (1.0 - mag), 1.0 - max(mag, motion), 1.0);
+        outAux = vec4(outColor.rgb, worldRadius);
+        return;
+    }
+
     outColor = vec4(result, worldRadius);
     outAux = vec4(result, worldRadius);
 }

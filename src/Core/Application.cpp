@@ -2191,6 +2191,13 @@ if (taaPassPtr != nullptr)
 taaPassPtr->setVelocityProbe(enabled);
 }
 
+void FirstApp::setVelocityDiffView(bool enabled)
+{
+    velocityDiffView = enabled;
+    if (taaPassPtr != nullptr)
+        taaPassPtr->setVelocityDiffView(enabled);
+}
+
 void FirstApp::setTAAClassicKernel(bool enabled)
 {
 // P5-3 的回退开关：退回 3x3 全收的邻域（不做世界半径过滤、也不按覆盖率降权重）。
@@ -2295,6 +2302,8 @@ void FirstApp::registerEngineCVars()
                            "LOD 0 对应的屏幕半径（像素）；越大越早切到粗层，缺省 128，0 表示用缺省");
     registry.registerBool("r.meshlet.cheapFrag", false,
                           "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
+    registry.registerBool("r.debug.velocityDiff", false,
+        "决策 136：把速度图与矩阵重投影的差画成颜色（红=不一致，绿=有速度但一致，蓝=静止）");
     registry.registerBool("r.meshlet.lodDebug", false,
                           "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
     registry.registerBool("r.ui.panels", true,
@@ -2321,6 +2330,7 @@ void FirstApp::applyEngineCVars()
     setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
     setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
     setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
+    setVelocityDiffView(registry.getBool("r.debug.velocityDiff"));
     setMeshletDebugInstances(static_cast<std::uint32_t>(registry.getInt("r.meshlet.instances")));
 }
 

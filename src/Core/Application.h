@@ -101,6 +101,7 @@ void setCsmEnabled(bool enabled);
 	void setTAAEnabled(bool enabled);
 	void setTAAMatrixReprojection(bool enabled);
 	void setVelocityProbe(bool enabled);
+	void setVelocityDiffView(bool enabled);   // 决策 136：速度差可视化
 	void setTAAClassicKernel(bool enabled);
 	// P5-4 的回退开关：运动模糊退回全屏相机速度。
 	void setMotionBlurMatrix(bool enabled);
@@ -259,6 +260,7 @@ private:
 	// P5-2 验收开关：TAAPass 在 initAll() 里创建，这里只记下来、创建后转发。
 	bool taaMatrixReprojection = false;
 	bool velocityProbe = false;
+	bool velocityDiffView = false;
 	bool taaClassicKernel = false;
 	// P2-6：灯数只在与上一次打印不同时打一行，避免每帧刷屏。
 	uint32_t loggedAppliedLights = 0xFFFFFFFFu;
