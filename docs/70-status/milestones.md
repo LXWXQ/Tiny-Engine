@@ -1015,3 +1015,8 @@ VS 输出本帧/上一帧裁剪位置、FS 做差；运动场景下逐像素速�
 `src/Core/CVar.{h,cpp}` 提供「名字 / 类型 / 默认值 / 范围 / 说明」一张表，`--set name=value` 是通用入口，
 解析阶段就校验（坏值 exit 2，不建窗口）。先迁 `r.meshlet.lodBase` / `cheapFrag` / `lodDebug` 验证：
 与专用开关读数逐项一致，`PassMedian -CVar` 让脚本从此不必为每个开关加参数。
+
+## ④ 第二十步：meshlet 七个专用开关迁进 CVar，PassMedian 的 -Meshlet* 参数整体删除（2026-12-03，决策 130）
+
+旧命令行入口保留，内部统一走注册表；替换绘制、逐簇臂、成本探针三条都做了与旧开关的逐字段对照。
+PassMedian 只剩 `-CVar "name=value"`。

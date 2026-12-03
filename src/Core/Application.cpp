@@ -2296,15 +2296,28 @@ void FirstApp::registerEngineCVars()
                           "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
     registry.registerBool("r.meshlet.lodDebug", false,
                           "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
+    // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
+    registry.registerBool("r.meshlet.perCluster", false,
+                          "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");
+    registry.registerBool("r.meshlet.fullIndex", false,
+                          "对照臂：整批簇用一条全索引命令，不可见簇靠 VS 读 state[] 退化（决策 111）");
+    registry.registerBool("r.meshlet.replace", false,
+                          "替换绘制：meshlet 顶替同名模型，并从合并批次里排除它（决策 116）");
+    registry.registerInt("r.meshlet.instances", 1, 1, 64,
+                         "成本模型探针：同簇数下把每簇 instanceCount 乘 N（决策 107）");
 }
 
 void FirstApp::applyEngineCVars()
 {
     registerEngineCVars();
     const auto& registry = tiny::cvar::Registry::instance();
+    setMeshletPerCluster(registry.getBool("r.meshlet.perCluster"));
+    setMeshletFullIndex(registry.getBool("r.meshlet.fullIndex"));
+    setMeshletReplace(registry.getBool("r.meshlet.replace"));
     setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
     setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
     setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
+    setMeshletDebugInstances(static_cast<std::uint32_t>(registry.getInt("r.meshlet.instances")));
 }
 
 bool FirstApp::setCVar(const std::string& assignment, std::string& error)

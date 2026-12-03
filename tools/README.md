@@ -205,7 +205,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\PassMedian.ps1 -Config
 - 同一次运行记录：exit 码、stderr 字节、FPS、`[SelfTest] telemetry`、`[Validation] errors/warnings`、GPU frame 中位、`[SceneGpu] cull stats`、`[meshlet] submitted clusters|triangles|vertex slots`。任一失败 exit 1。
 - 场景表：`default` / `voxel-world` / `lights-512` / `cube-field` / `p6-2m` / `meshlet-teapot` / `meshlet-teapot-cull` / `meshlet-2m` / `meshlet-2m-cull` / `p6-2m-meshlet` / `p6-2m-meshlet-cull`。机位与 `bench.ps1` 同一个建立镜头。
 - 只有 `p6-2m` 与 `p6-2m-meshlet*` 三臂是**同内容 A/B**（同一个场景、同一份网格，差别只在提交方式）。`meshlet-teapot*` 与 `meshlet-2m*` 是在 `default` 场景前面加画一个 meshlet 资产，只能读「每簇成本」，不能拿来判「几何阶段 −X%」。
-- `-MeshletInstances <n>`（默认 1）转发成 `--meshlet-instances`：**成本模型探针，不是特性**。同簇数下把每条命令的 `instanceCount` 设成 n，每簇顶点工作翻 n 倍而命令数不变 —— 耗时随 n 涨是每顶点成本，不涨是每命令固定成本（决策 107 用它判定「89 ns/命令」）。n > 1 时画面是错的，只用于计时。
+- `-CVar "r.meshlet.instances=<n>"`（决策 130，取代旧的 `-MeshletInstances`）转发成 `--set`：**成本模型探针，不是特性**。同簇数下把每条命令的 `instanceCount` 设成 n，每簇顶点工作翻 n 倍而命令数不变 —— 耗时随 n 涨是每顶点成本，不涨是每命令固定成本（决策 107 用它判定「89 ns/命令」）。n > 1 时画面是错的，只用于计时。
 - 口径硬规则（决策 94/105）：FPS 抖动 3~7% 不能作判据，只认 pass 中位；探针读数依赖机位，机位必须固定；性能结论只在 Release 算数。
 ## Vulkan SDK
 

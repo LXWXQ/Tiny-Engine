@@ -5033,3 +5033,57 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
    `-Meshlet*` 参数缩成一个 `-CVar`。
 2. 控制台接同一张表：输入 `r.meshlet.lodDebug 1` 直接生效（需要 `EditorState` 拿到 `FirstApp*`）。
 3. ini 持久化：把非默认值写回 `config/engine.json` 的 `cvar` 段，启动时先读文件再让命令行覆盖。
+
+## 决策 130：meshlet 七个专用开关全部迁进 CVar，PassMedian 的 `-Meshlet*` 参数整体删除（2026-12-03）
+
+### 问题
+
+决策 129 迁了三个开关，剩下的 meshlet 开关（`--meshlet-per-cluster` / `--meshlet-full-index` /
+`--meshlet-replace` / `--meshlet-instances`）仍各自占着 `main.cpp` 的本地变量、`Application` 的 `…Requested`
+字段、注入行和 PassMedian 的 `-Meshlet*` 专用参数。PassMedian 一共有 6 个这样的参数，每个都要在三处同步。
+这正是决策 129 要消灭的税。
+
+### 做法
+
+1. `Application::registerEngineCVars()` 再登记四项：`r.meshlet.perCluster`、`r.meshlet.fullIndex`、
+   `r.meshlet.replace`（bool）、`r.meshlet.instances`（int 1..64，决策 107 成本探针）。
+2. `Application::applyEngineCVars()` 改成把全部七项无条件推给子系统；`main.cpp` 调用一次，
+   不再有 `if (xxx) app.setXxx(true)` 的分散注入。
+3. `main.cpp`：删除 `meshletPerCluster / meshletFullIndex / meshletReplace / meshletLodDebug /
+   meshletCheapFrag / meshletLodBasePixels / meshletInstances` 七个本地变量；旧的专用参数保留，但解析分支
+   只做一次 `Registry::set(...)`（`--meshlet-per-cluster` = `r.meshlet.perCluster=true` 等），
+   对外语义不变。
+4. `tools/PassMedian.ps1`：删除 `-MeshletInstances / -MeshletLodBase / -MeshletCheapFrag / -MeshletLodDebug /
+   -MeshletFullIndex / -MeshletReplace / -MeshletPerCluster` 七个参数，只留 `-CVar "name=value"`（可多个）。
+5. `CliCatalog.cpp`：七条旧开关的说明末尾统一标注「等价于 `--set r.meshlet.xxx=…`」，便于查表时直接看到新名字。
+
+### 读数与验证
+
+| 项目 | 结果 |
+|---|---|
+| `--cvar-selftest` | 26 checks / 0 failures |
+| `--meshlet-cull-selftest` / `--meshlet-selftest` | PASS / 9858 checks, 0 failures |
+| 替换绘制：`--meshlet-replace` vs `--set r.meshlet.replace=true` | 两者都打出 `replace draw \| key p6-2m`，且 `draw commands 325 \| triangles 395700` 完全一致 |
+| 逐簇臂：`--meshlet-per-cluster` vs `--set r.meshlet.perCluster=true` | 两者都打 `command arm: per-cluster (P6-3 command table)` |
+| 成本探针：`--set r.meshlet.instances=3` | 遥测 `instances 3`，簇与三角不变（成本模型语义保留） |
+| `PassMedian -CVar "r.meshlet.lodBase=192"`（replace 场景） | Geometry 0.4201（2 run）/ 0.4195（1 run），与决策 129 同口径 |
+| `PassMedian -CVar "r.meshlet.perCluster=true"`（cull 场景） | 通路走通，报告 `engine args` 含 `--set r.meshlet.perCluster=true`；该场景是预览臂，未与旧开关做数值对照 |
+
+### 代价与边界
+
+- 旧的 `--meshlet-*` 命令行参数**保留**（脚本与文档里大量历史命令仍在用），语义不变，只是内部改走注册表。
+- `r.meshlet.instances` 的范围是 1..64；旧参数没有上限，超出范围的值现在会被 `--set` 拒绝（exit 2）。
+- PassMedian 的旧 `-Meshlet*` 参数是**破坏性删除**：外部脚本若直接调用会在参数绑定时报错。仓库内只有 `tools/README.md`
+  和 `baseline.md` 两处文档引用，已改成 `-CVar`。
+
+### 下一步
+
+1. P8-1 剩余：控制台（`ConsolePanel`）接同一张表；ini 持久化（非默认值写回 `config/engine.json` 的 `cvar` 段）。
+2. 把其余 `--no-xxx` 类开关（非 meshlet）按同一形状迁移，优先选 SSAO / TAA / bloom 这类 A/B 常用项。
+3. P8-4 截图金标：有了 CVar 之后，金标用例可以直接写成 `--set` 列表，不再依赖脚本参数。
+
+### 三条教训
+
+1. **旧接口要保留，只换实现**：脚本与历史文档大量引用旧开关，迁移的目标是「同一入口、内部统一」，而不是删入口。
+2. **迁移后要用同一个 A/B 对照**：两条路径的遥测行逐字段比对，比只看「能跑」更能抓住语义漂移。
+3. **破坏性删除要在文档里留痕**：PassMedian 的 `-Meshlet*` 删除已写进本条并同步到 `tools/README.md`。

@@ -7,19 +7,12 @@ param(
     [int]$DropFrames = 10,
     [string]$Scenario = "default",
     [string[]]$ExtraArgs = @(),
-    # Cost-model probe forwarded to --meshlet-instances (1 = off). >1 draws each
-    # visible cluster N times: cluster count unchanged, per-vertex work x N.
-    [int]$MeshletInstances = 1,
-    [double]$MeshletLodBase = 0,
-    [switch]$MeshletCheapFrag,
-    [switch]$MeshletLodDebug,
-    # Decision 129: generic CVar assignments (name=value), forwarded as --set.
-    # One switch for every CVar, so a new tunable needs no new PassMedian parameter.
+    # Decision 130: every engine tunable goes through -CVar (name=value), forwarded
+    # as --set. The old -Meshlet* switches are gone: one switch covers all of them,
+    # so a new tunable never needs a new PassMedian parameter again.
+    #   -CVar "r.meshlet.replace=true" -CVar "r.meshlet.lodBase=192"
     [string[]]$CVar = @(),
-    [switch]$MeshletFullIndex,
-    [switch]$MeshletReplace,
     [string]$Camera = "",
-    [switch]$MeshletPerCluster,
     [string]$OutDir = "",
     [string]$VulkanSdk = $env:VULKAN_SDK
 )
@@ -36,10 +29,10 @@ param(
 #   tools/PassMedian.ps1 -Config Release -Scenario p6-2m
 #   tools/PassMedian.ps1 -Config Release -Scenario default -Runs 3
 #   tools/PassMedian.ps1 -Scenario meshlet-2m -ExtraArgs --meshlet-cull
-#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletInstances 2
-#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletPerCluster
-#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -MeshletFullIndex
-#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-replace -MeshletLodBase 192
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -CVar "r.meshlet.instances=2"
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -CVar "r.meshlet.perCluster=true"
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull -CVar "r.meshlet.fullIndex=true"
+#   tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-replace -CVar "r.meshlet.lodBase=192"
 #
 # Method: --selftest N --gpu-timing-csv, then drop the first -DropFrames frames
 # (pipeline cache warmup, first-frame allocations, shader compile) and take the
@@ -127,27 +120,6 @@ if (-not $scenarios.Contains($Scenario)) {
     throw "unknown scenario '$Scenario' ($(($scenarios.Keys) -join ' / '))"
 }
 $engineArgs = @($scenarios[$Scenario]) + $ExtraArgs
-if ($MeshletInstances -gt 1) {
-    $engineArgs += @("--meshlet-instances", [string]$MeshletInstances)
-}
-if ($MeshletPerCluster) {
-    $engineArgs += @("--meshlet-per-cluster")
-}
-if ($MeshletFullIndex) {
-    $engineArgs += @("--meshlet-full-index")
-}
-if ($MeshletReplace) {
-    $engineArgs += @("--meshlet-replace")
-}
-if ($MeshletCheapFrag) {
-    $engineArgs += @("--meshlet-cheap-frag")
-}
-if ($MeshletLodBase -gt 0) {
-    $engineArgs += @("--meshlet-lod-base", [string]$MeshletLodBase)
-}
-if ($MeshletLodDebug) {
-    $engineArgs += @("--meshlet-lod-debug")
-}
 foreach ($assignment in $CVar) {
     $engineArgs += @("--set", $assignment)
 }

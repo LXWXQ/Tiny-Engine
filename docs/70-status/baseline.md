@@ -325,7 +325,7 @@ GPU frame 3.583 / 3.5898 ms，FPS 168.779 / 168.898。
 
 ### ④ 第一步：全索引单命令 vs 逐簇命令（2026-12-01，决策 111）
 
-`tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull` 与同一条加 `-MeshletPerCluster`
+`tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-cull` 与同一条加 `-CVar "r.meshlet.perCluster=true"`（决策 130 后；旧的 `-MeshletPerCluster` 已删）
 （后者 = P6-3 的逐簇命令表）。Release / 120 帧 / 剔前 10 帧 / 2 run 中位：
 
 | 臂 | Geometry | 净成本（减 plain） | FPS |
@@ -688,3 +688,17 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
   `Application::registerEngineCVars()` / `applyEngineCVars()`，`tools/PassMedian.ps1` 的 `-CVar`。
 - 已迁 3 项：`r.meshlet.lodBase`、`r.meshlet.cheapFrag`、`r.meshlet.lodDebug`；其余开关仍是各自五处。
 - 未结：控制台命令、ini 持久化、其余 meshlet 开关迁移。
+
+### ④ 第二十步：meshlet 专用开关全部迁进 CVar（2026-12-03，决策 130）
+
+| 项目 | 结果 |
+|---|---|
+| 替换绘制 `--meshlet-replace` vs `--set r.meshlet.replace=true` | 同为 `replace draw \| key p6-2m`，`draw commands 325 \| triangles 395700` |
+| 逐簇臂 `--meshlet-per-cluster` vs `--set r.meshlet.perCluster=true` | 同为 `command arm: per-cluster` |
+| 成本探针 `--set r.meshlet.instances=3` | 遥测 `instances 3`，簇与三角不变 |
+| `PassMedian -CVar "r.meshlet.lodBase=192"` | Geometry 0.4201（2 run）/ 0.4195（1 run） |
+| 自测 | `--cvar-selftest` 26 / 0；`--meshlet-cull-selftest` PASS；`--meshlet-selftest` 9858 / 0 |
+
+- `main.cpp` 删除七个 meshlet 本地开关变量；`Application::registerEngineCVars()` 新增 4 项，`applyEngineCVars()` 统一注入。
+- `tools/PassMedian.ps1` 删除 `-MeshletInstances / -MeshletLodBase / -MeshletCheapFrag / -MeshletLodDebug / -MeshletFullIndex / -MeshletReplace / -MeshletPerCluster`，只留 `-CVar`（破坏性删除，已同步文档）。
+- 未结：控制台接入、ini 持久化、非 meshlet 开关迁移。

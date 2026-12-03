@@ -216,19 +216,16 @@ bool audioSpatialTest = false;
     std::string meshletRenderAssetPath;
     bool meshletRender = false;
     // P6 成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）。
-    std::uint32_t meshletInstances = 1u;
     // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
-    bool meshletPerCluster = false;
-    bool meshletFullIndex = false;
+    // 决策 130：per-cluster / full-index / replace / lodBase / cheapFrag / lodDebug / instances
+    // 七个开关全部迁到 CVar（`--set r.meshlet.*`），下面的专用参数退化成一句赋值。
     // 决策 116：替换绘制 —— 场景里与 meshlet 资产同名的模型退出合并批次，改由 meshlet 画。
-    bool meshletReplace = false;
     // 决策 121 探针：打印 LOD 选择器的输入分布（每 30 帧一次）。
-    bool meshletLodDebug = false;
-    bool meshletCheapFrag = false;   // 决策 127：几何耗时归因（片元只写常量）
     // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
-    float meshletLodBasePixels = 64.0f;
     // 决策 129：--set name=value 收集起来，在装载资产之前统一经 CVar 注册表应用。
     std::vector<std::string> cvarAssignments;
+    // 专用参数的值一定合法（调用方给的是常量或已校验的数字），错误串只是 set() 的必需出参。
+    std::string cvarIgnoreError;
 
     // 决策 129：CVar 表要在解析之前登记，--set 才能当场校验。
     FirstApp::registerEngineCVars();
@@ -336,33 +333,34 @@ bool audioSpatialTest = false;
     // 缺省是决策 112 的紧凑索引单命令，--meshlet-full-index 是决策 111 的全索引单命令臂。
     if (arg == "--meshlet-per-cluster")
     {
-        meshletPerCluster = true;
+        tiny::cvar::Registry::instance().set("r.meshlet.perCluster", "true", cvarIgnoreError);
         continue;
     }
     if (arg == "--meshlet-full-index")
     {
-        meshletFullIndex = true;
+        tiny::cvar::Registry::instance().set("r.meshlet.fullIndex", "true", cvarIgnoreError);
         continue;
     }
     if (arg == "--meshlet-replace")   // 决策 116：meshlet 替换绘制
     {
-        meshletReplace = true;
+        tiny::cvar::Registry::instance().set("r.meshlet.replace", "true", cvarIgnoreError);
         continue;
     }
     // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
     if (arg == "--meshlet-lod-base" && i + 1 < argc)   // 决策 121：LOD 0 的屏幕半径
     {
-        meshletLodBasePixels = std::stof(argv[++i]);
+        std::string cvarValue = argv[++i];
+        tiny::cvar::Registry::instance().set("r.meshlet.lodBase", cvarValue, cvarIgnoreError);
         continue;
     }
     if (arg == "--meshlet-cheap-frag")   // 决策 127：几何耗时归因（片元只写常量）
     {
-        meshletCheapFrag = true;
+        tiny::cvar::Registry::instance().set("r.meshlet.cheapFrag", "true", cvarIgnoreError);
         continue;
     }
     if (arg == "--meshlet-lod-debug")   // 决策 121：LOD 选择器输入分布
     {
-        meshletLodDebug = true;
+        tiny::cvar::Registry::instance().set("r.meshlet.lodDebug", "true", cvarIgnoreError);
         continue;
     }
     // 决策 129：通用 CVar 入口。列表与自检都是早退块（不进窗口/设备）。
@@ -417,7 +415,8 @@ bool audioSpatialTest = false;
     }
     if (arg == "--meshlet-instances" && i + 1 < argc)
     {
-        meshletInstances = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+        std::string cvarValue = argv[++i];
+        tiny::cvar::Registry::instance().set("r.meshlet.instances", cvarValue, cvarIgnoreError);
         continue;
     }
     // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
@@ -1061,20 +1060,12 @@ diagOptions.cubeField = value;
         if (noMergedBuffers) app.setGpuMergedBuffers(false);
         if (noHiZ) app.setHiZEnabled(false);   // 兼容：Hi-Z 已退役（决策 109）
     if (meshletCull) app.setMeshletCullEnabled(true);
-    if (meshletPerCluster) app.setMeshletPerCluster(true);   // 必须在装载资产之前
-    if (meshletFullIndex) app.setMeshletFullIndex(true);     // 必须在装载资产之前
-    if (meshletReplace) app.setMeshletReplace(true);         // 决策 116：替换绘制
-    if (meshletLodDebug) app.setMeshletLodDebug(true);       // 决策 121：必须在装载资产之前
-    if (meshletCheapFrag) app.setMeshletCheapFrag(true);     // 决策 127：必须在装载资产之前
-    if (meshletLodBasePixels != 64.0f) app.setMeshletLodBasePixels(meshletLodBasePixels);
     // 决策 129：--set 的赋值与上面的专用开关走同一条应用路径，所以「专用开关能做的事，
     // --set 都能做」，脚本不必再为每个开关单独加参数。解析失败就早退：别带着半套配置跑基准。
-    if (!cvarAssignments.empty())
-    {
-        app.applyEngineCVars();
-    }
+    // 决策 130：专用参数也只是往注册表写值，所以这里无条件推一次 —— 七个 meshlet 开关
+    // 与 `--set` 从此走完全相同的路径（装载资产之前生效）。
+    app.applyEngineCVars();
     if (meshletRender) app.setMeshletRender(true, meshletRenderAssetPath);
-    if (meshletInstances != 1u) app.setMeshletDebugInstances(meshletInstances);
         if (noShadows) app.setShadowsEnabled(false);
         // 必须在 initialize 之前：它决定启动时要不要建 512 MiB 的图集。
         app.setVsmEnabled(vsmEnabled);
