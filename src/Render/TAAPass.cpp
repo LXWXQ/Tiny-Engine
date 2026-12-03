@@ -125,7 +125,7 @@ void TAAPass::createDescriptorLayout()
 void TAAPass::createProbeBuffer()
 {
     VkBufferCreateInfo info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    info.size = 6u * sizeof(uint32_t);
+    info.size = 10u * sizeof(uint32_t);
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(device.getDevice(), &info, nullptr, &probeBuffer) != VK_SUCCESS)
@@ -154,7 +154,7 @@ void TAAPass::createProbeBuffer()
 void TAAPass::resetProbe()
 {
     if (probeMapped != nullptr)
-        std::memset(probeMapped, 0, 6u * sizeof(uint32_t));
+        std::memset(probeMapped, 0, 10u * sizeof(uint32_t));
 }
 
 void TAAPass::readProbe()
@@ -175,7 +175,10 @@ void TAAPass::readProbe()
               << " maxDiff=" << maxPx << "px"
               << " | sampled=1/64 >0.5px=" << std::setprecision(2) << bigPct << "%"
               << " | vel=" << std::setprecision(3) << velMeanPx << "px"
-              << " matrix=" << matrixMeanPx << "px\n";
+              << " matrix=" << matrixMeanPx << "px"
+              << " | tex=" << words[6] << "x" << words[7]
+              << " center=(" << *reinterpret_cast<const float*>(&words[8]) << ", "
+              << *reinterpret_cast<const float*>(&words[9]) << ")\n";
     resetProbe();
 }
 
@@ -348,7 +351,8 @@ void TAAPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     push.taaFlags = (matrixReprojection ? 1u : 0u)
                   | (velocityProbe ? 2u : 0u)
                   | (classicKernel ? 4u : 0u)
-                  | (velocityDiffView ? 8u : 0u);
+                  | (velocityDiffView ? 8u : 0u)
+        | (velocityRawView ? 16u : 0u);
     push.padFlags = 0u;
     if (velocityProbe && frameInfo.frameNumber > 0ull && frameInfo.frameNumber % 30ull == 0ull)
         readProbe();

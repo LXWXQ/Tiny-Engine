@@ -54,6 +54,9 @@ public:
     // 决策 136：把「速度图与矩阵重投影的差」直接画成颜色，用来定位是哪片几何写错了速度。
     void setVelocityDiffView(bool enable) { velocityDiffView = enable; }
     bool velocityDiffViewEnabled() const { return velocityDiffView; }
+    // 决策 136 复核（三）：把速度附件按 texelFetch 原样画出来（r.debug.velocityRaw）。
+    void setVelocityRawView(bool enable) { velocityRawView = enable; }
+    bool velocityRawViewEnabled() const { return velocityRawView; }
     // P5-3 的回退：退回 3x3 全收的邻域（不做世界半径过滤、也不降权重）。
     void setClassicKernel(bool enable) { classicKernel = enable; }
     std::string getName() const override { return "TAA"; }
@@ -109,6 +112,7 @@ private:
     bool matrixReprojection = false;
     bool velocityProbe = false;
     bool velocityDiffView = false;
+    bool velocityRawView = false;
     bool classicKernel = false;
 
     // 探针缓冲：x = 参与统计的像素数，y = |velocity - matrixVelocity| > 0.5px 的像素数，

@@ -30,6 +30,11 @@ layout(set = 1, binding = 4) buffer ProbeBuffer {
     // 决策 136：把两个来源的幅度分开累加，才能判断差值是「速度图错」还是「矩阵错」
     uint probeVelUnits;   // sum |velocity| * size，1/32 像素为单位
     uint probeMatrixUnits; // sum |matrixVelocity| * size，同上
+    // 决策 136 复核（四）：速度贴图真实尺寸 + 屏幕中心那个纹素的原样值（float 位模式）。
+    uint probeTexSizeX;
+    uint probeTexSizeY;
+    uint probeCenterXBits;
+    uint probeCenterYBits;
 } probe;
 
 layout(push_constant) uniform Push {
@@ -211,10 +216,35 @@ void main()
         vec2 matPx = abs(matrixVelocity) * vec2(size);
         atomicAdd(probe.probeVelUnits, uint(min((velPx.x + velPx.y) * 32.0, 65000.0)));
         atomicAdd(probe.probeMatrixUnits, uint(min((matPx.x + matPx.y) * 32.0, 65000.0)));
+        // 决策 136 复核（四）：只让一个片元写这四个槽位。
+        if (int(gl_FragCoord.x) == 0 && int(gl_FragCoord.y) == 0)
+        {
+            const ivec2 texSize = textureSize(velocityTex, 0);
+            const vec2 centerRaw = texelFetch(velocityTex, ivec2(texSize / 2), 0).rg;
+            probe.probeTexSizeX = uint(texSize.x);
+            probe.probeTexSizeY = uint(texSize.y);
+            probe.probeCenterXBits = floatBitsToUint(centerRaw.x);
+            probe.probeCenterYBits = floatBitsToUint(centerRaw.y);
+        }
     }
 
     // 决策 136：速度差可视化 —— 红 = 速度图与矩阵重投影不一致（乘以 10 放大），
     // 绿 = 两者一致但速度非零（相机运动），蓝 = 完全静止。定位「哪片几何写错速度」用。
+    // 决策 136 复核（三）：把速度附件原样按 texelFetch 读回来，绕开 texture() 的
+    // 采样口径。红=px.x、绿=px.y、蓝=|px|，都按 40 像素饱和 —— 这样能直接判断
+    // 「附件里到底存了什么」，而不是「采样之后看起来是什么」。
+    if ((pc.taaFlags & 16u) != 0u)
+    {
+        const ivec2 rawTexel = ivec2(gl_FragCoord.xy);
+        const vec2 rawVelocity = texelFetch(velocityTex, rawTexel, 0).rg;
+        const vec2 rawPixels = rawVelocity * vec2(size);
+        const float rawMag = clamp(length(rawPixels) / 40.0, 0.0, 1.0);
+        outColor = vec4(clamp(abs(rawPixels.x) / 40.0, 0.0, 1.0),
+                        clamp(abs(rawPixels.y) / 40.0, 0.0, 1.0), rawMag, 1.0);
+        outAux = vec4(0.0);
+        return;
+    }
+
     if ((pc.taaFlags & 8u) != 0u)
     {
         vec4 diffCurr = ubo.projectionView * vec4(worldPos, 1.0);
