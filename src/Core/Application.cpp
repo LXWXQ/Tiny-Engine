@@ -1074,7 +1074,11 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
         if (shadowPassPtr != nullptr)
             shadowPassPtr->setSceneGpuBatch(geometryPassPtr->getSceneGpuBatch());
         // P6-3（S-M2）：簇剔除总开关，必须在 initAll 之后注入（GeometrySystem 是 Pass::init 里建的）。
-        if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+        // 决策 144：--no-merged-buffers / --gpu-scene-force 在带 --scene 时会被场景重建丢掉
+    // （main 的 setter 跑在场景装配之前），这里按请求值再落一次。
+    scene->getSettings().gpuMergedBuffers = gpuMergedBuffersRequested;
+    scene->getSettings().gpuSceneForce = gpuSceneForceRequested;
+    if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);
         if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(meshletPerClusterRequested);
@@ -2251,11 +2255,13 @@ void FirstApp::setGpuSceneEnabled(bool enabled)
 
 void FirstApp::setGpuSceneForced(bool forced)
 {
+	gpuSceneForceRequested = forced;
 	scene->getSettings().gpuSceneForce = forced;
 }
 
 void FirstApp::setGpuMergedBuffers(bool enabled)
 {
+	gpuMergedBuffersRequested = enabled;
 	scene->getSettings().gpuMergedBuffers = enabled;
 }
 

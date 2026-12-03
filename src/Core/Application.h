@@ -66,6 +66,10 @@ public:
 	void setGpuSceneEnabled(bool enabled);
 	void setGpuSceneForced(bool forced);
 	void setGpuMergedBuffers(bool enabled);
+
+	// 决策 144：--scene 会在 main 的 setter 之后重建场景设置，这两个开关按请求值补落一次。
+	bool gpuMergedBuffersRequested = true;
+	bool gpuSceneForceRequested = false;
 	void setHiZEnabled(bool enabled);
     void setMeshletCullEnabled(bool enabled);
     // 成本模型探针（--meshlet-instances N）：N>1 时每条 meshlet 命令把同一簇画 N 遍。
