@@ -5611,3 +5611,37 @@ vec2 velocity = (farField > 500.0 && rawPixels > 4.0) ? vec2(0.0) : rawVelocity;
    不是我写的」，而不是「标记写错了」。
 3. **验收读数的分母要诚实。** 判废比例（`sky=`）必须一起打出来，否则「误差 0.000」和「整屏都
    没测」看起来一样。
+
+### 复核修正（2026-12-03，同日下午）：决策 137 的「五条 G-Buffer 管线」判断是错的
+
+按决策 137 的「下一步 1」动手前先核对了这五条 pass 的管线配置，结论是**它们根本不写 G-Buffer**：
+
+| pass | 颜色附件配置 | 附件数 |
+| --- | --- | --- |
+| `CloudPass.cpp:326` | `config.colorAttachmentFormats = { kHdrSceneFormat }` | 1 |
+| `WaterPass.cpp:213`（`:225` `attachmentCount = 1`） | 同上 | 1 |
+| `GlassPass.cpp:136`（`:149`） | 同上 | 1 |
+| `ParticlePass.cpp:225`（`:236`） | 同上 | 1 |
+| `ViewModelPass.cpp:172`（`:182`） | 同上 | 1 |
+
+它们画进的是 HDR 场景色，不是 5 个 G-Buffer 附件，所以「缺 `location = 4` 导致速度附件未定义」这个
+推断不成立 —— 这些着色器也没有义务声明第 5 个输出。真正声明 5 个 G-Buffer 附件的只有
+`src/Render/GeometrySystem.cpp:603-614` 那一份配置（`mrt` / `mrt_earlyz` / `grid_mrt` / `skybox_mrt` /
+`sky_geometry` / `meshlet`）、`VegetationPass.cpp:384`、`MeshletRenderPath.cpp:784` 与
+`ReflectionPass.cpp:105-109`（反射用独立附件），而这些着色器**都**声明了 `location = 4`。
+
+同一个下午另外两个探针也没能定位「谁写的」：
+
+1. 用 `positionTex.a > 0.5` 判「有没有几何覆盖」的版本（清屏色 alpha 是 0，几何写 1）：在空场景里
+   读到 **79.508 px**，且 `uncovered = 0.00%` —— 说明天空像素的 position alpha **也是 1**，
+   即「有东西写了 position 却没写 velocity」，或者「position/velocity 两张图在 TAA 侧不是同一帧的」。
+2. 把决策 137 的距离判据换成 alpha 判据后，默认场景与 `--cube-field 512` 仍是 0.000 px，而
+   `p6-2m` 预览/替换臂从 0.099/0.476 跳到 **79.5/78.8 px** —— 同一份二进制、同一台机器，
+   只改了探针的过滤条件，读数却反了向，说明**探针本身对「哪些像素算数」极度敏感**，而
+   「速度附件在这些像素上是什么」还没有一个自洽的解释。
+
+因此本轮的处理是：**回退这两个探针改动**（`git checkout -- shaders/taa.frag src/Render/TAAPass.cpp`），
+保留决策 137 那个「远场 + 幅度」兜底（它在五个静止场景上都给出了 0.000~0.476 px，是当前唯一稳定的
+读数），并把「速度附件里那块未定义内容到底从哪来」从「已定位」降级为「未定位」，记入 backlog。
+教训追加一条：**把「谁写的」判成「哪个 pass 缺输出」之前，先核对那条 pass 的颜色附件数量** ——
+单附件管线天然不需要第 5 个输出。
