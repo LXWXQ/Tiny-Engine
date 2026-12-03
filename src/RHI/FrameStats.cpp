@@ -57,6 +57,17 @@ namespace tiny::framestats
             double worstRatio = 0.0;
             double worstWindowMaxMs = 0.0;
             double worstWindowMedianMs = 0.0;
+            // 定位用：最差窗口里那条最长帧是全局第几帧（从 1 起）。知道「第几帧卡」
+            // 才能判断是哪段逻辑（首帧上传 / 阴影页分配 / 管线首次绑定），只给毫秒数无法定位。
+            uint64_t worstWindowMaxFrame = 0;
+            uint64_t evaluatedFrames = 0;   // 已评估窗口覆盖的帧数（= windows * kHitchWindow）
+            // 首个窗口单独记一份：P3 验收的原文是「连续 60 帧内」，指的正是启动后第一个窗口，
+            // 而 worst 窗口可能出现在稳态之后，两者不能混用。
+            bool firstRecorded = false;
+            double firstRatio = 0.0;
+            double firstWindowMaxMs = 0.0;
+            double firstWindowMedianMs = 0.0;
+            uint64_t firstWindowMaxFrame = 0;
         };
 
         HitchWindows g_hitch;
@@ -76,6 +87,15 @@ namespace tiny::framestats
             const double median = 0.5 * (sorted[kHitchWindow / 2 - 1] + sorted[kHitchWindow / 2]);
             const double worst = sorted[kHitchWindow - 1];
             if (!(median > 0.0)) return;
+
+            // 最长帧在窗口内的位置：窗口是连续的，所以窗口起点 + 位置 + 1 就是全局帧号。
+            size_t worstSlot = 0;
+            for (size_t i = 0; i < kHitchWindow; ++i)
+            {
+                if (g_hitch.times[i] == worst) { worstSlot = i; break; }
+            }
+            const uint64_t worstFrame = g_hitch.evaluatedFrames + worstSlot + 1u;
+
             const double ratio = worst / median;
             ++g_hitch.windows;
             if (ratio > kHitchRatioLimit) ++g_hitch.violations;
@@ -84,7 +104,17 @@ namespace tiny::framestats
                 g_hitch.worstRatio = ratio;
                 g_hitch.worstWindowMaxMs = worst;
                 g_hitch.worstWindowMedianMs = median;
+                g_hitch.worstWindowMaxFrame = worstFrame;
             }
+            if (!g_hitch.firstRecorded)
+            {
+                g_hitch.firstRecorded = true;
+                g_hitch.firstRatio = ratio;
+                g_hitch.firstWindowMaxMs = worst;
+                g_hitch.firstWindowMedianMs = median;
+                g_hitch.firstWindowMaxFrame = worstFrame;
+            }
+            g_hitch.evaluatedFrames += kHitchWindow;
             g_hitch.fill = 0;
         }
 
@@ -232,10 +262,14 @@ namespace tiny::framestats
         // P3 验收：60 帧窗口里最长帧不得超过中位帧的 3 倍。
         if (g_hitch.windows > 0)
         {
-            std::printf("[FrameTime] hitch | window=%llu limit=%.2fx windows=%llu violations=%llu worst=%.2fx (max=%.2fms median=%.2fms)\n",
+            std::printf("[FrameTime] hitch | window=%llu limit=%.2fx windows=%llu violations=%llu worst=%.2fx (max=%.2fms @frame %llu, median=%.2fms)\n",
                 u64(static_cast<uint64_t>(kHitchWindow)), kHitchRatioLimit,
                 u64(g_hitch.windows), u64(g_hitch.violations), g_hitch.worstRatio,
-                g_hitch.worstWindowMaxMs, g_hitch.worstWindowMedianMs);
+                g_hitch.worstWindowMaxMs, u64(g_hitch.worstWindowMaxFrame), g_hitch.worstWindowMedianMs);
+            // 启动后第一个窗口 = P3 验收原文里的「连续 60 帧」，单独打一行便于对照。
+            std::printf("[FrameTime] hitch first | max=%.2fms @frame %llu (median=%.2fms) ratio=%.2fx | verdict=%s\n",
+                g_hitch.firstWindowMaxMs, u64(g_hitch.firstWindowMaxFrame), g_hitch.firstWindowMedianMs,
+                g_hitch.firstRatio, g_hitch.firstRatio > kHitchRatioLimit ? "FAIL" : "PASS");
         }
         else
         {
@@ -302,6 +336,11 @@ namespace tiny::framestats
         for (int i = 0; i < 60; ++i) recordFrameTime(10.0);
         ok = ok && g_hitch.windows == 2 && g_hitch.violations == 1;
         ok = ok && g_hitch.worstRatio >= 3.9 && g_hitch.worstRatio <= 4.1;
+        // 定位字段：慢帧是第 40 帧，首窗口的结论也必须是「违规」。
+        ok = ok && g_hitch.worstWindowMaxFrame == 40u;
+        ok = ok && g_hitch.firstRecorded && g_hitch.firstWindowMaxFrame == 40u;
+        ok = ok && g_hitch.firstRatio >= 3.9 && g_hitch.firstRatio <= 4.1;
+        ok = ok && g_hitch.evaluatedFrames == 120u;
 
         g_frame = savedFrame;
         g_total = savedTotal;

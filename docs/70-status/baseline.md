@@ -758,3 +758,15 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 
 六张金标全部重生成（312,857 B ~ 2,423,890 B）；`Validate -Only p8-golden-diff` 6/6 PASS、
 `p8-golden-selftest` PASS（two captures, 0 pixel diff）。决策 132/133 的旧金标作废。
+
+### ④ 第二十五步：P3 收口与首帧 hitch 定位（2026-12-03，决策 135）
+
+| 判据 | 目标 | 实测 |
+| --- | --- | --- |
+| 状态切换下降 | ≥ 40% | cube-field 512 **−28.5%**（14.0 → 10.0 条/帧，冗余 4.0）；default −26.6% |
+| 首帧 hitch | ≤ 3.00× | cube-field **1.57×**（7.03 ms @frame 1 / 4.49 ms）；default **2.78×**（9.96 / 3.58） |
+| cube FPS | ≥ −2% | 中位帧 3.62 ms（开缓存）vs 3.62 ms（`--no-pipeline-cache`）⇒ 0% |
+| PSO 去重 | — | 图形 32 条 / 状态 27 种 / 完全相同 0 条 / 建管线 8.0 ms ⇒ 收益 0，P3-4 不做 |
+| LightingPass 命令表 | — | 1 条全屏 draw、`unmanaged=0.0` ⇒ P3-3 不适用 |
+
+`FrameStats` 新增 `@frame N` 定位与 `[FrameTime] hitch first | … verdict=PASS/FAIL` 一行。
