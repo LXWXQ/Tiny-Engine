@@ -215,6 +215,7 @@ bool audioSpatialTest = false;
     bool meshletRenderSelfTest = false;
     std::string meshletRenderAssetPath;
     bool meshletRender = false;
+    float cameraPanPixels = 0.0f;   // 决策 142：--camera-pan，每帧 N 个屏幕像素的匀速摇镜
     // P6 成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）。
     // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
     // 决策 130：per-cluster / full-index / replace / lodBase / cheapFrag / lodDebug / instances
@@ -243,6 +244,13 @@ bool audioSpatialTest = false;
         if (arg == "--dump-vsm-resources")
         {
             diagOptions.dumpVsmResources = true;
+            continue;
+        }
+        // 决策 142：判据机位（每帧绕 Y 轴摇 N 个屏幕像素）。同样走早退块 ——
+        // else-if 语义上等于嵌套一层，那条链再加分支就是 C1061。
+        if (arg == "--camera-pan" && i + 1 < argc)
+        {
+            cameraPanPixels = static_cast<float>(std::atof(argv[++i]));
             continue;
         }
         // P4-6：同样走早退块 —— 那条 else-if 链再加两个分支就又是 C1061。
@@ -1048,6 +1056,9 @@ diagOptions.cubeField = value;
         if (noShadows && !diagOptions.dumpVsmResources)
             diagOptions.vsm = false;
         FirstApp app(diagOptions);
+
+        // 决策 142：判据机位的匀速摇镜（0 = 不作动，缺省行为完全不变）。
+        if (cameraPanPixels != 0.0f) app.setCameraPan(cameraPanPixels);
 
         if (editorMode) app.setEditorEnabled(true);
         if (noBloom) app.setBloomEnabled(false);

@@ -882,3 +882,11 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 - 场景与机位：`tools/scenes/probe/m141-temporal-{accum,nohistory,taaoff}.scene.json` + `--camera "0,1,4.2,0,210"`；三臂只差 `config/engine.json` 的 `engineSettings.taa`。
 - 未覆盖：判据原文的「1 像素/帧平移下无鬼影」——CLI 没有匀速平移驱动，backlog 未结。
 - 踩坑：`sceneComponents` 不是渲染设置权威来源（第一版三臂哈希全同，0.2293 全是动画云）；场景 `camera: true` 实体不驱动渲染相机（不传 `--camera` 时 `draw calls 0`、全黑）。
+
+### ④ 第三十一步：P5 判据两半都量完，「1 像素/帧摇镜」判过（2026-12-03，决策 142）
+
+- 新开关 `--camera-pan <px>`：每帧绕 Y 轴匀速摇 N 个屏幕像素（旋转的屏幕位移与深度无关，平移做不到）；0 = 不作动，缺省行为不变。
+- 位移校验：相位相关整帧 **1.04 像素/帧**、整数峰 1 像素；`accum` 与 `taaoff` 同帧对齐 **(0,0)**、与上一帧 **(1,0)** ⇒ 重投影无滞后。
+- 鬼影校验（同帧「累积 vs 无历史真值」）：静止 `diff_px 7.626% / over8 1.878% / hole_like 0.026%`；1 像素/帧 `7.105% / 1.722% / 0.027%` ⇒ 运动不劣化，**PASS**。
+- 运动下 `lit_mean_std` 只作参考：`nohistory 16.21` → `accum 12.85`（-20.7%），被运动主导，不是判据。
+- 构建踩坑：往 `main.cpp` 的 if/else-if 链里加分支直接 `C1061: 块嵌套太深`，改早退块才过。

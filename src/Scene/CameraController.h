@@ -33,6 +33,12 @@ void setFocusPoint(const glm::vec3& point) { focusPoint = point; }
 // (which caches absolute positions) has to move with it.
 void offsetWorldPosition(const glm::vec3& delta);
 
+// 决策 142：判据机位。每帧绕世界 Y 轴转「pixels 个屏幕像素」对应的角度。
+// 用旋转而不是平移：旋转造成的屏幕位移与深度无关，「1 像素/帧」对远近几何同时成立；
+// 平移做不到这件事（近处动得多、远处动得少），那样的「1 像素/帧」只是某一个深度的。
+void setPanPixelsPerFrame(float pixels, const glm::mat4& projection, int viewportHeight);
+float panPixelsPerFrameValue() const { return panPixelsPerFrame; }
+
 // 编辑器用它来屏蔽相机输入。
 //
 // 为什么需要：这个控制器直接用 glfwGetKey / glfwGetMouseButton 读输入，
@@ -71,6 +77,11 @@ glm::vec3 lastAppliedPosition{ 0.0f };
 float lastAppliedYaw = 0.0f;
 float lastAppliedPitch = 0.0f;
 bool hasAppliedState = false;
+
+// 决策 142：匀速摇镜（判据机位）。0 表示不作动。
+float panPixelsPerFrame = 0.0f;
+float panFovRadians = 0.0f;
+int panViewportHeight = 0;
 
 double lastMouseX = 0.0;
 double lastMouseY = 0.0;

@@ -62,6 +62,15 @@ if (positionEdited || yawEdited || pitchEdited)
 focusPoint = smoothPosition + cameraForward(smoothYaw, smoothPitch) * distance;
 }
 
+void CameraController::setPanPixelsPerFrame(float pixels, const glm::mat4& projection, int viewportHeight)
+{
+panPixelsPerFrame = pixels;
+// 透视投影的 P[1][1] = 1 / tan(fovy / 2)；取绝对值兼容 Vulkan 的 Y 翻转。
+const float p11 = std::abs(projection[1][1]);
+panFovRadians = (p11 > 1e-6f) ? 2.0f * std::atan(1.0f / p11) : 0.0f;
+panViewportHeight = (viewportHeight > 0) ? viewportHeight : 0;
+}
+
 void CameraController::processPCInput(GLFWwindow* window, float dt, TransformComponent& cameraTransform)
 {
 applyExternalTransformEdits(cameraTransform);
@@ -130,6 +139,16 @@ glm::half_pi<float>() - 0.01f);
 else
 {
 firstMouse = true;
+}
+
+// 决策 142：匀速摇镜。按帧推进而不是按秒 —— 「每帧 N 像素」才是判据要的确定位移。
+// 单位：yaw 在本控制器和 TransformComponent 里都是弧度（quatFromEuler 走 glm::angleAxis），
+// 所以这里直接给弧度，别再过 glm::degrees —— 量出来会大 57 倍（第一版就是这么错的）。
+if (panPixelsPerFrame != 0.0f && panFovRadians > 0.0f && panViewportHeight > 0)
+{
+const float step = panPixelsPerFrame * panFovRadians / static_cast<float>(panViewportHeight);
+yaw += step;
+smoothYaw += step; // 同时推进平滑值：否则实际旋转会被 smoothFactor 拖慢，帧位移就不等于 N 像素
 }
 
 const float frameTime = std::clamp(dt, 0.0f, kMaxDeltaTime);

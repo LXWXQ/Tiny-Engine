@@ -1,4 +1,4 @@
-﻿---
+---
 id: architecture/decisions
 title: 关键设计决策与取舍
 type: architecture
@@ -5875,3 +5875,60 @@ roadmap 原文是「相机以 1 像素/帧平移时，静态区域无可见鬼�
 ### 代价
 
 30 次进程约 40 s；脚本对 10 张 1920x1080 约 1.5 s。没有并进 `tools/Validate.ps1`：它会改写 `config/engine.json`，混进通用自检套件会污染用户配置，需要时按上面的命令行手动跑。
+
+## 决策 142：判据机位改用「匀速摇镜」——`--camera-pan <px>`，P5 判据两半都量完
+
+### 背景
+
+roadmap 给 P5 定的判据是「静态区时域方差 -30%，且相机以 1 像素/帧平移时无可见鬼影」。前半条已由决策 141 判过（-48.16%）；
+后半条缺一个**可控的匀速机位** —— CLI 原先只有静态 `--camera` 和流式演示用的 `--streaming-fly`，位移不可数。
+
+### 为什么是摇镜而不是平移
+
+平移的屏幕位移与深度成反比：近处 2 像素时远处可能只有 0.5 像素，「每帧 1 像素」只对某一个深度成立，而一幅画面必然有多个深度。
+绕相机位置匀速旋转时，屏幕位移 ≈ f·Δθ，与深度无关（只有离轴点按 cos² 放大），整幅画面位移是同一个数量级，判据才有确定含义。
+实测：整帧 1.04 像素/帧、相位相关整数峰 1 像素，屏心与离轴点差 4% 以内。
+
+### 实现
+
+- `src/Scene/CameraController.h/.cpp`：`void setPanPixelsPerFrame(float pixels, const glm::mat4& projection, int viewportHeight);`
+  从投影反推 FOV：`const float p11 = std::abs(projection[1][1]);`、`panFovRadians = (p11 > 1e-6f) ? 2.0f * std::atan(1.0f / p11) : 0.0f;`；
+  每帧 `const float step = panPixelsPerFrame * panFovRadians / static_cast<float>(panViewportHeight);`（**弧度**），
+  `yaw += step; smoothYaw += step;`。两处一起推进是必须的：只推 `yaw` 会被 `smoothFactor` 拖慢，实际帧位移就不等于 N 像素。
+- `main.cpp`：`--camera-pan <px>`，0（缺省）完全不作动，行为与加入前逐字节一致。
+  `src/Core/Application.cpp` 每帧用当帧 `renderExtent.height` 与未抖动投影刷新一次（视口尺寸要到首帧才知道），
+  `FirstApp::setCameraPan` 只做首帧前的兜底。`src/Core/CliCatalog.cpp` 收录该开关。
+
+### 校验
+
+1. **单位**：第一版写成 `glm::degrees(pixels * fovRadians / height)`，相位相关量到 **52 像素/帧**（超 52 倍）。
+   本控制器与 `TransformComponent` 的欧拉角都是弧度（`src/Scene/Components.h:46` 的 `quatFromEuler` 走 `glm::angleAxis`），
+   去掉 `glm::degrees` 后 1.04 像素/帧。
+2. **构建**：把这个分支写进 `main.cpp` 的 if/else-if 长链时编译不过 —— `main.cpp(750): fatal error C1061: 编译器限制: 块嵌套太深`
+   （`else if` 语义上等于嵌套一层，那条链已在 300 多分支的上限上）；改成链之前的早退块（`continue`）后通过。
+3. **重投影正确性**：`accum` 第 49 帧与 `taaoff` 第 49 帧相位相关对齐 **(0, 0)**，与 `taaoff` 第 48 帧是 **(1, 0)**
+   ⇒ 历史确实按当帧位置重投影，没有一帧滞后。
+4. **鬼影**：同帧「累积 vs 无历史真值」的差异，运动下不比静止差 ——
+   静止 `diff_px 7.626% / over8 1.878% / hole_like 0.026%`；1 像素/帧 `7.105% / 1.722% / 0.027%`。
+   ⇒ 判据后半 **PASS**。
+
+### 运动下不要用「跨帧方差」当指标
+
+1 像素/帧时 `lit_mean_std`：`nohistory 16.21` vs `accum 12.85`（-20.7%，低于 30% 的线），但两个数都被**运动本身**主导
+（静止时分别是 3.65 与 1.89），连 `taaoff` 也有 15.91。所以这个数字只能当参考值，判据要用上面第 4 条的「同帧对齐 + 差异不劣化」。
+
+### 探针在运动下的口径（顺带澄清）
+
+`--velocity-probe` 在 pan=1 时读 `vel=0.103px / matrix=1.221px / meanDiff=1.118px`，**不是缺陷**：
+`vel` 来自速度附件，只在有几何的像素上有值（亮像素 9~10%），`matrix` 对每个采样点都算，背景像素深度在远平面时
+世界位置没有意义、照样吐出「大位移」（`>0.5px=88.64%`）。静止时两者都是 0，这个口径差被掩盖了。
+
+### 代价
+
+一个新开关、每帧一次 `setPanPixelsPerFrame`（0 时完全不碰控制器）；30 张采集仍约 40 s。
+
+### 教训
+
+1. 角度单位必须现场量，不能靠注释猜 —— 注释讲的是「欧拉角」，代码要的是弧度。
+2. MSVC 的 `C1061` 在 else-if 长链上是硬上限，新增开关一律走早退块（这条已经踩到第二次，backlog 已登记改表驱动）。
+3. 运动场景下「跨帧方差」测的是运动，不是抗锯齿质量；判据必须选对指标。

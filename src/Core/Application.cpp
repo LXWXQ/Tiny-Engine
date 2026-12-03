@@ -1,4 +1,4 @@
-﻿#include "Application.h"
+#include "Application.h"
 #include "CVar.h"
 
 // Win32 文件对话框（编辑器 Open/Save 用）。
@@ -2293,6 +2293,20 @@ void FirstApp::setMeshletPerCluster(bool on)
     geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(on);
 }
 
+void FirstApp::setCameraPan(float pixelsPerFrame)
+{
+    cameraPanPixelsRequested = pixelsPerFrame;
+    // 视口高度与投影要到首帧才知道，所以这里只是补一次；render() 每帧还会再刷一遍。
+    if (scene == nullptr)
+    {
+        return;
+    }
+    scene->getCameraController().setPanPixelsPerFrame(
+        cameraPanPixelsRequested,
+        scene->getCamera().getProjection(),
+        vulkanSwapchain ? static_cast<int>(vulkanSwapchain->getSwapChainExtent().height) : 0);
+}
+
 void FirstApp::setMeshletFullIndex(bool on)
 {
     meshletFullIndexRequested = on;
@@ -3394,6 +3408,12 @@ void FirstApp::render(float dt)
 		const glm::mat4 unjitteredProjection = scene->getCamera().getProjection();
 		glm::mat4 renderProjection = unjitteredProjection;
 		const VkExtent2D renderExtent = renderGraph->getExtent(renderResources->hdrScene[frameInFlight]);
+// 决策 142：摇镜步长要用当帧视口高度换算，所以每帧刷一次（0 时完全不碰控制器）。
+if (cameraPanPixelsRequested != 0.0f)
+{
+scene->getCameraController().setPanPixelsPerFrame(cameraPanPixelsRequested, unjitteredProjection,
+static_cast<int>(renderExtent.height));
+}
 		if (temporalUpscaler != nullptr)
 		{
 			const glm::vec2 jitter = temporalUpscaler->prepareFrame(renderer->getFrameNumber(),

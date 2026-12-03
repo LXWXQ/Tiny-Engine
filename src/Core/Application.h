@@ -75,6 +75,9 @@ public:
     // 决策 111 探针（--meshlet-per-cluster）：true = 逐簇间接命令（P6-3 对照臂）；
     // false（默认）= 全索引单命令，剔除结果由顶点着色器读 state[] 退化不可见簇。
     void setMeshletPerCluster(bool on);
+
+    // 决策 142：判据机位。每帧绕 Y 轴匀速摇 N 个屏幕像素（旋转的屏幕位移与深度无关）。
+    void setCameraPan(float pixelsPerFrame);
     void setMeshletFullIndex(bool on);
     // 决策 116：meshlet 替换绘制（场景里同名模型退出合并批次，由 meshlet 用它的世界矩阵画）。
     void setMeshletReplace(bool on);
@@ -132,6 +135,7 @@ void setCsmEnabled(bool enabled);
     bool meshletCullRequested = false;
 uint32_t meshletDebugInstancesRequested = 1u;
     bool meshletPerClusterRequested = false;
+    float cameraPanPixelsRequested = 0.0f;
     bool meshletFullIndexRequested = false;
     bool meshletLodDebugRequested = false;
     float meshletLodBasePixelsRequested = 0.0f;

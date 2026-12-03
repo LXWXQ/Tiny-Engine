@@ -127,6 +127,8 @@ const std::vector<UsageLine> kCatalog = {
     { "通用", "--cvar-selftest", "CVar 注册表纯逻辑自检（类型校验、范围拒绝、未知名字）" },
     { "剖析", "--meshlet-lod-debug", "决策 121 探针：每 30 帧打印 LOD 选择器的输入分布（叶子簇的像素半径分位数 + 不同基数下的层级直方图）；等价于 --set r.meshlet.lodDebug=…" },
     { "剖析", "--meshlet-full-index", "对照臂：整批簇用一条全索引命令画，不可见簇靠 VS 读 state[] 退化（缺省是决策 114 的 run 合并命令：连续可见簇合一条命令，索引不搬）；等价于 --set r.meshlet.fullIndex=…" },
+        { "剖析", "--camera-pan",
+            "决策 142 的判据机位：每帧绕 Y 轴摇 N 个屏幕像素（旋转位移与深度无关），配合 tools/temporal_variance.py 量时域方差与鬼影" },
         { "剖析", "--meshlet-per-cluster", "对照臂：整批簇仍按每簇一条间接命令提交（缺省是 run 合并命令：连续可见簇合一条命令，索引不搬）；等价于 --set r.meshlet.perCluster=…" },
         { "剖析", "--meshlet-instances <n>", "成本模型探针：每条 meshlet 命令的 instanceCount（默认 1，范围 1..1024；>1 时画面重复，只用于计时）；等价于 --set r.meshlet.instances=…" },
         { "剖析", "--visibility-buffer-selftest", "可见性缓冲自检（P6-5；15 位簇 + 16 位三角形 + present 位，15 条）" },
