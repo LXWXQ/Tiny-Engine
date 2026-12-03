@@ -109,8 +109,34 @@ function Invoke-Collect([string]$dir) {
     }
 }
 
-Add-Type -AssemblyName System.Drawing
+$imageDiffScript = Join-Path $PSScriptRoot "image_diff.py"
+
+function Resolve-PythonExe {
+    if (-not [string]::IsNullOrWhiteSpace($env:DSH_PYTHON)) { return $env:DSH_PYTHON }
+    foreach ($candidate in @("python", "python3")) {
+        $found = Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $bundled = "C:\Users\Admin\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+    if (Test-Path -LiteralPath $bundled) { return $bundled }
+    return ""
+}
+
+# Full-resolution mean diff. Prefers tools/image_diff.py (every pixel, and it
+# also reports holes); falls back to the old every-other-pixel sampler when
+# Python/Pillow is unavailable, so this stays usable on a bare machine.
 function Get-ImageMeanDiff([string]$a, [string]$b) {
+    $python = Resolve-PythonExe
+    if (-not [string]::IsNullOrWhiteSpace($python) -and (Test-Path -LiteralPath $imageDiffScript)) {
+        $json = & $python @($imageDiffScript, "--baseline", $a, "--current", $b, "--json") 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($json)) {
+            try {
+                $record = ($json | Select-Object -Last 1 | ConvertFrom-Json)
+                if ($null -ne $record.mean) { return [double]$record.mean }
+            } catch { }
+        }
+    }
+    Add-Type -AssemblyName System.Drawing
     $ba = [System.Drawing.Bitmap]::FromFile((Resolve-Path $a).Path)
     $bb = [System.Drawing.Bitmap]::FromFile((Resolve-Path $b).Path)
     try {

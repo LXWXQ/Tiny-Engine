@@ -709,3 +709,19 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - `r.meshlet.instances` 范围 1..64 → 1..1024；`r.meshlet.lodBase` 下限 8.0 → 0.0（0 = 用缺省 128，保留旧哨兵语义）。
 - 删除死代码 `FirstApp::setCVar()` 与 `main.cpp` 的 `cvarAssignments`；const `find()` 去掉 `const_cast`；`selfTest` 的恒真式断言换成真实的 resetAll 检查（27 checks）。
 - 复验：`--cvar-selftest` 27/0、三个 meshlet 自测全绿、`--meshlet-replace --set r.meshlet.instances=3` 遥测 `instances 3`。
+
+### ④ 第二十一步：视觉回归工具升级（2026-12-03，决策 131）
+
+| 项 | 结果 |
+| 口径自证（决策 126 存档图） | `q-base8 vs q-base100000` over8 133,336（6.430%）、hole_like 1,920（0.093%）；`q-base8 vs q-default` 11,477（0.553%）/ 781（0.038%） |
+| `-Mode viewport` 可复现性 | 1135×756，两次 `diff_px 0`、`mean 0.0000` |
+| `-Mode runtime` 噪声 | 1920×1080，两次 `diff_px 466（0.022%）`，全部在 ImGui Performance 面板 bbox |
+| 金标通过 | `-Golden … -MaxMeanDiff 0.1` → PASS，exit 0 |
+| 回归拦截 | `p6-2m-plain` vs `p6-2m-replace` 金标 → mean 23.5594 / 10.544% → exit 1 |
+| `Validate -Only p8-golden-diff` | PASS |
+| `Baseline -Action Diff`（新路径） | `visual: mean diff = 0.01 (limit 2)` → `DIFF PASS` |
+
+- 工具：`tools/image_diff.py`（全分辨率、`hole_like` 分类、差图、`--json`）、`tools/Screenshot.ps1`
+  8 个预设 + `-Mode viewport|runtime` + `-Golden`、`tools/Validate.ps1` 的 `p8-golden-diff`、
+  `tools/golden/p6-2m-replace.png`（1135×756）。
+- 旧口径作废：`Screenshot.ps1` 原先的 `step = 2` 采样 `pct_pixels_over_8` 不再代表整帧比例。

@@ -1,4 +1,4 @@
-# Tiny Engine 依赖与验证工具
+﻿# Tiny Engine 依赖与验证工具
 
 ## 一条命令
 
@@ -70,16 +70,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/Profile.ps1 -Frames 30
 
 Validate.ps1 现已覆盖 17 项（新增 `p1-screenshot`）。
 
-### 无头截图 + 视觉回归（即可用，零外部依赖）
+### 无头截图 + 视觉回归（P8-4 起为全分辨率比对）
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/Screenshot.ps1 -Frame 60
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/Screenshot.ps1 -Frame 60 -Golden build/screenshots/ref.png
+# 预设截图（8 个：p6-2m-plain / p6-2m-preview / p6-2m-replace / p6-2m-replace-elevated /
+# p6-2m-lod2 / p6-2m-lodbase8 / p6-multi-replace / p6-empty-teapot）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/Screenshot.ps1 -ListPresets
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/Screenshot.ps1 -Preset p6-2m-replace -BuildDir build-ninja -Config Release -Frame 40 -Out build-ninja/shots/replace.png
+
+# 与金标比对（退出码非 0 = 回归）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/Screenshot.ps1 -Preset p6-2m-replace -BuildDir build-ninja -Config Release -Frame 40 -Out build-ninja/shots/replace.png -Golden tools/golden/p6-2m-replace.png -MaxMeanDiff 0.5 -MaxOver8Percent 0.5 -DiffImage build-ninja/shots/replace.diff.png
+
+# 直接比两张已有的图
+python tools/image_diff.py --baseline a.png --current b.png --diff d.png --max-mean 2.0
+
+# 校验套件里的那项
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/Validate.ps1 -Only p8-golden-diff -NoBuild -BuildDir build-ninja -Config Release
 ```
 
-产出 PNG；带 `-Golden` 时与金标准图比较（逐通道 mean 差），超过 `-MaxMeanDiff`（默认 2.0）退出非 0。
-
-引擎侧：`--screenshot <path>` + `--screenshot-frame <n>`（不指定帧则自检取 `min(frames,60)`）。
+- `-Mode viewport`（缺省）：走 `--editor --screenshot-viewport`，纯 3D、两次运行逐位一致 —— 金标必须用这条。
+- `-Mode runtime`：采窗口，含 ImGui 面板；FPS 文本每帧都在跳（约 0.02% 噪声），不要拿它做 `mean` 金标。
+- `image_diff.py` 输出 `mean` / `mean_diff` / `max_diff` / `diff_px` / `over8` / `hole_like` / `bbox`；
+  `hole_like` = 变了且当前帧接近黑色，即真缺陷（决策 126 的单像素针孔属于这一类）。
+- 金标 `tools/golden/*.png` 随仓库提交，反映当前机器 + 驱动 + `config/engine.json`；换机器要重新出图并重定阈值。
+- 引擎侧：`--screenshot <path>` + `--screenshot-frame <n>`（不指帧则自检 `min(frames,60)`），
+  `--screenshot-viewport` 只在 `--editor` 下拍纯 3D 视口。
 
 ### 一次性准备剖析依赖
 

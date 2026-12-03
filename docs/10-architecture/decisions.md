@@ -5120,3 +5120,76 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
 | `--meshlet-selftest` / `--meshlet-cull-selftest` / `--meshlet-render-selftest` | 9858 checks 0 failures / 30 checks PASS / 9 checks 0 failures |
 
 教训：**「迁到统一入口」必须连同错误处理一起迁** —— 旧代码里 `std::stof` 的抛异常虽然不好看，但它至少不会静默；换成 `set(..., error)` 却把 `error` 丢掉，等于把「报错」降级成「忽略」。另外，把范围写紧是在缩小旧行为，迁移时要显式对照旧参数的取值范围。
+
+## 决策 131：视觉回归工具升级 —— 全分辨率比对能分清「着色差」和「洞」（2026-12-03）
+
+**问题**
+
+1. `tools/Screenshot.ps1` 的金标比对用 `System.Drawing.GetPixel` 每 2 个像素采一个（1/4 像素），
+   只输出一个 `mean`。决策 126 量出的缺陷是 0.093% 的单像素针孔 —— 采样后约 500 个样本里
+   只有 0.5 个能命中，等于永远判 PASS。
+2. 一个数字说明不了「哪里变了、变成什么样」：没有包围盒、没有差图、没有分类，
+   每次回归都得手工重跑一遍 Pillow 脚本（决策 118/121/125/126 都这么干过）。
+3. `tools/Validate.ps1` 的 `p1-screenshot` 只 grep `[Diag] screenshot written:`（证明写了文件，不证明画对）。
+4. 机位命令散落在各决策正文里，每次截图靠复制粘贴。
+
+**做法**
+
+1. 新增 `tools/image_diff.py`（Pillow + numpy，纯 ASCII）：全分辨率比对，固定口径
+   `mean`（全像素通道均值）、`mean_diff`（仅差异像素的 max-channel 均值，对齐决策 121/125 旧口径）、
+   `max_diff`、`diff_px`、`over8`、`hole_like`（over8 且当前帧近黑 = 真缺陷）、`bbox`；
+   `--diff` 输出 8 倍放大差图并把 `hole_like` 涂红；`--max-mean` / `--max-over8-percent` 决定退出码；
+   `--json` 供脚本消费。
+2. `tools/Screenshot.ps1` 重写：内置 8 个**预设**（`p6-2m-plain` / `p6-2m-preview` / `p6-2m-replace` /
+   `p6-2m-replace-elevated` / `p6-2m-lod2` / `p6-2m-lodbase8` / `p6-multi-replace` / `p6-empty-teapot`），
+   机位固定为决策 111 起的 `standard` 与 `elevated`；`-Mode viewport`（缺省）走 `--editor --screenshot-viewport`
+   得到纯 3D、**逐位可复现**的图，`-Mode runtime` 采窗口（含 ImGui，不可复现）；`-Golden` 改调
+   `image_diff.py`，透传 `-MaxMeanDiff` / `-MaxOver8Percent` / `-DiffImage`。
+3. `tools/Validate.ps1` 新增 `p8-golden-diff` 项：预设截图 + 与 `tools/golden/p6-2m-replace.png` 比对
+   （阈值 `mean ≤ 0.5`、`over8 ≤ 0.5%`），可用 `-Only p8-golden-diff` 单独跑。
+4. `tools/Baseline.ps1` 的 `Get-ImageMeanDiff` 改为优先调 `image_diff.py`（拿 `--json` 的 `mean`），
+   Python/Pillow 缺失时回退旧采样实现。
+
+**读数**
+
+| 项 | 结果 |
+| 口径自证（决策 126 的存档图） | `q-base8 vs q-base100000` → over8 133,336（6.430%）、hole_like 1,920（0.093%）；`q-base8 vs q-default` → 11,477（0.553%）/ 781（0.038%）—— 与手算逐位一致 |
+| 可复现性（`-Mode viewport`，同预设两次） | 1135×756，`diff_px 0`、`mean 0.0000` |
+| 不可复现性（`-Mode runtime`，同预设两次） | 1920×1080，`diff_px 466`（0.022%），全部落在 ImGui `Performance` 面板的 FPS 文本 bbox `(95,119)-(157,131)` |
+| 金标通过路径 | `-Golden vp1.png -MaxMeanDiff 0.1 -MaxOver8Percent 0.001` → `golden compare PASS`，exit 0 |
+| 回归拦截路径 | `p6-2m-plain` 对 `p6-2m-replace` 金标 → `mean 23.5594 diff_px 90470（10.544%）`，`REGRESSION`，exit 1 |
+| `Validate -Only p8-golden-diff` | `PASS p8-golden-diff`，ALL PASS |
+| `Baseline -Action Diff` | `visual: mean diff = 0.01 (limit 2)` → `DIFF PASS`（走的是 image_diff.py） |
+
+**结论**
+
+金标比对从「1/4 像素 + 一个数字」升级成「全分辨率 + 洞/着色差分类 + 差图 + 包围盒」，
+并且第一次有了可直接进 `Validate.ps1` 的回归闸门。决策 126 那 0.093% 的针孔，现在会被
+`hole_like` 计数抓出来，而不是被平均掉。
+
+**代价与边界**
+
+1. 金标图 `tools/golden/p6-2m-replace.png`（约 300 KB）必须提交，且只能反映当前机器 + 驱动 +
+   `config/engine.json` 的组合；换机器/换驱动要重新出图，阈值按「同机同驱动」定（0.5 / 0.5%）。
+2. `-Mode runtime` 采窗口时 ImGui 的 FPS 文本每帧都在跳，噪声 0.02% —— 真要看运行窗口就
+   只比 `hole_like` 与 `bbox`，别比 `mean`。
+3. editor 离屏视口走的是编辑器相机与 `--editor` 分支，替换绘制的模型匹配发生在资产装载后、
+   场景装载前，所以这类截图会打一行 `[meshlet-render] replace draw: 场景里没找到与 <key> 同名的模型`
+   到 stderr（脚本据此不再把非空 stderr 当失败，改判 `[Validation] errors > 0`）。
+4. `image_diff.py` 依赖 numpy + Pillow；`tools/` 里其它脚本仍能无 Python 运行（Baseline 有回退）。
+
+**下一步**
+
+1. 给其它场景也出金标（`p6-2m-plain` / `p6-multi-replace` / `p6-empty-teapot`），把 `Validate` 的
+   单个 `p8-golden-diff` 扩成一组。
+2. `tools/Baseline.ps1` 的 `visualMeanDiff` 报告里补 `hole_like` 与 `bbox`（现在只存一个 `mean`）。
+3. P3 剩余（命令表接 `LightingPass` + `PSOCacheKey`）仍然是账面最大的未解释项。
+
+**三条教训**
+
+1. **采样型比对工具会把「真缺陷」判成通过**：先算「要抓的最小缺陷占多少像素」，再决定采样率；
+   抓不住的采样率就是假绿灯。
+2. **金标必须来自确定性路径**：同一个预设跑两次，`-Mode viewport` 是 0 像素差、`-Mode runtime` 是
+   0.022% —— 差的那部分就是 ImGui 的 FPS 文本。工具要先证明自己可复现，再谈阈值。
+3. **一个数字不够，要能分开「该变的」和「不该变的」**：粗层着色差是 LOD 的正常表现，
+   近黑针孔才是 bug；`hole_like` 这一列就是为这条教训存在的。

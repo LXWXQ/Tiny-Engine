@@ -425,7 +425,7 @@ if ($EnableProfiling) {
 # Unknown names fail fast instead of silently running an empty suite.
 $targeted = $Only.Count -gt 0
 if ($targeted) {
-    $known = @($tests | ForEach-Object { $_.Name })
+    $known = @($tests | ForEach-Object { $_.Name }) + @("p8-golden-diff")
     $unknown = @($Only | Where-Object { $known -notcontains $_ })
     if ($unknown.Count -gt 0) {
         throw ("Unknown -Only case(s): " + ($unknown -join ", ") + "`nKnown: " + ($known -join ", "))
@@ -569,6 +569,35 @@ $bundle = Start-Process -FilePath "powershell" -ArgumentList $bundleArgsQuoted `
     -RedirectStandardError (Join-Path $logDir "p3-debug-bundle.err") -Wait -PassThru -NoNewWindow
 if ($bundle.ExitCode -ne 0) { $failed += "p3-debug-bundle: exited $($bundle.ExitCode)" }
 else { Write-Host "[validate] PASS p3-debug-bundle (stderr=0 bytes)" -ForegroundColor Green }
+}
+
+# P8-4: golden screenshot diff. Full-resolution compare that separates shading
+# differences from new holes; the editor viewport path is bit-identical between
+# runs, so a non-zero diff means the renderer changed.
+if (-not $targeted -or ($Only -contains "p8-golden-diff")) {
+    Write-Host "[validate] Test: p8-golden-diff"
+    $golden = Join-Path $repoRoot "tools\golden\p6-2m-replace.png"
+    if (-not (Test-Path -LiteralPath $golden)) {
+        Write-Host "[validate] SKIP p8-golden-diff (golden missing: $golden)"
+    } else {
+        $shotScript = Join-Path $PSScriptRoot "Screenshot.ps1"
+        $shotOut = Join-Path $logDir "golden-p6-2m-replace.png"
+        $shotArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $shotScript,
+                      "-Preset", "p6-2m-replace", "-BuildDir", $BuildDir, "-Config", $Config,
+                      "-Frame", "40", "-Out", $shotOut, "-Golden", $golden,
+                      "-MaxMeanDiff", "0.5", "-MaxOver8Percent", "0.5",
+                      "-DiffImage", (Join-Path $logDir "golden-p6-2m-replace.diff.png"))
+        $shotLine = ($shotArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
+        $shot = Start-Process -FilePath "powershell" -ArgumentList $shotLine -WorkingDirectory $repoRoot `
+            -RedirectStandardOutput (Join-Path $logDir "p8-golden-diff.log") `
+            -RedirectStandardError (Join-Path $logDir "p8-golden-diff.err") -Wait -PassThru -NoNewWindow
+        if ($shot.ExitCode -ne 0) {
+            $failed += "p8-golden-diff: exited $($shot.ExitCode)"
+            Get-Content -LiteralPath (Join-Path $logDir "p8-golden-diff.log") -Tail 20
+        } else {
+            Write-Host "[validate] PASS p8-golden-diff" -ForegroundColor Green
+        }
+    }
 }
 
 if ($failed.Count -gt 0) {

@@ -1020,3 +1020,13 @@ VS 输出本帧/上一帧裁剪位置、FS 做差；运动场景下逐像素速�
 
 旧命令行入口保留，内部统一走注册表；替换绘制、逐簇臂、成本探针三条都做了与旧开关的逐字段对照。
 PassMedian 只剩 `-CVar "name=value"`。
+
+## ④ 第二十一步：视觉回归工具升级 —— 全分辨率比对能分清「着色差」和「洞」（2026-12-03，决策 131）
+
+`tools/image_diff.py` 用全分辨率比对替代 1/4 采样，输出 `mean` / `mean_diff` / `diff_px` / `over8` /
+`hole_like` / `bbox` 与 8 倍放大差图，口径自证与决策 126 的手算逐位一致（6.430% / 0.093%）；
+`tools/Screenshot.ps1` 重写成 8 个命名预设 + `-Mode viewport`（`--editor --screenshot-viewport`，
+两次运行 0 像素差）/ `-Mode runtime`（含 ImGui FPS 文本，噪声 0.022%），`-Golden` 走新工具；
+`tools/Validate.ps1` 增加 `p8-golden-diff`（阈值 mean ≤ 0.5、over8 ≤ 0.5%，金标
+`tools/golden/p6-2m-replace.png`）；`tools/Baseline.ps1` 的 `Get-ImageMeanDiff` 优先调新工具
+（`visual: mean diff = 0.01` → `DIFF PASS`），无 Python 时回退旧采样。

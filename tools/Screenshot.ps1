@@ -3,18 +3,36 @@ param(
     [string]$BuildDir = "build",
     [string]$Config = "Debug",
     [int]$Frame = 60,
+    [string]$Preset = "",
+    [string]$Scene = "",
+    [string]$Camera = "",
+    [string[]]$ExtraArgs = @(),
     [string]$Out = "",
     [string]$Golden = "",
     [double]$MaxMeanDiff = 2.0,
+    [double]$MaxOver8Percent = -1.0,
+    [string]$DiffImage = "",
+    [string]$Python = "",
+    [ValidateSet("viewport", "runtime")]
+    [string]$Mode = "viewport",
+    [switch]$StatsFrame,
+    [switch]$ListPresets,
     [string]$VulkanSdk = $env:VULKAN_SDK
 )
 
 # ---------------------------------------------------------------------------
-# P1-4: headless screenshot + optional golden-image regression.
+# Headless screenshot + golden-image regression (P1-4, extended by P8-4).
 #
-#   - Runs the engine with --screenshot to dump one frame to PNG.
-#   - With -Golden <png>, compares against a reference image and reports a
-#     numeric diff score (mean absolute per-channel difference, 0..255).
+#   - Captures one frame of a named preset (or an explicit -Scene/-ExtraArgs)
+#     and writes it to PNG.
+#   - -Mode viewport (default) renders the editor offscreen viewport: pure 3D and
+#     bit-identical between runs, which is what goldens need. -Mode runtime
+#     captures the window instead and includes the ImGui panels (the FPS text
+#     ticks every frame, so runtime captures are NOT reproducible).
+#   - With -Golden <png> the comparison goes through tools/image_diff.py, which
+#     looks at EVERY pixel and separates shading differences from new holes
+#     (the LOD pinholes of decision 126 were 0.09% of the frame and the old
+#     every-other-pixel GetPixel sampler could not see them).
 #
 # ASCII-only on purpose: Windows PowerShell 5.1 reads .ps1 without a BOM as ANSI.
 # ---------------------------------------------------------------------------
@@ -22,6 +40,38 @@ param(
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repoRoot
+
+# Camera rigs reused by every decision since 111 (kept verbatim so old and new
+# screenshots stay comparable).
+$cameraStandard = "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765"
+$cameraElevated = "-4.6485233,20,0.0523994,0.3507974,-17.3302765"
+
+$sceneLarge = "build\assets\p6-2m.scene.json"
+$sceneMulti = "build\assets\p6-multi.scene.json"
+$sceneEmpty = "build\assets\p6-empty.scene.json"
+$meshLarge = "build\meshlet\p6-2m.idx"
+$meshTeapot = "build\meshlet\teapot_v2.idx"
+
+# Preset name -> scene + engine flags. Keep names stable: goldens are keyed by
+# them (build\golden\<preset>.png).
+$presets = [ordered]@{
+    "p6-2m-plain"           = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @() }
+    "p6-2m-preview"         = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge) }
+    "p6-2m-replace"         = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
+    "p6-2m-replace-elevated"= @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
+    "p6-2m-lod2"            = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=100000") }
+    "p6-2m-lodbase8"        = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=8") }
+    "p6-multi-replace"      = @{ Scene = $sceneMulti; Camera = $cameraStandard; Args = @("--cube-field", "512", "--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
+    "p6-empty-teapot"       = @{ Scene = $sceneEmpty; Camera = $cameraStandard; Args = @("--meshlet-cull", "--meshlet-render", $meshTeapot) }
+}
+
+if ($ListPresets) {
+    Write-Host "[screenshot] presets:"
+    foreach ($name in $presets.Keys) {
+        Write-Host ("  {0,-24} scene={1} args={2}" -f $name, $presets[$name].Scene, ($presets[$name].Args -join " "))
+    }
+    exit 0
+}
 
 # Start-Process -ArgumentList joins an array with spaces and does NOT quote the
 # elements. This repo may live in a path containing spaces ("Vs code Demo"), so
@@ -33,24 +83,75 @@ function Quote-NativeArg([string]$Value) {
     $escaped = $escaped -replace '(\\+)$', '$1$1'
     return '"' + $escaped + '"'
 }
+
+function Resolve-Python {
+    param([string]$Explicit)
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) { return $Explicit }
+    if (-not [string]::IsNullOrWhiteSpace($env:DSH_PYTHON)) { return $env:DSH_PYTHON }
+    foreach ($candidate in @("python", "python3")) {
+        $found = Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $bundled = "C:\Users\Admin\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+    if (Test-Path -LiteralPath $bundled) { return $bundled }
+    return ""
+}
+
 if (-not [string]::IsNullOrWhiteSpace($VulkanSdk)) { $env:VULKAN_SDK = $VulkanSdk }
 
+# Resolve executable: honour the requested config, but fall back to the real
+# build tree so a plain "tools/Screenshot.ps1 -Frame 60" keeps working.
 $exe = Join-Path $repoRoot (Join-Path $BuildDir (Join-Path $Config "TinyEngine.exe"))
-if (-not (Test-Path -LiteralPath $exe)) { throw "Executable not found: $exe (build first)" }
+if (-not (Test-Path -LiteralPath $exe)) {
+    $fallback = Join-Path $repoRoot "build-ninja\Release\TinyEngine.exe"
+    if (Test-Path -LiteralPath $fallback) {
+        Write-Host "[screenshot] $exe not found, using $fallback"
+        $exe = $fallback
+    }
+    else {
+        throw "Executable not found: $exe (build first)"
+    }
+}
+
+$engineArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($Preset)) {
+    if (-not $presets.Contains($Preset)) {
+        throw "Unknown preset '$Preset'. Use -ListPresets to see the names."
+    }
+    $presetScene = $presets[$Preset].Scene
+    $engineArgs += $presets[$Preset].Args
+    if ([string]::IsNullOrWhiteSpace($Scene)) { $Scene = $presetScene }
+    if ([string]::IsNullOrWhiteSpace($Camera)) { $Camera = $presets[$Preset].Camera }
+}
+if ([string]::IsNullOrWhiteSpace($Scene)) { $Scene = $sceneLarge }
+if ($Camera -eq "standard") { $Camera = $cameraStandard }
+elseif ($Camera -eq "elevated") { $Camera = $cameraElevated }
+if ([string]::IsNullOrWhiteSpace($Camera)) { $Camera = $cameraStandard }
+
+if (-not (Test-Path -LiteralPath $Scene)) { throw "Scene not found: $Scene" }
+$viewportArgs = @()
+if ($Mode -eq "viewport") { $engineArgs = @("--editor") + $engineArgs; $viewportArgs = @("--screenshot-viewport") }
+$engineArgs += @("--scene", $Scene, "--camera", $Camera)
 
 if ([string]::IsNullOrWhiteSpace($Out)) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $tag = if ([string]::IsNullOrWhiteSpace($Preset)) { "manual" } else { $Preset }
     $dir = Join-Path $repoRoot (Join-Path $BuildDir "screenshots")
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $Out = Join-Path $dir "$stamp.png"
+    $Out = Join-Path $dir "$stamp-$tag.png"
 }
+$outDir = Split-Path -Parent $Out
+if (-not [string]::IsNullOrWhiteSpace($outDir)) { New-Item -ItemType Directory -Force $outDir | Out-Null }
 
 $stdout = [IO.Path]::ChangeExtension($Out, ".stdout.log")
 $stderr = [IO.Path]::ChangeExtension($Out, ".stderr.log")
 $frames = [Math]::Max($Frame + 5, 20)
 
-Write-Host "[screenshot] running: --selftest $frames --screenshot --screenshot-frame $Frame"
-$shotArgs = @("--selftest", "$frames", "--screenshot", $Out, "--screenshot-frame", "$Frame")
+Write-Host ("[screenshot] preset={0} scene={1}" -f $(if ($Preset) { $Preset } else { "-" }), $Scene)
+Write-Host ("[screenshot] engine args: {0}" -f ($engineArgs -join " "))
+$statsArgs = @()
+if ($StatsFrame) { $statsArgs = @("--stats-frame") }
+$shotArgs = @("--selftest", "$frames", "--screenshot", $Out, "--screenshot-frame", "$Frame") + $statsArgs + $viewportArgs + $engineArgs
 $shotArgLine = ($shotArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
 $p = Start-Process -FilePath $exe -ArgumentList $shotArgLine `
      -WorkingDirectory $repoRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru -NoNewWindow
@@ -58,8 +159,18 @@ $p = Start-Process -FilePath $exe -ArgumentList $shotArgLine `
 $stderrBytes = (Get-Item -LiteralPath $stderr).Length
 $pngOk = Test-Path -LiteralPath $Out
 Write-Host ("[screenshot] exit={0} stderr={1} bytes png={2}" -f $p.ExitCode, $stderrBytes, $pngOk)
-if ($p.ExitCode -ne 0 -or $stderrBytes -ne 0 -or -not $pngOk) {
+
+# Editor mode writes informational lines to stderr (e.g. the meshlet replace
+# notice), so stderr alone is not a failure. Validation errors are.
+$failed = ($p.ExitCode -ne 0) -or (-not $pngOk)
+$validation = Select-String -LiteralPath $stdout -Pattern '\[Validation\] errors=(\d+) warnings=(\d+)' | Select-Object -Last 1
+if ($validation) {
+    Write-Host ("[screenshot] {0}" -f $validation.Line.Trim())
+    if ($validation.Matches[0].Groups[1].Value -ne "0") { $failed = $true }
+}
+if ($failed) {
     Get-Content -LiteralPath $stdout -Tail 30
+    if ($stderrBytes -gt 0) { Get-Content -LiteralPath $stderr -Tail 10 }
     exit 1
 }
 Write-Host "[screenshot] result -> $Out"
@@ -67,34 +178,19 @@ Write-Host "[screenshot] result -> $Out"
 if ([string]::IsNullOrWhiteSpace($Golden)) { exit 0 }
 if (-not (Test-Path -LiteralPath $Golden)) { throw "Golden image not found: $Golden" }
 
-Add-Type -AssemblyName System.Drawing
-$b1 = [System.Drawing.Bitmap]::FromFile((Resolve-Path $Golden).Path)
-$b2 = [System.Drawing.Bitmap]::FromFile((Resolve-Path $Out).Path)
-try {
-    if ($b1.Width -ne $b2.Width -or $b1.Height -ne $b2.Height) {
-        throw "Size mismatch: golden $($b1.Width)x$($b1.Height) vs new $($b2.Width)x$($b2.Height)"
-    }
-
-    $step = 2
-    $sum = 0.0; $max = 0; $count = 0; $over8 = 0
-    for ($y = 0; $y -lt $b1.Height; $y += $step) {
-        for ($x = 0; $x -lt $b1.Width; $x += $step) {
-            $c1 = $b1.GetPixel($x, $y); $c2 = $b2.GetPixel($x, $y)
-            $d = ([Math]::Abs($c1.R - $c2.R) + [Math]::Abs($c1.G - $c2.G) + [Math]::Abs($c1.B - $c2.B)) / 3.0
-            $sum += $d; if ($d -gt $max) { $max = $d }; if ($d -gt 8) { $over8++ }; $count++
-        }
-    }
-    $mean = [Math]::Round($sum / [Math]::Max($count, 1), 4)
-    $pct = [Math]::Round(100.0 * $over8 / [Math]::Max($count, 1), 3)
-    Write-Host ("[screenshot] diff: mean={0} max={1} pct_pixels_over_8={2}% (samples={3}, step={4})" -f $mean, [Math]::Round($max,1), $pct, $count, $step)
-
-    if ($mean -gt $MaxMeanDiff) {
-        Write-Host ("[screenshot] REGRESSION: mean diff {0} > threshold {1}" -f $mean, $MaxMeanDiff)
-        exit 1
-    }
-    Write-Host "[screenshot] golden compare PASS"
-    exit 0
+$pythonExe = Resolve-Python -Explicit $Python
+if ([string]::IsNullOrWhiteSpace($pythonExe)) {
+    throw "Golden compare needs Python with Pillow + numpy (set -Python or DSH_PYTHON)."
 }
-finally {
-    $b1.Dispose(); $b2.Dispose()
+$diffScript = Join-Path $repoRoot "tools\image_diff.py"
+$diffArgs = @($diffScript, "--baseline", $Golden, "--current", $Out, "--max-mean", "$MaxMeanDiff")
+if ($MaxOver8Percent -ge 0.0) { $diffArgs += @("--max-over8-percent", "$MaxOver8Percent") }
+if (-not [string]::IsNullOrWhiteSpace($DiffImage)) { $diffArgs += @("--diff", $DiffImage) }
+$diffLine = ($diffArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
+$dp = Start-Process -FilePath $pythonExe -ArgumentList $diffLine -WorkingDirectory $repoRoot -Wait -PassThru -NoNewWindow
+if ($dp.ExitCode -ne 0) {
+    Write-Host ("[screenshot] REGRESSION: golden compare failed (exit {0})" -f $dp.ExitCode)
+    exit 1
 }
+Write-Host "[screenshot] golden compare PASS"
+exit 0
