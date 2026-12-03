@@ -5307,3 +5307,67 @@ LOD 切换（决策 125 的 128 px 缺省）第一次进入自动护栏。
    把「工具坏了」和「渲染坏了」分成了两种红灯。
 3. **金标覆盖面要跟着「最近改过什么」走**：LOD 阈值是决策 125 改的，金标却到 133 才补上 ——
    改动与护栏之间隔了 8 条决策。
+
+## 决策 134：金标采的不是真实路径 —— editor 视口截到的是预览臂，改成「关面板的运行时截图」（2026-12-03）
+
+**问题**
+
+- 决策 132/133 的六张金标全部由 `-Mode viewport`（`--editor --screenshot-viewport`）采集，`p8-golden-diff` 当场全绿。
+  但复核时发现 `p6-2m-lod2.png`（`r.meshlet.lodBase=8192`，强制全 L2）与 `p6-2m-replace.png`（缺省 128）
+  **字节完全相同**（sha256 前 16 位都是 `a7d043e8f65f2fc3`）。
+- 查日志：editor 模式下不管 `lodBase` 是 128 还是 8192，打印的都是同一行
+  `[meshlet] draw commands 1 | visible clusters 8066 | triangles 967744`，并伴随
+  `[meshlet-render] replace draw: 场景里没找到与 p6-2m 同名的模型，仍按预览摆位画`。
+- 根因：`--editor` 的场景是在 meshlet 资产装载之后才装（`FirstApp::initialize` 先 `loadMeshletRenderAsset`，编辑器晚一步才拿场景），
+  `resolveMeshletReplacement()` 按 `meshletReplaceKey` 在 registry 里找不到同名模型 ⇒ 一直走预览姿态。
+  预览臂没有材质槽位，几何固定在相机前 50 m、屏幕半径恒定，`lodBase` 根本不参与选择 ⇒ 永远 8,066 簇 / 967,744 面。
+  也就是说这六张金标「稳定但测的不是要测的东西」：`p6-2m-replace` 和 `p6-multi-replace` 从未验证过替换绘制。
+
+**探针做法**
+
+1. 读 `p6-2m-lod2.png` / `p6-2m-replace.png` 的 sha256，字节相同 ⇒ 证明 `lodBase` 对金标零影响。
+2. 用两条命令行分别跑 editor 与 runtime，比较遥测：editor 恒 `draw commands 1 / 8066 / 967744`；runtime 是 `353 / 4282 / 389834`。
+3. 识别确定性的两个来源：动态 UI（ImGui 面板里的 FPS 文本）与「窗口 vs 离屏视口」。先只去掉 UI：
+   新增 CVar `r.ui.panels`，`ImGuiSystem::prepareDrawData()` 在 editorMode 分支之后、`SetNextWindowSize` 之前
+   `ImGui::Render(); return;`。
+4. 用 `-Mode runtime` 连拍两次同一预设，`image_diff.py` 报 `diff_px 0` ⇒ 关掉面板的运行时截图也是逐位可复现的。
+5. 把 `Screenshot.ps1` 的 `-Mode` 缺省改成 `runtime`（内部追加 `--set r.ui.panels=false`），重新生成全部六张金标。
+
+**读数**
+
+| 项目 | editor 视口（旧金标） | 运行时 + 关面板（新金标） |
+| --- | --- | --- |
+| 尺寸 | 1135×756 | 1920×1080 |
+| 采集路径遥测 | `draw commands 1` / `8,066 簇` / `967,744 面`（预览臂） | `draw commands 353` / `4,282 簇` / `389,834 面`（真实替换臂） |
+| `lodBase` 128 vs 8192 | **0 像素差（字节相同）** | `83.187%` / `mean 38.2121` / `hole_like 7.364%` |
+| 同预设重复两跑 | 0 像素差 | 0 像素差 |
+| 单张体积 | ~35 KB | 0.3~2.4 MB（`p6-empty-teapot` 312,857 B ~ `p6-2m-lodbase8` 2,423,890 B） |
+| `p8-golden-diff` | 6/6 PASS（无判别力） | 6/6 PASS |
+| `p8-golden-selftest` | PASS | PASS（two captures, 0 pixel diff） |
+
+判别力自检（新金标互比）：
+
+| 组合 | mean | diff_px | hole_like |
+| --- | --- | --- | --- |
+| `replace` vs `lod2` | 38.2121 | 83.187% | 7.364% |
+| `replace` vs `plain` | 68.2375 | 79.564% | 0.000% |
+| `lodbase8` vs `replace` | 38.1514 | 83.188% | 0.511% |
+
+**结论**
+
+金标要同时满足「真实路径」与「可复现」。editor 视口只满足后者；运行时 + `r.ui.panels=false` 两者都满足，
+而且 1920×1080 更接近玩家视角，分辨率也够，后续 LOD / 剔除类的细缝问题（决策 126 的 0.093%）才有机会被看见。
+
+**代价与边界**
+
+- 仓库里多约 10.5 MB 的 PNG（六张）；决策 132/133 的六张旧金标已作废并本次替换。
+- `r.ui.panels` 是全局开关：编辑器里手动关掉面板后所有截图都不含面板（预期行为，不是 bug）。
+- 若将来往 ImGui 面板里加动态内容且忘了被 `r.ui.panels` 门控，runtime 金标会重新失去确定性；
+  `p8-golden-selftest` 的零容差是这件事的报警器。
+- runtime 截图依赖窗口尺寸 = 桌面分辨率（本次 1920×1080），换机器要重新生成金标并更新 README 里的口径。
+
+**三条教训**
+
+1. **金标全绿不等于测到了东西**：加金标时要配一条「改变被测输入 ⇒ 金标必须变」的判别力自检，否则拦不住「采到了另一条路径」。
+2. **选采集模式先看遥测再看像素**：`draw commands 1` 与 `353` 差三个数量级，看一眼就知道编辑器截的不是替换臂。
+3. **确定性有两个来源**（无动态 UI、固定帧号），只关一个不够；这次先去掉 UI、再连拍验证，顺序是对的。

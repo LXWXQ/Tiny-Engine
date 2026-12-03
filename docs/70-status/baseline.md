@@ -746,3 +746,15 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 | 预设修复 | `p6-2m-lod2` 的 `--set r.meshlet.lodBase=100000` 超出决策 130 定下的 `0..8192`，此前直接 exit 2；改成 `8192` |
 
 - 语义提醒：`p6-2m-lod2` 是「强制全 L2」的极端参考，不是缺省 LOD；缺省 LOD 由 `p6-2m-replace` 覆盖。
+
+### ④ 第二十四步：金标改采运行时截图（2026-12-03，决策 134）
+
+| 项目 | editor 视口（旧） | 运行时 + `r.ui.panels=false`（新） |
+| --- | --- | --- |
+| 尺寸 | 1135×756 | 1920×1080 |
+| 遥测 | `draw commands 1 / 8,066 / 967,744` | `draw commands 353 / 4,282 / 389,834` |
+| `lodBase` 128 vs 8192 | 0 像素差 | 83.187%（mean 38.2121，hole_like 7.364%） |
+| 重复两跑 | 0 像素差 | 0 像素差 |
+
+六张金标全部重生成（312,857 B ~ 2,423,890 B）；`Validate -Only p8-golden-diff` 6/6 PASS、
+`p8-golden-selftest` PASS（two captures, 0 pixel diff）。决策 132/133 的旧金标作废。

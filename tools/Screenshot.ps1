@@ -14,7 +14,7 @@ param(
     [string]$DiffImage = "",
     [string]$Python = "",
     [ValidateSet("viewport", "runtime")]
-    [string]$Mode = "viewport",
+    [string]$Mode = "runtime",
     [switch]$StatsFrame,
     [switch]$ListPresets,
     [string]$VulkanSdk = $env:VULKAN_SDK
@@ -25,10 +25,11 @@ param(
 #
 #   - Captures one frame of a named preset (or an explicit -Scene/-ExtraArgs)
 #     and writes it to PNG.
-#   - -Mode viewport (default) renders the editor offscreen viewport: pure 3D and
-#     bit-identical between runs, which is what goldens need. -Mode runtime
-#     captures the window instead and includes the ImGui panels (the FPS text
-#     ticks every frame, so runtime captures are NOT reproducible).
+#   - -Mode runtime (default) captures the real runtime frame with the built-in
+#     ImGui panels switched off (r.ui.panels=false): pure 3D, 1920x1080 and
+#     bit-identical between runs. -Mode viewport uses the editor offscreen
+#     viewport (1135x756) - also reproducible, but it never exercises the meshlet
+#     replacement draw, so it is only for editor-side checks.
 #   - With -Golden <png> the comparison goes through tools/image_diff.py, which
 #     looks at EVERY pixel and separates shading differences from new holes
 #     (the LOD pinholes of decision 126 were 0.09% of the frame and the old
@@ -130,7 +131,17 @@ if ([string]::IsNullOrWhiteSpace($Camera)) { $Camera = $cameraStandard }
 
 if (-not (Test-Path -LiteralPath $Scene)) { throw "Scene not found: $Scene" }
 $viewportArgs = @()
-if ($Mode -eq "viewport") { $engineArgs = @("--editor") + $engineArgs; $viewportArgs = @("--screenshot-viewport") }
+# viewport: editor offscreen viewport (1135x756, pure 3D). runtime: real runtime path + ImGui
+# panels switched off through r.ui.panels, which makes the window capture pure 3D AND
+# bit-reproducible - the editor viewport never exercises the replacement draw (the scene is
+# loaded after the meshlet asset, so the replace arm stays in preview placement).
+if ($Mode -eq "viewport") {
+    $engineArgs = @("--editor") + $engineArgs
+    $viewportArgs = @("--screenshot-viewport")
+}
+else {
+    $engineArgs += @("--set", "r.ui.panels=false")
+}
 $engineArgs += @("--scene", $Scene, "--camera", $Camera)
 
 if ([string]::IsNullOrWhiteSpace($Out)) {

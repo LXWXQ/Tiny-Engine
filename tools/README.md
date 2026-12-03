@@ -88,8 +88,10 @@ python tools/image_diff.py --baseline a.png --current b.png --diff d.png --max-m
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/Validate.ps1 -Only p8-golden-diff -NoBuild -BuildDir build-ninja -Config Release
 ```
 
-- `-Mode viewport`（缺省）：走 `--editor --screenshot-viewport`，纯 3D、两次运行逐位一致 —— 金标必须用这条。
-- `-Mode runtime`：采窗口，含 ImGui 面板；FPS 文本每帧都在跳（约 0.02% 噪声），不要拿它做 `mean` 金标。
+- `-Mode runtime`（缺省）：走真实运行时路径，并追加 `--set r.ui.panels=false` 关掉 ImGui 面板 ——
+  纯 3D、1920×1080、两次运行逐位一致。金标用这条（决策 134）。
+- `-Mode viewport`：走 `--editor --screenshot-viewport`（1135×756）。也可复现，但编辑器是在场景装载前初始化的，
+  采到的是 meshlet 预览臂（没有材质槽位、`lodBase` 不参与选择），**不能**用来验证替换绘制（决策 134）。
 - `image_diff.py` 输出 `mean` / `mean_diff` / `max_diff` / `diff_px` / `over8` / `hole_like` / `bbox`；
   `hole_like` = 变了且当前帧接近黑色，即真缺陷（决策 126 的单像素针孔属于这一类）。
 - 金标 6 张：`p6-2m-replace` / `p6-2m-plain` / `p6-multi-replace` / `p6-empty-teapot` /

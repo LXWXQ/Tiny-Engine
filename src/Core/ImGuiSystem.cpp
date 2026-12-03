@@ -4,6 +4,7 @@
 #include "AssetPaths.h"   // TINY_IMGUI_INI_PATH
 #include "Scene/CameraController.h"
 #include "Core/EngineConfig.h"
+#include "Core/CVar.h"
 #include <stdexcept>
 #include <filesystem>
 #include <iostream>
@@ -150,6 +151,15 @@ return;
 	// 宽内容（比如一长串路径），窗口就再也不会缩回来，在画面上永久留一块
 	// 多余的黑底把场景挡住。每帧清一次尺寸标志，面板宽度就只由当前内容决定。
 	// 高度同理 —— 面板变矮时下面不留空块。
+	// 决策 134：截图要的是「真实运行路径 + 无 UI」。内置面板里的 FPS 文本每帧都在变，
+	// 窗口截图因此永远差 0.02%（实测 466 个像素），金标没法做逐位比对 ——
+	// 用 r.ui.panels=false 关掉整套内置面板，就能得到可复现的运行时画面。
+	if (!tiny::cvar::Registry::instance().getBool("r.ui.panels"))
+	{
+		ImGui::Render();
+		return;
+	}
+
 	ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
 
 	ImGui::Begin("Tiny Engine Core");

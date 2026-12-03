@@ -2297,6 +2297,8 @@ void FirstApp::registerEngineCVars()
                           "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
     registry.registerBool("r.meshlet.lodDebug", false,
                           "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
+    registry.registerBool("r.ui.panels", true,
+                          "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
     registry.registerBool("r.meshlet.perCluster", false,
                           "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");
