@@ -58,7 +58,7 @@ $presets = [ordered]@{
     "p6-2m-preview"         = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge) }
     "p6-2m-replace"         = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
     "p6-2m-replace-elevated"= @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }
-    "p6-2m-lod2"            = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=100000") }
+    "p6-2m-lod2"            = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=8192") }
     "p6-2m-lodbase8"        = @{ Scene = $sceneLarge; Camera = $cameraElevated; Args = @("--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace", "--set", "r.meshlet.lodBase=8") }
     # Same scene as p6-2m plus 512 extra cubes (matches PassMedian "p6-multi").
     "p6-multi-replace"      = @{ Scene = $sceneLarge; Camera = $cameraStandard; Args = @("--cube-field", "512", "--meshlet-cull", "--meshlet-render", $meshLarge, "--meshlet-replace") }

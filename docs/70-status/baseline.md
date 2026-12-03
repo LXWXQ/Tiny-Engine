@@ -736,3 +736,13 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 | `diff.json` | 新增 `visual { source, diffPx, over8, holeLike, bbox }` 与 `-MaxHoleLike` 门（缺省 -1 关闭） |
 
 - 预设修正：`p6-multi-replace` 原先指向不存在的 `build\assets\p6-multi.scene.json`，改为 `p6-2m` 场景 + `--cube-field 512`（与 PassMedian 的 `p6-multi` 一致）。
+
+### ④ 第二十三步：LOD 进金标 + 截图可复现性自检（2026-12-03，决策 133）
+
+| 项 | 结果 |
+| 金标 | 6 张：`p6-2m-replace` / `p6-2m-plain` / `p6-multi-replace` / `p6-empty-teapot` / `p6-2m-lod2`（`lodBase=8192`，强制全 L2）/ `p6-2m-lodbase8`（全 L0 参考） |
+| `Validate -Only p8-golden-diff` | 6/6 PASS |
+| `Validate -Only p8-golden-selftest` | 同预设连拍两张，零容差 → PASS（0 像素差） |
+| 预设修复 | `p6-2m-lod2` 的 `--set r.meshlet.lodBase=100000` 超出决策 130 定下的 `0..8192`，此前直接 exit 2；改成 `8192` |
+
+- 语义提醒：`p6-2m-lod2` 是「强制全 L2」的极端参考，不是缺省 LOD；缺省 LOD 由 `p6-2m-replace` 覆盖。

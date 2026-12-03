@@ -92,6 +92,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/Validate.ps1 -Only p8-
 - `-Mode runtime`：采窗口，含 ImGui 面板；FPS 文本每帧都在跳（约 0.02% 噪声），不要拿它做 `mean` 金标。
 - `image_diff.py` 输出 `mean` / `mean_diff` / `max_diff` / `diff_px` / `over8` / `hole_like` / `bbox`；
   `hole_like` = 变了且当前帧接近黑色，即真缺陷（决策 126 的单像素针孔属于这一类）。
+- 金标 6 张：`p6-2m-replace` / `p6-2m-plain` / `p6-multi-replace` / `p6-empty-teapot` /
+  `p6-2m-lod2`（`lodBase=8192`，强制全 L2）/ `p6-2m-lodbase8`（全 L0 参考）。
+- `Validate.ps1 -Only p8-golden-selftest` 先证「同预设连拍两张逐位一致」，再谈阈值。
 - 金标 `tools/golden/*.png` 随仓库提交，反映当前机器 + 驱动 + `config/engine.json`；换机器要重新出图并重定阈值。
 - 采集日志写到 `%TEMP%\TinyEngineScreenshot\`（不落在输出图旁边，`tools/golden/` 只放 PNG）。
 - 引擎侧：`--screenshot <path>` + `--screenshot-frame <n>`（不指帧则自检 `min(frames,60)`），

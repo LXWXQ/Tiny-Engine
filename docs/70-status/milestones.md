@@ -1038,3 +1038,9 @@ PassMedian 只剩 `-CVar "name=value"`。
 `Validate.ps1 -Only p8-golden-diff` 表驱动跑完 4/4 PASS；`Baseline.ps1` 新增
 `Get-ImageDiffRecord` 与 `-MaxHoleLike` 门，`diff.json` 记 `visual {source, diffPx, over8, holeLike, bbox}`。
 顺带修掉 `p6-multi-replace` 预设指向不存在场景文件的错误。
+
+## ④ 第二十三步：LOD 进金标，截图先自证可复现（2026-12-03，决策 133）
+
+金标从 4 张扩到 6 张（新增强制全 L2 与全 L0 两档），`Validate.ps1` 增加 `p8-golden-selftest`
+—— 同一预设连拍两张、零容差互比，把「工具坏了」与「渲染坏了」分成两种红灯；
+顺带修掉 `p6-2m-lod2` 预设里 `lodBase=100000` 超出 `0..8192` 导致 exit 2 的旧错。

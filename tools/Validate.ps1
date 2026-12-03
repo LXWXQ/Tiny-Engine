@@ -425,7 +425,7 @@ if ($EnableProfiling) {
 # Unknown names fail fast instead of silently running an empty suite.
 $targeted = $Only.Count -gt 0
 if ($targeted) {
-    $known = @($tests | ForEach-Object { $_.Name }) + @("p8-golden-diff")
+    $known = @($tests | ForEach-Object { $_.Name }) + @("p8-golden-diff", "p8-golden-selftest")
     $unknown = @($Only | Where-Object { $known -notcontains $_ })
     if ($unknown.Count -gt 0) {
         throw ("Unknown -Only case(s): " + ($unknown -join ", ") + "`nKnown: " + ($known -join ", "))
@@ -581,7 +581,9 @@ if (-not $targeted -or ($Only -contains "p8-golden-diff")) {
         @{ Preset = "p6-2m-replace"; Image = "p6-2m-replace.png" },
         @{ Preset = "p6-2m-plain"; Image = "p6-2m-plain.png" },
         @{ Preset = "p6-multi-replace"; Image = "p6-multi-replace.png" },
-        @{ Preset = "p6-empty-teapot"; Image = "p6-empty-teapot.png" }
+        @{ Preset = "p6-empty-teapot"; Image = "p6-empty-teapot.png" },
+        @{ Preset = "p6-2m-lod2"; Image = "p6-2m-lod2.png" },
+        @{ Preset = "p6-2m-lodbase8"; Image = "p6-2m-lodbase8.png" }
     )
     $shotScript = Join-Path $PSScriptRoot "Screenshot.ps1"
     foreach ($goldenCase in $goldenCases) {
@@ -607,6 +609,34 @@ if (-not $targeted -or ($Only -contains "p8-golden-diff")) {
         } else {
             Write-Host ("[validate] PASS p8-golden-diff/{0}" -f $goldenCase.Preset) -ForegroundColor Green
         }
+    }
+}
+
+# P8-4: golden self-check. Two captures of the same preset must be bit-identical;
+# if this ever fails, every golden comparison below it is meaningless.
+if (-not $targeted -or ($Only -contains "p8-golden-selftest")) {
+    Write-Host "[validate] Test: p8-golden-selftest"
+    $shotScript = Join-Path $PSScriptRoot "Screenshot.ps1"
+    $selfA = Join-Path $logDir "selftest-a.png"
+    $selfB = Join-Path $logDir "selftest-b.png"
+    $baseArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $shotScript,
+                  "-Preset", "p6-2m-replace", "-BuildDir", $BuildDir, "-Config", $Config, "-Frame", "40")
+    $firstArgs = $baseArgs + @("-Out", $selfA)
+    $firstLine = ($firstArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
+    $first = Start-Process -FilePath "powershell" -ArgumentList $firstLine -WorkingDirectory $repoRoot `
+        -RedirectStandardOutput (Join-Path $logDir "p8-golden-selftest-a.log") `
+        -RedirectStandardError (Join-Path $logDir "p8-golden-selftest-a.err") -Wait -PassThru -NoNewWindow
+    $secondArgs = $baseArgs + @("-Out", $selfB, "-Golden", $selfA, "-MaxMeanDiff", "0", "-MaxOver8Percent", "0",
+                                "-DiffImage", (Join-Path $logDir "p8-golden-selftest.diff.png"))
+    $secondLine = ($secondArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
+    $second = Start-Process -FilePath "powershell" -ArgumentList $secondLine -WorkingDirectory $repoRoot `
+        -RedirectStandardOutput (Join-Path $logDir "p8-golden-selftest-b.log") `
+        -RedirectStandardError (Join-Path $logDir "p8-golden-selftest-b.err") -Wait -PassThru -NoNewWindow
+    if ($first.ExitCode -ne 0 -or $second.ExitCode -ne 0) {
+        $failed += ("p8-golden-selftest: capture exited {0}/{1}" -f $first.ExitCode, $second.ExitCode)
+        Get-Content -LiteralPath (Join-Path $logDir "p8-golden-selftest-b.log") -Tail 20
+    } else {
+        Write-Host "[validate] PASS p8-golden-selftest (two captures, 0 pixel diff)" -ForegroundColor Green
     }
 }
 
