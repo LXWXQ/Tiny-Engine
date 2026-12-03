@@ -462,4 +462,10 @@ VkCommandBuffer commandBuffer;
 // 没有 RenderGraph 的消费者（ImGuiSystem）靠它取交接载荷；
 // 有 RenderGraph 的 Pass 请直接用 graph.getBlackboard()。
 tiny::RenderGraphBlackboard* blackboard = nullptr;
+
+// 决策 139：抖动后的投影（TAA 亚像素抖动已加进 [2][0]/[2][1]），与主 UBO 的
+// projectionView 是同一份矩阵。只有「必须和实际光栅化位置一致」的消费者才读它 ——
+// 目前是 meshlet 路径的绘制矩阵；剔除、阴影、编辑器叠加仍读未抖动的 projectionMatrix
+// （抖动进了剔除会让包围盒发颤）。
+glm::mat4 renderProjectionMatrix{1.0f};
 };

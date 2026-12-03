@@ -1,4 +1,4 @@
----
+﻿---
 id: architecture/decisions
 title: 关键设计决策与取舍
 type: architecture
@@ -5698,3 +5698,124 @@ P5 的验收原文有两条：「velocity 与 CPU 端 NDC 差分误差 < 0.5 像
 2. **清屏值是最便宜的「这个像素有没有被写过」探针**。把清屏改成独特值再读回来，能一次分清「没写」和「被写了」，比在着色器里加哨兵可靠。
 3. **探针底噪要单独记账**。0.476 px 的恒差不是被测对象的误差，把它算进「误差 < 0.5」会让结论看起来比实际紧张得多。
 
+
+## 决策 139：先证明测得到，再谈测到了 —— 决策 137/138 的「天空未定义速度」与 0.476 px 底噪全部撤回（2026-12-03）
+
+### 结论
+
+决策 137「五条 G-Buffer 管线缺 `location = 4`」、决策 138「天空区域的附件内容由未知绘制覆盖」、以及「探针底噪 0.476 px 吃掉验收线 95% 余量」，**全部撤回**。它们不是引擎缺陷，是两个环境原因叠加出来的测量假象：
+
+1. **`--scene` 载入失败会静默回退默认场景**。`src/Core/Application.cpp:225-242` 原来在解析/构建失败时只打印 `[Scene] --scene 解析失败：…` 或 `[Scene] --scene 构建失败：…`，然后**继续用默认世界跑**。于是所有「最小隔离场景」的测量实际上量的是「默认场景 + `--camera` 给的天空机位」——同一份默认场景、同一个抬头看天的机位，自然会稳定复现「同一片天空像素、同一个 30 px 量级」，这条稳定复现因此被误读成「天空管线的写入问题」。
+2. **`build/assets/` 与 `build/meshlet/` 被清空**。`build/assets` 当时只剩一个 23 B 的 `p6-empty.scene.json`，`build/meshlet` 是空目录 ⇒ `p6-2m` 相关臂连同 `m136-*` 场景都无法复现。任何「这次和上次不一样」的对比在资产缺失时都不成立。
+
+两处都已修：`--scene` 现在解析/构建失败直接 `throw std::runtime_error`（注释写明「显式给了 `--scene` 就必须真的载入：静默回退到默认场景会让测量/截图量到别的东西」），验证为 `[Scene] --scene 解析失败：cannot open: …` + `致命错误` + `详情已写入 build-ninja\Release\startup-error.log` + **exit=1**；隔离场景重建在 git 可见的 `tools/scenes/probe/`（不再放会被清掉的 `build/assets/`）。
+
+### 重测读数（同一可执行文件、资产重建后）
+
+| 场景 | 修前 `meanDiff` | 修后 `meanDiff` | `vel` | `matrix` | `>0.5px` | `center=` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 默认场景（天空机位，连跑 5 次） | 28.310（且每次不同） | **0.000（5 次恒定）** | 0.485 | 0.485 | 0.00% | `(-0.000, -0.000)` |
+| `m136-a-empty` | 31.2~35.2 | **0.000** | 0.000 | 0.000 | 0.00% | `(0, 0)` |
+| `m136-b-sphere1000` | 0.000 | 0.000 | 0.000 | 0.000 | 0.00% | `(0, 0)` |
+| `m136-c-sphere100` | 0.000 | 0.000 | 0.000 | 0.000 | 0.00% | `(0, 0)` |
+| `m136-d-skybox` | 30.7~34.2 | **0.000** | 0.000 | 0.000 | 0.00% | `(0, 0)` |
+| `m136-e-skygeom` | 28.4~53.2 | **0.000** | 0.000 | 0.000 | 0.00% | `(0, 0)` |
+
+`center=(0.850, 0.850)` / `(0.030, 104.062)` 这类「分量恒相等、数值无界」的读数也不再出现。附带撤回一条：**`skybox: true` 实体不写 G-Buffer 并不成立** —— `m136-d-skybox` 真实载入（日志出现 `[Scene] 已载入场景文件 …（N 个实体）`）后读 `0.000 px`。
+
+### PROBE141 为什么给出反向结论
+
+当天把 `shaders/{mrt,grid_mrt,skybox_mrt,sky_geometry,vegetation,meshlet}.frag` 里**最后一个** `outVelocity = …;` 换成常量 1.0~6.0，读数一动不动，于是判定「没人写速度」。原因简单：`shaders/mrt.frag:556-561` 的结构是
+
+```glsl
+if (fragCurrClip.w > 1e-5 && fragPrevClip.w > 1e-5)
+    outVelocity = (fragCurrClip.xy / fragCurrClip.w - fragPrevClip.xy / fragPrevClip.w) * 0.5;   // 活分支
+else
+    outVelocity = vec2(0.0);                                                                     // 死分支
+```
+
+哨兵替换点落在 else 死分支里，改它当然没反应。反向对照一次就清楚了：给 `:559` 的**活分支**加 `+ vec2(1.0, 0.0)`，读数立刻变成 `meanDiff=124.431 px / >0.5px=100.00% / vel=124.667`；而给 else 分支加同样的东西，读数仍然是 0。
+
+### 教训
+
+1. **改探针之前，先用一个「肯定生效的点」验证探针本身**。一次反向对照（活分支 +1.0 能推动读数）的成本是一分钟，省下的是一整轮错误归因。
+2. **诊断性的命令行开关必须能失败**。`--scene` 这种「显式指定输入」的开关静默回退，等价于让所有基于它的测量对着另一份数据做实验。
+3. **`build/` 下的测量资产要能重建，也要能证明「这次真的载入了」**。场景重建脚本 + 载入日志里的实体数，比任何事后归因都便宜。
+4. 记读数时把**环境指纹**（场景文件路径、实体数、资产文件时间戳）一起记进档案，否则隔一轮就分不清「引擎变了」还是「输入变了」。
+
+### 待办
+
+- 默认场景 `--streaming-fly 6` 的 30.212 px（`docs/70-status/baseline.md` 旧表）同属这一批旧读数，需在同一套重建资产下重测后才能定性。
+- 决策 140 修掉 meshlet 的抖动口径后，第 1 条验收的余量问题也一并消失（不再是「0.476 对 0.5」）。
+
+## 决策 140：meshlet 用的是未抖动投影 —— 替换模式下它是整屏唯一不抖的几何，速度也恒等于 0（2026-12-03）
+
+### 现象与反证
+
+`p6-2m-meshlet-replace`：`vel=0.000 / matrix=0.128 / meanDiff=0.128`；同一个场景的 plain 臂是 `vel=0.126 / matrix=0.126 / meanDiff=0.000`。看起来像「meshlet 没写速度」。
+
+反证一：给 `shaders/meshlet.frag` 的活分支加 `+ vec2(1.0, 0.0)`，替换臂立刻变成 `vel=92.474 px / >0.5px=26.39%`（26.39% 正好是高度场的占屏比例）⇒ 这条路径**写了**速度附件，TAA 也**读到了**，`0.000` 是真的算出来的，不是没写。
+
+### 根因
+
+引擎把 TAA 的亚像素抖动只放进 UBO：
+
+```cpp
+// src/Core/Application.cpp:3394-3413
+const glm::mat4 unjitteredProjection = scene->getCamera().getProjection();
+glm::mat4 renderProjection = unjitteredProjection;
+...
+renderProjection[2][0] += 2.0f * jitter.x / static_cast<float>(renderExtent.width);
+renderProjection[2][1] += 2.0f * jitter.y / static_cast<float>(renderExtent.height);
+...
+ubo.projectionView = renderProjection * scene->getCamera().getView();          // 抖动
+ubo.previousProjectionView = hasPreviousViewProjection ? previousViewProjection : currentViewProjection;  // 未抖动
+```
+
+注释写得很明确：「抖动只进 UBO（几何/玻璃/天空统一），不能污染阴影、CPU 剔除和 `FrameInfo` 的未抖动投影」。而 meshlet 路径自己乘投影矩阵：
+
+```cpp
+// src/Render/GeometrySystem.cpp:1956（修前）
+const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
+```
+
+`FrameInfo::projectionMatrix` 是**未抖动**的那一份（`src/Core/Application.cpp:3728` 传的是 `scene->getCamera().getProjection()`；`src/Core/FrameInfo.h:453-454` 也只有 `projectionMatrix` / `viewMatrix` 两个字段，抖动矩阵从未递给消费者）。两个后果：
+
+1. **meshlet 是整屏唯一不被抖动的几何**。替换模式下它和所有其它 pass 之间恒定错开一次抖动（缺省 0.128 px，`jitterScale` 拉到 1.5 时约 0.19 px），TAA 一直在按一个偏移的历史采样它。
+2. **它的速度恒为 0**。静态相机 + 静态模型下，相邻两帧的未抖动 MVP 完全相同 ⇒ `currClip == prevClip` ⇒ 速度 0；而其它 pass 的速度是「本帧抖动 − 上帧未抖动」，所以探针的矩阵侧（`ubo.projectionView` vs `ubo.previousProjectionView`）对得上它们、对不上 meshlet。
+
+### 修法
+
+让 meshlet 拿到抖动投影，同时保持「速度的上一帧」与 UBO 同口径（未抖动）：
+
+1. `src/Core/FrameInfo.h`：在结构体**末尾**追加
+   ```cpp
+   glm::mat4 renderProjectionMatrix{1.0f};
+   ```
+   放末尾是为了不动 `src/Core/Application.cpp:3717-3734` 那个 16 项的聚合初始化顺序（那一行是 positional init，中间插字段会静默错位）。
+2. `src/Core/Application.cpp`：`frameInfo{…}` 之后补 `frameInfo.renderProjectionMatrix = renderProjection;`。
+3. `src/Render/GeometrySystem.cpp`：render 路径的绘制矩阵改为
+   ```cpp
+   const glm::mat4 meshletViewProjection = frameInfo.renderProjectionMatrix * frameInfo.viewMatrix * model;
+   ```
+   `meshletPrevViewProjection` 仍然存未抖动的 `frameInfo.projectionMatrix * view`，这样 VS 里 `vPrevClip` 与 `ubo.previousProjectionView` 是同一份口径，速度 = 抖动(curr) − 未抖动(prev) ⟷ 矩阵侧同一个量。剔除侧（`MeshletCullPass`）继续用未抖动矩阵，保守性不变。
+
+### 验证
+
+| 臂 | `meanDiff` | `maxDiff` | `vel` | `matrix` | `>0.5px` |
+| --- | --- | --- | --- | --- | --- |
+| `p6-2m-meshlet-replace`（修前） | 0.128 | — | 0.000 | 0.128 | 0.00% |
+| `p6-2m-meshlet-replace`（修后） | **0.000** | 0.003 | 0.126 | 0.126 | 0.00% |
+| `p6-2m-meshlet-cull`（修后） | 0.006 | 1.365 | 0.132 | 0.126 | 0.00% |
+| `p6-2m` plain | 0.000 | 0.003 | 0.126 | 0.126 | 0.00% |
+
+替换臂与 plain 臂现在**逐位同口径**（`0.126` 对 `0.126`）；`meshlet-cull` 臂残留的 0.006 px 是叠色混合后的边界像素。自测：`--cvar-selftest` 27/0、`--meshlet-cull-selftest` 30/0、30 帧渲染无验证层报错；截图 `build-ninja/passtime/arm139-shots/replace2.png` 几何完好（20,843 簇全部画出）。
+
+### 代价
+
+`powershell -NoProfile -ExecutionPolicy Bypass -File tools/PassMedian.ps1 -Config Release -Scenario p6-2m-meshlet-replace -Runs 6` → Geometry **0.4591 ms**、SceneGpuCull **0.0752 ms**、fps 198~211。抖动只改 UBO 里的 8 个字节，没有新增绑定/提交；与决策 119/120 的 0.4479 不可直接比较 —— 资产在重建后是 20,843 簇（上限 128 顶点 / 126 三角形），旧的 43,347 簇是 64/124 上限下切出来的。
+
+### 教训
+
+1. **「某个 pass 的速度恒 0」先问它用的是抖动前还是抖动后的矩阵**。这个引擎把抖动藏在 UBO 里，任何自己乘 `projectionMatrix` 的路径都会静默掉队。
+2. **给 `FrameInfo` 加字段要看初始化方式**：`Application.cpp:3717` 是 positional aggregate init，插在中间不会报错，只会把后面每个字段错位。新字段一律追加在末尾并显式赋值。

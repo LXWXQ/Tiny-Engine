@@ -1,4 +1,4 @@
-#include "Application.h"
+﻿#include "Application.h"
 #include "CVar.h"
 
 // Win32 文件对话框（编辑器 Open/Save 用）。
@@ -229,10 +229,13 @@ scene->init(*vulkanDevice, renderer->getCommandPool(), *descriptorManager,
 		if (!editor::SceneSerializer::loadFromFile(diagnosticsOptions.scenePath, description, sceneError))
 		{
 			std::cerr << "[Scene] --scene 解析失败：" << sceneError << "\n";
+			// 显式给了 --scene 就必须真的载入：静默回退到默认场景会让测量/截图量到别的东西。
+			throw std::runtime_error("[Scene] --scene 解析失败：" + sceneError);
 		}
 		else if (!scene->buildFromDescription(description, sceneError))
 		{
 			std::cerr << "[Scene] --scene 构建失败：" << sceneError << "\n";
+			throw std::runtime_error("[Scene] --scene 构建失败：" + sceneError);
 		}
 		else
 		{
@@ -3729,6 +3732,9 @@ if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 			&scene->getCameraTransform(),
 			&scene->getCameraController()
 		};
+		// 决策 139：抖动后的投影必须递给 meshlet 路径 —— 否则它的几何是整屏唯一不抖的，
+		// 速度也恒为 0（静态相机下相邻两帧的未抖动 MVP 完全相同）。
+		frameInfo.renderProjectionMatrix = renderProjection;
 
 // F6-02：读回两帧前的亮度统计并推进曝光。必须在 endFrame 之前 ——
 // Present 用的是本帧算出来的这个值。

@@ -1,4 +1,4 @@
----
+﻿---
 id: status/baseline
 title: 三场景性能基线
 type: status
@@ -849,3 +849,22 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 - 同族现象：附件中心纹素原样值在运行间给出 `(0.850,0.850)`、`(0.030,0.030)`、`(0.030,104.062)`、`(0.030,96.000)` —— 分量恒相等、数值无界。
 - 临时探针全部回退；`config/engine.json` 从 `config/engine.json.bak138` 还原（`taa.enabled = false`）。
 - 验收第 2 条（静态区时域方差 −30%）仍未量。
+
+### ④ 第二十九步：撤回天空假速度，补上 meshlet 的抖动投影（2026-12-03，决策 139/140）
+
+| 场景 | 修前 meanDiff | 修后 meanDiff | vel | matrix | >0.5px |
+| --- | --- | --- | --- | --- | --- |
+| `p6-2m-meshlet-replace` | 0.128 | **0.000** | 0.126 | 0.126 | 0.00% |
+| `p6-2m-meshlet-cull` | — | 0.006 | 0.132 | 0.126 | 0.00% |
+| `p6-2m` plain | — | 0.000 | 0.126 | 0.126 | 0.00% |
+| 默认场景（天空机位，连跑 5 次） | 28.310（每次不同） | **0.000（恒定）** | 0.485 | 0.485 | 0.00% |
+| `tools/scenes/probe/m136-a-empty` | 31.2~35.2 | **0.000** | 0.000 | 0.000 | 0.00% |
+| `m136-b-sphere1000` / `m136-c-sphere100` | 0.000 | 0.000 | 0.000 | 0.000 | 0.00% |
+| `m136-d-skybox` | 30.7~34.2 | **0.000** | 0.000 | 0.000 | 0.00% |
+| `m136-e-skygeom` | 28.4~53.2 | **0.000** | 0.000 | 0.000 | 0.00% |
+
+- 两个环境原因（不是引擎缺陷，但会毁掉测量）：`--scene` 载入失败静默回退默认场景（已改成 `throw`，`src/Core/Application.cpp:225-242`，验证 exit=1 + `startup-error.log`）；`build/assets/` 与 `build/meshlet/` 被清空（已用 `tools\GenerateLargeScene.py --tris 2000000` 与 `tools\meshlet\meshlet_split.exe --verify` 重建，p6-2m 现为 20,843 簇 / L0 15,880 / L1 3,970 / L2 993）。
+- 真缺陷（决策 140）：meshlet 绘制矩阵用 `frameInfo.projectionMatrix`（未抖动）⇒ 替换模式下它是整屏唯一不抖的几何，速度恒 0。修法 `FrameInfo::renderProjectionMatrix` + `src/Render/GeometrySystem.cpp` 的 render 路径；剔除侧仍用未抖动矩阵。
+- 性能（新资产）：`p6-2m-meshlet-replace` Geometry 0.4591 / SceneGpuCull 0.0752；抖动只改 UBO 里 8 字节，无新增绑定。
+- 自测：`--cvar-selftest` 27/0、`--meshlet-cull-selftest` 30/0、30 帧渲染无验证层报错。
+- 仍未量：P5 第 2 条（静态区域时域方差 −30%）。

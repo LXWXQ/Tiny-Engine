@@ -1,4 +1,4 @@
-#include "RHI/RenderGraphBlackboard.h"
+﻿#include "RHI/RenderGraphBlackboard.h"
 #include "Render/FramePayloads.h"
 #include "GeometrySystem.h"
 
@@ -1953,7 +1953,10 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
             meshletPrevModel = model;
             meshletPrevValid = true;
         }
-        const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
+        // 决策 139：绘制矩阵用抖动投影，与 UBO 的 projectionView 同口径 ——
+		// 否则 meshlet 是整屏唯一不抖的几何，TAA 在替换模式下持续错位 ~0.128 px。
+		// 速度侧的「上一帧」仍取未抖动矩阵，与 ubo.previousProjectionView 一致。
+		const glm::mat4 meshletViewProjection = frameInfo.renderProjectionMatrix * frameInfo.viewMatrix * model;
 
         float viewProjectionColumnMajor[16];
         std::memcpy(viewProjectionColumnMajor, glm::value_ptr(meshletViewProjection), sizeof(viewProjectionColumnMajor));
