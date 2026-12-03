@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -38,6 +39,26 @@ Entry* findIn(std::vector<Entry>& entries, const std::string& name)
         }
     }
     return nullptr;
+}
+
+const Entry* findIn(const std::vector<Entry>& entries, const std::string& name)
+{
+    for (const Entry& entry : entries)
+    {
+        if (sameName(entry.name, name))
+        {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+// 决策 130 复核：范围提示用 %g 打印，避免出现「[8.000000, 8192.000000]」这种噪声。
+std::string formatNumber(double value)
+{
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.10g", value);
+    return buffer;
 }
 
 bool parseInteger(const std::string& text, std::int64_t& out)
@@ -161,7 +182,8 @@ Entry* Registry::find(const std::string& name)
 
 const Entry* Registry::find(const std::string& name) const
 {
-    return findIn(const_cast<std::vector<Entry>&>(entries_), name);
+    // 决策 130 复核：走 const 重载，不再 const_cast（去掉一个未定义行为面）。
+    return findIn(entries_, name);
 }
 
 bool Registry::parseBool(const std::string& text, bool& out)
@@ -223,13 +245,13 @@ bool Registry::set(const std::string& name, const std::string& text, std::string
         double value = 0.0;
         if (!parseDouble(text, value))
         {
-            error = "\"" + entry->name + "\" 不是有限浮点数：\"" + text + "\"";
+            error = "\"" + entry->name + "\" 不是数字（或不是有限值）：\"" + text + "\"";
             return false;
         }
         if (entry->hasRange && (value < entry->minValue || value > entry->maxValue))
         {
-            error = "\"" + entry->name + "\" 超出范围 [" + std::to_string(entry->minValue) + ", " +
-                    std::to_string(entry->maxValue) + "]：" + text;
+            error = "\"" + entry->name + "\" 超出范围 [" + formatNumber(entry->minValue) + ", " +
+                    formatNumber(entry->maxValue) + "]：" + text;
             return false;
         }
         entry->floatValue = value;
@@ -393,8 +415,11 @@ bool Registry::selfTest(std::string& report)
     check(registry.sortedEntries().size() == 4u, "sorted view size");
     check(std::string(Registry::typeName(Type::Float)) == "float", "typeName");
 
+    // 决策 130 复核：原来这里是一个恒真式（!x || x），等于没测；改成「先改值再 reset」。
+    ok = registry.set("r.test.flag", "off", error);
+    check(ok && !registry.getBool("r.test.flag"), "set bool before resetAll");
     registry.resetAll();
-    check(!registry.getBool("r.test.flag") || registry.getBool("r.test.flag"), "resetAll runs");
+    check(registry.getBool("r.test.flag"), "resetAll restores bool");
     check(registry.getInt("r.test.count") == 4, "resetAll restores int");
     check(std::abs(registry.getFloat("r.test.scale") - 0.25) < 1e-9, "resetAll restores float");
     check(registry.getString("r.test.name") == "abc", "resetAll restores string");

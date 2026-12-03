@@ -222,13 +222,19 @@ bool audioSpatialTest = false;
     // 决策 116：替换绘制 —— 场景里与 meshlet 资产同名的模型退出合并批次，改由 meshlet 画。
     // 决策 121 探针：打印 LOD 选择器的输入分布（每 30 帧一次）。
     // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
-    // 决策 129：--set name=value 收集起来，在装载资产之前统一经 CVar 注册表应用。
-    std::vector<std::string> cvarAssignments;
-    // 专用参数的值一定合法（调用方给的是常量或已校验的数字），错误串只是 set() 的必需出参。
-    std::string cvarIgnoreError;
-
     // 决策 129：CVar 表要在解析之前登记，--set 才能当场校验。
     FirstApp::registerEngineCVars();
+    // 决策 130 复核：旧专用参数只是往注册表写值 —— 坏值（类型 / 范围）必须当场报错退出，
+    // 不能把错误串丢掉静默退回缺省值，否则「--meshlet-instances 0」会悄悄按 1 跑完基准。
+    const auto setLegacyCVar = [](const char* name, const std::string& value) {
+        std::string error;
+        if (tiny::cvar::Registry::instance().set(name, value, error))
+        {
+            return true;
+        }
+        std::fprintf(stderr, "[cvar] %s\n", error.c_str());
+        return false;
+    };
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -333,34 +339,34 @@ bool audioSpatialTest = false;
     // 缺省是决策 112 的紧凑索引单命令，--meshlet-full-index 是决策 111 的全索引单命令臂。
     if (arg == "--meshlet-per-cluster")
     {
-        tiny::cvar::Registry::instance().set("r.meshlet.perCluster", "true", cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.perCluster", "true")) { return 2; }
         continue;
     }
     if (arg == "--meshlet-full-index")
     {
-        tiny::cvar::Registry::instance().set("r.meshlet.fullIndex", "true", cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.fullIndex", "true")) { return 2; }
         continue;
     }
     if (arg == "--meshlet-replace")   // 决策 116：meshlet 替换绘制
     {
-        tiny::cvar::Registry::instance().set("r.meshlet.replace", "true", cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.replace", "true")) { return 2; }
         continue;
     }
     // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
     if (arg == "--meshlet-lod-base" && i + 1 < argc)   // 决策 121：LOD 0 的屏幕半径
     {
         std::string cvarValue = argv[++i];
-        tiny::cvar::Registry::instance().set("r.meshlet.lodBase", cvarValue, cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.lodBase", cvarValue)) { return 2; }
         continue;
     }
     if (arg == "--meshlet-cheap-frag")   // 决策 127：几何耗时归因（片元只写常量）
     {
-        tiny::cvar::Registry::instance().set("r.meshlet.cheapFrag", "true", cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.cheapFrag", "true")) { return 2; }
         continue;
     }
     if (arg == "--meshlet-lod-debug")   // 决策 121：LOD 选择器输入分布
     {
-        tiny::cvar::Registry::instance().set("r.meshlet.lodDebug", "true", cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.lodDebug", "true")) { return 2; }
         continue;
     }
     // 决策 129：通用 CVar 入口。列表与自检都是早退块（不进窗口/设备）。
@@ -410,13 +416,12 @@ bool audioSpatialTest = false;
             std::fprintf(stderr, "[cvar] %s\n", cvarError.c_str());
             return 2;
         }
-        cvarAssignments.push_back(assignment);
         continue;
     }
     if (arg == "--meshlet-instances" && i + 1 < argc)
     {
         std::string cvarValue = argv[++i];
-        tiny::cvar::Registry::instance().set("r.meshlet.instances", cvarValue, cvarIgnoreError);
+        if (!setLegacyCVar("r.meshlet.instances", cvarValue)) { return 2; }
         continue;
     }
     // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。

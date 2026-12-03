@@ -2290,8 +2290,9 @@ void FirstApp::setMeshletFullIndex(bool on)
 void FirstApp::registerEngineCVars()
 {
     auto& registry = tiny::cvar::Registry::instance();
-    registry.registerFloat("r.meshlet.lodBase", 128.0, 8.0, 8192.0,
-                           "LOD 0 对应的屏幕半径（像素）；越大越早切到粗层，缺省 128");
+    // 决策 130 复核：下限放到 0，保留旧哨兵语义（<= 1 交给 GeometrySystem 回落到缺省 128）。
+    registry.registerFloat("r.meshlet.lodBase", 128.0, 0.0, 8192.0,
+                           "LOD 0 对应的屏幕半径（像素）；越大越早切到粗层，缺省 128，0 表示用缺省");
     registry.registerBool("r.meshlet.cheapFrag", false,
                           "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
     registry.registerBool("r.meshlet.lodDebug", false,
@@ -2303,8 +2304,9 @@ void FirstApp::registerEngineCVars()
                           "对照臂：整批簇用一条全索引命令，不可见簇靠 VS 读 state[] 退化（决策 111）");
     registry.registerBool("r.meshlet.replace", false,
                           "替换绘制：meshlet 顶替同名模型，并从合并批次里排除它（决策 116）");
-    registry.registerInt("r.meshlet.instances", 1, 1, 64,
-                         "成本模型探针：同簇数下把每簇 instanceCount 乘 N（决策 107）");
+    // 决策 130 复核：旧参数没有上限，64 太窄（决策 107 的曲线用了 1/2/4/8，但探针允许更大倍数）。
+    registry.registerInt("r.meshlet.instances", 1, 1, 1024,
+                         "成本模型探针：同簇数下把每簇 instanceCount 乘 N（决策 107，范围 1..1024）");
 }
 
 void FirstApp::applyEngineCVars()
@@ -2320,31 +2322,9 @@ void FirstApp::applyEngineCVars()
     setMeshletDebugInstances(static_cast<std::uint32_t>(registry.getInt("r.meshlet.instances")));
 }
 
-bool FirstApp::setCVar(const std::string& assignment, std::string& error)
-{
-    registerEngineCVars();
-    auto& registry = tiny::cvar::Registry::instance();
-    if (!registry.setFromAssignment(assignment, error))
-    {
-        return false;
-    }
-    const std::size_t equals = assignment.find('=');
-    const std::string name = assignment.substr(0u, equals);
-    // 名字 -> 具体生效点。没列进来的 CVar 只更新注册表（纯观察项），不算错。
-    if (name == "r.meshlet.lodBase")
-    {
-        setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
-    }
-    else if (name == "r.meshlet.cheapFrag")
-    {
-        setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
-    }
-    else if (name == "r.meshlet.lodDebug")
-    {
-        setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
-    }
-    return true;
-}
+// 决策 130 复核：删掉 setCVar —— 它没有调用点（解析期 app 还没构造），而且只映射 3 个名字，
+// 与 applyEngineCVars() 形成第二份「名字 -> 生效点」表，正是决策 129 要消灭的重复。
+// 单一映射点保留在 applyEngineCVars()。
 
 void FirstApp::setMeshletLodDebug(bool on)
 {

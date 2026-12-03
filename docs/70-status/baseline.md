@@ -702,3 +702,10 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - `main.cpp` 删除七个 meshlet 本地开关变量；`Application::registerEngineCVars()` 新增 4 项，`applyEngineCVars()` 统一注入。
 - `tools/PassMedian.ps1` 删除 `-MeshletInstances / -MeshletLodBase / -MeshletCheapFrag / -MeshletLodDebug / -MeshletFullIndex / -MeshletReplace / -MeshletPerCluster`，只留 `-CVar`（破坏性删除，已同步文档）。
 - 未结：控制台接入、ini 持久化、非 meshlet 开关迁移。
+
+#### 复核修正（2026-12-03）
+
+- 旧专用参数不再静默吞掉 `set()` 的错误：`--meshlet-instances 0` / `--meshlet-lod-base abc` 现在 exit 2 并打印 `[cvar] …`。
+- `r.meshlet.instances` 范围 1..64 → 1..1024；`r.meshlet.lodBase` 下限 8.0 → 0.0（0 = 用缺省 128，保留旧哨兵语义）。
+- 删除死代码 `FirstApp::setCVar()` 与 `main.cpp` 的 `cvarAssignments`；const `find()` 去掉 `const_cast`；`selfTest` 的恒真式断言换成真实的 resetAll 检查（27 checks）。
+- 复验：`--cvar-selftest` 27/0、三个 meshlet 自测全绿、`--meshlet-replace --set r.meshlet.instances=3` 遥测 `instances 3`。

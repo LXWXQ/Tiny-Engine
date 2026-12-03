@@ -5087,3 +5087,36 @@ bindless 贴图数组接进同一个片元着色器 —— 但 set 1 当时被�
 1. **旧接口要保留，只换实现**：脚本与历史文档大量引用旧开关，迁移的目标是「同一入口、内部统一」，而不是删入口。
 2. **迁移后要用同一个 A/B 对照**：两条路径的遥测行逐字段比对，比只看「能跑」更能抓住语义漂移。
 3. **破坏性删除要在文档里留痕**：PassMedian 的 `-Meshlet*` 删除已写进本条并同步到 `tools/README.md`。
+
+### 复核修正（2026-12-03）
+
+提交后回头审了一遍，找到五个真问题，全部修掉并复验：
+
+| 问题 | 后果 | 修法 |
+|---|---|---|
+| 旧专用参数把 `set()` 的错误串丢进 `cvarIgnoreError` | `--meshlet-instances 0`、`--meshlet-lod-base abc` 静默按缺省值跑完基准（旧行为是 `std::stof` 抛异常或数值直接生效） | 新增 `setLegacyCVar` lambda：失败即 `fprintf(stderr, "[cvar] …")` + `return 2` |
+| `r.meshlet.instances` 范围写死 1..64 | 旧参数没有上限，`--meshlet-instances 128` 会被判非法 | 放宽到 1..1024（决策 107 的成本曲线只用到 1/2/4/8） |
+| `r.meshlet.lodBase` 下限 8.0 | 旧哨兵 `--meshlet-lod-base 0`（表示「用缺省」）变成非法值 | 下限放回 0.0，`GeometrySystem` 原有的 `> 1.0f` 回落逻辑继续生效 |
+| `main.cpp` 的 `cvarAssignments` 只剩 `push_back` | 无条件 `applyEngineCVars()` 之后没人读它，是死变量 | 删除 |
+| `FirstApp::setCVar()` 无调用点（解析期 `app` 还没构造），且只映射 3 个名字 | 与 `applyEngineCVars()` 形成第二份「名字 → 生效点」表，正是决策 129 要消灭的重复 | 删除，映射点只留 `applyEngineCVars()` |
+
+顺带修的三处「测了等于没测 / 提示不友好」：
+
+- `Registry::selfTest()` 里 `check(!x || x, "resetAll runs")` 是恒真式 ⇒ 改成「先把 bool 设成 false，再 `resetAll()`，再断言回到 true」。
+- const `find()` 原本 `const_cast` 掉 `entries_` 的 constness ⇒ 增加 const 重载 `findIn(const std::vector<Entry>&, …)`，去掉 const_cast。
+- 面向用户的提示：Float 范围改成 `%g` 打印（不再是 `[8.000000, 8192.000000]`）；非数字文案从「不是有限浮点数」改成「不是数字（或不是有限值）」。
+
+复验：
+
+| 命令 | 结果 |
+|---|---|
+| `--cvar-selftest` | `27 checks, 0 failures`（比之前多一条真实的 resetAll 断言） |
+| `--meshlet-instances 0` | `[cvar] "r.meshlet.instances" 超出范围 [1, 1024]：0`，exit 2 |
+| `--meshlet-lod-base abc` | `[cvar] "r.meshlet.lodBase" 不是数字（或不是有限值）："abc"`，exit 2 |
+| `--meshlet-lod-base 0` / `4` / `--meshlet-instances 128` | exit 0（合法，0 回落缺省 128） |
+| `--meshlet-replace --set r.meshlet.instances=3` | `replace draw | key p6-2m`，遥测 `instances 3`，`draw commands 1198 | triangles 591132` |
+| `--meshlet-per-cluster` | `command arm: per-cluster (P6-3 command table)` |
+| `--cvar-list` | `[cvar] 7 项` |
+| `--meshlet-selftest` / `--meshlet-cull-selftest` / `--meshlet-render-selftest` | 9858 checks 0 failures / 30 checks PASS / 9 checks 0 failures |
+
+教训：**「迁到统一入口」必须连同错误处理一起迁** —— 旧代码里 `std::stof` 的抛异常虽然不好看，但它至少不会静默；换成 `set(..., error)` 却把 `error` 丢掉，等于把「报错」降级成「忽略」。另外，把范围写紧是在缩小旧行为，迁移时要显式对照旧参数的取值范围。
