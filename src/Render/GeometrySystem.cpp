@@ -1938,13 +1938,20 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         // 决策 128：速度 = 本帧裁剪位置 - 上一帧裁剪位置。push constant 已顶格 120 B，
         // 所以上一帧的 MVP 走 set 2 binding 1 的 UBO（和法线矩阵同块内存）。
         {
-            const glm::mat4 previousModelViewProjection = meshletPrevViewProjection * meshletPrevModel;
+            // 决策 136 修正：首帧没有「上一帧」，必须按「没动」处理（上一帧 MVP = 本帧 MVP）。
+            // 以前拿初始化用的单位阵当上一帧，第一帧的速度是天文数字，TAA 的 30 帧均值里
+            // 直接呈现出 2.02% 的饱和像素（每帧都被记一次）。
+            const glm::mat4 currentViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix;
+            const glm::mat4 previousModelViewProjection = meshletPrevValid
+                ? meshletPrevViewProjection * meshletPrevModel
+                : currentViewProjection * model;
             float previousMvpColumnMajor[16];
             std::memcpy(previousMvpColumnMajor, glm::value_ptr(previousModelViewProjection),
                         sizeof(previousMvpColumnMajor));
             meshletRenderPath->setPreviousViewProjection(previousMvpColumnMajor);
-            meshletPrevViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix;
+            meshletPrevViewProjection = currentViewProjection;
             meshletPrevModel = model;
+            meshletPrevValid = true;
         }
         const glm::mat4 meshletViewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix * model;
 

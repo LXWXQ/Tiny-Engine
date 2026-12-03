@@ -5487,3 +5487,25 @@ P3-4（`PSOCacheKey` + 延迟预热 + 缺失计数）。这两项都没有实测
 - 关键反证：把 `mrt.frag` 的 `outVelocity` 强制成常数后，地面与 Sponza 依然是黑（≈0），只有那块球变红 ⇒ 那块球的速度**不是** `mrt.frag` 写的；而其余写 `location = 4` 的着色器（`shaders/skybox_mrt.frag:82`、`shaders/sky_geometry.frag:42`、`shaders/grid_mrt.frag:52`、`shaders/vegetation.frag:94`）全是 `outVelocity = vec2(0.0);`。
 - 所以「默认场景 26 px」目前**不能归因**：不是 `previousModel`（两次强钉无效），也不是 `mrt.frag`（强制常数后该区域照旧）。要定性需要下一步二分：① 逐个实体开关（空场景 + 单独加天空球/演示球）；② 把 `gbVelocity` 直接当颜色输出，绕开 TAA 的 uv 采样口径；③ 查 `GeometryPass` 里同一个球是否被两条管线各写一次（后写覆盖前写）。
 - **结论口径修正**：P5 第一条验收在 `p6-2m`（真替换绘制路径）上**通过**（0.197 px、0.00% 超 0.5 px）；默认场景的 26 px 记为「未定性异常」，不再声称是实例路径的锅。可视化开关与双均值探针保留为常备工具。
+
+### 复核修正（二）：异常只跟着 `skybox` / `skyGeometry` 标签走，先修掉 meshlet 首帧（2026-12-03）
+
+**隔离实验**（`build/assets/m136-*.scene.json`，TAA 打开、静态相机、`--selftest 40 --velocity-probe`）：
+
+| 场景 | `meanDiff` | `vel=` | `matrix=` | >0.5px |
+| 空（无几何） | 0.476 | 0.000 | 0.476 | 0.00% |
+| 普通实体球（半径 1000，相机在球内） | 0.000 | 0.000 | 0.000 | 0.00% |
+| 普通实体球（半径 100） | 0.000 | 0.000 | 0.000 | 0.00% |
+| 同一球 + `"skybox": true` | 30.7~34.2 | 33.9 | 0.476 | 29.0% |
+| 同一球 + `"skyGeometry": true` | 49.6~53.2 | 49.5 | 0.476 | 94.5% |
+
+同一份几何、同一个机位，只有「用哪条管线画」不同：走 `skyboxPipeline` / `skyGeometryPipeline` 的两例才出现 25~50 px 的假速度，且覆盖比例正好等于该实体覆盖的屏幕比例；当普通实体画时（哪怕半径 1000、相机在球内）速度**精确为 0**。所以异常与几何无关，与管线绑定相关。
+
+**试过但无效的修法**：给 grid / skybox / skyGeometry 三条管线复制一份 `noVelocityConfig`，把速度附件的 `colorWriteMask` 置 0（让附件保留清屏值），读数没有变化（skybox 34.2 vs 33.6、skygeom 49.6 vs 50.5，同属噪声区间）。「着色器把常量 0 优化掉、不写就是未定义值」这个假设因此不成立，改动已回退。
+
+**同时修掉一个真 bug**：`p6-2m-meshlet-replace` 修前报 `meanDiff=41.451px / >0.5px=2.02% / vel=40.983px`。原因是 meshlet 侧用 `meshletPrevViewProjection * meshletPrevModel` 当「上一帧 MVP」，而这两个成员初始化是单位阵 —— 首帧的上一帧 MVP 是单位阵，速度是天文数字，探针 30 帧累加后被记成 2.02% 饱和像素。加 `meshletPrevValid` 标志（首帧按「没动」处理，上一帧 MVP = 本帧 MVP）后：`meanDiff=0.476px / maxDiff=0.487px / >0.5px=0.00% / vel=0.000px`，即替换臂静止时速度**精确为 0**。
+
+**探针自身的底噪**：空场景也是 `meanDiff=0.476 / vel=0 / matrix=0.476` —— `projectionView` 与 `previousProjectionView` 之间有恒定 0.476 px 的偏差（抖动口径）。P5 的验收线是 0.5 px，所以这条阈值目前只剩 0.024 px 余量，读数必须连同 `vel`/`matrix` 两侧一起看。
+
+**结论**：`p6-2m` 替换臂 0.476 px（其中 0.476 全是探针底噪）⇒ meshlet 侧速度正确；`skybox`/`skyGeometry` 的 25~50 px 仍未定位，下一步要么把 `gbVelocity` 直接当颜色读回来绕开 TAA 的采样口径，要么查这两条管线是否在 GeometryPass 之外又画了一遍。P5 第二条验收（静态区时域方差 −30%）仍未量。
+

@@ -148,6 +148,9 @@ private:
     float meshletLodBasePixels = 128.0f; // decision 125
     // 决策 128：上一帧的 projection * view 与被替换模型矩阵，拼出 meshlet 侧的速度基准。
     glm::mat4 meshletPrevViewProjection{ 1.0f };
+    // 决策 136 修正：首帧还没有「上一帧的矩阵」，velocity 必须按「没动」算，
+    // 否则初始化单位阵会被当成上一帧，整屏速度爆掉（实测 2.02% 像素饱和）。
+    bool meshletPrevValid = false;
     glm::mat4 meshletPrevModel{ 1.0f };
     std::vector<glm::vec4> meshletLodSpheres;
     std::vector<uint32_t> meshletLodLevels;
