@@ -1164,3 +1164,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 开关 | `r.p7.volumeFollow`(缺省 0) / `r.p7.volumeFollowInterval`(8) / `r.p7.volumeFollowForward`(0.5) / `r.p7.volumeIntegrate`(1) |
 | 金标 | 新增 `p7-volume-follow`；全量 **15 条 PASS**（p7 四条 `diff_px=0`） |
 
+### ④ 第五十二步：可见度体积的 SDF 构建搬上 GPU（2026-12-04，决策 165）
+
+决策 164 之后一次重烘 7.02 ms 里 3.27 ms 是 CPU 建场，于是把决策 157 的 `DistanceFieldGpu` 接到可见度这条链上（`r.p7.volumeBuild`，缺省 1，失败回退 CPU）。
+
+| 项 | 读数 |
+|---|---|
+| build | CPU 27.85 ~ 31.33 → **GPU 15.56 ~ 24.92 ms**（wall，含 submit + `vkQueueWaitIdle` + 442 KB 回读）；空队列会话 5.79 / 5.85 ms |
+| 整条 bake | CPU 32.60 ~ 36.56 → **GPU 23.27 ~ 32.37 ms** |
+| 逐体素对账 | `originDelta=(0,0,0)`、`voxelDelta=0.000000`、`meanErr=0.0839`（≈0.28 体素）、`signFlip=1077 (0.974%)`、`errGTvoxel=4622` |
+| GPU/CPU 像素 | 金标 15/15 PASS（p7 三条 `mean=0.0000`）；手写 A/B 残差全在底部状态栏 |
+| 开关 | `r.p7.volumeBuild`(1) / `r.p7.volumeBuildCompare`(0，离线对账用) |
+| 日志 | `path=` 四态（`gpu/gpu` 等）+ `gpuBake=` / `cpuBuild=` 两个分项 |
+| 待修 | `r.p7.volumeFollow` 在启动帧 `cameraPosition=(0,0,0)` 时探不到几何 → `desired=volumeCenter` → 永不重烘，`p7-volume-follow` 金标因此是空洞的 |

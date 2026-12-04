@@ -6927,3 +6927,42 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 
 **验证**：新增金标 `p7-volume-follow`（`m141-temporal-accum` + 相机 `0,1,8,0,210` + `r.p7.volumeFollow=true` + 场景源，画面里头盔在右侧 8 米处），它锁住「体积在 z=8 重新居中」后的整帧光照；`tools\Golden.ps1` 全量 `cases=15 passed=15 failed=0 elapsed=46.8s RESULT: PASS`，原有 p7 三条 `diff_px=0`（缺省 `r.p7.volumeFollow=0` 与提交 `911a890` 逐像素一致）。
 
+> **补记（决策 165 期间发现，未修）**：`p7-volume-follow` 金标**目前并没有真正覆盖跟随路径**。`r.p7.volumeFollow=true` 下启动帧 `cameraPosition` 仍是 `(0,0,0)`，`collectSceneTriangles(*scene_, (0,0,0), radius * 1.5f, kProbeTriangles, ...)` 探不到几何，stderr 打印 `[p7] scene volume source failed (scene distance field: no triangles inside the region (entities=0 skipped=0 outside=0 firstCentroid=(0.000000, 0.000000, 0.000000) center=(0.000000, 0.000000, 0.000000) half=6.000000)); falling back to assembly`；随后 `else if (baked) desired = volumeCenter;` 让 `desired` 恒等于 `volumeCenter`，`glm::distance(desired, volumeCenter) > radius * kFollowThreshold` 永不成立，`--selftest 120` 也从未打印 `[p7] volume recentered`。两次烘焙都来自装配体，金标锁住的是「装配体体积 + GPU 积分」的画面，不是「体积在 z=8 重新居中」。待修方向：首帧不烘（等第一次 `cameraPosition` 非零）或在探不到几何时用相机位置兜底，而不是保持原中心。
+
+## 决策 165：可见度体积的 SDF 构建搬上 GPU（P7-2 第六步）
+
+**背景**
+决策 164 把积分搬上 GPU 后，一次重烘 7.02 ms 里还有 3.27 ms 花在 CPU 建场（`DistanceField::build`：110,592 体素 × 1154 三角形暴力最近距离 + 奇偶取符号），占 47%，成为新瓶颈。决策 157 已经有 GPU 建场核（`DistanceFieldGpu` + `shaders/distance_field_bake.comp`），只是可见度这条链还在用 CPU 版本。
+
+**做法**
+- 抽出 `ensureBakePool()`：`VK_COMMAND_POOL_CREATE_TRANSIENT_BIT` 瞬态池，与 clipmap 用的是同一种。
+- 新增 `SkyOcclusionDebugExtension::buildGpu(triangles, boundsMin, boundsMax, values, outOrigin, outVoxelSize)`：**origin/voxelSize 的算法与 `DistanceField::build` 逐字一致**（`padding = min(0.75 * maxExtent, kBakeMaxDistance)`、`outVoxelSize = (maxExtent + 2 * padding) / (kBakeResolution - 1)`、`outOrigin = paddedMin - padding`），否则同一份三角形会烘出略微错位的体积。
+- `bakeVolume()` 按 `r.p7.volumeBuild`（缺省 1）选路，GPU 失败打印 `[p7] GPU build failed (...)` 再回退 CPU；积分收成一个 `integrateGpu(values, resolution, origin, voxelSize, visibility)`，两条建场路径共用同一份积分代码。
+- 日志新增 `gpuBake=` / `cpuBuild=` 两个分项，`path=` 从两态变四态 `gpu/gpu` / `gpu/cpu` / `cpu/gpu` / `cpu/cpu`（构建/积分）。
+
+**读数**（48³ / 1154 三角形 / voxel 0.2979 / 每进程 2 次烘烤；`m141-temporal-accum` + 相机 `0,1,4.2,0,210` + `r.p7.volumeSource=1`）
+
+| 路径 | build | 整条 bake | 备注 |
+|---|---|---|---|
+| CPU（`r.p7.volumeBuild=0`） | 27.85 ~ 31.33（中位 28.5） | 32.60 ~ 36.56 | 8 次采样 |
+| GPU（`=1`） | 15.56 ~ 24.92 | 23.27 ~ 32.37 | 含 submit + `vkQueueWaitIdle` + 442 KB 回读 |
+| GPU（空队列会话） | 5.79 / 5.85 | — | 与决策 157 的 64³×2304 = 27.5 ms 按 (48/64)³×(1154/2304) 缩放吻合 → **核本身 ≈ 5.8 ms** |
+
+逐体素对账（`r.p7.volumeBuildCompare=1`，110,592 体素，两次完全一致）：`originDelta=(0,0,0)`、`voxelDelta=0.000000`（口径已对齐）、`maxErr=6.0000`（= 2 × `kBakeMaxDistance`，符号相反时两边各自饱和到 3）、`meanErr=0.0839`（≈ 0.28 体素）、`signFlip=1077 (0.974%)`、`errGTvoxel=4622`、`signFlipAndGTvoxel=996`。
+
+**金标**：`tools\Golden.ps1` 全量 **15 条 PASS**（p7 三条 `mean=0.0000`），缺省即 GPU 建场。手写 A/B 的 `max_delta=113` / `>2=0.0781%`（1619 px）经拼图确认**全部落在底部状态栏**（左 `96 FPS · 10.41 ms` vs 右 `130 FPS · 7.69 ms`），不是画面 —— 注意 `r.ui.panels=false` 关不掉状态栏。
+1. `src/Core/ApplicationCVars.cpp:485` 那行 registerInt 行首没有缩进（历史遗留）。
+3. `& .tmp\x.ps1` 会静默杀掉当前 pwsh（exit 1）。
+2. 构建必须先导入 MSVC 环境，否则报错 fatal error C1083（找不到 stddef.h），glfw 那 18 个并发编译全挂。
+3. `& .tmp\x.ps1`（哪怕只有两行 Write-Host）会静默杀掉当前 pwsh（exit 1，后续输出全丢）；一律 `powershell -NoProfile -ExecutionPolicy Bypass -File`。
+1. `src/Core/ApplicationCVars.cpp:485` 那行 `registry.registerInt(...)` 行首没有缩进（历史遗留），按 `getInt(...)` 或四空格缩进去定位补丁会 StopIteration。
+4. wall 时间不等于核时间：GPU 建场的 wall 里约三分之二是等帧内已提交的 GPU 工作，只有空队列会话才看得到 5.8 ms 的真实核成本 —— 报数必须说清口径。
+5. 进程收尾必弹 VMA 断言（`Assertion failed: m_pMetadata->IsEmpty()`，`vk_mem_alloc.h` 第 11033 行），与本次改动无关（关掉体积也复现），自动化只能见截图加目标日志行就 kill。
+
+**教训**
+1. 同一份三角形换实现，先把几何口径对齐到浮点级：`originDelta` / `voxelDelta` 都为 0 之后，剩下的差才可能是核的问题。
+2. GPU 距离场的误差集中在**符号**上（0.974% 体素翻符号，meanErr 0.28 体素）：暴力最近三角形 + 奇偶取符号在三角形边界附近本来就不稳，提分辨率比改公式有效。
+3. 分项计时是照妖镜：正是 `build=3.27 ms` 这个分项占比，才让「先上 GPU 建场」排在「体积常驻 GPU」前面。
+4. **「金标 PASS」不等于「金标覆盖那条路径」**：`p7-volume-follow` 15/15 PASS，但两次烘焙其实都走装配体分支（见上方补记）—— 加金标时必须同时确认它走的是哪条分支。
+
+**验证**：`r.p7.volumeBuild=1`（缺省）下 `tools\Golden.ps1` 15/15 PASS、`PreCommit -Mode Standard` 10/10、`RepoGuards -All` 与 `DocCheck` 通过；`r.p7.volumeBuildCompare=1` 的逐体素读数是上面那张对账表。

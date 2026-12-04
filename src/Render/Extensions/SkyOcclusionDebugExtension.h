@@ -7,6 +7,7 @@
 #include "Render/RenderResources.h"
 #include "Core/FrameInFlight.h"
 #include "Render/DistanceField.h"
+#include "Render/DistanceFieldGpu.h"
 #include "Render/SkyOcclusion.h"
 
 #include <vulkan/vulkan.h>
@@ -64,7 +65,13 @@ private:
     void createResources(VkExtent2D viewport);
     void destroyResources();
     void bakeVolume(const glm::vec3& center, uint32_t frameSlot);
-    bool integrateGpu(const DistanceField& field, std::vector<float>& visibility);
+    bool ensureBakePool();
+    bool integrateGpu(const std::vector<float>& values, int32_t resolution, const glm::vec3& origin,
+                      float voxelSize, std::vector<float>& visibility);
+    // 决策 165：SDF 构建搬上 GPU（DistanceFieldGpu，决策 157 的核）。origin/voxelSize 的算法
+    // 与 DistanceField::build 逐字对齐，否则积分结果对不上 CPU 参考。
+    bool buildGpu(const std::vector<glm::vec3>& triangles, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
+                  std::vector<float>& values, glm::vec3& outOrigin, float& outVoxelSize);
     void destroyVolumeBuffers();
     void insertPass(RenderGraph& graph, RenderGraphBlackboard& blackboard);
 
@@ -86,6 +93,8 @@ private:
     // 实测 79.65 ms，跟随相机根本跑不动；GPU 同一口径是毫秒级。
     // 生命周期同 pipeline：设备先于本对象销毁，所以析构里只放指针、不碰 Vulkan。
     std::unique_ptr<SkyOcclusion> gpuIntegrator;
+    std::unique_ptr<DistanceFieldGpu> gpuField;
+    float lastGpuBakeMs = 0.0f; // 只用于日志：GPU 内核自报的烘烤耗时
     VkCommandPool bakePool = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;

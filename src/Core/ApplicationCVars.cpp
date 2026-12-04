@@ -483,6 +483,8 @@ registry.registerFloat("r.p7.volumeRadius", 6.0f, 0.5f, 64.0f, "P7 探针：体�
 registry.registerBool("r.p7.volumeFollow", false, "P7 探针：体积跟随相机（相机离开中心超过半个半径就重烘，需 volumeSource=1）");
 registry.registerInt("r.p7.volumeFollowInterval", 8, 0, 120, "P7 探针：体积跟随的最小重烘间隔（帧，0=每帧都允许）");
 registry.registerInt("r.p7.volumeIntegrate", 1, 0, 1, "P7 探针：可见度积分路径（1=GPU 参考实现，0=CPU 对账用）");
+registry.registerInt("r.p7.volumeBuild", 1, 0, 1, "P7 探针：可见度体积的 SDF 构建路径（1=GPU，0=CPU 对账用）");
+registry.registerInt("r.p7.volumeBuildCompare", 0, 0, 1, "P7 探针：GPU 建 SDF 后额外跑 CPU 参考并逐体素对账（临时诊断）");
 registry.registerFloat("r.p7.volumeFollowForward", 0.5f, 0.0f, 1.0f, "P7 探针：跟随中心相对眼睛沿视线前移的比例（× 半径）");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");

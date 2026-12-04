@@ -137,27 +137,69 @@ void SkyOcclusionDebugExtension::setupView(ViewInfo& view)
 // 数量级；重烘本来就被 r.p7.volumeFollowInterval 节流。不回读的常驻 GPU 体积留给下一步。
 // 命令池本对象自己建（Renderer 的池拿不到），进程生命周期内不销毁 —— 与本类其它
 // Vulkan 对象同一套约定（设备先于本对象销毁，析构里不碰 Vulkan）。
-bool SkyOcclusionDebugExtension::integrateGpu(const DistanceField& field, std::vector<float>& visibility)
+bool SkyOcclusionDebugExtension::ensureBakePool()
+{
+    if (bakePool != VK_NULL_HANDLE)
+        return true;
+    const auto families = device.findPhysicalQueueFamilies();
+    if (!families.graphicsFamily.has_value())
+        return false;
+    VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    poolInfo.queueFamilyIndex = families.graphicsFamily.value();
+    return vkCreateCommandPool(device.getDevice(), &poolInfo, nullptr, &bakePool) == VK_SUCCESS;
+}
+
+bool SkyOcclusionDebugExtension::integrateGpu(const std::vector<float>& values, int32_t resolution,
+                                              const glm::vec3& origin, float voxelSize,
+                                              std::vector<float>& visibility)
 {
     if (gpuIntegrator == nullptr)
     {
-        const auto families = device.findPhysicalQueueFamilies();
-        if (!families.graphicsFamily.has_value())
-            return false;
-        VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        poolInfo.queueFamilyIndex = families.graphicsFamily.value();
-        if (vkCreateCommandPool(device.getDevice(), &poolInfo, nullptr, &bakePool) != VK_SUCCESS)
+        if (!ensureBakePool())
             return false;
         gpuIntegrator = std::make_unique<SkyOcclusion>(device, bakePool);
     }
     std::string integrateError;
-    if (!gpuIntegrator->compute(field.values(), field.resolution(), field.origin(), field.voxelSize(),
+    if (!gpuIntegrator->compute(values, resolution, origin, voxelSize,
                                 kBakeMaxDistance, 24, visibility, integrateError))
     {
         std::fprintf(stderr, "[p7] GPU integrate failed (%s); falling back to CPU\n", integrateError.c_str());
         return false;
     }
+    return true;
+}
+
+// 决策 165：SDF 构建搬上 GPU。origin/voxelSize 的算法必须与 DistanceField::build 逐字一致
+// （padding = min(0.75 * maxExtent, maxDistance)、voxel = (maxExtent + 2 * padding) / (res - 1)），
+// 否则同一份三角形会烘出略微错位的体积，可见度积分跟着整体偏。
+bool SkyOcclusionDebugExtension::buildGpu(const std::vector<glm::vec3>& triangles, const glm::vec3& boundsMin,
+                                          const glm::vec3& boundsMax, std::vector<float>& values,
+                                          glm::vec3& outOrigin, float& outVoxelSize)
+{
+    if (triangles.empty() || triangles.size() % 3u != 0u)
+        return false;
+    const glm::vec3 paddedMin = glm::min(boundsMin, boundsMax);
+    const glm::vec3 paddedMax = glm::max(boundsMin, boundsMax);
+    glm::vec3 diagonal = paddedMax - paddedMin;
+    if (diagonal.x <= 0.0f && diagonal.y <= 0.0f && diagonal.z <= 0.0f)
+        diagonal = glm::vec3(1.0f);
+    const float maxExtent = std::max(diagonal.x, std::max(diagonal.y, diagonal.z));
+    const float padding = std::min(0.75f * maxExtent, kBakeMaxDistance);
+    outVoxelSize = (maxExtent + 2.0f * padding) / static_cast<float>(kBakeResolution - 1);
+    outOrigin = paddedMin - glm::vec3(padding);
+    if (!ensureBakePool())
+        return false;
+    if (gpuField == nullptr)
+        gpuField = std::make_unique<DistanceFieldGpu>(device, bakePool);
+    std::string buildGpuError;
+    if (!gpuField->bake(triangles, kBakeResolution, outOrigin, outVoxelSize, kBakeMaxDistance, buildGpuError))
+    {
+        std::fprintf(stderr, "[p7] GPU build failed (%s); falling back to CPU\n", buildGpuError.c_str());
+        return false;
+    }
+    values = gpuField->values();
+    lastGpuBakeMs = static_cast<float>(gpuField->lastBakeMilliseconds());
     return true;
 }
 
@@ -207,20 +249,73 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
 
     const float buildStart = nowMillis();
     std::string buildError;
-    if (!field.build(assembly, boundsMin, boundsMax, buildError, kBakeMaxDistance))
+    std::vector<float> gpuValues;
+    glm::vec3 gpuOrigin(0.0f);
+    float gpuVoxelSize = 0.0f;
+    const bool buildGpuPath = tiny::cvar::Registry::instance().getInt("r.p7.volumeBuild") != 0;
+    const bool buildGpuOk = buildGpuPath && buildGpu(assembly, boundsMin, boundsMax, gpuValues, gpuOrigin, gpuVoxelSize);
+    float cpuBuildMs = 0.0f;
+    if (!buildGpuOk)
     {
-        std::fprintf(stderr, "[p7] visibility volume build failed: %s\n", buildError.c_str());
-        return;
+        const float cpuBuildStart = nowMillis();
+        const bool cpuOk = field.build(assembly, boundsMin, boundsMax, buildError, kBakeMaxDistance);
+        cpuBuildMs = nowMillis() - cpuBuildStart;
+        if (!cpuOk)
+        {
+            std::fprintf(stderr, "[p7] visibility volume build failed: %s\n", buildError.c_str());
+            return;
+        }
     }
+    const std::vector<float>& distanceValues = buildGpuOk ? gpuValues : field.values();
+    const glm::vec3 distanceOrigin = buildGpuOk ? gpuOrigin : field.origin();
+    const float distanceVoxelSize = buildGpuOk ? gpuVoxelSize : field.voxelSize();
 
     buildMs = nowMillis() - buildStart;
+
+    // 临时对账（r.p7.volumeBuildCompare=1）：同一份三角形再走一遍 CPU 参考，逐体素比距离与符号。
+    if (buildGpuOk && tiny::cvar::Registry::instance().getInt("r.p7.volumeBuildCompare") != 0)
+    {
+        DistanceField refField(kBakeResolution);
+        std::string refError;
+        const float cmpStart = nowMillis();
+        if (refField.build(assembly, boundsMin, boundsMax, refError, kBakeMaxDistance))
+        {
+            const std::size_t count = refField.values().size();
+            double maxErr = 0.0, sumErr = 0.0;
+            std::size_t signFlip = 0, big = 0, signFlipBig = 0;
+            for (std::size_t i = 0; i < count && i < gpuValues.size(); ++i)
+            {
+                const double cpu = static_cast<double>(refField.values()[i]);
+                const double gpu = static_cast<double>(gpuValues[i]);
+                const double err = std::abs(cpu - gpu);
+                maxErr = std::max(maxErr, err);
+                sumErr += err;
+                const bool flipped = (cpu < 0.0) != (gpu < 0.0);
+                if (flipped) ++signFlip;
+                if (err > static_cast<double>(refField.voxelSize())) ++big;
+                if (flipped && err > static_cast<double>(refField.voxelSize())) ++signFlipBig;
+            }
+            std::printf("[p7] build compare | voxels=%zu maxErr=%.4f meanErr=%.4f voxel=%.4f signFlip=%zu (%.3f%%) errGTvoxel=%zu signFlipAndGTvoxel=%zu originDelta=(%.4f, %.4f, %.4f) voxelDelta=%.6f compare=%.1f ms\n",
+                count, maxErr, sumErr / static_cast<double>(count), static_cast<double>(refField.voxelSize()),
+                signFlip, 100.0 * static_cast<double>(signFlip) / static_cast<double>(count), big, signFlipBig,
+                static_cast<double>(refField.origin().x - distanceOrigin.x),
+                static_cast<double>(refField.origin().y - distanceOrigin.y),
+                static_cast<double>(refField.origin().z - distanceOrigin.z),
+                static_cast<double>(refField.voxelSize() - distanceVoxelSize),
+                static_cast<double>(nowMillis() - cmpStart));
+        }
+        else
+        {
+            std::fprintf(stderr, "[p7] build compare failed: %s\n", refError.c_str());
+        }
+    }
 
     const float integrateStart = nowMillis();
     std::vector<float> visibility;
     const bool gpuPath = tiny::cvar::Registry::instance().getInt("r.p7.volumeIntegrate") != 0;
-    const bool gpuOk = gpuPath && integrateGpu(field, visibility);
+    const bool gpuOk = gpuPath && integrateGpu(distanceValues, kBakeResolution, distanceOrigin, distanceVoxelSize, visibility);
     if (!gpuOk)
-        SkyOcclusion::integrateCpu(field.values(), field.resolution(), field.origin(), field.voxelSize(),
+        SkyOcclusion::integrateCpu(distanceValues, kBakeResolution, distanceOrigin, distanceVoxelSize,
                                    kBakeMaxDistance, 24, visibility);
     integrateMs = nowMillis() - integrateStart;
     if (visibility.empty())
@@ -256,10 +351,10 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
     std::memcpy(volumeMapped[frameSlot], visibility.data(), static_cast<size_t>(bytes));
     vmaFlushAllocation(device.getVmaAllocator(), volumeAllocations[frameSlot], 0, bytes);
 
-    volumeResolutionValue = field.resolution();
+    volumeResolutionValue = kBakeResolution;
     volumeCenter = center;
-    origin = field.origin();
-    voxelSize = field.voxelSize();
+    origin = distanceOrigin;
+    voxelSize = distanceVoxelSize;
     baked = true;
 
     float minValue = 1.0f;
@@ -269,14 +364,15 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
         minValue = std::fmin(minValue, value);
         maxValue = std::fmax(maxValue, value);
     }
-    std::printf("[p7] visibility volume | slot=%u center=(%.2f, %.2f, %.2f) bboxOrigin=(%.2f, %.2f, %.2f) resolution=%d voxel=%.4f triangles=%d visibility=[%.3f, %.3f] bake=%.2f ms (collect=%.2f build=%.2f integrate=%.2f path=%s)\n",
+    std::printf("[p7] visibility volume | slot=%u center=(%.2f, %.2f, %.2f) bboxOrigin=(%.2f, %.2f, %.2f) resolution=%d voxel=%.4f triangles=%d visibility=[%.3f, %.3f] bake=%.2f ms (collect=%.2f build=%.2f integrate=%.2f path=%s gpuBake=%.2f cpuBuild=%.2f)\n",
         static_cast<unsigned>(frameSlot),
         static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z),
         static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z),
         volumeResolutionValue, static_cast<double>(voxelSize), static_cast<int32_t>(assembly.size() / 3),
         static_cast<double>(minValue), static_cast<double>(maxValue),
         static_cast<double>(nowMillis() - bakeStart), static_cast<double>(collectMs), static_cast<double>(buildMs), static_cast<double>(integrateMs),
-        gpuOk ? "gpu" : "cpu");
+        gpuOk ? (buildGpuOk ? "gpu/gpu" : "gpu/cpu") : (buildGpuOk ? "cpu/gpu" : "cpu/cpu"),
+        static_cast<double>(lastGpuBakeMs), static_cast<double>(cpuBuildMs));
 }
 
 void SkyOcclusionDebugExtension::destroyVolumeBuffers()
