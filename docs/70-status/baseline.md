@@ -1140,3 +1140,14 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 空间分布 | 差视图显示下部整片、顶盖几乎不变（符合"下部被地面/墙遮挡"） |
 | 开关 | `r.p7.skyOcclusion`（缺省关）+ `r.p7.skyOcclusionStrength`（1.0） |
 | 金标 | `p7/p7-sky-occlusion` 新增，全量 13 条 PASS |
+
+### ④ 第五十步：天空可见度的输入换成真实场景（2026-12-04，决策 163）
+
+| 项 | 读数 |
+|---|---|
+| 场景三角形 | 15,452（1 个实体，`outside_region=0`、`truncated=0`，半径 6.0） |
+| 体积 | 48³ / 体素 0.1330（装配体为 0.2979） |
+| 可见度 | [0, 1]，切片里遮挡区 = 头盔内部轮廓 |
+| 光照差异 | `mean_diff 41.49`、`diff_px 8.345%`、`hole_like 2.561%`，bbox 恰为头盔 |
+| 金标 | 新增 `p7-visibility-scene`，全量 **14 条 PASS**（`mean=0.0000`） |
+| 门禁 | `PreCommit -Mode Standard` 10/10、`DocCheck PASS`、`RepoGuards -All PASS` |

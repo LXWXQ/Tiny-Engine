@@ -262,6 +262,8 @@ void FirstApp::render(float dt)
 
 // P7-2（决策 162）：把天光可见度体积交给光照。体积由扩展在第一次建图时烘好，
 // 之后句柄稳定；这里每帧抄一次是因为扩展在建图期才懒创建（第一帧还拿不到）。
+if (skyVisibilityExtension != nullptr)
+    skyVisibilityExtension->setScene(scene.get());
 if (skyVisibilityExtension != nullptr && skyVisibilityExtension->volumeReady() && renderResources)
 {
 const glm::vec3 origin = skyVisibilityExtension->visibilityOrigin();

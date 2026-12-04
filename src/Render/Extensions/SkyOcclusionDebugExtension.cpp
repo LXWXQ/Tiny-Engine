@@ -5,6 +5,7 @@
 #include "Render/DistanceField.h"
 #include "Render/RenderResources.h"
 #include "Render/SkyOcclusion.h"
+#include "Render/SceneDistanceField.h"
 
 #include <cmath>
 #include <cstdio>
@@ -25,6 +26,7 @@ constexpr VkFormat kSliceFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 // 不是「场景烘烤对不对」；场景那一层要等光照消费接上之后再加。
 constexpr int32_t kBakeResolution = 48;
 constexpr float kBakeMaxDistance = 3.0f;
+constexpr std::size_t kMaxSceneTriangles = 40000;
 
 struct SlicePush
 {
@@ -119,10 +121,35 @@ void SkyOcclusionDebugExtension::setupView(ViewInfo& view)
 void SkyOcclusionDebugExtension::bakeVolume()
 {
     DistanceField field(kBakeResolution);
-    const std::vector<glm::vec3> assembly = makeAssembly();
+    const int32_t source = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeSource"));
+    const float radius = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.p7.volumeRadius"));
+
+    std::vector<glm::vec3> assembly = makeAssembly();
+    glm::vec3 boundsMin(-4.0f, -0.5f, -4.0f);
+    glm::vec3 boundsMax(4.0f, 2.5f, 4.0f);
+    if (source >= 1 && scene_ != nullptr)
+    {
+        tiny::SceneTriangleSoup soup;
+        std::string sourceError;
+        const glm::vec3 center(0.0f);
+        if (tiny::collectSceneTriangles(*scene_, center, radius, kMaxSceneTriangles, soup, sourceError))
+        {
+            assembly = soup.triangles;
+            const glm::vec3 margin(0.25f);
+            boundsMin = soup.boundsMin - margin;
+            boundsMax = soup.boundsMax + margin;
+            std::printf("[p7] scene volume source | entities=%d triangles=%d outside_region=%d truncated=%d radius=%.2f\n",
+                static_cast<int32_t>(soup.entities), static_cast<int32_t>(soup.triangles.size() / 3),
+                static_cast<int32_t>(soup.trianglesOutsideRegion), soup.truncated ? 1 : 0, static_cast<double>(radius));
+        }
+        else
+        {
+            std::fprintf(stderr, "[p7] scene volume source failed (%s); falling back to assembly\n", sourceError.c_str());
+        }
+    }
+
     std::string buildError;
-    if (!field.build(assembly, glm::vec3(-4.0f, -0.5f, -4.0f), glm::vec3(4.0f, 2.5f, 4.0f),
-                     buildError, kBakeMaxDistance))
+    if (!field.build(assembly, boundsMin, boundsMax, buildError, kBakeMaxDistance))
     {
         std::fprintf(stderr, "[p7] visibility volume build failed: %s\n", buildError.c_str());
         return;

@@ -16,6 +16,8 @@
 
 #include <glm/glm.hpp>
 
+class Scene;   // Scene.h 里是全局作用域的 class Scene
+
 namespace tiny::viewext
 {
 
@@ -43,6 +45,10 @@ public:
     glm::vec3 visibilityOrigin() const { return origin; }
     float visibilityVoxelSize() const { return voxelSize; }
 
+    // 决策 163：由 FirstApp 每帧注入场景指针；volumeSource=1 时用它收集三角形。
+    void setScene(Scene* scene) { scene_ = scene; }
+
+
 private:
     void createResources(VkExtent2D viewport);
     void destroyResources();
@@ -56,6 +62,7 @@ private:
     VkExtent2D viewportExtent{ 0, 0 };
     VkExtent2D createdExtent{ 0, 0 };
     bool created = false;
+    Scene* scene_ = nullptr;
     bool baked = false;
 
     VkBuffer volumeBuffer = VK_NULL_HANDLE;

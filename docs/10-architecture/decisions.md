@@ -6843,3 +6843,39 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 4. 截图目录必须先建：`--screenshot` 写到不存在的目录会静默不产出（`image_diff.py` 报 `missing image` 才发现）。
 
 **下一步**：场景三角形汤 → 距离体积（把装配换成真实几何），再把 3 级 clipmap 接到光照侧（近处用细级、远处用粗级）。
+
+## 决策 163：天空可见度的输入改成真实场景（P7-2 第四步）
+
+**背景**：决策 162 已经把可见度乘进 `ambient`，但体积一直是「8x8 地面 + 2x2 墙 + r=0.6 球」的人工装配体
+（`generateSceneTriangles`），头盔只是恰好落进它的阴影口袋。要让这一步有工程意义，输入必须是场景自身的三角形。
+
+**做法**
+1. 新增 `src/Render/SceneDistanceField.{h,cpp}`：`collectSceneTriangles(Scene&, regionCenter, regionHalfExtent, maxTriangles, soup, error)`
+   遍历 `mesh + worldTransform` 实体，跳过 `RenderTagComponent` 的 `isSkybox` / `isSkyGeometry` / `isGrid` 与无 `model` 的实体，
+   用 `model->getCpuVertices()/getCpuIndices()` + 世界矩阵把三角形搬到世界空间，并按质心做兴趣区裁剪。
+2. `SkyOcclusionDebugExtension` 增加 `Scene*` 注入点（`FirstApp` 每帧在 `src/Core/ApplicationRender.cpp` 调 `setScene`）与
+   `r.p7.volumeSource`（0 = 装配体，1 = 场景）/ `r.p7.volumeRadius`（缺省 6.0，以世界原点为中心）两个 CVar。
+3. 失败路径明确：收集失败打印 `[p7] scene volume source failed (...); falling back to assembly` 并回退装配体，不让画面静默变样。
+
+**读数（`m141-temporal-accum` + 相机 `0,1,4.2,0,210`，48³）**
+| 项 | 装配体 | 场景源 |
+|---|---|---|
+| 三角形 | 1,154 | 15,452（1 个实体，`outside_region=0`、`truncated=0`） |
+| 体素边长 | 0.2979 | 0.1330 |
+| 可见度区间 | [0, 1] | [0, 1] |
+| 光照差异（开着色） | — | `mean_diff 41.49`、`diff_px 8.345%`、`hole_like 2.561%`、bbox 恰为头盔 |
+
+切片（`r.p7.visibilitySlice=2`）里遮挡区呈头盔整块内部、外圈白色 + 等值线；开着色时头盔下半与护颈明显变暗、顶盖高光保留。
+
+**为什么先不做相机跟随**：`VulkanCamera` 只暴露 `getProjection()` / `getView()`（`src/Scene/Camera.h:12-13`），
+没有可用的相机世界位置。硬塞一个「从视图矩阵反解」的位置等于在错误的基础上继续堆，留到 clipmap 分级接入时一起做。
+
+**坑**
+1. `Scene` 在全局命名空间，前向声明写成 `tiny::Scene` 会连锁报 `C2027/C2061/C2143`；锚点也要用 `namespace tiny::viewext`。
+2. `setScene` 被插进 `private:` 段 → `C2248 无法访问 private 成员`；纯逻辑 setter 一律放 public 段。
+3. `ApplicationRender.cpp` 里上一轮补丁把某段的行首缩进吃掉了，锚点不能带缩进。
+
+**教训**
+1. 「体积从哪来」是这一步的全部价值：装配体能证明公式对，只有场景能证明特性对。
+2. 场景源与装配体的差异应当**只落在被遮挡物体的像素上** —— 这次 8.345% 的差异 bbox 恰好等于头盔，是最有力的正确性证据。
+3. 跨会话重拍时 4 条旧金标出现 3~4 个像素、`max=1` 的差异：逐位复现只在同一会话内成立，判据要留 1.0 的均值容差。
