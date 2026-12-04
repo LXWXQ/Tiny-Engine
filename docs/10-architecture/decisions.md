@@ -6492,3 +6492,36 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 2. 金标能抓到单元自检抓不到的东西：所有自检全绿、验证层 0 error，只有逐位比对才能发现「阴影路径换了」。
 3. 遇到「改了但想不出哪里能影响画面」时，**先 `git stash` 重建上一个提交做对照**，比逐行推理快得多。
 4. 表驱动不是「把所有分支都塞进表」：需要吃参数的、要提前 return 的，留在顺序早退块里更好读（C1061 的根因是**嵌套**，不是分支数）。
+## 决策 153：拆 `EditorLayer.cpp`（5,394 行 → 4 个 TU + 1 个支持头，行为不变）
+
+**背景**：`src/Editor/EditorLayer.cpp` 长到 5,394 行 / 226 KB，改一个面板要在大文件里翻半天；顺带核对发现 `src/Core/ImGuiSystem.cpp` 只有 424 行、面板文件最大也只有 1,353 行（`InspectorPanel.cpp`）——真正的大件是 `src/Scene/Scene.cpp` 6,295、`src/Editor/EditorLayer.cpp` 5,394、`src/Core/Application.cpp` 3,824。本条只处理最像「面板文件」的那个。
+
+**做法**：按 `EditorLayer::<函数名>` 的边界机械切分，一行逻辑都不改；头文件 `EditorLayer.h` 不动（拆分不新增接口）。
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `src/Editor/EditorLayer.cpp` | 1,305 | 生命周期 + UI 壳：菜单栏、工具栏、状态栏、toast、面板派发、快捷键、未保存/重命名/打开失败对话框、关于窗口 |
+| `src/Editor/EditorLayerDocuments.cpp` | 652 | 场景读写与文档动作：新建/打开/保存/另存、示例、预制体、重命名、`requestDocumentAction` 一族 |
+| `src/Editor/EditorLayerRuntime.cpp` | 299 | 编辑器/运行时模式、播放控制、运行时相机位姿 |
+| `src/Editor/EditorLayerSelfTest.cpp` | 2,398 | `selfTest()` 与 `selfTestWithScene()`（原来占原文件一半） |
+| `src/Editor/EditorLayerSupport.h` | 345 | `editor::detail`：22 个自由函数（多选批量操作、快捷键表、示例表、工具栏/状态栏高度、`barToggle`/`formatCount`）全部 `inline` |
+
+各 TU 在 `namespace editor` 内加一句 `using namespace detail;`，调用点一字未改。`CMakeLists.txt` 的 `file(GLOB_RECURSE ... src/*.cpp)` 自动纳入新文件，构建脚本不用改。
+
+**踩坑**：
+1. 助手块切分多/少删一个 `namespace {` 或 `} // namespace` 就会把后面的函数包进匿名名字空间——编译器报的错离现场很远。做法：脚本对每个输出文件断言 `{` 数 == `}` 数，再落到具体函数边界，比事后读编译错误快得多。
+2. 一行函数的漏网：`float toolbarHeight() { return kToolbarHeight * uiScaleFactor(); }` 既不「以 `)` 结尾」也不在单独一行 `{`，我的 inline 前缀正则没覆盖 → 四个 TU 各一份定义 → `LNK2005 已经在 EditorLayer.cpp.obj 中定义`（`statusBarHeight`/`toolbarHeight` 各 4 条）。教训：头文件里的自由函数无条件加 `inline`，不要靠正则猜。
+3. 编辑器代码不在金标覆盖里：11 条渲染金标全部通过也证明不了 `EditorLayer` 没坏（它只在 editor 模式跑到）⇒ 必须另跑 `TinyEditor.exe --selftest 30` 并截一张编辑器界面。
+
+**验证**：
+- `build-ninja\Release\TinyEngine.exe --selftest 30 --hidden` → exit 0、`[Validation] errors=0 warnings=0`、`zero-overhead guard PASS`、203.8 FPS。
+- `build-ninja\Release\TinyEditor.exe --selftest 30 --hidden` → exit 0，13 条 `[Editor] … selfTest PASS`（含 `commands + delete-undo + batch delete/duplicate + multi transform + material/render tag + serialization round trip`），`[Validation] errors=0 warnings=0`。
+- `tools/Golden.ps1 -Config Release -Phase p5,p6,p8` → 11/11 PASS，全部 `mean=0.0000 diff_px=0`（37 s）。
+- 编辑器界面截图 `build-ninja/passtime/arm153/editor-ui.png`（1920×1080）：菜单栏、工具栏、层级、资产、Inspector 全部区块、控制台命令输入行、状态栏齐全。
+
+**代价与收益**：最大文件从 5,394 行降到 2,398（自检）、日常改动集中在 1,305 行以内；构建时间无明显变化（多 3 个 TU 编译单元，链接一次）。
+
+**教训**：
+1. 「按行号切文件」必须自带结构断言（花括号平衡、每个符号恰好出现一次），否则错误会漂到链接期。
+2. 搬移时不改逻辑 → 金标 + 两个二进制自检足以证明等价；一旦顺手改逻辑，验证成本立刻翻倍。
+3. 覆盖率要按「哪些二进制能跑到这段代码」算，不能只看金标数量。

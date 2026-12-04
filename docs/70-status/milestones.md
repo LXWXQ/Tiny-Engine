@@ -1198,3 +1198,10 @@ ini 只写「与注册默认值不同的项」——写全表会让下次改默�
 14 个开关的迁移是这次最危险的部分：搬完第一次跑，所有自检全绿、验证层 0 error，**只有金标看出来不对劲** —— `p5-helmet-still` 与 `p6-multi-replace` 的副面甲反射边缘多了 0.379% 的弱差。查法是 `git stash` 掉工作区、重建上一个提交、同一场景截图与金标比对，结论是「逐位相同」⇒ 差异由本轮改动引入；再逐个核对快照与 `Options` 缺省值，才发现 `diag::Options::vsm` 缺省就是 `true`（`--vsm` 只是冗余确认，`--no-vsm` 才是关），快照方向写反等于把 VSM 静默关掉。改对之后金标回到 11/11 逐位相同。
 
 教训：迁移字段不能照参数名的字面意思推断缺省值；金标能抓到单元自检抓不到的「功能静默消失」。
+## 4 第四十一步：拆 `EditorLayer.cpp`（5,394 行 → 4 个 TU + 1 个支持头）
+
+`src/Editor/EditorLayer.cpp` 长到 5,394 行。按 `EditorLayer::<函数名>` 的边界机械切分：UI 壳留在 `EditorLayer.cpp`（1,305 行），场景读写与文档动作进 `EditorLayerDocuments.cpp`（652 行），编辑器/运行时模式与播放控制进 `EditorLayerRuntime.cpp`（299 行），两个自检进 `EditorLayerSelfTest.cpp`（2,398 行，原来占原文件一半），匿名名字空间里的 22 个助手连同快捷键表、示例表、工具栏常量提升到 `EditorLayerSupport.h` 的 `editor::detail` 并全部 `inline`。`EditorLayer.h` 一字未改，逻辑一行未动。
+
+两个坑：一是助手块的花括号边界切错时，错误会漂到链接期（脚本现在对每个输出文件断言 `{` 数等于 `}` 数）；二是 `float toolbarHeight() { … }` 这类一行函数没被 inline 正则覆盖，四个 TU 各一份定义给了 `LNK2005`——头文件里的自由函数应当无条件 `inline`。
+
+验证：引擎自检 30 帧 exit 0、验证层 0/0；编辑器自检 30 帧 exit 0 且 13 条 `[Editor] … selfTest PASS`；金标 11/11 `mean=0.0000`；编辑器界面截图 `build-ninja/passtime/arm153/editor-ui.png` 面板齐全。最大文件从 5,394 行降到 2,398 行（自检），日常改动落在 1,305 行以内。同类大件还有 `src/Scene/Scene.cpp`（6,295 行）与 `src/Core/Application.cpp`（3,824 行）。

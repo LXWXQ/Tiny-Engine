@@ -1026,3 +1026,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 视觉金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS，全部 `mean=0.0000 diff_px=0` |
 | 门禁 | `PreCommit.ps1 -Mode Standard` 9 步全过（新增 `cli-parser`），4.0 s |
 | 抓到的真问题 | `diag::Options::vsm` 缺省 `true`，快照写成 `getBool("r.render.vsm")` 会静默关掉 VSM ⇒ 金标 `p5-helmet-still` 出现 0.379% 反射边缘差（`max=45`），已改成 `!getBool("r.render.noVsm") \|\| getBool("r.render.vsm")` |
+### 4 第四十一步：拆 `EditorLayer.cpp`（5,394 行 → 4 个 TU + 1 个支持头）
+
+| 项 | 结果 |
+|---|---|
+| 切分 | `EditorLayer.cpp` 1,305 / `EditorLayerDocuments.cpp` 652 / `EditorLayerRuntime.cpp` 299 / `EditorLayerSelfTest.cpp` 2,398 / `EditorLayerSupport.h` 345 |
+| 助手提升 | 22 个匿名名字空间函数 + 快捷键表/示例表/工具栏常量 → `editor::detail`，全部 `inline` |
+| 逻辑改动 | 零（只搬函数体，`EditorLayer.h` 未动） |
+| 引擎自检 | `TinyEngine.exe --selftest 30` exit 0、`[Validation] errors=0 warnings=0` |
+| 编辑器自检 | `TinyEditor.exe --selftest 30` exit 0、13 条 `[Editor] … selfTest PASS` |
+| 金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS，`mean=0.0000` |
+| 界面 | `build-ninja/passtime/arm153/editor-ui.png` |
+| 踩坑 | 一行函数漏 `inline` → `LNK2005` 四条；助手块花括号多删一个只在链接期暴露 |
