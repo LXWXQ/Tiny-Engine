@@ -8,7 +8,10 @@
 class LightingSystem
 {
 public:
-    LightingSystem(Device& device, VkDescriptorSetLayout globalSetLayout);
+    // 决策 162：skySetLayout 是 P7-2 天光可见度的独立描述符集（set 1）。
+    // 传 VK_NULL_HANDLE 时管线布局与旧版完全一致（set 0 + 无 push 常量）。
+    LightingSystem(Device& device, VkDescriptorSetLayout globalSetLayout,
+                   VkDescriptorSetLayout skySetLayout = VK_NULL_HANDLE);
     ~LightingSystem();
 
     LightingSystem(const LightingSystem&) = delete;
@@ -18,10 +21,11 @@ public:
     VkPipelineLayout getPipelineLayout() const { return pipelineLayout; }
 
 private:
-    void createPipelineLayout(VkDescriptorSetLayout globalSetLayout);
+    void createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout skySetLayout);
     void createPipeline();
 
     Device& vulkanDevice;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout skySetLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> lightingPipeline;
 };

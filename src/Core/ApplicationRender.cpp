@@ -22,6 +22,7 @@
 #include "RHI/StatRegistry.h"
 #include "Render/ViewExtension.h"
 #include "Render/Extensions/FilmGrainExtension.h"
+#include "Render/Extensions/SkyOcclusionDebugExtension.h"
 #include "Render/GpuScene.h"
 #include "Render/SparsePageAllocator.h"
 #include "Render/VirtualShadowMap.h"
@@ -258,6 +259,26 @@ void FirstApp::render(float dt)
 	if (auto commandBuffer = renderer->beginFrame())
 	{
 		scene->beginFrameTelemetry();
+
+// P7-2（决策 162）：把天光可见度体积交给光照。体积由扩展在第一次建图时烘好，
+// 之后句柄稳定；这里每帧抄一次是因为扩展在建图期才懒创建（第一帧还拿不到）。
+if (skyVisibilityExtension != nullptr && skyVisibilityExtension->volumeReady() && renderResources)
+{
+const glm::vec3 origin = skyVisibilityExtension->visibilityOrigin();
+renderResources->skyVisibilityBuffer = skyVisibilityExtension->visibilityBuffer();
+renderResources->skyVisibilityOriginAndVoxelSize =
+glm::vec4(origin, skyVisibilityExtension->visibilityVoxelSize());
+renderResources->skyVisibilityResolution = skyVisibilityExtension->volumeResolution();
+renderResources->skyVisibilityEnabled =
+tiny::cvar::Registry::instance().getBool("r.p7.skyOcclusion");
+renderResources->skyVisibilityStrength =
+tiny::cvar::Registry::instance().getFloat("r.p7.skyOcclusionStrength");
+}
+else if (renderResources)
+{
+renderResources->skyVisibilityBuffer = VK_NULL_HANDLE;
+renderResources->skyVisibilityEnabled = false;
+}
 
 		// P1-2：到达目标帧时请求 RenderDoc 抓帧。
 		if (renderDoc.shouldCapture(renderer->getFrameNumber()))

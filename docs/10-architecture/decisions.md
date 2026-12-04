@@ -6809,3 +6809,37 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 - 光照还没消费：`lighting.frag` 的 `ambient *= ssao;` 那一行还没乘可见度。
 - 体积仍来自人工装配；接场景需要「场景三角形汤 → 距离体积」的收集器（当前只有自检里的合成形状）。
 - 切片位置固定 0.5，参数化（`r.p7.visibilitySlicePos`）留给调参时再加。
+## 决策 162：P7-2 第三步 —— 光照消费天光可见度（set 1 独立描述符集 + 32 B push）
+
+**背景**：决策 160 算出可见度、决策 161 让它第一次上屏（切片调试图）。但那只是"看得见"，光照还没用它。这一步把可见度乘进 `ambient`，P7-2 的"远距离遮蔽"才算接上。
+
+**为什么另开一个描述符集**：全局 set 0 被二十多个 shader 共用（22 个 binding，`DescriptorManager.cpp` 里还带 7 条 `static_assert` 与反射常量）。往它里面加一个 binding，等于给所有 Pass 增加回归面；而这一步只要求光照能采到体积。所以 `LightingSystem` 的管线布局多一个可选 set（传 `VK_NULL_HANDLE` 时与旧版完全一致），`LightingPass` 自己持有 layout / pool / 每帧一份 set，每帧重写描述符（句柄可能因扩展重建而变）。
+
+**做法**：
+1. `LightingSystem(Device&, VkDescriptorSetLayout global, VkDescriptorSetLayout sky = VK_NULL_HANDLE)`：非空时布局追加 set 1，并加 32 B（fragment）push 常量范围。
+2. `LightingPass`：`skySetLayout`（binding 0 = storage buffer）+ pool + `kFramesInFlight` 个 set；销毁顺序是先放 `LightingSystem`（布局持有 set layout）再销毁 layout/pool。
+3. `lighting.frag`：`set = 1, binding = 0` 读体积，`layout(push_constant)` 收 `originAndVoxelSize + params(分辨率, 启用位, 强度, 0)`；`sampleSkyVisibility()` 用与两个 GPU 着色器**同一套**三线性插值与索引顺序；`ambient *= mix(1.0, visibility, strength)`。
+4. `RenderResources` 加 5 个字段（buffer / origin+voxel / resolution / strength / enabled），`ApplicationRender.cpp` 每帧从扩展抄；`r.p7.skyOcclusion`（缺省 false）与 `r.p7.skyOcclusionStrength`（1.0，0..1）两个 CVar。
+5. 扩展侧：`r.p7.visibilitySlice == 0` 但 `r.p7.skyOcclusion` 为真时仍要烘体积（只是不插调试卷），否则光照会永远拿不到缓冲区。
+
+**读数**（同一个场景同一个机位，`m141-temporal-accum` + 相机 `0,1,4.2,0,210`，第 30 帧）：
+| 项 | 值 |
+|---|---|
+| 关 / 开 差异 | `diff_px 8.393% / over8 8.256% / bbox (1240,563)-(1720,1079)` = 恰好是头盔 |
+| 头盔区域平均亮度 | 91.35 → **45.32**（环境项约减半） |
+| 空间分布 | 差视图：头盔下缘整片变化、顶盖几乎不变 —— 下部贴近地面与墙，可见度低；顶盖朝天，可见度接近 1 |
+| 验证层 | `errors=0 warnings=0`；`--selftest 40` 正常 |
+| 金标 | 新增 `p7/p7-sky-occlusion`，全量 13 条 PASS |
+
+**边界（要写清楚，别让人以为体积来自场景）**：
+- 体积仍是**人工装配**（8x8 地面 + 2x2 墙 + r=0.6 球，1,154 三角形）摆在原点，头盔正好落在这套装配的阴影口袋里 —— 所以读数是"环境项减半"，不是"这个场景该有的天光遮蔽"。
+- `fragPosWorld` 来自 G-Buffer，屏幕外/背景像素走不到这条分支；天空像素在更早就 `return` 了。
+- 3 级 clipmap（决策 159）还没接进来：现在只有单级 48³。
+
+**坑**：
+1. `RenderResources.h` 原本没有 `glm::glm.hpp`，加 `vec4` 字段时补了 include；`LightingPass.h` 补 `<array>`。
+2. `ApplicationCVars.cpp` 里 `r.p7.visibilitySlice` 的注册是**跨行调用**，我第一次按"插到第一行之后"插，把 `registerInt` 的实参列表劈开（`C2143/C2664`）⇒ 必须找到整条语句的 `;` 再插。
+3. `Application.h` 是 **TAB 缩进**，`ApplicationRender.cpp` 里 `scene->beginFrameTelemetry();` 外面套着两层 `if`（TAB×2）；上一轮有个补丁把 `Application.cpp` 的一段缩进吃掉了（行首 TAB 丢失），所以这轮锚点改成不带缩进匹配。
+4. 截图目录必须先建：`--screenshot` 写到不存在的目录会静默不产出（`image_diff.py` 报 `missing image` 才发现）。
+
+**下一步**：场景三角形汤 → 距离体积（把装配换成真实几何），再把 3 级 clipmap 接到光照侧（近处用细级、远处用粗级）。

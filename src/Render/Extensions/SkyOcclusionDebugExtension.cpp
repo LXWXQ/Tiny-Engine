@@ -290,7 +290,10 @@ void SkyOcclusionDebugExtension::destroyResources()
 void SkyOcclusionDebugExtension::insertPass(RenderGraph& graph, RenderGraphBlackboard& blackboard)
 {
     const int32_t slice = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.visibilitySlice"));
-    if (slice <= 0)
+    // 决策 162：光照消费也要这份体积，所以「切片关着但光照在采样」时仍要烘出来，
+    // 只是不插调试卷。
+    const bool lightingConsumption = tiny::cvar::Registry::instance().getBool("r.p7.skyOcclusion");
+    if (slice <= 0 && !lightingConsumption)
         return;
     if (viewportExtent.width == 0 || viewportExtent.height == 0)
         return;
@@ -303,6 +306,8 @@ void SkyOcclusionDebugExtension::insertPass(RenderGraph& graph, RenderGraphBlack
         createResources(viewportExtent);
     if (!baked || volumeBuffer == VK_NULL_HANDLE)
         return;
+    if (slice <= 0)
+        return;   // 体积已备好给光照采样用，本帧不插调试图。
 
     const uint32_t frame = graph.frameSlot();
     if (frame >= kFramesInFlight || !targets[frame].valid())

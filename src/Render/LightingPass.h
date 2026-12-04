@@ -6,6 +6,7 @@
 #include "RHI/RenderGraph.h"
 #include "Render/RenderResources.h"
 #include "Render/LightingSystem.h"
+#include <array>
 #include <memory>
 
 // 光照合成通道：全屏三角形，采样 G-Buffer + SSAO + IBL，输出到线性 HDR 中间目标。
@@ -34,6 +35,13 @@ private:
     RenderGraph& renderGraph;
     RenderResources& resources;
     VkDescriptorSetLayout globalSetLayout;
+
+    // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1）。
+    // 自己持有 layout / pool / 每帧一份 set，不碰全局描述符集 —— 那个集合被二十多个
+    // shader 共用，动它等于给所有 Pass 增加回归面。
+    VkDescriptorSetLayout skySetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool skyPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFramesInFlight> skySets{};
 
     std::unique_ptr<LightingSystem> lightingSystem;
 };

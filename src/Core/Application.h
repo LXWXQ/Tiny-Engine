@@ -11,6 +11,8 @@
 #include "Render/RenderPipeline.h"
 #include "Render/IBLBaker.h"
 #include "Render/RenderResources.h"
+
+namespace tiny::viewext { class SkyOcclusionDebugExtension; }
 #include "Render/LightSources.h"
 #include "Render/ClusteredLighting.h"
 #include "Render/ClusterBuildPass.h"
@@ -236,6 +238,10 @@ private:
 	bool screenshotAutoTarget = false;
 	bool diagnosticsFinalized = false;
 	std::unique_ptr<RenderResources> renderResources;
+
+	// P7-2（决策 162）：天光可见度体积由扩展持有，这里只留一个非拥有指针，
+	// 每帧把它的缓冲区与参数抄进 RenderResources 给 LightingPass 用。
+	tiny::viewext::SkyOcclusionDebugExtension* skyVisibilityExtension = nullptr;
 
 	// TM-13：点光源清单（CPU 侧）与聚簇构建结果（每帧重建）。
 	LightSources lightSources;

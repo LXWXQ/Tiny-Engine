@@ -4,10 +4,11 @@
 #include "AssetPaths.h"
 #include <stdexcept>
 
-LightingSystem::LightingSystem(Device& device, VkDescriptorSetLayout globalSetLayout)
-    : vulkanDevice(device)
+LightingSystem::LightingSystem(Device& device, VkDescriptorSetLayout globalSetLayout,
+                               VkDescriptorSetLayout skySetLayoutIn)
+    : vulkanDevice(device), skySetLayout(skySetLayoutIn)
 {
-    createPipelineLayout(globalSetLayout);
+    createPipelineLayout(globalSetLayout, skySetLayout);
     createPipeline();
 }
 
@@ -16,13 +17,28 @@ LightingSystem::~LightingSystem()
     vkDestroyPipelineLayout(vulkanDevice.getDevice(), pipelineLayout, nullptr);
 }
 
-void LightingSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout)
+void LightingSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout skySetLayoutIn)
 {
     std::vector<VkDescriptorSetLayout> descriptorSetLayouts{ globalSetLayout };
+    if (skySetLayoutIn != VK_NULL_HANDLE)
+        descriptorSetLayouts.push_back(skySetLayoutIn);
+
+    // P7-2：可见度参数走 32 B push 常量（origin + voxelSize + res + enable + strength），
+    // 避免为一个 float4x2 再开一个 UBO 描述符。
+    VkPushConstantRange skyPush{};
+    skyPush.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    skyPush.offset = 0;
+    skyPush.size = 32;
+
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipelineLayoutInfo.setLayoutCount = static_cast<uint32_t>(descriptorSetLayouts.size());
     pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts.data();
+    if (skySetLayoutIn != VK_NULL_HANDLE)
+    {
+        pipelineLayoutInfo.pushConstantRangeCount = 1;
+        pipelineLayoutInfo.pPushConstantRanges = &skyPush;
+    }
 
     if (vkCreatePipelineLayout(vulkanDevice.getDevice(), &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingSystem: pipeline layout failed!");

@@ -11,7 +11,21 @@ LightingPass::LightingPass(Device& device, GBuffer& gBuffer, Swapchain& swapchai
 {
 }
 
-LightingPass::~LightingPass() = default;
+LightingPass::~LightingPass()
+{
+    // 管线布局持有 skySetLayout，必须先把它放掉再销毁 layout。
+    lightingSystem.reset();
+    if (skyPool != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorPool(vulkanDevice.getDevice(), skyPool, nullptr);
+        skyPool = VK_NULL_HANDLE;
+    }
+    if (skySetLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorSetLayout(vulkanDevice.getDevice(), skySetLayout, nullptr);
+        skySetLayout = VK_NULL_HANDLE;
+    }
+}
 
 void LightingPass::init()
 {
@@ -50,7 +64,39 @@ void LightingPass::init()
         resources.hdrScene[frame] = renderGraph.createTexture(hdrDesc);
     }
 
-    lightingSystem = std::make_unique<LightingSystem>(vulkanDevice, globalSetLayout);
+    // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1，单个 storage buffer）。
+    // 单独开一个集合的原因：全局集合被二十多个 shader 共用，往里加 binding 等于给
+    // 所有 Pass 增加回归面；而这一步只需要「光照能采到体积」。
+    VkDescriptorSetLayoutBinding skyBinding{};
+    skyBinding.binding = 0;
+    skyBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    skyBinding.descriptorCount = 1;
+    skyBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorSetLayoutCreateInfo skyLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    skyLayoutInfo.bindingCount = 1;
+    skyLayoutInfo.pBindings = &skyBinding;
+    if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &skyLayoutInfo, nullptr, &skySetLayout) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: sky visibility set layout failed!");
+
+    VkDescriptorPoolSize skyPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
+    VkDescriptorPoolCreateInfo skyPoolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    skyPoolInfo.maxSets = kFramesInFlight;
+    skyPoolInfo.poolSizeCount = 1;
+    skyPoolInfo.pPoolSizes = &skyPoolSize;
+    if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &skyPoolInfo, nullptr, &skyPool) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: sky visibility pool failed!");
+
+    std::array<VkDescriptorSetLayout, kFramesInFlight> skyLayouts{};
+    skyLayouts.fill(skySetLayout);
+    VkDescriptorSetAllocateInfo skyAllocate{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    skyAllocate.descriptorPool = skyPool;
+    skyAllocate.descriptorSetCount = kFramesInFlight;
+    skyAllocate.pSetLayouts = skyLayouts.data();
+    if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &skyAllocate, skySets.data()) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: sky visibility sets failed!");
+
+    lightingSystem = std::make_unique<LightingSystem>(vulkanDevice, globalSetLayout, skySetLayout);
 }
 
 void LightingPass::resize(VkExtent2D extent)
@@ -112,6 +158,37 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
             lightingSystem->getPipelineLayout(), 0, 1, &globalSet, 0, nullptr);
+
+        // P7-2（决策 162）：可见度体积每帧重写描述符 —— 缓冲区句柄可能因扩展重建而变；
+        // 体积缺席时推 enable=0，lighting.frag 走一次分支后与旧行为一致。
+        const bool skyValid = resources.skyVisibilityBuffer != VK_NULL_HANDLE &&
+                              resources.skyVisibilityResolution >= 2 &&
+                              skySets[frame] != VK_NULL_HANDLE;
+        if (skyValid)
+        {
+            VkDescriptorBufferInfo skyInfo{ resources.skyVisibilityBuffer, 0, VK_WHOLE_SIZE };
+            VkWriteDescriptorSet skyWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            skyWrite.dstSet = skySets[frame];
+            skyWrite.dstBinding = 0;
+            skyWrite.descriptorCount = 1;
+            skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            skyWrite.pBufferInfo = &skyInfo;
+            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 1, &skyWrite, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                lightingSystem->getPipelineLayout(), 1, 1, &skySets[frame], 0, nullptr);
+        }
+
+        struct SkyOcclusionPush
+        {
+            glm::vec4 originAndVoxelSize{ 0.0f };
+            glm::vec4 params{ 0.0f, 0.0f, 1.0f, 0.0f };
+        } skyPush;
+        skyPush.originAndVoxelSize = resources.skyVisibilityOriginAndVoxelSize;
+        skyPush.params = glm::vec4(static_cast<float>(resources.skyVisibilityResolution),
+                                   (skyValid && resources.skyVisibilityEnabled) ? 1.0f : 0.0f,
+                                   resources.skyVisibilityStrength, 0.0f);
+        vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(skyPush), &skyPush);
 
         lightingSystem->render(cmd, frameInfo);
     });

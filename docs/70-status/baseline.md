@@ -1130,3 +1130,13 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 开关 | `r.p7.visibilitySlice` 0=关、1/2/3=X/Y/Z；0 时不插 Pass |
 | 金标 | 新增 `p7/p7-visibility-x`，全量 `p5,p6,p7,p8` 12 条 PASS |
 | 自检 | `--selftest` 全过、`Validation errors=0 warnings=0` |
+### ④ 第五十步：光照开始消费天光可见度（决策 162）
+
+| 项目 | 读数 |
+|---|---|
+| 描述符 | `LightingPass` 自持 set 1（binding 0 = 可见度 SSBO），不碰全局 set 0 |
+| 推送 | 32 B push（origin + voxelSize + 分辨率 + 启用位 + 强度） |
+| 关/开差异 | `diff_px 8.393%`，bbox 恰为头盔；头盔区亮度 91.35 → 45.32 |
+| 空间分布 | 差视图显示下部整片、顶盖几乎不变（符合"下部被地面/墙遮挡"） |
+| 开关 | `r.p7.skyOcclusion`（缺省关）+ `r.p7.skyOcclusionStrength`（1.0） |
+| 金标 | `p7/p7-sky-occlusion` 新增，全量 13 条 PASS |

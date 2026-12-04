@@ -89,7 +89,6 @@
 #include "RHI/Breadcrumbs.h"
 #include "Core/TemporaryHashmap.h"
 
-
 namespace
 {
 
@@ -476,6 +475,8 @@ void FirstApp::registerEngineCVars()
                            "胶片颗粒强度（0..0.5，扩展内部再夹一次）");
     registry.registerInt("r.p7.visibilitySlice", 0, 0, 3,
         "P7-2 调试图：把可见度体积的一张切片画到屏幕上（0=关，1=X，2=Y，3=Z）");
+    registry.registerBool("r.p7.skyOcclusion", false, "P7-2 探针：光照采样天光可见度体积（缺省关，与旧版逐像素一致）");
+    registry.registerFloat("r.p7.skyOcclusionStrength", 1.0f, 0.0f, 1.0f, "P7-2 探针：可见度对环境的压制强度");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。

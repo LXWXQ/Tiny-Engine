@@ -37,6 +37,12 @@ public:
     bool volumeReady() const { return baked; }
     int32_t volumeResolution() const { return volumeResolutionValue; }
 
+    // 决策 162：光照消费那一步要用到同一份体积 —— 这里只暴露只读句柄，
+    // 缓冲区归属仍在本扩展（谁烘烤谁持有），光照侧只写描述符。
+    VkBuffer visibilityBuffer() const { return baked ? volumeBuffer : VK_NULL_HANDLE; }
+    glm::vec3 visibilityOrigin() const { return origin; }
+    float visibilityVoxelSize() const { return voxelSize; }
+
 private:
     void createResources(VkExtent2D viewport);
     void destroyResources();

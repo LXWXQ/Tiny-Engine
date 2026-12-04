@@ -71,6 +71,51 @@ layout(set = 0, binding = 7) uniform samplerCube irradianceMap;   // 漫反射�
 layout(set = 0, binding = 8) uniform samplerCube prefilteredMap;  // 镜面：GGX 预过滤 + mip 链
 layout(set = 0, binding = 9) uniform sampler2D   brdfLut;         // split-sum 的 BRDF 积分表
 
+// P7-2（决策 162）：天光可见度体积（set 1，单独一个描述符集）。
+// 为什么不在 set 0：那个集合被二十多个 shader 共用，往里加 binding 等于给所有 Pass
+// 增加回归面。这里只有光照需要它，就让它自己带一个集合。
+layout(set = 1, binding = 0) readonly buffer SkyVisibilityVolume { float skyVisibilityValues[]; };
+
+// origin.xyz + voxelSize；params = (分辨率, 启用位, 强度, 保留)
+layout(push_constant) uniform SkyOcclusionPush
+{
+    vec4 skyVisibilityOriginAndVoxelSize;
+    vec4 skyVisibilityParams;
+} skyOcclusion;
+
+// 与 distance_field_sky_occlusion.comp / sky_visibility_slice.frag 同一套三线性插值，
+// 索引顺序都是 (z * res + y) * res + x。
+float sampleSkyVisibility(vec3 worldPosition)
+{
+    const int res = int(skyOcclusion.skyVisibilityParams.x + 0.5);
+    if (res < 2)
+        return 1.0;
+
+    const float voxel = max(skyOcclusion.skyVisibilityOriginAndVoxelSize.w, 1e-6);
+    const vec3 local = (worldPosition - skyOcclusion.skyVisibilityOriginAndVoxelSize.xyz) / voxel;
+    const vec3 clamped = clamp(local, vec3(0.0), vec3(float(res - 1)));
+    const ivec3 c0 = ivec3(floor(clamped));
+    const ivec3 c1 = min(c0 + ivec3(1), ivec3(res - 1));
+    const vec3 f = clamped - vec3(c0);
+
+    const int strideY = res;
+    const int strideZ = res * res;
+    const int i000 = (c0.z * strideZ + c0.y * strideY) + c0.x;
+    const int i100 = (c0.z * strideZ + c0.y * strideY) + c1.x;
+    const int i010 = (c0.z * strideZ + c1.y * strideY) + c0.x;
+    const int i110 = (c0.z * strideZ + c1.y * strideY) + c1.x;
+    const int i001 = (c1.z * strideZ + c0.y * strideY) + c0.x;
+    const int i101 = (c1.z * strideZ + c0.y * strideY) + c1.x;
+    const int i011 = (c1.z * strideZ + c1.y * strideY) + c0.x;
+    const int i111 = (c1.z * strideZ + c1.y * strideY) + c1.x;
+
+    const float x00 = mix(skyVisibilityValues[i000], skyVisibilityValues[i100], f.x);
+    const float x10 = mix(skyVisibilityValues[i010], skyVisibilityValues[i110], f.x);
+    const float x01 = mix(skyVisibilityValues[i001], skyVisibilityValues[i101], f.x);
+    const float x11 = mix(skyVisibilityValues[i011], skyVisibilityValues[i111], f.x);
+    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}
+
 const float PI = 3.14159265359;
 const vec2 invAtan = vec2(0.1591, 0.3183);
 
@@ -452,6 +497,15 @@ void main() {
     // SSAO 近似的是「间接光」的可见性，不能去压暗方向光/点光的直接照明。
     // 因此只调制环境项，并且要在色调映射之前应用。
     ambient *= ssao;
+
+    // P7-2：远距离天光遮蔽。SSAO 只覆盖屏幕空间能看见的那一小圈，这里补的是
+    // 「这个点朝上是开阔天空还是被楼板/山体挡住」。体积来自 CPU 积分（决策 160），
+    // 这里只做三线性采样；未启用时 push 里的 enable 位是 0，逐像素代价是一次分支。
+    if (skyOcclusion.skyVisibilityParams.y > 0.5)
+    {
+        const float visibility = sampleSkyVisibility(fragPosWorld);
+        ambient *= mix(1.0, visibility, clamp(skyOcclusion.skyVisibilityParams.z, 0.0, 1.0));
+    }
 
     vec3 color = ambient + Lo;
 

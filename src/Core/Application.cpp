@@ -289,6 +289,8 @@ if (vulkanDevice && renderGraph && renderResources)
 auto visibilityExtension = std::make_unique<tiny::viewext::SkyOcclusionDebugExtension>(
 *vulkanDevice, *renderGraph, *renderResources);
 visibilityExtension->init(viewExtensions);
+// P7-2 第三步（决策 162）：记住扩展，每帧把体积抄给光照。
+skyVisibilityExtension = visibilityExtension.get();
 viewExtensions.add(std::move(visibilityExtension));
 }
 	}
