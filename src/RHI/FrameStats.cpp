@@ -278,6 +278,20 @@ namespace tiny::framestats
         }
     }
 
+    FrameCounts currentFrame()
+    {
+        FrameCounts out;
+        out.passes = static_cast<uint32_t>(g_frame.passes);
+        out.skippedPasses = static_cast<uint32_t>(g_frame.skippedPasses);
+        out.barrierCalls = static_cast<uint32_t>(g_frame.barrierCalls);
+        out.barrierEntries = static_cast<uint32_t>(g_frame.barrierEntries);
+        out.skippedSameState = static_cast<uint32_t>(g_frame.skippedSameState);
+        out.skippedCrossQueue = static_cast<uint32_t>(g_frame.skippedCrossQueue);
+        out.pipelineBinds = static_cast<uint32_t>(g_frame.pipelineBinds);
+        out.redundantBinds = static_cast<uint32_t>(g_frame.redundantBinds);
+        return out;
+    }
+
     bool selfTest()
     {
         // 自检会动真实的累加器，先存下来再还原 —— 否则 --selftest 跑完的

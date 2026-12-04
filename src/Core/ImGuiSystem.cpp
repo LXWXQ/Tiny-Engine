@@ -1,3 +1,5 @@
+#include "RHI/StatRegistry.h"
+#include <string>
 #include "RHI/RenderGraphBlackboard.h"
 #include "Render/FramePayloads.h"
 #include "ImGuiSystem.h"
@@ -165,6 +167,7 @@ return;
 	ImGui::Begin("Tiny Engine Core");
 
 	renderPerformancePanel(frameInfo.frameTime, frameInfo.displayTelemetry, frameInfo.settings);
+	renderStatPanel();
 	renderSSAOPanel(frameInfo.settings);
 	renderLightingPanel(frameInfo.settings);
 	renderBloomPanel(frameInfo.settings);
@@ -190,6 +193,71 @@ void ImGuiSystem::renderDrawData(VkCommandBuffer commandBuffer)
 void ImGuiSystem::discardFrame()
 {
 	ImGui::EndFrame();
+}
+
+void ImGuiSystem::renderStatPanel()
+{
+	// P8-2：注册表是唯一的数据源 —— 这里不认识任何具体数字，新增条目自动出现。
+	if (!tiny::cvar::Registry::instance().getBool("r.ui.statPanel"))
+		return;
+	// 第一次打开时展开：默认折叠会让人以为它没生效。
+	ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+	if (!ImGui::CollapsingHeader("统计注册表（P8-2）"))
+		return;
+
+	const auto& entries = tiny::stats::Registry::instance().entries();
+	if (entries.empty())
+	{
+		ImGui::TextUnformatted("还没有任何条目");
+		return;
+	}
+
+	bool hasTimer = false;
+	for (const auto& entry : entries)
+	{
+		if (entry.kind == tiny::stats::Kind::Timer)
+		{
+			hasTimer = true;
+			break;
+		}
+	}
+	if (!hasTimer)
+		ImGui::TextUnformatted("GPU 计时未开启：启动时带 --gpu-timing 或 r.ui.statPanel=1 才有逐 pass 毫秒数");
+
+	constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg |
+		ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY;
+	if (ImGui::BeginTable("##statreg", 5, tableFlags, ImVec2(0.0f, 240.0f)))
+	{
+		ImGui::TableSetupColumn("项");
+		ImGui::TableSetupColumn("上一帧");
+		ImGui::TableSetupColumn("均值");
+		ImGui::TableSetupColumn("峰值");
+		ImGui::TableSetupColumn("单位");
+		ImGui::TableSetupScrollFreeze(0, 1);
+		ImGui::TableHeadersRow();
+
+		std::string group;
+		for (const auto& entry : entries)
+		{
+			// 分组行：组名只出现一次，省掉一整列宽度。
+			if (entry.group != group)
+			{
+				group = entry.group;
+				ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+				ImGui::TableSetColumnIndex(0);
+				ImGui::TextUnformatted(group.c_str());
+				continue;
+			}
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(entry.name.c_str());
+			ImGui::TableSetColumnIndex(1); ImGui::Text("%.3f", entry.value);
+			ImGui::TableSetColumnIndex(2); ImGui::Text("%.3f", entry.average);
+			ImGui::TableSetColumnIndex(3); ImGui::Text("%.3f", entry.peak);
+			ImGui::TableSetColumnIndex(4); ImGui::TextUnformatted(entry.unit.c_str());
+		}
+		ImGui::EndTable();
+	}
+	ImGui::Text("条目 %d | --stats-registry 可在退出时导出整表", static_cast<int>(entries.size()));
 }
 
 void ImGuiSystem::renderPerformancePanel(float dt, const RenderTelemetry& telemetry, EngineSettings& settings)

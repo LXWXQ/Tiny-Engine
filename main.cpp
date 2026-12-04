@@ -11,6 +11,7 @@
 #include "src/Core/AssetPack.h"
 #include "src/RHI/TextureBudget.h"
 #include "src/RHI/PipelineStats.h"
+#include "src/RHI/StatRegistry.h"
 #include "src/RHI/RenderGraphAlias.h"
 #include "src/Render/Meshlet.h"
 #include "src/Render/MeshletAsset.h"
@@ -279,6 +280,20 @@ bool audioSpatialTest = false;
             {
                 continue;
             }
+        }
+        // P8-2：统计注册表。--stats-registry 打开「退出时导出整表」，面板走 r.ui.statPanel；
+        // 自检是纯逻辑（不碰 Vulkan），可以在这里直接跑完退出。
+        if (arg == "--stats-registry")
+        {
+            diagOptions.statsRegistry = true;
+            continue;
+        }
+        if (arg == "--stats-registry-selftest")
+        {
+            std::string report;
+            const bool ok = tiny::stats::Registry::instance().selfTest(report);
+            std::fputs(report.c_str(), ok ? stdout : stderr);
+            return ok ? 0 : 1;
         }
         // P4-6b：--scene 同样走早退块 —— 那条 else-if 链再加分支就是 C1061。
         if (arg == "--scene" && i + 1 < argc)

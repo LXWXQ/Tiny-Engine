@@ -43,6 +43,8 @@ private:
 	void renderTAAPanel(EngineSettings& settings);
 	void renderWaterPanel(EngineSettings& settings);
 	void renderFogPanel(EngineSettings& settings);
+	// P8-2：统计注册表面板（条目由各模块自己登记，这里只负责画表）。
+	void renderStatPanel();
 	void renderConfigPanel(FrameInfo& frameInfo);
 	void renderCameraPanel(TransformComponent& cameraTransform, class CameraController* controller);
 

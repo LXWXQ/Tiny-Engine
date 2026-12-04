@@ -1144,3 +1144,13 @@ Requested 字段、`Diagnostics.h` 的六个字段；读侧只剩「注册表 + 
 自检新增别名表一项（`--cvar-selftest` 输出 `[legacy] 别名表 PASS | aliases=9 failures=0`），
 自检给每个表项单独造注册表，避免「同一 CVar 两条相反表项」互相掩盖。性能无回归：`default`
 基准合并缓冲臂 `1.2788 ms`、逐模型臂 `1.1387 ms`，与决策 143 一致。
+
+## ④ 第三十五步：P8-2 第一步 —— 统计注册表（2026-12-04，决策 146）
+
+- 新文件 `src/RHI/StatRegistry.{h,cpp}`（`tiny::stats`）：条目 = 名字 + 分组 + 单位 + 类型 + 上一帧值 + EMA + 峰值 + 帧数；`accumulate()` 热路径首次调用自动登记，`observe()` 每帧一次且显式给 kind；`r.stats.registry` 是总开关。
+- `GpuTimer::setSampleSink()` 把「Pass 名 + 毫秒数」转给注册表（在 `collectSlot()` 换算完 query 之后回调）⇒ **新增 Pass 不需要任何登记代码**，`--gpu-timing` 下直接出现 15 条 `gpu.*`。
+- `framestats` 新增 `FrameCounts currentFrame()` 只读快照；render 末尾 `pushFrameStatsToRegistry()` 把提交 / 剔除 / 渲染图 / 帧四组共 16 条推进注册表。
+- HUD：`ImGuiSystem::renderStatPanel()`（`r.ui.statPanel` 门控，首次自动展开），分组表格显示项 / 上一帧 / 均值 / 峰值 / 单位；面板不认识任何具体数字。
+- 命令行：`--stats-registry` 退出导出整表、`--stats-registry-selftest` 纯逻辑 8 checks。
+- 取舍记录：面板显示「上一帧」而非「本帧」—— 面板在 `prepareDrawData()` 构建时本帧计数尚未产生；第一版全 0 的截图留在 `build-ninja/passtime/arm146/statpanel.png`。
+- 开销：`r.stats.registry` 开/关的 `Geometry` 差 0.0022 ms（噪声内）；不带 `--gpu-timing` 时 `zero-overhead guard PASS | queryPool=0` 不变。

@@ -77,6 +77,8 @@ namespace diag
         // --stats-frame：退出时打印每帧屏障条数与管线绑定 / 冗余绑定（T-10）。
         // 这是 P0 度量基线的一半：屏障条数证明 T-03 能省多少，冗余绑定率是 T-09 的上限。
         bool statsFrame = false;
+// P8-2：退出时打印统计注册表整表（新增的数字不用再单独加开关）。
+bool statsRegistry = false;
 
         // P4 第零步：阴影 Pass 每级联 GPU 时间戳（CSM 基线尺子）。关闭时不建
         // query pool，零开销守卫会核对 queryCount == 0。

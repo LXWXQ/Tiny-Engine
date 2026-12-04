@@ -6129,3 +6129,54 @@ P2「GPU 提交路径回归」的剩余 +12.6% 在 fill 侧。提交侧能动的
    必有一条读回值与缺省相同 —— 这种自检会静默通过，必须给每个表项单独造环境。
 3. 迁参数时先核对「缺省为真/为假」，再决定 CVar 用肯定式还是否定式；`getBool()` 对未知名返回
    `false`，否定式是唯一安全写法。
+
+---
+
+## 决策 146：P8-2 第一步 —— 统计注册表（Pass 名自动成计时项，计数器进 HUD）
+
+**日期**：2026-12-04　**状态**：第一步已落地　**关联**：P8-2、决策 129/130/145（P8-1）
+
+### 背景：同一类数字散在三处，加一项要动三个文件
+
+P8-2 的计划原文是「stat 注册表：Pass 名自动成计时项，计数器进 HUD」。开工前查清了三份数据源：
+
+| 数据源 | 位置 | 现状 |
+| --- | --- | --- |
+| 提交侧计数 | `RenderTelemetry`（`src/Core/FrameInfo.h`） | 各 Pass 手工 `+=`，HUD 的 Performance 面板逐个手写 `ImGui::Text` |
+| 渲染图计数 | `tiny::framestats`（`src/RHI/FrameStats.*`） | 每帧 `++`，但**只能**在退出时由 `report()` 打印成文本，HUD 与导出都没法读 |
+| 逐 pass GPU 毫秒 | `GpuTimer`（`src/RHI/GpuTimer.*`） | `collectSlot()` 里换算好，只进 CSV，面板拿不到 |
+
+结果是「加一个数字」= 改结构体 + 改面板 + 改自检三处，而且新增 Pass 想计时还得有人想起去接。这正是 P8 要消掉的手工成本。
+
+### 做法
+
+1. **注册表**（新文件 `src/RHI/StatRegistry.{h,cpp}`，`namespace tiny::stats`）。条目 = 名字 + 分组 + 单位 + 类型（`Timer` / `Counter` / `Gauge`）+ 上一帧值 + EMA + 峰值 + 帧数。
+   - `accumulate(name, group, unit, delta)`：热路径入口，**首次调用自动登记**，之后只做加法。
+   - `observe(name, group, unit, value, kind)`：每帧一次，`kind` 必须显式给 —— 名字推断不出类型。
+   - `beginFrame()` / `endFrame()`：前者清本帧累加量，后者结算（把 pending 提交成上一帧值、更新 EMA α=1/8、峰值、总帧数）。
+   - 开关 `r.stats.registry`（缺省 true）：关掉后 `accumulate`/`observe` 只有一次布尔判断。
+   - 澄清一处与计划的偏离：计划写的落点是「`src/RHI/PipelineStats.*` 扩展」，实现改成独立文件 —— `PipelineStats` 是启动期一次性报告（管线数量、建管线耗时、状态去重），生命周期和每帧采样完全不同，混在一起会让「关闭时零开销」这条约束变成两套判据。
+2. **Pass 名自动成计时项**：`GpuTimer::setSampleSink(std::function<void(const char*, double)>)`，在 `collectSlot()` 把 query 换算成毫秒后回调 `pass` 名；`Application` 里注册一个 lambda 写成 `gpu.<Pass>` 条目。新增 Pass 不需要任何登记代码 —— 计时器认识它，注册表就认识它。
+3. **计数器进 HUD**：`firstapp` 的 render 末尾调 `pushFrameStatsToRegistry(telemetry, dt)`，一次推 16 条：提交（draws / triangles / vertices / descriptorSets）、剔除（subMeshes / lodSkipped）、渲染图（pass.recorded / pass.skipped / barrier.calls / barrier.entries / barrier.skippedSameState / barrier.skippedCrossQueue / pipeline.binds / pipeline.redundant）、帧（cpuMs / fps）。为此给 `framestats` 加了只读快照 `FrameCounts currentFrame()`，不必再解析 `report()` 的文本。
+4. **HUD**：`ImGuiSystem::renderStatPanel()`，由 `r.ui.statPanel` 门控（缺省关，打开「第一次自动展开」）；表格列 = 项 / 上一帧 / 均值 / 峰值 / 单位，分组行只在组首出现一次。没有 Timer 条目时提示「GPU 计时未开启」。面板不认识任何具体数字 —— 新增条目自动出现。
+5. **命令行两条**：`--stats-registry`（退出时导出整表，HUD 之外的读取路径）、`--stats-registry-selftest`（纯逻辑自检 8 项，不碰 Vulkan，可以无窗口直接跑）。
+6. **帧边界位置**（容易写错）：`Registry::beginFrame()` 必须早于 `renderer->beginFrame()` —— 后者会触发 `RenderGraph::beginFrame` → `gpuTimer->onFrameBegin` 读回上一轮计时，那些样本属于**本帧**统计桶；放在后面会被清掉。
+
+### 一个必须承认的取舍：面板显示「上一帧」
+
+第一版把计数器在 render 末尾推进注册表、`beginFrame` 清成 0，结果面板的「本帧」列全是 `0.000` —— 因为面板在 `prepareDrawData()` 里构建，那时命令还没提交、telemetry 还是空的。第二版把条目拆成「上一帧结算值 `value`」和「本帧累加量 `pending`」，`endFrame()` 把 pending 提交成 value，列名也老实写成「上一帧」。HUD 差一帧是渲染工具的通行做法（同一帧的数字在录制期根本不存在），但如果不写进文档，下一个人会以为是 bug。
+
+### 读数
+
+- `--stats-registry --selftest 30 --hidden`：`[statreg] entries=16`，`draw.calls=2`、`draw.triangles=48731`、`pass.recorded=15`、`barrier.calls=25`、`barrier.entries=36`、`barrier.skippedSameState=20`、`pipeline.binds=15`、`pipeline.redundant=4`、`frame.cpuMs≈16.67`、`frame.fps=60`。
+- 加 `--gpu-timing`：`entries=31`，`gpu.*` 共 15 条（Shadow 0.086 / TerrainGpuSelection ≈0 / SceneGpuCull 0.035 / Geometry 0.227 / Vegetation 0.001 / SSAO 0.260 / SSAOBlur 0.281 / Lighting 0.174 / Cloud 1.178 / Glass ≈0 / Particle 0.002 / TAA 0.135 / SunFlare 0.577 / Present 0.065 / PresentTransition ≈0 ms，m136-b-sphere1000 场景）。
+- 开销 A/B（`-Scenario default -Runs 4`）：`-CVar "r.stats.registry=0"` → `Geometry 1.2860`；`=1` → `1.2882`（+0.17%，噪声内）。与决策 143/145 的 1.2817/1.2788 相比整体偏高约 0.5%，是两次运行之间机器状态差异，不是注册表成本。
+- 零开销守卫：不带 `--gpu-timing` / `r.ui.statPanel` 时 `--selftest 30` 仍打印 `[Diag] zero-overhead guard PASS | queryPool=0`。
+- 自检：`[statreg] PASS | checks=8`、`cvar: 27 checks, 0 failures`、`[legacy] 别名表 PASS | aliases=9`、`--meshlet-cull-selftest` 30 checks PASS、`--selftest 30` → `Validation errors=0 warnings=0`。
+
+### 教训
+
+1. **「本帧」在录制期不存在**：任何「面板显示当前帧计数」的设计都要先想清楚数据什么时候齐；结算与显示差一帧是常态，关键是列名要说实话。
+2. **帧边界位置是被读回时序决定的**，不是「帧开头就行」：GPU 计时样本在 `renderer->beginFrame` 里落地，清空必须抢在它前面。
+3. **类型不能从名字推断**：第一版 `observe()` 一律登记成 `Timer`，导出表里 16 个计数器全标着 `timer` —— 数据是对的、标签是错的，这种错在 HUD 上看起来只是分组奇怪，很容易漏。
+4. 新文件靠 `GLOB_RECURSE`（`CMakeLists.txt:116`）自动进构建，但要确认 `.obj` 真的出现在 `build-ninja/CMakeFiles/tiny_core.dir/Release/src/RHI/StatRegistry.cpp.obj`；`ninja: no work to do` 不代表新文件被编进去了。

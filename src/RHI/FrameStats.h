@@ -48,6 +48,19 @@ namespace tiny::framestats
 
     // 退出时打印每帧均值（--stats-frame）。
     void report();
+    // P8-2：本帧计数器的只读快照 —— HUD 与导出不必再解析 report() 的文本。
+    struct FrameCounts
+    {
+        uint32_t passes = 0;
+        uint32_t skippedPasses = 0;
+        uint32_t barrierCalls = 0;
+        uint32_t barrierEntries = 0;
+        uint32_t skippedSameState = 0;
+        uint32_t skippedCrossQueue = 0;
+        uint32_t pipelineBinds = 0;
+        uint32_t redundantBinds = 0;
+    };
+    FrameCounts currentFrame();
 
     // 不需要 Vulkan 设备：只验重复绑定判定、帧边界复位、以及自检不改动真实总计。
     bool selfTest();

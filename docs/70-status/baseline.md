@@ -931,3 +931,19 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 自测 | `--meshlet-cull-selftest` PASS；`--selftest 30` → `Validation errors=0 warnings=0` |
 
 ⇒ 「加一个开关要改四处」降到「表里加一行」；`main.cpp` 的长链仍剩一百多条分支，表驱动改造仍在 backlog。
+
+### ④ 第三十五步：P8-2 第一步 —— 统计注册表 + Pass 自动计时 + HUD 计数器（2026-12-04，决策 146）
+
+| 项 | 结果 |
+| --- | --- |
+| 注册表 | `src/RHI/StatRegistry.{h,cpp}`（`tiny::stats`）：`accumulate` 热路径自动登记、`observe` 显式 kind、`beginFrame`/`endFrame` 结算 EMA/峰值、开关 `r.stats.registry` |
+| Pass 自动计时 | `GpuTimer::setSampleSink` 在 `collectSlot()` 回调 pass 名 → `gpu.<Pass>`；新增 Pass 零登记代码；`--gpu-timing` 下拿到 15 条 |
+| 计数器进 HUD | render 末尾 `pushFrameStatsToRegistry` 一次推 16 条；`framestats` 新增 `FrameCounts currentFrame()` 只读快照 |
+| HUD | `r.ui.statPanel` 门控的 `renderStatPanel()`：分组表格（项 / 上一帧 / 均值 / 峰值 / 单位），无计时条目时给提示 |
+| 命令行 | `--stats-registry`（退出导出整表）、`--stats-registry-selftest`（8 checks，纯逻辑） |
+| 读数 | `entries=16`（无计时）/ `31`（`--gpu-timing`）；`draw.calls 2`、`pass.recorded 15`、`barrier.calls 25`、`pipeline.redundant 4`、`Cloud 1.178 ms` |
+| 开销 | `r.stats.registry=0` → `Geometry 1.2860`；`=1` → `1.2882`（+0.17%，噪声内） |
+| 自检 | `[statreg] PASS \| checks=8`、`cvar 27/0`、`legacy aliases=9`、`meshlet-cull 30 checks`、`--selftest 30` → `errors=0 warnings=0`、`zero-overhead guard PASS \| queryPool=0` |
+| 截图 | `build-ninja/passtime/arm146/statpanel4.png`（面板展开、真实数值；`statpanel.png`/`statpanel2.png` 是折叠与全 0 的两版失败记录） |
+
+⇒ 「加一个数字」从「改结构体 + 改面板 + 改自检」降到「一行 observe/accumulate」。

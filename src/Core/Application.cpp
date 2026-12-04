@@ -19,6 +19,7 @@
 #include "Core/StartupLog.h"
 #include "RHI/PipelineStats.h"
 #include "RHI/FrameStats.h"
+#include "RHI/StatRegistry.h"
 #include "Render/GpuScene.h"
 #include "Render/SparsePageAllocator.h"
 #include "Render/VirtualShadowMap.h"
@@ -186,8 +187,21 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 	// P0-4：GPU 计时。编译期或运行期任一关闭时 init 直接返回，不创建任何资源。
 	gpuTimer.init(vulkanDevice->getDevice(), vulkanDevice->getPhysicalDevice(),
 		vulkanDevice->findPhysicalQueueFamilies().graphicsFamily.value(),
-		kFramesInFlight, diagnosticsOptions.gpuTiming);
+		kFramesInFlight,
+		// P8-2：统计面板要显示逐 pass 毫秒数，它开着就等于要求 GPU 计时；
+		// 关着时面板只显示计数器，并在面板里注明原因。
+		diagnosticsOptions.gpuTiming ||
+			tiny::cvar::Registry::instance().getBool("r.ui.statPanel"));
 	renderGraph->setGpuTimer(&gpuTimer);
+
+	// P8-2：Pass 名自动成计时项 —— 计时器每收回一个 pass 就把名字交给注册表，
+	// 新增 Pass 不需要任何额外登记代码。
+	gpuTimer.setSampleSink([](const char* pass, double milliseconds)
+	{
+		std::string name = "gpu.";
+		name += pass;
+		tiny::stats::Registry::instance().observe(name.c_str(), "GPU Pass", "ms", milliseconds, tiny::stats::Kind::Timer);
+	});
 
 	// P1-1：Tracy GPU 上下文（每 pass zone）。编译期关闭时不创建任何资源。
 	gpuProfiler.init(vulkanDevice->getPhysicalDevice(), vulkanDevice->getDevice(),
@@ -2364,6 +2378,10 @@ void FirstApp::registerEngineCVars()
 		"决策 136 复核（三）：把速度附件按 texelFetch 原样画出来（红/绿=xy，蓝=模长）");
     registry.registerBool("r.meshlet.lodDebug", false,
                           "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
+    registry.registerBool("r.stats.registry", true,
+                          "统计注册表（P8-2）：关掉后 observe/accumulate 立即返回，用来量它的开销");
+    registry.registerBool("r.ui.statPanel", false,
+                          "显示统计注册表面板（Pass 计时 + 每帧计数器）：开启时自动启用 GPU 计时");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
@@ -2416,6 +2434,9 @@ void FirstApp::applyEngineCVars()
         scene->getSettings().gpuSceneForce = registry.getBool("r.gpuscene.force");
         scene->getSettings().gpuMergedBuffers = !registry.getBool("r.gpuscene.noMergedBuffers");
     }
+
+    tiny::stats::Registry::instance().setEnabled(
+        tiny::cvar::Registry::instance().getBool("r.stats.registry"));
 }
 
 // 决策 130 复核：删掉 setCVar —— 它没有调用点（解析期 app 还没构造），而且只映射 3 个名字，
@@ -3441,9 +3462,44 @@ if (streamingFlyEnabled)
 scene->update(dt, window, aspect, allowCameraInput);
 }
 
+// P8-2：把本帧已经结算好的数字交给统计注册表。加一项只要一行 observe/accumulate，
+// HUD 与控制台导出自动跟出来 —— 这是注册表存在的唯一理由。
+namespace
+{
+    void pushFrameStatsToRegistry(const RenderTelemetry& telemetry, float dt)
+    {
+        tiny::stats::Registry& registry = tiny::stats::Registry::instance();
+
+        registry.observe("draw.calls", "提交", "count", static_cast<double>(telemetry.drawCalls), tiny::stats::Kind::Counter);
+        registry.observe("draw.triangles", "提交", "count", static_cast<double>(telemetry.triangles), tiny::stats::Kind::Counter);
+        registry.observe("draw.vertices", "提交", "count", static_cast<double>(telemetry.vertices), tiny::stats::Kind::Counter);
+        registry.observe("draw.descriptorSets", "提交", "count", static_cast<double>(telemetry.descriptorBinds), tiny::stats::Kind::Counter);
+        registry.observe("cull.subMeshes", "剔除", "count", static_cast<double>(telemetry.subMeshesCulled), tiny::stats::Kind::Counter);
+        registry.observe("cull.lodSkipped", "剔除", "count", static_cast<double>(telemetry.lodSubMeshesSkipped), tiny::stats::Kind::Counter);
+
+        const tiny::framestats::FrameCounts counts = tiny::framestats::currentFrame();
+        registry.observe("pass.recorded", "渲染图", "count", static_cast<double>(counts.passes), tiny::stats::Kind::Counter);
+        registry.observe("pass.skipped", "渲染图", "count", static_cast<double>(counts.skippedPasses), tiny::stats::Kind::Counter);
+        registry.observe("barrier.calls", "渲染图", "count", static_cast<double>(counts.barrierCalls), tiny::stats::Kind::Counter);
+        registry.observe("barrier.entries", "渲染图", "count", static_cast<double>(counts.barrierEntries), tiny::stats::Kind::Counter);
+        registry.observe("barrier.skippedSameState", "渲染图", "count", static_cast<double>(counts.skippedSameState), tiny::stats::Kind::Counter);
+        registry.observe("barrier.skippedCrossQueue", "渲染图", "count", static_cast<double>(counts.skippedCrossQueue), tiny::stats::Kind::Counter);
+        registry.observe("pipeline.binds", "渲染图", "count", static_cast<double>(counts.pipelineBinds), tiny::stats::Kind::Counter);
+        registry.observe("pipeline.redundant", "渲染图", "count", static_cast<double>(counts.redundantBinds), tiny::stats::Kind::Counter);
+
+        registry.observe("frame.cpuMs", "帧", "ms", static_cast<double>(dt) * 1000.0, tiny::stats::Kind::Gauge);
+        registry.observe("frame.fps", "帧", "fps", dt > 0.0f ? 1.0 / static_cast<double>(dt) : 0.0, tiny::stats::Kind::Gauge);
+
+        registry.endFrame();
+    }
+}
+
 void FirstApp::render(float dt)
 {
 	TINY_ZONE_SCOPED("render");
+	// P8-2：帧边界必须早于 renderer->beginFrame —— 后者会读回上一轮 GPU 计时，
+	// 那些样本属于「本帧」的统计桶。
+	tiny::stats::Registry::instance().beginFrame();
 	if (auto commandBuffer = renderer->beginFrame())
 	{
 		scene->beginFrameTelemetry();
@@ -3910,6 +3966,9 @@ renderer->endFrame(crossQueue.computeToGraphics, crossQueue.graphicsToCompute, r
 		// 抖动只能留在当帧的光栅化投影里。
 		previousViewProjection = currentViewProjection;
 		hasPreviousViewProjection = true;
+
+		// P8-2：命令都提交完了，telemetry / framestats 的本帧计数才算齐。
+		pushFrameStatsToRegistry(scene->getTelemetry(), dt);
 		if (screenshotCapture.hasPendingCopy())
 		{
 			vkDeviceWaitIdle(vulkanDevice->getDevice());
@@ -3979,6 +4038,25 @@ void FirstApp::finalizeDiagnostics()
 
     // T-10：每帧屏障条数与管线绑定 / 冗余绑定。这是 P0 度量基线的另一半 ——
     // 「屏障少 25%」「状态切换少 40%」这两个验收门槛都从这三行数字起算。
+    // P8-2：--stats-registry 把注册表整表打出来（HUD 之外的第二条读取路径）。
+    if (diagnosticsOptions.statsRegistry)
+    {
+        const auto& entries = tiny::stats::Registry::instance().entries();
+        std::cout << "[statreg] entries=" << entries.size() << "\n";
+        std::string lastGroup;
+        for (const tiny::stats::Entry& entry : entries)
+        {
+            if (entry.group != lastGroup)
+            {
+                lastGroup = entry.group;
+                std::cout << "  [" << entry.group << "]\n";
+            }
+            std::cout << "    " << entry.name << " = " << entry.value << " " << entry.unit
+                      << "  (avg " << entry.average << ", peak " << entry.peak
+                      << ", frames " << entry.frames << ", " << tiny::stats::kindName(entry.kind) << ")\n";
+        }
+    }
+
     if (diagnosticsOptions.statsFrame)
     {
         tiny::framestats::report();

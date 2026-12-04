@@ -1,6 +1,7 @@
 #pragma once
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,9 @@ public:
     // 必须在 vkDeviceWaitIdle 之后调用，读回最后几帧的样本。
     void finalize();
     bool writeCsv(const std::string& path) const;
+    // P8-2：把「每次收回一个 pass 的毫秒数」转给统计注册表。回调在 collectSlot() 里、
+    // 查到 query 之后触发，因此比记录晚一帧；设为空即回到原行为。
+    void setSampleSink(std::function<void(const char*, double)> sink) { sampleSink = std::move(sink); }
 
 private:
     struct Sample
@@ -56,6 +60,7 @@ private:
     };
 
     void collectSlot(uint32_t frameSlot);
+    std::function<void(const char*, double)> sampleSink;
 
     VkDevice device = VK_NULL_HANDLE;
     VkQueryPool pool = VK_NULL_HANDLE;

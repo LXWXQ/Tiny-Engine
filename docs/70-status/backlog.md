@@ -62,7 +62,7 @@ updated: 2026-12-01
 | P7 光照扩展 | 未开工，仓库无 `src/Render/DistanceField.*`；天光仍是渐变 + 太阳盘 | 按 P7-1 起（复用 P4-1 页分配器做 3 级 64³ clipmap），先只做「物体 → 距离」合成 |
 | 速度附件里的未定义内容（真因未定位） | **已撤回（决策 139）**：只在旧环境下复现；资产重建 + `--scene` 硬失败后不复现。决策 137 的「五条 pass 缺 `location = 4`」与 `positionTex.a` 覆盖实验都不成立 | —— |
 | `skybox: true` 实体不写 G-Buffer | **已撤回（决策 139）**：`m136-d-skybox` 在真实载入（日志出现 `[Scene] 已载入场景文件 …（N 个实体）`）后读 `0.000 px`，说明 `skybox_mrt.frag` 的 5 附件写入正常；旧读数 30.7~34.2 px 来自场景回退 | —— |
-| P8 工具与工程化 | **P8-1 两步都做完（决策 129/130/145）**：CVar 注册表 + `--set`/`--cvar-list`/`--cvar-selftest`，meshlet 七开关与 9 个旧 `--no-xxx` 参数全部迁入（`src/Core/LegacyFlags.{h,cpp}` 别名表），转发链的 Requested 字段已删；仍无控制台命令入口、无 ini 持久化、无 `src/Render/ViewExtension.*`、无 stat 注册表、无可执行的金标流程（`tools/image_diff.py` + `tools/golden/` 只是半自动） | P8-2（stat 注册表 + HUD 计数器）→ P8-3（`IViewExtension`）→ P8-4（金标自动化）；P8-1 剩余只有「控制台 / ini」两条，可随 P8-2 一起做 |
+| P8 工具与工程化 | **P8-1 两步 + P8-2 第一步做完（决策 129/130/145/146）**：CVar 注册表 + `--set`/`--cvar-list`/`--cvar-selftest`，meshlet 七开关与 9 个旧 `--no-xxx` 参数全部迁入；`src/RHI/StatRegistry.{h,cpp}` 让「加一个数字」变成一行 `observe`/`accumulate`，Pass 名经 `GpuTimer::setSampleSink` 自动成计时项，HUD 走 `r.ui.statPanel`；仍无控制台命令入口、无 ini 持久化、无 `src/Render/ViewExtension.*`、无可执行的金标流程（`tools/image_diff.py` + `tools/golden/` 只是半自动） | P8-2 剩余（控制台把注册表当命令源、条目做持久化、Pass 计时接 `IViewExtension` 的 `subscribe*`）→ P8-3（`IViewExtension`）→ P8-4（金标自动化）；P8-1 剩余只有「控制台 / ini」两条 |
 
 **已知阻塞**
 
