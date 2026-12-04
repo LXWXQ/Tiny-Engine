@@ -6779,3 +6779,33 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 - 光照消费还没接：`lighting.frag`/天空盒还不读可见度，所以这一步的收益是「判据 8 条全绿」，不是画面。
 - 12 方向 / 24 步是固定常量，噪声与成本还没调；真正进渲染前要先看 32³ 在 64³ 与三级 clipmap 上的成本曲线。
 - 仍是同步 `vkQueueWaitIdle`；未来接进每帧管线时要和决策 159 的页缓存一起排进异步队列。
+## 决策 161：P7-2 第二步 —— 可见度体积上屏（切片调试图），走 P8-3 扩展点
+
+**背景**：决策 160 把「距离体积 → 天空可见度」这一段积分器钉死了（8 条判据、与 CPU 参考逐体素一致），但它的产物只活在自检的 `std::vector` 里，从没上过 GPU 的采样路径。这一步把体积搬上 GPU、用切片视图证明「按体素坐标能采到正确的值」，为下一步在 `lighting.frag` 里消费它铺路。
+
+**做法**：
+1. `shaders/sky_visibility_slice.frag`：全屏，`readonly buffer` 存可见度体积，三线性采样照抄 `distance_field_sky_occlusion.comp`（避免两条路径各写一套插值），按 push constant 的「切片轴 + 位置」取一张轴对齐切片；显示用深蓝 → 白的亮度带，内部区间每 0.1 叠一条等值线。
+2. `src/Render/Extensions/SkyOcclusionDebugExtension.{h,cpp}`：走 P8-3 的扩展点（`Stage::BeforePresent` 插一条全屏 Pass + `PresentSourceOverride`），自带描述符集/管线池，**完全不动全局描述符集** —— 这也是选它而不是直接改 `lighting.frag` 的原因：先证明采样路径，再动物流管线。
+3. 体积来源：人工装配（8x8 地面 + 一堵 2x2 墙 + 一个 r=0.6 的球，共 1,154 个三角形），`DistanceField` 48³（体素 0.2979）+ `SkyOcclusion::integrateCpu` 一次算好，写进 host-visible SSBO。选人工装配而不是当前场景，是因为这一步要验证的是「体积能采」，不是「场景烘烤对不对」。
+4. 开关：`r.p7.visibilitySlice`（0 = 关，1/2/3 = X/Y/Z 切片）。缺省 0 ⇒ 不插 Pass，画面与没有这个扩展时逐字节一致。
+
+**读到的数**（灰度探针，1920x1080）：
+- 体积本身：`resolution=48 voxel=0.2979 triangles=1154 visibility=[0.000, 1.000]`。
+- X 切片：像素 8 位 `min 1 / max 231 / mean 207.75 / std 52.68 / 231 个灰度级`。
+- Y 切片：**整片 231（即 1.0）** —— 该高度在装配体上方，天空全开，这是对的；第一版正是被这一片暴露了显示逻辑的错（见下）。
+- Z 切片：`min 0 / max 231 / std 56.76 / 232 级`。
+
+**两个坑**：
+1. `fullscreen.vert` 的 `outUV` 覆盖 **[0,2]**（它用 `outUV * 2 - 1` 当裁剪空间坐标）。第一版直接 `clamp(inUV, 0, 1)` 当 UV 用，等于大半屏都采到同一个角体素，画出来是一片均匀色。必须 `inUV * 0.5`。
+2. 等值线按 `fract(value * 10) - 0.5` 判定，会在 `value` = 0.0/0.1/.../1.0 的整格上全部触发；Y 切片几乎全是 1.0 ⇒ 整屏变成蓝色。改成「只在 0.02~0.98 的内部区间画线 + 深蓝到白的底色」。
+3. 排错顺序上有一个可复用的做法：**先用常量颜色（纯红）替换输出**，确认 Pass 与 `PresentSourceOverride` 生效（实测整屏 231,0,0），再去怀疑数据 —— 否则会在「管线没跑」和「数据不对」之间来回猜。
+
+**编译坑**：
+- 头文件里 `int32_t resolution` 成员与 `resolution()` 访问器同名 ⇒ `C2365/C3867`，成员改名 `volumeResolutionValue`。
+- 扩展头必须自己 `#include "Render/RenderResources.h"`（前向声明 `struct RenderResources` 不够用，引用成员需要完整类型）。
+- `IViewExtension` 没有 `init`/`parameters` 虚函数（FilmGrain 的 `init` 是普通成员函数）⇒ 这两处不能写 `override`。
+
+**边界（下一步）**：
+- 光照还没消费：`lighting.frag` 的 `ambient *= ssao;` 那一行还没乘可见度。
+- 体积仍来自人工装配；接场景需要「场景三角形汤 → 距离体积」的收集器（当前只有自检里的合成形状）。
+- 切片位置固定 0.5，参数化（`r.p7.visibilitySlicePos`）留给调参时再加。

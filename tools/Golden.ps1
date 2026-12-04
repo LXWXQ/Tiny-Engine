@@ -76,6 +76,9 @@ $cases = [ordered]@{
         @{ Name = "p8-film-grain";        Scene = $sceneHelmet; Camera = $cameraHelmet; Extra = @("--set", "r.ext.grain=true", "--set", "r.ext.grain.strength=0.2"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p8-velocity-diff";     Scene = $sceneHelmet; Camera = $cameraHelmet; Extra = @("--set", "r.debug.velocityDiff=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
     )
+    "p7" = @(
+        @{ Name = "p7-visibility-x"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=1"); MaxMean = 1.0; MaxOver8 = 0.5 }
+    )
 }
 
 function Show-Cases {

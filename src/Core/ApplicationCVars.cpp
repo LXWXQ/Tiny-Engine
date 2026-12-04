@@ -474,6 +474,8 @@ void FirstApp::registerEngineCVars()
                           "P8-3 演示扩展：胶片颗粒（BeforePresent 插一段，经 PresentSourceOverride 置换 Present 输入）");
     registry.registerFloat("r.ext.grain.strength", 0.09f, 0.0f, 0.5f,
                            "胶片颗粒强度（0..0.5，扩展内部再夹一次）");
+    registry.registerInt("r.p7.visibilitySlice", 0, 0, 3,
+        "P7-2 调试图：把可见度体积的一张切片画到屏幕上（0=关，1=X，2=Y，3=Z）");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。

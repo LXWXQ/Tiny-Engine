@@ -1121,3 +1121,12 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | dispatch 成本（32³） | 0.58 / 1.01 / 0.96 ms（平面 / 墙 / 球） |
 | 自检 | `[skyocc] PASS | checks=8 failures=0` |
 | 门禁 | `PreCommit -Mode Standard` 10 步全过；金标 p5/p6/p8 PASS |
+### ④ 第四十九步：P7-2 第二步 可见度体积上屏（决策 161）
+
+| 项目 | 读数 |
+|---|---|
+| 体积 | `resolution=48 voxel=0.2979 triangles=1154 visibility=[0.000, 1.000]` |
+| X / Y / Z 切片（灰度探针） | std 52.68 / 0（整片 1.0，符合几何）/ 56.76 |
+| 开关 | `r.p7.visibilitySlice` 0=关、1/2/3=X/Y/Z；0 时不插 Pass |
+| 金标 | 新增 `p7/p7-visibility-x`，全量 `p5,p6,p7,p8` 12 条 PASS |
+| 自检 | `--selftest` 全过、`Validation errors=0 warnings=0` |

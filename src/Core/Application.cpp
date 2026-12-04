@@ -22,6 +22,7 @@
 #include "RHI/StatRegistry.h"
 #include "Render/ViewExtension.h"
 #include "Render/Extensions/FilmGrainExtension.h"
+#include "Render/Extensions/SkyOcclusionDebugExtension.h"
 #include "Render/GpuScene.h"
 #include "Render/SparsePageAllocator.h"
 #include "Render/VirtualShadowMap.h"
@@ -282,6 +283,14 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 			std::make_unique<tiny::viewext::FilmGrainExtension>(*vulkanDevice, *renderGraph, *renderResources);
 		grainExtension->init(viewExtensions);
 		viewExtensions.add(std::move(grainExtension));
+// P7-2 第二步（决策 161）：可见度体积的切片调试图。缺省关闭（r.p7.visibilitySlice=0）。
+if (vulkanDevice && renderGraph && renderResources)
+{
+auto visibilityExtension = std::make_unique<tiny::viewext::SkyOcclusionDebugExtension>(
+*vulkanDevice, *renderGraph, *renderResources);
+visibilityExtension->init(viewExtensions);
+viewExtensions.add(std::move(visibilityExtension));
+}
 	}
 
 	// 注意顺序：Scene::init 里要加载 glTF，而 glTF 材质需要立刻分配描述符槽位，
