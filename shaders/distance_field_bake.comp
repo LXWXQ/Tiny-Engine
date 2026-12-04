@@ -1,0 +1,128 @@
+#version 450
+
+// 决策 157 / P7-1b 第一步：GPU 侧距离场烘烤（暴力最近三角形 + 奇偶判定取符号）。
+//
+// 为什么先用暴力版：它和 CPU 参考（决策 156，体素化 + Felzenszwalb EDT）是两条
+// 完全不同的实现，能互相证伪。clipmap 的页式增量更新留到下一步，先把「GPU 算出来
+// 的距离和 CPU 一致」这件事钉死。
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+struct Triangle
+{
+    vec4 v0;
+    vec4 v1;
+    vec4 v2;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer TriangleBuffer
+{
+    Triangle triangles[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer DistanceBuffer
+{
+    float distanceValues[];
+};
+
+layout(push_constant) uniform Push
+{
+    vec4 originAndVoxelSize; // xyz = 体积原点，w = 体素边长
+    vec4 params;             // x = 分辨率，y = 三角形数，z = 最大距离，w 保留
+} pc;
+
+float pointSegmentDistance(vec3 p, vec3 a, vec3 b)
+{
+    const vec3 ab = b - a;
+    const float lengthSq = dot(ab, ab);
+    float t = 0.0;
+    if (lengthSq > 1e-12)
+        t = clamp(dot(p - a, ab) / lengthSq, 0.0, 1.0);
+    return length(p - (a + ab * t));
+}
+
+float pointTriangleDistance(vec3 p, vec3 a, vec3 b, vec3 c)
+{
+    // 平面投影 + 重心坐标：落在三角内用点到平面的距离，否则退到最近边。
+    const vec3 ab = b - a;
+    const vec3 ac = c - a;
+    const vec3 normal = cross(ab, ac);
+    const float normalLengthSq = dot(normal, normal);
+    if (normalLengthSq > 1e-12)
+    {
+        const float planeDistance = dot(p - a, normal) / sqrt(normalLengthSq);
+        const vec3 projected = p - normal * (planeDistance / sqrt(normalLengthSq));
+        const vec3 v0 = ab;
+        const vec3 v1 = ac;
+        const vec3 v2 = projected - a;
+        const float d00 = dot(v0, v0);
+        const float d01 = dot(v0, v1);
+        const float d11 = dot(v1, v1);
+        const float d20 = dot(v2, v0);
+        const float d21 = dot(v2, v1);
+        const float denom = d00 * d11 - d01 * d01;
+        if (abs(denom) > 1e-12)
+        {
+            const float v = (d11 * d20 - d01 * d21) / denom;
+            const float w = (d00 * d21 - d01 * d20) / denom;
+            if (v >= 0.0 && w >= 0.0 && v + w <= 1.0)
+                return abs(planeDistance);
+        }
+    }
+    return min(min(pointSegmentDistance(p, a, b), pointSegmentDistance(p, b, c)),
+               pointSegmentDistance(p, c, a));
+}
+
+bool crossesPositiveX(vec3 origin, vec3 a, vec3 b, vec3 c)
+{
+    // Moller-Trumbore，固定射线 +X：奇数次穿越即内部。
+    const vec3 edge1 = b - a;
+    const vec3 edge2 = c - a;
+    const vec3 direction = vec3(1.0, 0.0, 0.0);
+    const vec3 h = cross(direction, edge2);
+    const float det = dot(edge1, h);
+    if (abs(det) < 1e-9)
+        return false;
+    const float invDet = 1.0 / det;
+    const vec3 s = origin - a;
+    const float u = dot(s, h) * invDet;
+    if (u < 0.0 || u > 1.0)
+        return false;
+    const vec3 q = cross(s, edge1);
+    const float v = dot(direction, q) * invDet;
+    if (v < 0.0 || u + v > 1.0)
+        return false;
+    const float t = dot(edge2, q) * invDet;
+    return t > 1e-4;
+}
+
+void main()
+{
+    const ivec3 voxel = ivec3(gl_GlobalInvocationID);
+    const int resolution = int(pc.params.x + 0.5);
+    if (voxel.x >= resolution || voxel.y >= resolution || voxel.z >= resolution)
+        return;
+
+    const vec3 origin = pc.originAndVoxelSize.xyz;
+    const float voxelSize = pc.originAndVoxelSize.w;
+    const vec3 worldPosition = origin + vec3(voxel) * voxelSize;
+
+    const int triangleCount = int(pc.params.y + 0.5);
+    const float maxDistance = pc.params.z;
+
+    float nearest = maxDistance;
+    int crossings = 0;
+    for (int i = 0; i < triangleCount; ++i)
+    {
+        const vec3 a = triangles[i].v0.xyz;
+        const vec3 b = triangles[i].v1.xyz;
+        const vec3 c = triangles[i].v2.xyz;
+        nearest = min(nearest, pointTriangleDistance(worldPosition, a, b, c));
+        if (crossesPositiveX(worldPosition, a, b, c))
+            ++crossings;
+    }
+
+    const bool inside = (crossings % 2) == 1;
+    const float signedDistance = inside ? -nearest : nearest;
+    const int index = (voxel.z * resolution + voxel.y) * resolution + voxel.x;
+    distanceValues[index] = signedDistance;
+}

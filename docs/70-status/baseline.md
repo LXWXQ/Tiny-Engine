@@ -1074,3 +1074,14 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 门禁 | `PreCommit -Mode Standard` 10 步 4.0 s（新增 `distfield`） |
 | 端到端 | 引擎自检 30 帧 exit 0、验证层 0/0；编辑器自检 exit 0；金标 11/11 PASS |
 | 未做 | GPU clipmap（3 级 64³ + 页 8³ + 复用 P4-1 分配器）与光照消费（P7-2）归 P7-1b/P7-2 |
+
+### 4 第四十五步：P7-1b 第一步 GPU 距离烘烤与 CPU 对账（决策 157）
+
+| 项 | 结果 |
+|---|---|
+| 新增 | `shaders/distance_field_bake.comp`（暴力最近三角形 + 奇偶取符号）、`src/Render/DistanceFieldGpu.{h,cpp}` |
+| 挂点 | `runHeadlessSelfTest()` 里（`--selftest` 自动跑，`PreCommit` 自动覆盖） |
+| 读数 | 球 2,304 三角形 / 64³ / 27.5 ms / 最大误差 **0.132**（容差 0.198）/ 符号不一致 0.47%；薄墙 2 三角形 / 0.43 ms / 0.109 |
+| 自检 | `[distfield-gpu] PASS \| checks=4 failures=0` |
+| 门禁 | `PreCommit -Mode Standard` 10 步 4.0 s；金标 11/11 PASS `mean=0.0000` |
+| 未做 | 3 级 clipmap、页 8³ 页式更新、复用 P4-1 页分配器、异步化（现在仍是整表重烤 + `vkQueueWaitIdle`） |

@@ -1,3 +1,4 @@
+#include "Render/DistanceFieldGpu.h"
 #include "Application.h"
 #include "CVar.h"
 
@@ -208,6 +209,15 @@ throw std::runtime_error("GpuScene selfTest failed");
 	// TM-18：惰性分配的三条判据组合（纯逻辑，不需要真设备）。
 	if (!tiny::transient::selfTest())
 		throw std::runtime_error("TransientProbe selfTest failed");
+
+	// P7-1b（决策 157）：GPU 烘烤的距离体积必须和 CPU 参考（决策 156）逐体素对得上 —— 
+	// 两条完全不同的实现（暴力最近三角形 + 奇偶 vs 体素化 + Felzenszwalb EDT）。
+	{
+		std::string distanceFieldGpuReport;
+		if (!tiny::DistanceFieldGpu::selfTest(*vulkanDevice, renderer->getCommandPool(), distanceFieldGpuReport))
+			throw std::runtime_error(distanceFieldGpuReport);
+		std::cout << distanceFieldGpuReport;
+	}
 
 	// F6-02：适应曲线的收敛、单调与夹取都是纯算术。
 	if (!AutoExposurePass::selfTest())
