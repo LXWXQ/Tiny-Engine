@@ -6667,3 +6667,38 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 1. 两套实现的差异通常出在**口径**（饱和值、采样点定义）而不是算法本身；先对齐口径再谈误差。
 2. 有符号距离的比较必须把「距离」和「符号」分开断言，否则一个符号翻转会把距离误差放大一个数量级。
 3. 把 GPU 自检塞进现有的 `--selftest` 比自己造一个开关划算：门禁、钩子、CI 全都自动继承。
+
+## 决策 158：P7-1b 第二步 —— 3 级 clipmap 与页级增量重烤
+
+**背景。** 决策 157 把距离烘烤搬到 GPU，但每次都是「整卷重烤」：相机一移动、物体一动，整张 64³ 体积的 262,144 个体素都要重新算一遍，即使绝大多数体素离表面很远、距离值没变。P7-1b 的目标（`docs/80-roadmap/ue-borrowing-plan.md` 第 719 行）是 clipmap：三级体积、页 8³、只重烤变脏的页。
+
+**做法。**
+
+1. 着色器 `shaders/distance_field_bake.comp` 加页模式：push constant 从 32 B 扩到 48 B（`originAndVoxelSize` / `params` / `pageBase`），`params.w` 是页边长（0 = 整表模式），体素坐标改成 `pageBase.xyz + gl_GlobalInvocationID`，其余数学一字未改 —— 同一份代码既能整表烤也能单页烤。
+2. GPU 侧把「一次提交烤多页」做成一等能力：`DistanceFieldGpu::runPages(...)` 在一条 command buffer 里对每页设 push constant + dispatch，末尾只做一次 `vkCmdCopyBuffer` 回拷整卷；`bakePages(...)` 是它的公开入口，`runCase(...)` 退化成「只有一页」的特例，因此决策 157 的自检口径不变。
+3. 三角形表按内容哈希跳过重传：`runPages` 先算 FNV-1a（`triangleVertices.size() * 3` 个 32 位字），与上次上传的哈希相同就跳过打包、`memcpy` 与 `vmaFlushAllocation` —— 移窗重烤时每级都能省掉一次 110 KB 上传。
+4. `DistanceFieldClipmap`（`src/Render/DistanceFieldClipmap.{h,cpp}`）：三级体积，`voxelSize = base * 2^level`，原点吸附到 `voxelSize * pageSize` 的整数倍（相机抖动不该让页失效）；`markRegionDirty(worldMin, worldMax)` 用世界 AABB 反推各级脏页；`bakeDirty()` 逐级收集脏页后**一次** `bakePages`，并统计 `pagesBaked / pagesSkipped / milliseconds`。
+
+**读数**（`--selftest 30 --hidden`，自检用 32³、页 8、三级，球 2,304 个三角形）：
+
+| 判据 | 读数 |
+|---|---|
+| 页模式确定性（同参数重烤两次逐体素比较） | `max_delta=0.000000`，192 页 |
+| 整级重烤（192 页全脏） | **4.59 ms** |
+| 脏区增量（24 页脏） | **2.47 ms**，`marginal=12.6 us/page`、`fixed=2.16 ms` |
+| 未脏页保持（区域外变化体素数） | **0** |
+| 三级体素尺寸 / 原点吸附 | `0.125 / 0.250 / 0.500`，吸附到 `-2.0` |
+
+`[distfield-clipmap] PASS | checks=5 failures=0`；`Validation errors=0 warnings=0`；`PreCommit -Mode Standard` 10 步全过 6.7 s；金标 `p5,p6,p8` **11/11 PASS**（`mean=0.0000`）。
+
+**这一轮最有价值的发现：每条页间屏障要 0.25 ms。** 第一版在相邻两页之间插了一条 compute 写屏障（担心 WAW 冲突），整级重烤 **57.5 ms**；把屏障去掉后同一份代码 **4.30 ms**（13 倍）。原因很直接：各页写的是输出缓冲里互不重叠的体素区间（`pageBase` 按 `pageSize` 递增，着色器只写自己那一页），屏障没有必要，而每条 barrier 都要让 compute 流水线排空一次。教训：**屏障不是免费的，加之前先问「两笔写真的重叠吗」**。
+
+**代价与边界（写清楚免得后面误判）。**
+- 固定开销 `2.16 ms` 与脏页数无关，来自「每级一次提交 + 每级一次整卷回拷」；只烤少数几页时它占大头，所以「增量 vs 整级」的比值（53.75%）不能直接当收益看 —— 真实的边际成本是 `12.6 µs/页`。
+- 相机移动导致整级换窗口时，本版仍是「全脏 = 整级重烤」。按世界页原点缓存跨帧复用（页内容不随窗口移动失效）是下一步。
+- 三级共用一份三角形表与一条 compute 管线，显存上是三张 64³ float 体积（各 1 MB，自检用 32³ 时各 128 KB）。
+
+**教训。**
+1. 屏障按需加：能证明写区间不重叠就不要加，加了要量。
+2. 报成本要分开报 marginal 与 fixed：混在一起的比值会把「页少的时候固定开销占大头」误读成「增量没优势」。
+3. 同一份着色器用 push constant 切换「整表/单页」比写两份便宜，自检口径也不需要维护两套。

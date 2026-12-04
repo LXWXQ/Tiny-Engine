@@ -1,3 +1,4 @@
+#include "Render/DistanceFieldClipmap.h"
 #include "Render/DistanceFieldGpu.h"
 #include "Application.h"
 #include "CVar.h"
@@ -217,6 +218,14 @@ throw std::runtime_error("GpuScene selfTest failed");
 		if (!tiny::DistanceFieldGpu::selfTest(*vulkanDevice, renderer->getCommandPool(), distanceFieldGpuReport))
 			throw std::runtime_error(distanceFieldGpuReport);
 		std::cout << distanceFieldGpuReport;
+	}
+
+	// P7-1b 第二步（决策 158）：3 级 clipmap + 页 8^3，只重烤脏页。
+	{
+		std::string distanceFieldClipmapReport;
+		if (!tiny::DistanceFieldClipmap::selfTest(*vulkanDevice, renderer->getCommandPool(), distanceFieldClipmapReport))
+			throw std::runtime_error(distanceFieldClipmapReport);
+		std::cout << distanceFieldClipmapReport;
 	}
 
 	// F6-02：适应曲线的收敛、单调与夹取都是纯算术。

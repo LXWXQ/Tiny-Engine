@@ -24,8 +24,9 @@ struct TriangleData
 
 struct BakePush
 {
-    float originAndVoxelSize[4];
-    float params[4];
+    float originAndVoxelSize[4]; // xyz 原点，w 体素边长
+    float params[4];             // res, triangleCount, maxDistance, pageSize(0 = 整表)
+    float pageBase[4];           // xyz 页在体素网格里的起点（页模式）
 };
 
 constexpr std::size_t kTriangleBytes = sizeof(TriangleData);
@@ -266,8 +267,24 @@ uint32_t DistanceFieldGpu::ensureDescriptorSet()
 
 bool DistanceFieldGpu::runCase(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
                                const glm::vec3& origin, float voxelSize, float maxDistance,
-                               std::vector<float>& outValues, std::string& error)
+                               std::vector<float>& outValues, std::string& error,
+                               const glm::ivec3& pageBase, int32_t pageSize, bool readBack)
 {
+    return runPages(triangleVertices, resolution, origin, voxelSize, maxDistance, outValues, error,
+                    std::vector<glm::ivec3>{ pageBase }, pageSize, readBack);
+}
+
+// 决策 158 第二步：一次提交里连烤多页 —— 三角形只传一次、回拷只做一次。
+bool DistanceFieldGpu::runPages(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
+                               const glm::vec3& origin, float voxelSize, float maxDistance,
+                               std::vector<float>& outValues, std::string& error,
+                               const std::vector<glm::ivec3>& pageBases, int32_t pageSize, bool readBack)
+{
+    if (pageBases.empty())
+    {
+        error = "distance field gpu: no pages to bake";
+        return false;
+    }
     if (triangleVertices.empty() || resolution <= 0 || voxelSize <= 0.0f)
     {
         error = "distance field gpu: invalid bake parameters";
@@ -301,25 +318,40 @@ bool DistanceFieldGpu::runCase(const std::vector<glm::vec3>& triangleVertices, i
     (void)stagingCapacity;
 
     // 三角形表：每三角形 12 个 float（vec3 + 对齐填充）。
-    std::vector<TriangleData> packed(triangleCount);
-    for (uint32_t i = 0; i < triangleCount; ++i)
+    // 决策 158 第二步：同样一组三角形不重复上传（每页一次 bakePages 时这是主要固定开销）。
+    std::uint64_t triangleHash = 1469598103934665603ull;
     {
-        for (int v = 0; v < 3; ++v)
+        const std::uint32_t* words = reinterpret_cast<const std::uint32_t*>(triangleVertices.data());
+        const std::size_t wordCount = triangleVertices.size() * 3u;
+        for (std::size_t i = 0; i < wordCount; ++i)
         {
-            const glm::vec3& position = triangleVertices[static_cast<std::size_t>(i) * 3u + static_cast<std::size_t>(v)];
-            float* target = packed[i].v0;
-            if (v == 1)
-                target = packed[i].v1;
-            else if (v == 2)
-                target = packed[i].v2;
-            target[0] = position.x;
-            target[1] = position.y;
-            target[2] = position.z;
-            target[3] = 0.0f;
+            triangleHash ^= words[i];
+            triangleHash *= 1099511628211ull;
         }
     }
-    std::memcpy(triangleBuffer.mapped, packed.data(), static_cast<std::size_t>(triangleBytes));
-    vmaFlushAllocation(device.getVmaAllocator(), triangleBuffer.allocation, 0, triangleBytes);
+    if (triangleHash != uploadedTriangleHash_ || triangleCapacity < triangleCount)
+    {
+        std::vector<TriangleData> packed(triangleCount);
+        for (uint32_t i = 0; i < triangleCount; ++i)
+        {
+            for (int v = 0; v < 3; ++v)
+            {
+                const glm::vec3& position = triangleVertices[static_cast<std::size_t>(i) * 3u + static_cast<std::size_t>(v)];
+                float* target = packed[i].v0;
+                if (v == 1)
+                    target = packed[i].v1;
+                else if (v == 2)
+                    target = packed[i].v2;
+                target[0] = position.x;
+                target[1] = position.y;
+                target[2] = position.z;
+                target[3] = 0.0f;
+            }
+        }
+        std::memcpy(triangleBuffer.mapped, packed.data(), static_cast<std::size_t>(triangleBytes));
+        vmaFlushAllocation(device.getVmaAllocator(), triangleBuffer.allocation, 0, triangleBytes);
+        uploadedTriangleHash_ = triangleHash;
+    }
 
     ensureDescriptorSet();
 
@@ -344,19 +376,31 @@ bool DistanceFieldGpu::runCase(const std::vector<glm::vec3>& triangleVertices, i
     pipeline->bind(cmd);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
 
-    BakePush push{};
-    push.originAndVoxelSize[0] = origin.x;
-    push.originAndVoxelSize[1] = origin.y;
-    push.originAndVoxelSize[2] = origin.z;
-    push.originAndVoxelSize[3] = voxelSize;
-    push.params[0] = static_cast<float>(resolution);
-    push.params[1] = static_cast<float>(triangleCount);
-    push.params[2] = maxDistance;
-    push.params[3] = 0.0f;
-    vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, static_cast<uint32_t>(kPushBytes), &push);
-
-    const uint32_t groups = (static_cast<uint32_t>(resolution) + 3u) / 4u;
-    vkCmdDispatch(cmd, groups, groups, groups);
+    const uint32_t extentPerAxis = pageSize > 0 ? static_cast<uint32_t>(pageSize)
+                                                : static_cast<uint32_t>(resolution);
+    const uint32_t groups = (extentPerAxis + 3u) / 4u;
+    for (std::size_t page = 0; page < pageBases.size(); ++page)
+    {
+        // 各页写的是输出缓冲里互不重叠的体素区间（base 按 pageSize 递增、着色器只写自己那一页），
+        // 所以页与页之间不需要 WAW 屏障；末尾那条 compute→transfer 屏障已经覆盖全部写入。
+        (void)page;
+        const glm::ivec3& pageBase = pageBases[page];
+        BakePush push{};
+        push.originAndVoxelSize[0] = origin.x;
+        push.originAndVoxelSize[1] = origin.y;
+        push.originAndVoxelSize[2] = origin.z;
+        push.originAndVoxelSize[3] = voxelSize;
+        push.params[0] = static_cast<float>(resolution);
+        push.params[1] = static_cast<float>(triangleCount);
+        push.params[2] = maxDistance;
+        push.params[3] = static_cast<float>(pageSize);
+        push.pageBase[0] = static_cast<float>(pageBase.x);
+        push.pageBase[1] = static_cast<float>(pageBase.y);
+        push.pageBase[2] = static_cast<float>(pageBase.z);
+        push.pageBase[3] = 0.0f;
+        vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, static_cast<uint32_t>(kPushBytes), &push);
+        vkCmdDispatch(cmd, groups, groups, groups);
+    }
 
     VkMemoryBarrier computeToTransfer{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     computeToTransfer.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -391,9 +435,12 @@ bool DistanceFieldGpu::runCase(const std::vector<glm::vec3>& triangleVertices, i
     const auto end = std::chrono::steady_clock::now();
     lastBakeMilliseconds_ = std::chrono::duration<double, std::milli>(end - start).count();
 
-    vmaInvalidateAllocation(device.getVmaAllocator(), stagingBuffer.allocation, 0, voxelBytes);
-    outValues.resize(static_cast<std::size_t>(resolution) * resolution * resolution);
-    std::memcpy(outValues.data(), stagingBuffer.mapped, static_cast<std::size_t>(voxelBytes));
+    if (readBack)
+    {
+        vmaInvalidateAllocation(device.getVmaAllocator(), stagingBuffer.allocation, 0, voxelBytes);
+        outValues.resize(static_cast<std::size_t>(resolution) * resolution * resolution);
+        std::memcpy(outValues.data(), stagingBuffer.mapped, static_cast<std::size_t>(voxelBytes));
+    }
 
     resolution_ = resolution;
     origin_ = origin;
@@ -410,6 +457,45 @@ bool DistanceFieldGpu::bake(const std::vector<glm::vec3>& triangleVertices, int3
         return false;
     values_ = std::move(values);
     return true;
+}
+
+bool DistanceFieldGpu::uploadTriangles(const std::vector<glm::vec3>& triangleVertices, std::string& error)
+{
+    std::vector<float> scratch;
+    return runCase(triangleVertices, 1, glm::vec3(0.0f), 1.0f, 1.0f, scratch, error,
+                   glm::ivec3(0), 0, false);
+}
+
+bool DistanceFieldGpu::prepareVolume(int32_t resolution, const glm::vec3& origin, float voxelSize,
+                                     std::string& error)
+{
+    if (resolution <= 0 || voxelSize <= 0.0f)
+    {
+        error = "distance field gpu: invalid volume parameters";
+        return false;
+    }
+    resolution_ = resolution;
+    origin_ = origin;
+    voxelSize_ = voxelSize;
+    values_.assign(static_cast<std::size_t>(resolution) * resolution * resolution, 0.0f);
+    return true;
+}
+
+bool DistanceFieldGpu::bakePage(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
+                                const glm::vec3& origin, float voxelSize, float maxDistance,
+                                const glm::ivec3& pageBase, int32_t pageSize, std::string& error)
+{
+    return runCase(triangleVertices, resolution, origin, voxelSize, maxDistance, values_, error,
+                   pageBase, pageSize, true);
+}
+
+bool DistanceFieldGpu::bakePages(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
+                                 const glm::vec3& origin, float voxelSize, float maxDistance,
+                                 const std::vector<glm::ivec3>& pageBases, int32_t pageSize,
+                                 std::string& error)
+{
+    return runPages(triangleVertices, resolution, origin, voxelSize, maxDistance, values_, error,
+                    pageBases, pageSize, true);
 }
 
 void DistanceFieldGpu::destroy()

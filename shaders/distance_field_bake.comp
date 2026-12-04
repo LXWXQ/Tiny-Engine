@@ -27,7 +27,8 @@ layout(std430, set = 0, binding = 1) writeonly buffer DistanceBuffer
 layout(push_constant) uniform Push
 {
     vec4 originAndVoxelSize; // xyz = 体积原点，w = 体素边长
-    vec4 params;             // x = 分辨率，y = 三角形数，z = 最大距离，w 保留
+    vec4 params;             // x = 分辨率，y = 三角形数，z = 最大距离，w = 页边长（0 = 整表模式）
+    vec4 pageBase;           // xyz = 本页在体素网格里的起点（页模式）
 } pc;
 
 float pointSegmentDistance(vec3 p, vec3 a, vec3 b)
@@ -97,7 +98,9 @@ bool crossesPositiveX(vec3 origin, vec3 a, vec3 b, vec3 c)
 
 void main()
 {
-    const ivec3 voxel = ivec3(gl_GlobalInvocationID);
+    // 页模式：dispatch 的网格是「页」而不是整张体积，起点由 push constant 给出。
+    const ivec3 base = ivec3(pc.pageBase.xyz + 0.5);
+    const ivec3 voxel = base + ivec3(gl_GlobalInvocationID);
     const int resolution = int(pc.params.x + 0.5);
     if (voxel.x >= resolution || voxel.y >= resolution || voxel.z >= resolution)
         return;

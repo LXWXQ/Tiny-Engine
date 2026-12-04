@@ -717,6 +717,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 | # | 内容 | 落点 | 备注 |
 |---|---|---|---|
 | P7-1a ✅ | 距离场地基：CPU 烤 96³ 有符号距离体积 + 三线性采样 + 梯度 + 15 条解析形状判据（决策 156） | `src/Render/DistanceField.{h,cpp}` | 先只做「物体 → 距离」的合成 |
+| P7-1b 第二步 ✅ | 3 级 clipmap + 页 8³ 增量重烤：只重烤脏页，边际 12.6 us/页、干净页零变化（决策 158） | `src/Render/DistanceFieldClipmap.{h,cpp}` | 相机移窗仍整级重烤，按世界页原点缓存跨帧复用是下一步 |
 | P7-1b ◐ | GPU 烘烤第一步 ✅：`shaders/distance_field_bake.comp` + `DistanceFieldGpu`（暴力最近三角形 + 奇偶取符号，与 CPU 参考逐体素对账 0.132 误差 / 0.47% 符号差，决策 157）；待做：3 级 clipmap、页 8³ 增量重烤、复用 P4-1 页分配器、异步 | 同上文件扩展 | 消费者是 P7-2 |
 | P7-2 | 天空光遮蔽：距离场沿法线步进，与 SSAO 取 max | `shaders/lighting.frag` | 解决 SSAO 的屏幕外失效 |
 | P7-3 | 接触硬化软阴影：按距离场梯度估遮挡锥角 | `shaders/shadow_sample.glsl`（新增） | 与 P4 的页表采样并存 |

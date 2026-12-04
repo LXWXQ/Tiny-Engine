@@ -1085,3 +1085,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 自检 | `[distfield-gpu] PASS \| checks=4 failures=0` |
 | 门禁 | `PreCommit -Mode Standard` 10 步 4.0 s；金标 11/11 PASS `mean=0.0000` |
 | 未做 | 3 级 clipmap、页 8³ 页式更新、复用 P4-1 页分配器、异步化（现在仍是整表重烤 + `vkQueueWaitIdle`） |
+
+### ④ 第四十六步：P7-1b 第二步 —— 3 级 clipmap + 页 8³ 增量重烤（2026-12-04，决策 158）
+
+| 项目 | 读数 | 说明 |
+|---|---|---|
+| 自检 | `[distfield-clipmap] PASS \| checks=5 failures=0` | 32³ / 页 8 / 三级，球 2,304 三角形 |
+| 页模式确定性 | `max_delta=0.000000`，192 页 | 同参数重烤两次逐体素相同 |
+| 整级重烤 | 4.59 ms（192 页全脏） | 一次提交连烤多页 + 一次回拷 |
+| 脏区增量 | 2.47 ms，`marginal=12.6 us/page`、`fixed=2.16 ms` | 24 页脏（三级各 8 页） |
+| 未脏页保持 | 区域外变化体素 **0** | 干净页内容不动 |
+| 关键发现 | 页间 compute WAW 屏障 57.5 ms → 4.30 ms（13 倍） | 页写区间不重叠，屏障可省 |
+| 门禁 | `PreCommit -Mode Standard` 10 步 6.7 s；金标 11/11 PASS `mean=0.0000` | `Validation errors=0 warnings=0` |
+| 未做 | 相机移窗仍整级重烤；按世界页原点缓存跨帧复用；异步化 | 固定开销 2.16 ms 与脏页数无关 |

@@ -35,6 +35,21 @@ public:
     bool bake(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
               const glm::vec3& origin, float voxelSize, float maxDistance, std::string& error);
 
+    // 页模式（P7-1b 第二步）：只重烤 pageSize^3 的一块，页起点是体素坐标。
+    // 体积内容（values_）在页之间保留，交付前不整体清空。
+    // 一次提交里连烤多页：三角形只上传一次、回拷一次。
+    bool bakePages(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
+                   const glm::vec3& origin, float voxelSize, float maxDistance,
+                   const std::vector<glm::ivec3>& pageBases, int32_t pageSize, std::string& error);
+
+    bool bakePage(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
+                  const glm::vec3& origin, float voxelSize, float maxDistance,
+                  const glm::ivec3& pageBase, int32_t pageSize, std::string& error);
+    bool uploadTriangles(const std::vector<glm::vec3>& triangleVertices, std::string& error);
+    bool prepareVolume(int32_t resolution, const glm::vec3& origin, float voxelSize, std::string& error);
+    void invalidateValues() { values_.clear(); }
+    std::vector<float>& mutableValues() { return values_; }
+
     int32_t resolution() const { return resolution_; }
     const glm::vec3& origin() const { return origin_; }
     float voxelSize() const { return voxelSize_; }
@@ -58,9 +73,16 @@ private:
     Buffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible);
     void destroyBuffer(Buffer& buffer);
     uint32_t ensureDescriptorSet();
+    bool runPages(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
+                  const glm::vec3& origin, float voxelSize, float maxDistance,
+                  std::vector<float>& outValues, std::string& error,
+                  const std::vector<glm::ivec3>& pageBases, int32_t pageSize, bool readBack);
+
     bool runCase(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
                  const glm::vec3& origin, float voxelSize, float maxDistance,
-                 std::vector<float>& outValues, std::string& error);
+                 std::vector<float>& outValues, std::string& error,
+                 const glm::ivec3& pageBase = glm::ivec3(0), int32_t pageSize = 0,
+                 bool readBack = true);
 
     Device& device;
     VkCommandPool commandPool = VK_NULL_HANDLE;
@@ -81,6 +103,7 @@ private:
     std::vector<float> values_;
     double lastBakeMilliseconds_ = 0.0;
 
+    uint64_t uploadedTriangleHash_ = 0;
     uint32_t triangleCapacity = 0;
     uint32_t outputCapacity = 0;
     uint32_t stagingCapacity = 0;
