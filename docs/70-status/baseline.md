@@ -1050,3 +1050,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 编辑器自检 | exit 0、13 条 `[Editor] … selfTest PASS` |
 | 金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS |
 | 踩坑 | stb 实现定义只能留一份；`kViewportSettleFrames` 被两个 TU 用到需提到 `ApplicationInternal.h`；按花括号深度切函数边界 |
+
+### 4 第四十三步：拆 `Scene.cpp`（6,928 行 → 6 个 TU + 1 个内部头）
+
+| 项 | 结果 |
+|---|---|
+| 切分 | `Scene.cpp` 809 / `SceneDescription.cpp` 950 / `SceneVoxel.cpp` 1,020 / `SceneTerrain.cpp` 1,926 / `SceneCharacter.cpp` 627 / `SceneSelfTest.cpp` 1,028 / `SceneInternal.h` 752 |
+| 搬走 | 104 个成员定义（生命周期保留在 `Scene.cpp`），函数体一字未改 |
+| 大型函数 | `selfTest()` 995 行进 `SceneSelfTest.cpp`、`processTerrainGeneration` 一族 420 行进 `SceneTerrain.cpp` |
+| 逻辑改动 | 零 |
+| 引擎自检 | exit 0，`[Scene] ECS/spatial selfTest PASS`、`[Scene] ECS component selfTest PASS`、`[Validation] errors=0 warnings=0` |
+| 编辑器自检 | exit 0，13 条 `[Editor] … selfTest PASS` |
+| 金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS |
+| 踩坑 | 脚本重跑读到已切过的源 → 六个空壳；夹在成员之间的助手块重复定义（C2084/C2011）；匿名名字空间的 `{` 被一起提取 → 后续全部掉进匿名名字空间（C2888/C2911） |

@@ -1212,3 +1212,11 @@ ini 只写「与注册默认值不同的项」——写全表会让下次改默�
 两个坑：文件头的 `#define STB_IMAGE_IMPLEMENTATION` 不能跟着 include 列表复制到四个新 TU（会重复定义 stb 实现），所以新 TU 只拿前 91 行；匿名名字空间助手要按调用点决定「带走」还是「提到 `ApplicationInternal.h`」——`kViewportSettleFrames` 被 `update` 与 `initEditor` 同时用到，留在文档里的匿名名字空间就直接 `C2065`。
 
 验证：构建全过；引擎自检 30 帧 exit 0、验证层 0/0；编辑器自检 30 帧 exit 0、13 条 `[Editor] … selfTest PASS`；金标 11/11 PASS。
+
+## 4 第四十三步：拆 `Scene.cpp`（6,928 行 → 6 个 TU + 1 个内部头）
+
+`Scene::selfTest()` 995 行、`processTerrainGeneration()` 420、`voxelSelfTest()` 320——和 `Application.cpp` 一样，是被几个巨型函数撑大的。按职责切成六块：生命周期与组件留在 `Scene.cpp`（809 行），场景描述与预制体进 `SceneDescription.cpp`（950），体素进 `SceneVoxel.cpp`（1,020），地形与流式生成进 `SceneTerrain.cpp`（1,926），角色与拾取进 `SceneCharacter.cpp`（627），`selfTest()` 单独进 `SceneSelfTest.cpp`（1,028）；原文件匿名名字空间的助手与 `Scene::PendingTerrainBuild` 集中进 `SceneInternal.h`（752 行），刻意保持匿名名字空间——每个 TU 各拿一份内部链接副本，换的是「零改名、函数体一字不改」。
+
+三个坑都是机械切分的典型事故：脚本第二次运行时把已经切过的 `Scene.cpp` 当输入，产出六个空壳（靠「输入行数 > 6,900」的断言才发现）；夹在两个成员函数之间的助手块（`updateCharacterAnimation`、`raycastHeightField`）既留在角色段里又搬进了头文件，`C2084 函数已有主体`；提取内层正文时把匿名名字空间的 `{` 一起带走，导致后面的一切（含 `Scene::selfTest`）掉进匿名名字空间，`C2888 不能在命名空间 anonymous-namespace 内定义符号`。
+
+验证：构建全过；引擎自检 30 帧 exit 0（`[Scene] ECS/spatial selfTest PASS`、`[Scene] ECS component selfTest PASS`、验证层 0/0）；编辑器自检 30 帧 exit 0；金标 11/11 PASS。至此这条线上的大件（`EditorLayer.cpp` 5,394、`Application.cpp` 4,229、`Scene.cpp` 6,928）都已落地。

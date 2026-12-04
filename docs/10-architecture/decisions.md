@@ -6557,3 +6557,39 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 1. 「大文件」通常是少数几个巨型函数撑起来的，拆分前先量函数级行数，否则会把时间花在搬 40 个四行函数上。
 2. 文件头如果有 `#define XXX_IMPLEMENTATION` 之类的单一定义，复制 include 列表前必须切掉那一段。
 3. 匿名名字空间助手在拆分时是隐式依赖：先 grep 每个助手的调用点，再决定「带走」还是「提到内部头」。
+
+## 决策 155：拆 `Scene.cpp`（6,928 行 → 6 个 TU + 1 个内部头，行为不变）
+
+**背景**：`src/Scene/Scene.cpp` 6,928 行、105 个成员定义，是这条「拆大文件」线上剩下的最大一件。先量函数级行数：`Scene::selfTest()` **995 行**、`processTerrainGeneration()` 420、`voxelSelfTest()` 320、`buildFromDescription()` 300、`updateTerrainStreaming()` 221、`captureDescription(root)` 204 —— 又是少数巨型函数撑起来的。
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `src/Scene/Scene.cpp` | 809 | 生命周期（`init`/`cleanup`）、实体增删、组件读写、父层级、`update`、脏标记、世界变换与空间索引、可见性 |
+| `src/Scene/SceneDescription.cpp` | 950 | `captureDescription`、`instantiatePrefab`、`buildFromDescription`、`createMeshEntity`、`loadCubeFieldTemplate` |
+| `src/Scene/SceneVoxel.cpp` | 1,020 | 体素世界与区块、`applyVoxelChunkMesh`、`raycastVoxelWorld`、`voxelSelfTest` |
+| `src/Scene/SceneTerrain.cpp` | 1,926 | 地形网格与高度场、材质集、流式地形、世界原点重定基、雕刻与高度采样、`processTerrainGeneration` 一族 |
+| `src/Scene/SceneCharacter.cpp` | 627 | 角色实体与模型、地面查询、碰撞盒收集、`updateCharacterController`、`traceRay` / `raycastTerrain(World)` |
+| `src/Scene/SceneSelfTest.cpp` | 1,028 | `selfTest()`（995 行） |
+| `src/Scene/SceneInternal.h` | 752 | 原文件匿名名字空间的助手 + `Scene::PendingTerrainBuild` 定义 |
+
+**做法**：按函数定义边界机械切分（花括号深度匹配），函数体一字未改；`Scene.h` 未动；新文件由 `file(GLOB_RECURSE ...)` 自动纳入。
+
+**为什么助手放进头文件的匿名名字空间**：这些助手（地形网格生成、视锥提取、变换递归、`updateCharacterAnimation`、`SceneCollisionWorldAdapter`、`raycastHeightField`）只被 Scene 自己的成员函数调用，属于私有实现。两种收法里选了「放头文件、保持匿名名字空间」：每个 TU 各拿一份内部链接的副本，只编译自己实际用到的部分，拆分时不必给几十个助手逐个补 `inline`、也不必给它们编新名字；代价是各 TU 重复解析这 750 行（构建时间），换来的是零改名、零行为风险。若将来某个助手被别的模块需要，再单独提成 `namespace scene_detail` 的正常头文件。
+
+**三个坑**：
+1. **切分脚本第二次运行时读到的是已经被切过的源文件**：第一版脚本直接写回 `Scene.cpp`，出问题后重跑时输入只剩 809 行，产出六个空壳（`SceneSelfTest.cpp` 34 行、括号深度全 0）。修法：`git checkout -- src/Scene/Scene.cpp` 复原后，重跑前断言源文件行数 > 6,900。教训：**破坏性脚本先断言输入规模，并且优先「写新文件、最后再替换原名」**。
+2. 助手块夹在成员函数之间（`5308-5408` 的 `updateCharacterAnimation` + `SceneCollisionWorldAdapter`、`5842-5977` 的 `raycastHeightField` + `rayHitsAabb`）：第一版切分把它们同时留在「角色」段的区间里又搬进了头文件 ⇒ `C2084 函数已有主体`、`C2011 类型重定义`、`C2079 使用未定义的 class`。修法：角色段改成 `5123-5307` + `5409-5621` + `5978-6174`，把两块助手精确挖掉。
+3. 匿名名字空间的 `{` 落在提取区间的第一行：头文件里变成 `namespace { {`，于是后面的一切（包括 `Scene::selfTest` 与 `Scene::PendingTerrainBuild`）都掉进匿名名字空间，报 `C2447 缺少函数标题`、`C2888 不能在命名空间 anonymous-namespace 内定义符号`、`C2911 无法在当前范围中声明或定义`。修法：提取内层正文时跳过 `namespace`/`{` 那一行，并在写文件后断言「`{` 数 == `}` 数」。
+
+**验证**：
+- 构建：`ninja -C build-ninja -f build-Release.ninja` 全过。
+- `TinyEngine.exe --selftest 30 --hidden` → exit 0，`[Scene] ECS/spatial selfTest PASS | hierarchy=T*Ry*Rx*Rz*S | grid cells=8`、`[Scene] ECS component selfTest PASS | components=34 | systems=9`、`[Validation] errors=0 warnings=0`、`zero-overhead guard PASS`。
+- `TinyEditor.exe --selftest 30 --hidden` → exit 0，`[Editor] selfTest PASS`、`[RenderGraph] pass bookkeeping PASS | executed=16`、验证层 0/0。
+- `tools/Golden.ps1 -Config Release -Phase p5,p6,p8` → 11/11 PASS（`RESULT: PASS`）。
+
+**收益**：`Scene.cpp` 从 6,928 行降到 809 行；改地形流式逻辑进 1,926 行的 `SceneTerrain.cpp`、改体素进 1,020 行的 `SceneVoxel.cpp`，不再在一万行级文件里翻找。
+
+**教训**：
+1. 破坏性重构脚本要幂等：先读原始内容（或 `git show HEAD:<path>`）再写，别相信「跑一次就好」。
+2. 大文件里夹着的匿名名字空间助手块要在切分前点名列出，否则会同时进两个 TU。
+3. 每次机械切分后都断言括号平衡与行数下界——本轮三次失败全靠这两个断言当场暴露。
