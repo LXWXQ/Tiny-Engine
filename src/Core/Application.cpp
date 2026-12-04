@@ -130,7 +130,9 @@ tiny::resourcestats::setAllocator(vulkanDevice->getVmaAllocator());
 	currentRenderExtent = renderExtent;
 	renderer = std::make_unique<Renderer>(*vulkanDevice, *vulkanSwapchain);
 	// T-04b：两个开关必须成对——「同帧目标合成一张」只在 GPU 侧不再重叠两帧时成立。
-	g_singleFrameTargets = diagnosticsOptions.singleFrameTargets && !diagnosticsOptions.noSingleFrameTargets;
+	// P8-1 第二步：开关的单一来源是注册表（旧 --single-frame-targets / --no-single-frame-targets
+	// 经别名表写入）。这里用「否定式」名字，未注册时 getBool 返回 false == 缺省行为。
+	g_singleFrameTargets = !tiny::cvar::Registry::instance().getBool("r.render.noSingleFrameTargets");
 	const bool serializeFrames = diagnosticsOptions.serializeFrames || (g_singleFrameTargets && !diagnosticsOptions.noSerializeFrames);
 	renderer->setSerializeGraphicsFrames(serializeFrames);
 // T-08：持久场景默认开；--no-gpu-scene-persist 时整条缓冲不建。
@@ -171,9 +173,10 @@ tiny::resourcestats::setAllocator(vulkanDevice->getVmaAllocator());
 // T-04：默认关。--rt-pool 才启用（实测命中率约 25%，空闲图要占 250 MiB 以上）。
 renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 
-	// T-05：Pass 剔除。默认开；--no-pass-cull 是整体回退，--pass-cull-dry-run 只报不跳。
-	renderGraph->setPassCullEnabled(diagnosticsOptions.passCull && !diagnosticsOptions.noPassCull);
-	renderGraph->setPassCullDryRun(diagnosticsOptions.passCullDryRun);
+	// T-05：Pass 剔除。默认关（本引擎暂无「输出无人读」的 Pass）；--pass-cull 打开，
+	// --no-pass-cull 覆盖它，--pass-cull-dry-run 只报不跳。三个开关见 r.render.passCull*（P8-1，决策 145）。
+	renderGraph->setPassCullEnabled(tiny::cvar::Registry::instance().getBool("r.render.passCull"));
+	renderGraph->setPassCullDryRun(tiny::cvar::Registry::instance().getBool("r.render.passCullDryRun"));
 
 	// TM-10：准备阶段并行。先把作业系统注入，再按开关打开 —— 反过来的话第一帧
 	// 会退化成串行（不影响正确性，但统计里会多一个异常值）。
@@ -1074,10 +1077,14 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
         if (shadowPassPtr != nullptr)
             shadowPassPtr->setSceneGpuBatch(geometryPassPtr->getSceneGpuBatch());
         // P6-3（S-M2）：簇剔除总开关，必须在 initAll 之后注入（GeometrySystem 是 Pass::init 里建的）。
-        // 决策 144：--no-merged-buffers / --gpu-scene-force 在带 --scene 时会被场景重建丢掉
-    // （main 的 setter 跑在场景装配之前），这里按请求值再落一次。
-    scene->getSettings().gpuMergedBuffers = gpuMergedBuffersRequested;
-    scene->getSettings().gpuSceneForce = gpuSceneForceRequested;
+        // 决策 144 / 145：这三个设置以前靠 FirstApp 的 Requested 字段转发，带 --scene 时会被
+        // 场景重建覆盖。现在唯一来源是 CVar，这里在装配完成后按注册表再落一次。
+        {
+            const auto& cvarRegistry = tiny::cvar::Registry::instance();
+            scene->getSettings().gpuSceneEnabled = cvarRegistry.getBool("r.gpuscene.enabled");
+            scene->getSettings().gpuSceneForce = cvarRegistry.getBool("r.gpuscene.force");
+            scene->getSettings().gpuMergedBuffers = !cvarRegistry.getBool("r.gpuscene.noMergedBuffers");
+        }
     if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);
         if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
@@ -2248,20 +2255,36 @@ void FirstApp::setSSREnabled(bool enabled)
 	scene->getSettings().ssrEnabled = enabled;
 }
 
+// P8-1 第二步（决策 145）：这三个 setter 只往注册表写值，生效点统一在
+// applyEngineCVars() 与装配后的注入块里读注册表。此前它们各自还持有一个 Requested
+// 字段并靠注入块转发 —— 那条链在决策 144 出过「--scene 重建场景把开关打回缺省」的事故。
+namespace
+{
+void setBoolCVar(const char* name, bool value)
+{
+	std::string error;
+	if (!tiny::cvar::Registry::instance().set(name, value ? "true" : "false", error))
+	{
+		std::fprintf(stderr, "[cvar] %s\n", error.c_str());
+	}
+}
+} // namespace
+
 void FirstApp::setGpuSceneEnabled(bool enabled)
 {
+	setBoolCVar("r.gpuscene.enabled", enabled);
 	scene->getSettings().gpuSceneEnabled = enabled;
 }
 
 void FirstApp::setGpuSceneForced(bool forced)
 {
-	gpuSceneForceRequested = forced;
+	setBoolCVar("r.gpuscene.force", forced);
 	scene->getSettings().gpuSceneForce = forced;
 }
 
 void FirstApp::setGpuMergedBuffers(bool enabled)
 {
-	gpuMergedBuffersRequested = enabled;
+	setBoolCVar("r.gpuscene.noMergedBuffers", !enabled);
 	scene->getSettings().gpuMergedBuffers = enabled;
 }
 
@@ -2356,6 +2379,19 @@ void FirstApp::registerEngineCVars()
                          "P2 探针：GPU 场景提交顺序（0=材质桶序，1=组级前到后深度序，2=组级+组内实例深度序）");
     registry.registerInt("r.meshlet.instances", 1, 1, 1024,
                          "成本模型探针：同簇数下把每簇 instanceCount 乘 N（决策 107，范围 1..1024）");
+    // P8-1 第二步（决策 145）：旧 `--no-xxx` 参数的目标 CVar。旧参数经
+    // `src/Core/LegacyFlags.cpp` 的别名表写进这里，读侧只剩 applyEngineCVars() 与
+    // 少数使用点，不再有「Requested 字段 + 注入块」那条会丢设置的转发链（决策 144 的事故）。
+    registry.registerBool("r.gpuscene.enabled", true, "P2：GPU 场景（实例表持久化 + 打包提交）总开关");
+    registry.registerBool("r.gpuscene.force", false, "P2：强制走 GPU 场景路径（忽略「物体太少不值得」的判定）");
+    registry.registerBool("r.gpuscene.noMergedBuffers", false,
+                          "P2 对照臂：逐模型独立缓冲（决策 108 的倍率基准，等价旧 --no-merged-buffers）");
+    registry.registerBool("r.render.passCull", false,
+                          "T-05：Pass 剔除（本引擎暂无「输出无人读」的 Pass，缺省关，供实验）");
+    registry.registerBool("r.render.passCullDryRun", false, "T-05：只打印会被剔除的 Pass，不真的跳过");
+    registry.registerBool("r.render.noAsyncSplit", false, "T-07：不给渲染图第二段图形命令缓冲，退回单次提交");
+    registry.registerBool("r.render.noSingleFrameTargets", false,
+                          "T-04b：关掉「同帧目标合成一张」，跨帧目标重叠两个帧槽");
 }
 
 void FirstApp::applyEngineCVars()
@@ -2371,6 +2407,15 @@ void FirstApp::applyEngineCVars()
     setVelocityDiffView(registry.getBool("r.debug.velocityDiff"));
 	setVelocityRawView(registry.getBool("r.debug.velocityRaw"));
     setMeshletDebugInstances(static_cast<std::uint32_t>(registry.getInt("r.meshlet.instances")));
+    // P8-1 第二步：这三个设置此前靠 FirstApp 的 Requested 字段 + 注入块转发（决策 144 修过
+    // 一次「被 --scene 的场景重建覆盖」）。现在生效点就是这里：每次 applyEngineCVars() 都从
+    // 注册表重新落一次，setter 只负责往注册表写值。
+    if (scene != nullptr)
+    {
+        scene->getSettings().gpuSceneEnabled = registry.getBool("r.gpuscene.enabled");
+        scene->getSettings().gpuSceneForce = registry.getBool("r.gpuscene.force");
+        scene->getSettings().gpuMergedBuffers = !registry.getBool("r.gpuscene.noMergedBuffers");
+    }
 }
 
 // 决策 130 复核：删掉 setCVar —— 它没有调用点（解析期 app 还没构造），而且只映射 3 个名字，
@@ -3799,7 +3844,10 @@ editorLayer->drawUI();
 // D-1(b)：所有 Pass 把自己的工作声明进渲染图，
 // 屏障、布局转换、vkCmdBeginRendering 全部由渲染图负责。
 // T-07：把第二段图形命令缓冲交给图；--no-async-split 时置空，退回单次提交。
-renderGraph->setSecondaryGraphicsCommandBuffer(diagnosticsOptions.noAsyncSplit ? VK_NULL_HANDLE : renderer->getSecondaryGraphicsCommandBuffer());
+renderGraph->setSecondaryGraphicsCommandBuffer(
+	tiny::cvar::Registry::instance().getBool("r.render.noAsyncSplit")
+		? VK_NULL_HANDLE
+		: renderer->getSecondaryGraphicsCommandBuffer());
 renderGraph->beginFrame(commandBuffer, renderer->getComputeCommandBuffer(), renderer->getCurrentFrameInFlightIndex(), renderer->getFrameNumber());
 // T-06：beginFrame 刚清空黑板，这里挂本帧的交接载荷（生命周期一帧）。
 {

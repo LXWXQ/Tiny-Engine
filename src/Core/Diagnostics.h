@@ -92,11 +92,8 @@ namespace diag
     bool vsm = true;
     // T-09 的整体回退：关掉管线绑定缓存，每次绑定都照发。
     bool noPipelineCache = false;
-    // T-05：Pass 剔除默认关（本引擎暂无「输出无人读」的 Pass）；--pass-cull 打开，
-    // --no-pass-cull 覆盖它，--pass-cull-dry-run 只打印不跳过。
-    bool passCull = false;
-    bool noPassCull = false;
-    bool passCullDryRun = false;
+    // T-05：Pass 剔除的三个开关已迁 CVar（决策 145）：r.render.passCull /
+    // r.render.passCullDryRun，旧参数经 src/Core/LegacyFlags.cpp 的别名表写入。
     // T-04：跨帧 RT 池。默认关 —— 实测只在「尺寸换回旧值」时命中，空闲图要占 250 MiB 以上。
         bool renderTargetPool = false;
         bool statsQueue = false;
@@ -104,7 +101,7 @@ namespace diag
     // 打开用 --gpu-scene-persist（旧开关 --no-gpu-scene-persist 保留为显式回退）。
     bool gpuScenePersist = false;
     bool noGpuScenePersist = false;
-        bool noAsyncSplit = false;
+        // --no-async-split 已迁 CVar r.render.noAsyncSplit（决策 145）。
 // P2 的入场尺子：n 个立方体排成立方格点，走外部实例注入路径。
 uint32_t cubeField = 0;
     // P2 度量：每 N 帧强制重建一次结构，用来取"稳态重建"样本（0 = 关）。
@@ -113,10 +110,9 @@ uint32_t cubeField = 0;
     // P2 第三步的整体回退开关：CPU 不再改写实例区间，GPU 写恒等 remap，
     // 顶点着色器仍走同一段取下标代码 —— 画面应与默认路径逐像素一致。
     bool noInstanceCull = false;
-    // T-04b：同帧目标合成一张。默认开：实测更快（lights-512 +5.4%）且少 15 张图；
-    // 它自带「本帧等上一帧」的等待，用 --no-single-frame-targets 整体回退。
-    bool singleFrameTargets = true;
-    bool noSingleFrameTargets = false;
+    // T-04b：同帧目标合成一张（r.render.noSingleFrameTargets，决策 145 迁 CVar）。
+    // 默认开：实测更快（lights-512 +5.4%）且少 15 张图；旧 --no-single-frame-targets
+    // 经别名表写注册表，这里不再持有字段。
     // T-04b：本帧图形工作等上一帧图形工作完成 —— 让「同帧目标合成一张」成立的前提。
     bool serializeFrames = false;
     // 只用于证明「两帧确实重叠」：故意关掉上面的等待，让跨帧竞争显形（配同步验证层用）。

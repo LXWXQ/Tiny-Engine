@@ -918,3 +918,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 ⇒ P2 剩余差距在 fill 侧；命令数、缓冲重建、剔除阈值、顶点数、着色器参数、深度序、片元着色
 七类假设全部否证。顺带修掉 `--no-merged-buffers` / `--gpu-scene-force` 与 `--scene` 同用时的
 开关失效（`src/Core/Application.{h,cpp}` 的 `*Requested` 补落）。
+
+### ④ 第三十四步：P8-1 第二步 —— 9 个旧参数迁到别名表，开关只剩注册表一个来源（2026-12-04，决策 145）
+
+| 项 | 读数 / 结果 |
+| --- | --- |
+| 迁移范围 | 9 个旧参数 → 7 个 CVar（`r.gpuscene.enabled/force/noMergedBuffers`、`r.render.passCull/passCullDryRun/noAsyncSplit/noSingleFrameTargets`） |
+| 删除的转发链 | `main.cpp` 9 条 `else if`、`Application.h` 2 个 Requested 字段、`Diagnostics.h` 6 个字段 |
+| 自检 | `cvar: 27 checks, 0 failures` + `[legacy] 别名表 PASS \| aliases=9 failures=0` |
+| 开关生效 | 默认打印 `[SceneGpu] merged buffers built`；`--no-merged-buffers` 与 `--set r.gpuscene.noMergedBuffers=true` 都不打印，读数一致（4 draws / 137,024 tri） |
+| 性能回归 | `-Scenario default -Runs 4`：合并缓冲臂 `Geometry 1.2788 ms`、逐模型臂 `1.1387 ms`（决策 143 为 1.2817 / 1.1368，噪声内），差距仍 +12.3% |
+| 自测 | `--meshlet-cull-selftest` PASS；`--selftest 30` → `Validation errors=0 warnings=0` |
+
+⇒ 「加一个开关要改四处」降到「表里加一行」；`main.cpp` 的长链仍剩一百多条分支，表驱动改造仍在 backlog。

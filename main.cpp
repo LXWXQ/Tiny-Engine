@@ -2,6 +2,7 @@
 #include "src/Core/JobSystem.h"
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
+#include "Core/LegacyFlags.h"
 #include "src/Core/Diagnostics.h"
 #include "src/Core/StartupLog.h"
 #include "src/Scene/EntityHandle.h"
@@ -132,11 +133,8 @@ int main(int argc, char** argv)
     bool noSSAO = false;
     bool noWater = false;
     bool noSSR = false;
-    bool noGpuScene = false;
-    bool forceGpuScene = false;
     float gpuSceneMinPixels = 0.0f;
     uint32_t gpuSceneExternal = 0u;
-    bool noMergedBuffers = false;
     bool noHiZ = false;
     bool noShadows = false;
     // P4-6：虚拟阴影图。默认关（CSM 仍是默认路径），--vsm 开、--no-vsm 显式关，
@@ -265,6 +263,22 @@ bool audioSpatialTest = false;
             vsmEnabled = false;
             diagOptions.vsm = false;
             continue;
+        }
+        // P8-1 第二步（决策 145）：旧 --no-xxx 参数统一走别名表 —— 命中就往注册表写值。
+        // 表在 src/Core/LegacyFlags.cpp，新增旧参数只需加一行，不必再往下面那条
+        // else-if 长链里塞分支（那条链已经顶到 MSVC 的 C1061 块嵌套上限）。
+        {
+            bool matched = false;
+            std::string aliasError;
+            if (!tiny::legacy::apply(arg, tiny::cvar::Registry::instance(), matched, aliasError))
+            {
+                std::fprintf(stderr, "[cvar] %s\n", aliasError.c_str());
+                return 2;
+            }
+            if (matched)
+            {
+                continue;
+            }
         }
         // P4-6b：--scene 同样走早退块 —— 那条 else-if 链再加分支就是 C1061。
         if (arg == "--scene" && i + 1 < argc)
@@ -411,7 +425,12 @@ bool audioSpatialTest = false;
         std::string report;
         const bool ok = tiny::cvar::Registry::selfTest(report);
         std::fputs(report.c_str(), ok ? stdout : stderr);
-        return ok ? 0 : 1;
+        // P8-1 第二步（决策 145）：旧开关别名表也要自检 —— 目标 CVar 必须已注册为 Bool，
+        // 且「写进去」必须真的改变读回值（同目标 CVar 的两条相反表项各用一份临时注册表）。
+        std::string aliasReport;
+        const bool aliasOk = tiny::legacy::selfTest(aliasReport);
+        std::fputs(aliasReport.c_str(), aliasOk ? stdout : stderr);
+        return (ok && aliasOk) ? 0 : 1;
     }
     if (arg == "--set" && i + 1 < argc)
     {
@@ -464,9 +483,6 @@ bool audioSpatialTest = false;
     else if (arg == "--motion-blur-matrix") diagOptions.motionBlurMatrix = true;
         else if (arg == "--no-water") noWater = true;
         else if (arg == "--no-ssr")   noSSR = true;
-        else if (arg == "--no-gpu-scene") noGpuScene = true;
-        else if (arg == "--gpu-scene") forceGpuScene = true;
-        else if (arg == "--no-merged-buffers") noMergedBuffers = true;
         else if (arg == "--no-hiz") noHiZ = true;
         else if (arg == "--no-shadows") noShadows = true;
         else if (arg == "--no-shadow-batch") noShadowBatch = true;
@@ -638,14 +654,10 @@ bool audioSpatialTest = false;
         else if (arg == "--stats-shadow-timing") diagOptions.statsShadowTiming = true;
         else if (arg == "--page-alloc-selftest") diagOptions.pageAllocSelftest = true;
         else if (arg == "--no-pipeline-cache") diagOptions.noPipelineCache = true;
-        else if (arg == "--pass-cull") diagOptions.passCull = true;
-        else if (arg == "--no-pass-cull") diagOptions.noPassCull = true;
-        else if (arg == "--pass-cull-dry-run") diagOptions.passCullDryRun = true;
         else if (arg == "--rt-pool") diagOptions.renderTargetPool = true;
         else if (arg == "--stats-queue") diagOptions.statsQueue = true;
 else if (arg == "--no-gpu-scene-persist") diagOptions.noGpuScenePersist = true;
         else if (arg == "--gpu-scene-persist") diagOptions.gpuScenePersist = true;
-        else if (arg == "--no-async-split") diagOptions.noAsyncSplit = true;
 else if (arg == "--cube-field")
 {
 uint32_t value = 0u;
@@ -656,8 +668,6 @@ diagOptions.cubeField = value;
         else if (arg == "--rebuild-structure") diagOptions.rebuildStructure = static_cast<uint32_t>(std::stoul(argv[++i]));
         else if (arg == "--cube-field-motion") diagOptions.cubeFieldMotion = static_cast<uint32_t>(std::stoul(argv[++i]));
         else if (arg == "--no-instance-cull") diagOptions.noInstanceCull = true;
-                else if (arg == "--single-frame-targets") diagOptions.singleFrameTargets = true;
-        else if (arg == "--no-single-frame-targets") diagOptions.noSingleFrameTargets = true;
                 else if (arg == "--serialize-frames") diagOptions.serializeFrames = true;
         else if (arg == "--no-serialize-frames") diagOptions.noSerializeFrames = true;
         else if (arg == "--clustered-lighting") diagOptions.clusteredLighting = true;
@@ -1071,9 +1081,6 @@ diagOptions.cubeField = value;
     if (diagOptions.motionBlurMatrix) app.setMotionBlurMatrix(true);
         if (noWater) app.setWaterEnabled(false);
         if (noSSR) app.setSSREnabled(false);
-        if (noGpuScene) app.setGpuSceneEnabled(false);
-        if (forceGpuScene) app.setGpuSceneForced(true);
-        if (noMergedBuffers) app.setGpuMergedBuffers(false);
         if (noHiZ) app.setHiZEnabled(false);   // 兼容：Hi-Z 已退役（决策 109）
     if (meshletCull) app.setMeshletCullEnabled(true);
     // 决策 129：--set 的赋值与上面的专用开关走同一条应用路径，所以「专用开关能做的事，

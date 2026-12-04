@@ -1129,3 +1129,18 @@ return」的廉价片元：两条臂只各快 0.04 ms，差距从 +12.7% 变成 
 场景仍差 +12.6%，天空盒被排除。
 
 结论：P2 提交侧的最优化空间已经用尽（七类假设全否证），要再往下需要硬件计数或片段计数探针。
+
+## ④ 第三十四步：P8-1 第二步 —— 旧命令行开关改走别名表（2026-12-04，决策 145）
+
+`src/Core/LegacyFlags.{h,cpp}` 引入一张 `{flag, cvar, value, note}` 别名表：旧 `--no-xxx` 参数
+只是往 CVar 注册表写值，与 `--set` 完全同路。本轮迁移 9 个参数（`--no-merged-buffers`、
+`--gpu-scene`、`--no-gpu-scene`、`--pass-cull`、`--no-pass-cull`、`--pass-cull-dry-run`、
+`--no-async-split`、`--single-frame-targets`、`--no-single-frame-targets`）到 7 个 CVar。
+
+连带删掉决策 144 出过事故的那条转发链：`main.cpp` 的 9 条 `else if`、`Application.h` 的两个
+Requested 字段、`Diagnostics.h` 的六个字段；读侧只剩「注册表 + 少数使用点」。`applyEngineCVars()`
+与装配后的注入块每次都按注册表落一次，场景重建再也打不回缺省值。
+
+自检新增别名表一项（`--cvar-selftest` 输出 `[legacy] 别名表 PASS | aliases=9 failures=0`），
+自检给每个表项单独造注册表，避免「同一 CVar 两条相反表项」互相掩盖。性能无回归：`default`
+基准合并缓冲臂 `1.2788 ms`、逐模型臂 `1.1387 ms`，与决策 143 一致。

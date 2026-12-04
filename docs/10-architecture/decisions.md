@@ -6054,3 +6054,78 @@ P2「GPU 提交路径回归」的剩余 +12.6% 在 fill 侧。提交侧能动的
    无用功。
 3. 探针要能自证：廉价片元探针同时去掉了 alpha-mask 的 `discard`，两条臂同等受影响，读数仍可比；
    只改一条臂就会引入混淆。
+
+## 决策 145：P8-1 第二步 —— 旧 `--no-xxx` 参数改走别名表，开关只剩「注册表」一个来源（2026-12-04）
+
+### 背景
+
+决策 129/130 把 CVar 注册表树了起来，meshlet 的七个开关已经迁完，但**其余一百多个命令行参数
+仍在 `main.cpp` 里各自解析**。这条路线有两个已经发生的代价：
+
+1. **`C1061: 块嵌套太深`**：`main.cpp` 的 `else if` 长链有三百多个分支，已经顶到 MSVC 的块嵌套
+   上限。决策 142 加 `--camera-pan` 时，连「单语句 else-if」都编译不过，只能挪成链前的早退块。
+2. **「Requested 字段 + 注入块」转发链会丢设置**：`--no-merged-buffers` 在带 `--scene` 时被场景
+   重建覆盖（决策 144 的假读数就是这么来的）。加一个开关要同时改 `main.cpp` 的解析、
+   `Application.h` 的 Requested 字段、`Application.cpp` 的 setter 与注入块 —— 漏一处就是静默失效。
+
+### 做法
+
+新增 `src/Core/LegacyFlags.{h,cpp}`（`src/` 走 `GLOB_RECURSE`，不用改 `CMakeLists.txt`）：
+一张 `{flag, cvar, value, note}` 表 + `apply()` + `selfTest()`。旧参数只是**往注册表写值**，
+与 `--set` 走完全同一条路径。本轮迁了 9 个参数到 7 个 CVar：
+
+| 旧参数 | CVar |
+| --- | --- |
+| `--no-merged-buffers` | `r.gpuscene.noMergedBuffers=true` |
+| `--gpu-scene` | `r.gpuscene.force=true` |
+| `--no-gpu-scene` | `r.gpuscene.enabled=false` |
+| `--pass-cull` / `--no-pass-cull` | `r.render.passCull=true/false` |
+| `--pass-cull-dry-run` | `r.render.passCullDryRun=true` |
+| `--no-async-split` | `r.render.noAsyncSplit=true` |
+| `--single-frame-targets` / `--no-single-frame-targets` | `r.render.noSingleFrameTargets=false/true` |
+
+同时把转发链整条删掉：
+
+- `main.cpp`：解析链里删掉这 9 条 `else if`（每个开关一行表项取代），改由循环开头的早退块
+  `tiny::legacy::apply(...)` 统一处理；坏值当场 `return 2`（沿用决策 130 复核的口径）。
+- `src/Core/Application.cpp`：读侧统一 —— `g_singleFrameTargets` 读 `r.render.noSingleFrameTargets`、
+  `setPassCullEnabled`/`setPassCullDryRun` 读 `r.render.passCull*`、`setSecondaryGraphicsCommandBuffer`
+  读 `r.render.noAsyncSplit`、装配后的注入块读 `r.gpuscene.*`；三个 setter 改成「写 CVar + 写设置」，
+  `applyEngineCVars()` 也按注册表落一次。
+- `src/Core/Application.h`：删 `gpuMergedBuffersRequested` / `gpuSceneForceRequested`。
+- `src/Core/Diagnostics.h`：删 `passCull` / `noPassCull` / `passCullDryRun` / `noAsyncSplit` /
+  `singleFrameTargets` / `noSingleFrameTargets` 六个字段。
+- `src/Core/CliCatalog.cpp`：六条说明补上「P8-1：等价 `--set r.xxx=…`」。
+
+命名上，凡是**缺省为真**的开关都用否定式名字（`noSingleFrameTargets` / `noAsyncSplit` /
+`noMergedBuffers`）：`Registry::getBool()` 对未注册的名字返回 `false`，否定式保证「没登记」时
+行为等于缺省值，不会静默关掉一个默认开启的功能。
+
+### 验证
+
+- `--cvar-selftest`：`cvar: 27 checks, 0 failures` + `[legacy] 别名表 PASS | aliases=9 failures=0`
+  （10 行逐项 `[ok]`，含「未知名不命中」）。自检给每个表项单独造一份临时注册表，并把目标 CVar
+  的缺省值设成与表项声明相反 —— 否则同一 CVar 的两条相反表项总有一条无法自证「写入生效」。
+- 开关真的生效（决策 144 的判据：telemetry / 日志必须随开关变化）：
+  `--scene tools\scenes\probe\m145-plain-sphere.scene.json` 默认打印
+  `[SceneGpu] merged buffers built | vertices=4225 indices=24576`，加 `--no-merged-buffers` 后
+  **不再打印**；`--set r.gpuscene.noMergedBuffers=true` 与旧参数读数一致（4 draws / 137,024 tri）。
+- 四个开关（`--pass-cull` / `--no-async-split` / `--single-frame-targets` / `--no-single-frame-targets`）
+  各跑 20 帧：`[Validation] errors=0 warnings=0`、`zero-overhead guard PASS`。
+- 性能无回归（`-Scenario default -Runs 4`）：合并缓冲臂 `Geometry 1.2788 ms`、`--no-merged-buffers`
+  臂 `1.1387 ms`，与决策 143 的 `1.2817 / 1.1368` 在噪声内一致，差距仍是 +12.3%（fill 侧）。
+- `--meshlet-cull-selftest` PASS；`--selftest 30` → `Validation errors=0 warnings=0`。
+
+### 代价
+
+一行表项 + 一个 CVar 注册，取代「解析 + Requested 字段 + setter + 注入块」四处改动；`main.cpp`
+的长链少了 9 个分支（仍是 C1061 风险区，表驱动改造见 backlog）。
+
+### 教训
+
+1. **一个开关只能有一个真相来源**。「解析处 + Requested 字段 + 注入块 + setter」是四条路，任何
+   一条被场景重建、热重载或测试路径绕过就是静默失效。
+2. **自检要能证伪自己**：共享注册表时同名 Bool 重复注册不覆盖当前值，两条方向相反的表项里
+   必有一条读回值与缺省相同 —— 这种自检会静默通过，必须给每个表项单独造环境。
+3. 迁参数时先核对「缺省为真/为假」，再决定 CVar 用肯定式还是否定式；`getBool()` 对未知名返回
+   `false`，否定式是唯一安全写法。
