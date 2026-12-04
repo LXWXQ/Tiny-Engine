@@ -47,10 +47,21 @@ Set-Location $repoRoot
 $cameraStandard = "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765"
 $cameraElevated = "-4.6485233,20,0.0523994,0.3507974,-17.3302765"
 
-$sceneLarge = "build\assets\p6-2m.scene.json"
-$sceneEmpty = "build\assets\p6-empty.scene.json"
-$meshLarge = "build\meshlet\p6-2m.idx"
-$meshTeapot = "build\meshlet\teapot_v2.idx"
+# P8-4 (decision 149): generated assets live in build-ninja\golden-assets, because
+# tools\Validate.ps1 wipes build\ before every run - that used to delete the 2M
+# triangle asset and silently make every p6 preset unrenderable. build\ stays as a
+# fallback for trees that were prepared the old way. The one owner of how these are
+# produced is tools\PrepareGoldenAssets.ps1.
+$assetRoot = "build-ninja\golden-assets"
+function Resolve-Asset([string]$Preferred, [string]$Fallback) {
+    if (Test-Path -LiteralPath $Preferred) { return $Preferred }
+    if (Test-Path -LiteralPath $Fallback) { return $Fallback }
+    return $Preferred
+}
+$sceneLarge = Resolve-Asset (Join-Path $assetRoot "p6-2m.scene.json") "build\assets\p6-2m.scene.json"
+$sceneEmpty = Resolve-Asset (Join-Path $assetRoot "p6-empty.scene.json") "build\assets\p6-empty.scene.json"
+$meshLarge = Resolve-Asset (Join-Path $assetRoot "p6-2m.idx") "build\meshlet\p6-2m.idx"
+$meshTeapot = Resolve-Asset (Join-Path $assetRoot "teapot_v2.idx") "build\meshlet\teapot_v2.idx"
 
 # Preset name -> scene + engine flags. Keep names stable: goldens are keyed by
 # them (build\golden\<preset>.png).
@@ -102,7 +113,10 @@ if (-not [string]::IsNullOrWhiteSpace($VulkanSdk)) { $env:VULKAN_SDK = $VulkanSd
 
 # Resolve executable: honour the requested config, but fall back to the real
 # build tree so a plain "tools/Screenshot.ps1 -Frame 60" keeps working.
-$exe = Join-Path $repoRoot (Join-Path $BuildDir (Join-Path $Config "TinyEngine.exe"))
+# -BuildDir may be handed in absolute (tools\Validate.ps1 does that); Join-Path with an
+# absolute second argument used to produce "<repo>\C:\...\build\Debug\TinyEngine.exe".
+$buildRoot = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repoRoot $BuildDir }
+$exe = Join-Path $buildRoot (Join-Path $Config "TinyEngine.exe")
 if (-not (Test-Path -LiteralPath $exe)) {
     $fallback = Join-Path $repoRoot "build-ninja\Release\TinyEngine.exe"
     if (Test-Path -LiteralPath $fallback) {
@@ -143,11 +157,16 @@ else {
     $engineArgs += @("--set", "r.ui.panels=false")
 }
 $engineArgs += @("--scene", $Scene, "--camera", $Camera)
+if ($null -ne $ExtraArgs -and $ExtraArgs.Count -gt 0) {
+    # P8-4: these used to be declared and documented but never forwarded, so a
+    # manual (non-preset) capture silently dropped every extra engine flag.
+    $engineArgs += @($ExtraArgs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+}
 
 if ([string]::IsNullOrWhiteSpace($Out)) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $tag = if ([string]::IsNullOrWhiteSpace($Preset)) { "manual" } else { $Preset }
-    $dir = Join-Path $repoRoot (Join-Path $BuildDir "screenshots")
+    $dir = Join-Path $buildRoot "screenshots"
     New-Item -ItemType Directory -Force $dir | Out-Null
     $Out = Join-Path $dir "$stamp-$tag.png"
 }

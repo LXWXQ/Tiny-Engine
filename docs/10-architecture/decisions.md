@@ -6269,3 +6269,43 @@ plan 的 P8 验收写的是「实现一个新的后处理特性（如胶片颗�
 1. 扩展的生命周期要短于 `Device`；任何在析构里 `vkDestroy*` 的写法都要先问「谁先死」——成员对象的析构也算析构。
 2. 「关闭时与旧版逐字节一致」比「打开时有效果」更值钱：它是这个口子敢留在主链上的理由。
 3. 端到端验证要盯日志里的锚点（如「资源已创建」）—— 只看 `Validation 0/0` 会把「根本没跑」当成「跑得很好」。
+
+## 决策 149：P8-4 第一步 —— 分阶段金标回归，一条命令锁一个阶段的画
+
+**背景。** `docs/80-roadmap/ue-borrowing-plan.md:747` 要求「每阶段一条命令生成 `build/golden/<phase>/` 并出 diff」。工具其实都在（决策 131 的 `tools/image_diff.py`、决策 133 的 `tools/Screenshot.ps1` 预设与 `-Golden`、决策 134 的运行时模式让截图逐位可复现），但**用例表住在 `tools/Validate.ps1` 里**、金标平铺在 `tools/golden/*.png`，只能整批跑；而且那张表和实际金标已经漂了 —— `p6-empty-teapot` 预设指向的 `build\\meshlet\\teapot_v2.idx` 根本不存在，用例照样「跑完」，出来的是空画面（这个假绿灯直到本轮逐案 diff 才暴露）。
+
+**做法（新增 2 个脚本 + 1 个目录约定 + 4 处修正）。**
+
+1. 新增 `tools/Golden.ps1`：`-Phase <p5|p6|p8|all> [-Update | -Diff] [-Only <case>] [-PrepareAssets] [-KeepEngineConfig] [-CaptureDir] [-ListCases]`。用例表内嵌（`Name` + `Preset` 或 `Scene`/`Camera`/`Extra` + 每案容差 `MaxMean`/`MaxOver8`）：采集交给 `Screenshot.ps1`（预设的唯一来源），比对交给 `image_diff.py`（全分辨率、洞与着色分开数）。`-Update` 写金标，缺省 diff，逐案打 `PASS`/`FAIL`/`NO-GOLDEN`/`NO-SCENE`/`CAPTURE-FAIL`，末行 `mode=diff cases=11 updated=0 passed=11 failed=0`，有任何非 PASS 退出码 1。
+2. 金标按阶段分目录：`tools/golden/p6/*.png`（六张原金标 `git mv` 进来）、`tools/golden/p5/`、`tools/golden/p8/`。
+3. 用例表 11 条 —— **p6**：`p6-2m-plain` / `p6-2m-replace` / `p6-2m-lod2` / `p6-2m-lodbase8` / `p6-multi-replace` / `p6-empty-teapot`（守 meshlet 三臂与 LOD 两档）；**p5**：`p5-helmet-still` / `p5-helmet-pan1`（守决策 142 的 `--camera-pan`）；**p8**：`p8-film-grain-off` / `p8-film-grain`（守决策 148 的 `PresentSourceOverride` 置换点）/ `p8-velocity-diff`（守 `r.debug.velocityDiff`）。
+4. 生成资产搬家：p6 用例要 `build\\assets\\p6-2m.*` 与 `build\\meshlet\\*.idx`（合计 116 MB），而 `tools/Validate.ps1:43-46` 在非增量构建前会 `Remove-Item build -Recurse` —— 本轮真被删过一次，金标随即无法渲染。新增 `tools/PrepareGoldenAssets.ps1` 作为唯一生产者，产物固定落在 `build-ninja/golden-assets/`（`p6-2m.obj`、`p6-2m.scene.json`、`p6-2m.idx`、`p6-empty.scene.json`、`teapot_v2.idx`，连 `meshlet_split.exe` 一起），`Screenshot.ps1` 的资产解析优先读它、回退旧路径。
+5. `tools/Validate.ps1` 的 `p8-golden-diff` 不再自带用例表，改为调用 `Golden.ps1`（单一 owner），只保留 `p8-golden-selftest`（同预设连拍零容差）守「截图本身可复现」。
+6. 复现性护栏：每次采集前把 `config/engine.json` 从索引还原（`-KeepEngineConfig` 可关）—— 引擎每次退出都会回写它（相机位姿 + 它自己的开关），金标不该依赖上一次运行留下的状态。
+
+**读数（Release / 1920×1080）。**
+
+| 组 | 用例 | 结果 |
+|---|---|---|
+| p6 | 六条 meshlet/LOD 预设 | 6/6 PASS，`mean=0.0000`（逐位一致） |
+| p5 | 静止 / 1 px 摇镜 | 2/2 PASS，`mean=0.0000` |
+| p8 | 颗粒关 / 颗粒 0.2 / 速度差视图 | 3/3 PASS，`mean=0.0000` |
+| 合计 | 11 条 | `passed=11 failed=0`，37 s（含 11 次进程启动） |
+
+- **负测试（仪器要能证伪自己）**：把 `p8-film-grain-off.png` 冒充 `p8-film-grain.png` 后 `-Phase p8 -Only p8-film-grain` → `FAIL mean 23.8415 > 1.0000`、退出码 1；恢复金标立刻回到 PASS。
+- **集成**：`tools/Validate.ps1 -Only p8-golden-diff -NoBuild -Incremental` → `[golden] mode=diff cases=11 passed=11` + `PASS p8-golden-diff (all phases)`（该路径 106 s，因为 Validate 传的是 Debug 配置、靠回退到 `build-ninja\\Release\\TinyEngine.exe`）。
+- 视觉抽检：`tools/golden/p6/p6-empty-teapot.png` 是茶壶（8/2/1 簇的粗层，不再是空画面）；`tools/golden/p8/p8-film-grain.png` 颗粒满屏、几何与云完好。
+
+**本轮修掉的四个工具 bug（都不是本轮新写的代码）。**
+
+1. `tools/Screenshot.ps1` 的 `-ExtraArgs` 声明了、注释里也写了支持，但**从没转发给引擎** ⇒ 手工（非预设）截图会静默丢掉所有额外开关；这一条直接导致 `p8-film-grain` 一开始拍成「颗粒关」的画面。
+2. `powershell -File script -ExtraArgs a b` 会把数组**打散成独立参数**，子进程把 `r.ext.grain=false` 绑到 `-Preset`（`Unknown preset 'r.ext.grain=false'`）。改成同进程 `&` 调用并显式读 `$LASTEXITCODE`（脚本里的 `exit` 只结束该脚本）。
+3. `$ErrorActionPreference = "Stop"` 下原生命令往 stderr 写一行就抛 `NativeCommandError`，`image_diff.py` 的「超容差」失败因此被记成退出码 2（状态显示 `DIFF-ERROR` 而非 `FAIL`）。只在这次调用前后临时放宽。
+4. `-BuildDir` 传绝对路径时 `Join-Path $repoRoot` 拼出 `<repo>\\C:\\...\\build\\Debug\\TinyEngine.exe`（`Validate.ps1` 就是这么传的）。
+
+**代价与教训。**
+
+1. 金标必须能被一条命令**重建**，否则「资产被清」「预设指向不存在的文件」这类事件会让回归静默失效 —— 现在缺场景、缺金标、采集失败各有一种明确状态。
+2. `powershell -File` 不传数组；多 token 参数要么同进程调用，要么走 `-Command`。这条在决策 130 与决策 142 各踩一次，这是第三次。
+3. 工具脚本里用「退出码 + stderr 文本」双通道判断原生命令结果时，先确认 `$ErrorActionPreference` 不会把 stderr 变成异常。
+4. 金标用例必须确定性：最初把「统计面板截图」放进 p8（想守决策 146 的 HUD），面板里有 fps / 计时数字，两次运行必然不同，只能换成速度差视图。凡是要进金标的东西，先问「它每次输出的字节一样吗」。

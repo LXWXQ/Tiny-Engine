@@ -20,6 +20,8 @@ updated: 2026-10-30
 | 深度校验 | `tools/DeepValidation.ps1` | `summary.json`（sync / bp / gpuav / printf 各自结果） |
 | 基线比对 | `tools/Baseline.ps1 -Action Save/Diff` | `build/baseline/<name>/`（GPU 时间 / 验证层 / 视觉三维度） |
 | 截图 + 金标准 diff | `tools/Screenshot.ps1` | PNG + 差异分数 |
+| 分阶段金标回归 | `tools/Golden.ps1 -Phase p6` | `tools/golden/<phase>/<case>.png` + `build-ninja/golden-run/<phase>/<case>.diff.png`（逐案 PASS/FAIL，有失败退出码 1） |
+| 金标生成资产 | `tools/PrepareGoldenAssets.ps1` | `build-ninja/golden-assets/`（2M 三角形 `.obj`/`.scene.json` + 两个 `.idx`；`Validate.ps1` 清 `build/` 不会删） |
 | RenderDoc CLI 抓帧 | `tools/Capture.ps1` | `.rdc` |
 | 依赖安装 | `tools/SetupDependencies.ps1` | `3rdParty/` |
 | 剖析依赖安装 | `tools/SetupProfiling.ps1` | `3rdParty/tracy`、`3rdParty/renderdoc/renderdoc_app.h` |

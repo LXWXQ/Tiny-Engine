@@ -1,0 +1,308 @@
+[CmdletBinding()]
+param(
+    [string]$Phase = "",
+    [switch]$Update,
+    [switch]$Diff,
+    [string]$BuildDir = "build",
+    [string]$Config = "Release",
+    [string]$Only = "",
+    [string]$Python = "",
+    [string]$CaptureDir = "",
+    [double]$MaxMeanDiff = 1.0,
+    [double]$MaxOver8Percent = 0.5,
+    [int]$Frame = 40,
+    [switch]$KeepEngineConfig,
+    [switch]$PrepareAssets,
+    [switch]$ListCases,
+    [string]$VulkanSdk = $env:VULKAN_SDK
+)
+
+# ---------------------------------------------------------------------------
+# Stage-scoped golden-image regression (P8-4, decision 149).
+#
+#   tools\Golden.ps1 -Phase p8 -Update      regenerate tools\golden\p8\*.png
+#   tools\Golden.ps1 -Phase p6              compare against the goldens
+#   tools\Golden.ps1                        every phase
+#   tools\Golden.ps1 -ListCases             show the case table
+#
+# Every case is one named preset (or an explicit scene + camera + extra args)
+# rendered through tools\Screenshot.ps1, which owns the single source of truth
+# for presets and for how a frame is captured (runtime mode, panels off).
+# Comparison goes through tools\image_diff.py: it looks at every pixel and
+# separates shading differences from new holes, so a tolerance can be stated in
+# "mean channel difference" without hiding pinholes (decision 126).
+#
+# Goldens are keyed by phase + case name: tools\golden\<phase>\<case>.png.
+# Captures go to <CaptureDir>\<phase>\<case>.png (default build-ninja\golden-run),
+# so a failing run leaves the PNG and the amplified diff next to each other.
+#
+# ASCII-only on purpose: Windows PowerShell 5.1 reads .ps1 without a BOM as ANSI.
+# ---------------------------------------------------------------------------
+
+$ErrorActionPreference = "Stop"
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $repoRoot
+
+$screenshotScript = Join-Path $repoRoot "tools\Screenshot.ps1"
+$diffScript = Join-Path $repoRoot "tools\image_diff.py"
+if (-not (Test-Path -LiteralPath $screenshotScript)) { throw "missing $screenshotScript" }
+if (-not (Test-Path -LiteralPath $diffScript)) { throw "missing $diffScript" }
+
+if ([string]::IsNullOrWhiteSpace($VulkanSdk)) { $VulkanSdk = $env:VULKAN_SDK } else { $env:VULKAN_SDK = $VulkanSdk }
+
+$sceneHelmet = "tools\scenes\probe\m141-temporal-accum.scene.json"
+$cameraHelmet = "0,1,4.2,0,210"
+
+# Phase table. Each case: Name (golden file stem), then either Preset (resolved by
+# Screenshot.ps1) or Scene/Camera/Extra (manual capture), plus tolerances.
+# Tolerances are mean channel difference in 0..255 and percent of pixels over the
+# 8-level threshold; both are per case so a 2M-triangle meshlet shot can be looser
+# than a small extension shot.
+$cases = [ordered]@{
+    "p6" = @(
+        @{ Name = "p6-2m-plain";          Preset = "p6-2m-plain";           MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p6-2m-replace";        Preset = "p6-2m-replace";         MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p6-2m-lod2";           Preset = "p6-2m-lod2";            MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p6-2m-lodbase8";       Preset = "p6-2m-lodbase8";        MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p6-multi-replace";     Preset = "p6-multi-replace";      MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p6-empty-teapot";      Preset = "p6-empty-teapot";       MaxMean = 1.0; MaxOver8 = 0.5 }
+    )
+    "p5" = @(
+        @{ Name = "p5-helmet-still";      Scene = $sceneHelmet; Camera = $cameraHelmet; MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p5-helmet-pan1";       Scene = $sceneHelmet; Camera = $cameraHelmet; Extra = @("--camera-pan", "1"); MaxMean = 1.0; MaxOver8 = 0.5 }
+    )
+    "p8" = @(
+        @{ Name = "p8-film-grain-off";    Scene = $sceneHelmet; Camera = $cameraHelmet; Extra = @("--set", "r.ext.grain=false"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p8-film-grain";        Scene = $sceneHelmet; Camera = $cameraHelmet; Extra = @("--set", "r.ext.grain=true", "--set", "r.ext.grain.strength=0.2"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p8-velocity-diff";     Scene = $sceneHelmet; Camera = $cameraHelmet; Extra = @("--set", "r.debug.velocityDiff=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
+    )
+}
+
+function Show-Cases {
+    foreach ($phase in $cases.Keys) {
+        foreach ($case in $cases[$phase]) {
+            $kind = if ($case.Preset) { "preset=$($case.Preset)" } else { "scene=$($case.Scene)" }
+            Write-Host ("  {0,-4} {1,-20} {2}" -f $phase, $case.Name, $kind)
+        }
+    }
+}
+
+if ($ListCases) {
+    Write-Host "[golden] cases:"
+    Show-Cases
+    exit 0
+}
+
+$phases = @()
+if ([string]::IsNullOrWhiteSpace($Phase)) {
+    $phases = @($cases.Keys)
+}
+else {
+    foreach ($requested in ($Phase -split "[,;]")) {
+        $name = $requested.Trim()
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        if (-not $cases.Contains($name)) {
+            throw ("Unknown phase '$name'. Known: " + (@($cases.Keys) -join ", ") + " (see -ListCases)")
+        }
+        $phases += $name
+    }
+}
+if ($phases.Count -eq 0) { throw "No phase selected." }
+if ($Update -and $Diff) { throw "-Update and -Diff are mutually exclusive (omit both to diff)." }
+
+$mode = if ($Update) { "update" } else { "diff" }
+$goldenRoot = Join-Path $repoRoot "tools\golden"
+if ([string]::IsNullOrWhiteSpace($CaptureDir)) {
+    $CaptureDir = Join-Path $repoRoot "build-ninja\golden-run"
+}
+elseif (-not [IO.Path]::IsPathRooted($CaptureDir)) {
+    $CaptureDir = Join-Path $repoRoot $CaptureDir
+}
+
+function Reset-EngineConfig {
+    # config/engine.json is rewritten by the engine on every exit (camera pose and
+    # the toggles it owns). A golden must not depend on what the last run left
+    # behind, so the tracked copy is restored before each capture. Use
+    # -KeepEngineConfig when you are deliberately measuring a drifted config.
+    $configPath = Join-Path $repoRoot "config\engine.json"
+    if (-not (Test-Path -LiteralPath $configPath)) { return }
+    $status = & git -C $repoRoot status --porcelain -- config/engine.json 2>$null
+    if ([string]::IsNullOrWhiteSpace(($status -join ""))) { return }
+    & git -C $repoRoot checkout -- config/engine.json 2>$null | Out-Null
+    Write-Host "[golden] config/engine.json restored from index (use -KeepEngineConfig to skip)"
+}
+
+function Resolve-Python {
+    param([string]$Explicit)
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) { return $Explicit }
+    if (-not [string]::IsNullOrWhiteSpace($env:DSH_PYTHON)) { return $env:DSH_PYTHON }
+    foreach ($candidate in @("python", "python3")) {
+        $found = Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($found) { return $found.Source }
+    }
+    $bundled = "C:\Users\Admin\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+    if (Test-Path -LiteralPath $bundled) { return $bundled }
+    return ""
+}
+
+$pythonExe = ""
+if ($mode -eq "diff") {
+    $pythonExe = Resolve-Python -Explicit $Python
+    if ([string]::IsNullOrWhiteSpace($pythonExe)) {
+        throw "Diff mode needs Python with Pillow + numpy (set -Python or DSH_PYTHON)."
+    }
+}
+
+$powerShellExe = (Get-Process -Id $PID).Path
+if ([string]::IsNullOrWhiteSpace($powerShellExe)) { $powerShellExe = "powershell.exe" }
+
+$onlyList = @()
+if (-not [string]::IsNullOrWhiteSpace($Only)) {
+    $onlyList = @($Only -split "[,;]" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+if ($PrepareAssets) {
+    # Generated p6 assets (2M-triangle .obj/.scene.json + split .idx) live outside the
+    # git tree, so a fresh clone or a tools\Validate.ps1 clean needs them rebuilt once.
+    $prepareScript = Join-Path $repoRoot "tools\PrepareGoldenAssets.ps1"
+    Write-Host "[golden] preparing generated assets"
+    & $powerShellExe -NoProfile -ExecutionPolicy Bypass -File $prepareScript | ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE -ne 0) { throw "asset preparation failed ($LASTEXITCODE); run tools\PrepareGoldenAssets.ps1 by hand" }
+}
+
+$results = @()
+$started = Get-Date
+
+foreach ($phase in $phases) {
+    $caseList = @($cases[$phase])
+    if ($onlyList.Count -gt 0) {
+        $caseList = @($caseList | Where-Object { $onlyList -contains $_.Name })
+        if ($caseList.Count -eq 0) {
+            Write-Host "[golden] $phase : no case matched -Only"
+            continue
+        }
+    }
+    $goldenDir = Join-Path $goldenRoot $phase
+    $runDir = Join-Path $CaptureDir $phase
+    New-Item -ItemType Directory -Force $goldenDir | Out-Null
+    New-Item -ItemType Directory -Force $runDir | Out-Null
+
+    foreach ($case in $caseList) {
+        $name = $case.Name
+        $goldenPath = Join-Path $goldenDir ($name + ".png")
+        $target = if ($mode -eq "update") { $goldenPath } else { Join-Path $runDir ($name + ".png") }
+        $splat = @{
+            BuildDir = $BuildDir
+            Config   = $Config
+            Out      = $target
+            Mode     = "runtime"
+            Frame    = $Frame
+        }
+        if ($case.Preset) { $splat.Preset = $case.Preset }
+        else {
+            $splat.Scene = $case.Scene
+            $splat.Camera = $case.Camera
+            if ($case.Scene -and -not (Test-Path -LiteralPath (Join-Path $repoRoot $case.Scene))) {
+                $results += [pscustomobject]@{ Phase = $phase; Case = $name; Status = "NO-SCENE"; Detail = "missing $($case.Scene)"; Seconds = 0.0 }
+                continue
+            }
+        }
+        if ($case.Extra) { $splat.ExtraArgs = @($case.Extra) }
+        if ($case.Frame) { $splat.Frame = [int]$case.Frame }
+
+        if (-not $KeepEngineConfig) { Reset-EngineConfig }
+        Write-Host ("[golden] {0}/{1} capturing ({2})" -f $phase, $name, $mode)
+        # In-process call on purpose: "powershell -File script -ExtraArgs a b" flattens
+        # the array into separate arguments, so the child bound the flags to the wrong
+        # parameters (an early version died with "Unknown preset 'r.ext.grain=false'").
+        # Screenshot.ps1 only ever exits 0/1, and "exit" inside a called script returns
+        # to this one, so the exit code has to be read from $LASTEXITCODE.
+        $captureCode = 0
+        try {
+            & $screenshotScript @splat | ForEach-Object { Write-Host "  $_" }
+            $captureCode = $LASTEXITCODE
+        }
+        catch {
+            Write-Host ("  [capture] " + $_.Exception.Message)
+            $captureCode = 1
+        }
+        $pngOk = Test-Path -LiteralPath $target
+        if ($captureCode -ne 0 -or -not $pngOk) {
+            $results += [pscustomobject]@{ Phase = $phase; Case = $name; Status = "CAPTURE-FAIL"; Detail = "exit=$captureCode png=$pngOk"; Seconds = 0.0 }
+            continue
+        }
+        if ($mode -eq "update") {
+            $results += [pscustomobject]@{ Phase = $phase; Case = $name; Status = "UPDATED"; Detail = "-"; Seconds = 0.0 }
+            continue
+        }
+
+        $t0 = Get-Date
+        if (-not (Test-Path -LiteralPath $goldenPath)) {
+            $results += [pscustomobject]@{ Phase = $phase; Case = $name; Status = "NO-GOLDEN"; Detail = "run -Update"; Seconds = 0.0 }
+            continue
+        }
+        $maxMean = if ($null -ne $case.MaxMean) { [double]$case.MaxMean } else { $MaxMeanDiff }
+        $maxOver8 = if ($null -ne $case.MaxOver8) { [double]$case.MaxOver8 } else { $MaxOver8Percent }
+        $diffOut = Join-Path $runDir ($name + ".diff.png")
+        $diffArgs = @(
+            $diffScript,
+            "--baseline", $goldenPath,
+            "--current", $target,
+            "--diff", $diffOut,
+            "--max-mean", ("{0:0.###}" -f $maxMean),
+            "--max-over8-percent", ("{0:0.###}" -f $maxOver8),
+            "--label", ($phase + "/" + $name)
+        )
+        # image_diff.py reports a tolerance failure through stderr, and with
+        # $ErrorActionPreference = "Stop" a native command that writes to stderr
+        # raises NativeCommandError, so the exit code used to be swallowed as 2.
+        # Relax the preference just for this call, then restore it.
+        $line = ""
+        $ErrorActionPreference = "Continue"
+        try {
+            $line = (& $pythonExe @diffArgs 2>&1 | Out-String).Trim()
+            $diffCode = $LASTEXITCODE
+        }
+        catch {
+            $line = $_.Exception.Message
+            $diffCode = 2
+        }
+        finally {
+            $ErrorActionPreference = "Stop"
+        }
+        $metric = ($line -split "`n" | Where-Object { $_ -like "*[[]diff[]]*" } | Select-Object -First 1)
+        if ([string]::IsNullOrWhiteSpace($metric)) { $metric = $line }
+        $status = if ($diffCode -eq 0) { "PASS" } elseif ($diffCode -eq 1) { "FAIL" } else { "DIFF-ERROR" }
+        $results += [pscustomobject]@{
+            Phase = $phase; Case = $name; Status = $status
+            Detail = $metric.Trim(); Seconds = [Math]::Round(((Get-Date) - $t0).TotalSeconds, 2)
+        }
+    }
+}
+
+Write-Host ""
+Write-Host "[golden] ================================ summary ================================"
+foreach ($row in $results) {
+    Write-Host ("[golden] {0,-4} {1,-20} {2,-12} {3}" -f $row.Phase, $row.Case, $row.Status, $row.Detail)
+}
+$updated = @($results | Where-Object { $_.Status -eq "UPDATED" }).Count
+$passed = @($results | Where-Object { $_.Status -eq "PASS" }).Count
+$failed = @($results | Where-Object { $_.Status -ne "PASS" -and $_.Status -ne "UPDATED" }).Count
+$elapsed = [Math]::Round(((Get-Date) - $started).TotalSeconds, 1)
+$goldenCount = @(Get-ChildItem -Path $goldenRoot -Recurse -Filter *.png -ErrorAction SilentlyContinue).Count
+Write-Host ("[golden] mode={0} cases={1} updated={2} passed={3} failed={4} goldens={5} elapsed={6}s" -f `
+    $mode, $results.Count, $updated, $passed, $failed, $goldenCount, $elapsed)
+Write-Host ("[golden] goldens: {0}" -f $goldenRoot)
+if ($mode -eq "diff") { Write-Host ("[golden] captures: {0}" -f $CaptureDir) }
+
+if ($results.Count -eq 0) { exit 2 }
+if ($failed -gt 0) {
+    Write-Host "[golden] RESULT: FAIL"
+    exit 1
+}
+if ($updated -gt 0) {
+    Write-Host "[golden] RESULT: UPDATED (review the images, then commit tools\golden)"
+    exit 0
+}
+Write-Host "[golden] RESULT: PASS"
+exit 0

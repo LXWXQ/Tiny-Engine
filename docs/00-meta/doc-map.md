@@ -197,7 +197,7 @@ updated: 2026-12-01
 | `tools/SetupDependencies.ps1` | 8 个依赖的固定版本安装 | [dependencies](../40-build/dependencies.md) | dependencies |
 | `tools/DocCheck.ps1` | 本文档系统的自动校验 | [doc-rules](doc-rules.md) | doc-rules |
 | `tools/SpirvReflect.cpp` | 构建期解析 `.spv`，生成 `build/shaders/<name>.reflect.h`（set / binding / 块大小与成员偏移） | [shaders](../20-pipeline/shaders.md) 第 6 节 | shaders |
-| `tools/Baseline.ps1` / `DebugBundle.ps1` / `DeepValidation.ps1` / `Screenshot.ps1` / `Capture.ps1` / `Profile.ps1` | 剖析与证据收集 | [tools](../60-debug-profiling/tools.md) | tools |
+| `tools/Baseline.ps1` / `DebugBundle.ps1` / `DeepValidation.ps1` / `Screenshot.ps1` / `Golden.ps1` / `PrepareGoldenAssets.ps1` / `Capture.ps1` / `Profile.ps1` | 剖析与证据收集 | [tools](../60-debug-profiling/tools.md) | tools |
 | `config/engine.json` | 运行时配置（version 2） | [config](../30-systems/config.md) | config |
 
 ## 9. 编辑器层（`src/Editor/`）

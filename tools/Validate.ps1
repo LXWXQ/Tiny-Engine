@@ -576,39 +576,27 @@ else { Write-Host "[validate] PASS p3-debug-bundle (stderr=0 bytes)" -Foreground
 # runs, so any diff means the renderer changed.
 if (-not $targeted -or ($Only -contains "p8-golden-diff")) {
     Write-Host "[validate] Test: p8-golden-diff"
-    $goldenDir = Join-Path $repoRoot "tools\golden"
-    $goldenCases = @(
-        @{ Preset = "p6-2m-replace"; Image = "p6-2m-replace.png" },
-        @{ Preset = "p6-2m-plain"; Image = "p6-2m-plain.png" },
-        @{ Preset = "p6-multi-replace"; Image = "p6-multi-replace.png" },
-        @{ Preset = "p6-empty-teapot"; Image = "p6-empty-teapot.png" },
-        @{ Preset = "p6-2m-lod2"; Image = "p6-2m-lod2.png" },
-        @{ Preset = "p6-2m-lodbase8"; Image = "p6-2m-lodbase8.png" }
-    )
-    $shotScript = Join-Path $PSScriptRoot "Screenshot.ps1"
-    foreach ($goldenCase in $goldenCases) {
-        $golden = Join-Path $goldenDir $goldenCase.Image
-        if (-not (Test-Path -LiteralPath $golden)) {
-            Write-Host ("[validate] SKIP p8-golden-diff/{0} (golden missing)" -f $goldenCase.Preset)
-            continue
-        }
-        $stem = "golden-" + $goldenCase.Preset
-        $shotOut = Join-Path $logDir ($stem + ".png")
-        $shotArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $shotScript,
-                      "-Preset", $goldenCase.Preset, "-BuildDir", $BuildDir, "-Config", $Config,
-                      "-Frame", "40", "-Out", $shotOut, "-Golden", $golden,
-                      "-MaxMeanDiff", "0.5", "-MaxOver8Percent", "0.5",
-                      "-DiffImage", (Join-Path $logDir ($stem + ".diff.png")))
-        $shotLine = ($shotArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
-        $shot = Start-Process -FilePath "powershell" -ArgumentList $shotLine -WorkingDirectory $repoRoot `
-            -RedirectStandardOutput (Join-Path $logDir ($stem + ".log")) `
-            -RedirectStandardError (Join-Path $logDir ($stem + ".err")) -Wait -PassThru -NoNewWindow
-        if ($shot.ExitCode -ne 0) {
-            $failed += ("p8-golden-diff/{0}: exited {1}" -f $goldenCase.Preset, $shot.ExitCode)
-            Get-Content -LiteralPath (Join-Path $logDir ($stem + ".log")) -Tail 20
-        } else {
-            Write-Host ("[validate] PASS p8-golden-diff/{0}" -f $goldenCase.Preset) -ForegroundColor Green
-        }
+    # Decision 149: the stage-scoped harness (tools/Golden.ps1) owns the case table,
+    # the per-case tolerances and the golden layout (tools/golden/<phase>/<case>.png).
+    # Validate.ps1 used to keep its own flat case list, which drifted from the goldens
+    # (the teapot case pointed at a meshlet file that no longer existed). One owner now.
+    $goldenScript = Join-Path $PSScriptRoot "Golden.ps1"
+    $goldenArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $goldenScript,
+                    "-BuildDir", $BuildDir, "-Config", $Config,
+                    "-CaptureDir", (Join-Path $logDir "golden-run"))
+    $goldenLine = ($goldenArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
+    $goldenLog = Join-Path $logDir "p8-golden-diff.log"
+    $golden = Start-Process -FilePath "powershell" -ArgumentList $goldenLine -WorkingDirectory $repoRoot `
+        -RedirectStandardOutput $goldenLog `
+        -RedirectStandardError (Join-Path $logDir "p8-golden-diff.err") -Wait -PassThru -NoNewWindow
+    $summary = Select-String -LiteralPath $goldenLog -Pattern '^\[golden\] mode=' | Select-Object -Last 1
+    if ($summary) { Write-Host ("[validate] {0}" -f $summary.Line.Trim()) }
+    if ($golden.ExitCode -ne 0) {
+        $failed += ("p8-golden-diff: exited {0}" -f $golden.ExitCode)
+        Get-Content -LiteralPath $goldenLog -Tail 30
+    }
+    else {
+        Write-Host "[validate] PASS p8-golden-diff (all phases)" -ForegroundColor Green
     }
 }
 

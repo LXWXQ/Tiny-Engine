@@ -970,3 +970,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 插入顺序 | `TAA → SunFlare → ExtFilmGrain → Present → PresentTransition` |
 | 特性改动文件数 | 2 个 C++ 文件 + 1 个 shader（一次性置换点已在本决策付出） |
 | 自检 | `viewext 16 条断言 PASS`、`Validation errors=0 warnings=0` |
+
+### ④ 第三十七步：P8-4 第一步 —— 分阶段金标回归，一条命令锁一个阶段的画（2026-12-04，决策 149）
+
+| 项目 | 读数 |
+|---|---|
+| 新工具 | `tools/Golden.ps1`（`-Phase p5,p6,p8` / `-Update` / `-Only` / `-PrepareAssets`）、`tools/PrepareGoldenAssets.ps1` |
+| 金标布局 | `tools/golden/{p5,p6,p8}/<case>.png`（原六张 `git mv` 进 `p6/`） |
+| 用例数 | 11（p6 六条预设、p5 静止与 1 px 摇镜、p8 颗粒关/开与速度差视图） |
+| 全量结果 | `mode=diff cases=11 updated=0 passed=11 failed=0`，37 s，全部 `mean=0.0000` |
+| 负测试 | 冒充金标 → `FAIL mean 23.8415 > 1.0000` + 退出码 1；恢复后 PASS |
+| 集成 | `Validate.ps1 -Only p8-golden-diff -NoBuild -Incremental` → `PASS p8-golden-diff (all phases)` |
+| 生成资产 | `build-ninja/golden-assets/`（116 MB；`Validate.ps1` 清 `build/` 不再影响金标） |
+| 修掉的旧 bug | `Screenshot.ps1` 的 `-ExtraArgs` 从未转发、`-File` 传数组被打散、`-BuildDir` 绝对路径拼重、`$ErrorActionPreference` 吞掉比对退出码 |

@@ -1168,3 +1168,11 @@ Requested 字段、`Diagnostics.h` 的六个字段；读侧只剩「注册表 + 
 `PresentPass` 加了输入置换点（`viewext::PresentSourceOverride`），`FilmGrainExtension` 自建目标/管线、
 在 `BeforePresent` 插 `ExtFilmGrain`（0.0655 ms），扩展关闭时走与旧版完全相同的分支。
 plan 的 P8 验收「新增一个后处理特性」达成：特性本身 2 个 C++ 文件 + 1 个 shader。
+
+## ④ 第三十七步：P8-4 第一步 —— 分阶段金标回归（2026-12-04，决策 149）
+
+P8-4 要的是「每阶段一条命令生成 `build/golden/<phase>/` 并出 diff」，落成 `tools/Golden.ps1`：用例表内嵌（11 条：p6 六条 meshlet/LOD 预设 + p5 两条相机/探针 + p8 三条扩展与调试视图），采集走 `Screenshot.ps1`（预设的唯一来源）、比对走 `image_diff.py`（全分辨率、洞与着色分开数），金标按阶段分目录，`-Update` 重生成、缺省 diff、逐案 PASS/FAIL、有失败退出码 1。
+
+实测 11/11 PASS 且全部 `mean=0.0000`（逐位可复现），全量 37 s；负测试可证伪（冒充金标 → FAIL + 退出码 1）。`Validate.ps1` 的 `p8-golden-diff` 改为调用它，不再各存一份用例表。
+
+顺带清掉四个长期潜伏的工具 bug：`Screenshot.ps1` 的 `-ExtraArgs` 从未转发、`powershell -File` 把数组参数打散（`Unknown preset 'r.ext.grain=false'`）、`$ErrorActionPreference=Stop` 把 `image_diff.py` 的 stderr 变成异常导致退出码误判为 2、`-BuildDir` 绝对路径被拼重。生成资产从 `build/`（会被 `Validate.ps1` 清空，本轮真被删过一次）搬到 `build-ninja/golden-assets/`，由 `tools/PrepareGoldenAssets.ps1` 统一生产。
