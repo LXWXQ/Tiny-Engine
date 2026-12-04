@@ -479,7 +479,11 @@ void FirstApp::registerEngineCVars()
     registry.registerFloat("r.p7.skyOcclusionStrength", 1.0f, 0.0f, 1.0f, "P7-2 探针：可见度对环境的压制强度");
     // 决策 163：可见度体积的输入源。0 = 内置装配体（缺省，金标稳定），1 = 从场景收集三角形。
     registry.registerInt("r.p7.volumeSource", 0, 0, 1, "P7 探针：距离体积输入源（0=装配体，1=场景三角形）");
-    registry.registerFloat("r.p7.volumeRadius", 6.0f, 0.5f, 64.0f, "P7 探针：场景三角形收集半径（以世界原点为中心）");
+registry.registerFloat("r.p7.volumeRadius", 6.0f, 0.5f, 64.0f, "P7 探针：体积半径（中心见 r.p7.volumeFollow）");
+registry.registerBool("r.p7.volumeFollow", false, "P7 探针：体积跟随相机（相机离开中心超过半个半径就重烘，需 volumeSource=1）");
+registry.registerInt("r.p7.volumeFollowInterval", 8, 0, 120, "P7 探针：体积跟随的最小重烘间隔（帧，0=每帧都允许）");
+registry.registerInt("r.p7.volumeIntegrate", 1, 0, 1, "P7 探针：可见度积分路径（1=GPU 参考实现，0=CPU 对账用）");
+registry.registerFloat("r.p7.volumeFollowForward", 0.5f, 0.0f, 1.0f, "P7 探针：跟随中心相对眼睛沿视线前移的比例（× 半径）");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。

@@ -260,14 +260,19 @@ void FirstApp::render(float dt)
 	{
 		scene->beginFrameTelemetry();
 
-// P7-2（决策 162）：把天光可见度体积交给光照。体积由扩展在第一次建图时烘好，
-// 之后句柄稳定；这里每帧抄一次是因为扩展在建图期才懒创建（第一帧还拿不到）。
+// beginFrame 已确认本 frame slot 的上一轮 GPU 工作完成，可以安全覆写 UBO。
+const uint32_t frameInFlight = renderer->getCurrentFrameInFlightIndex();
+
+// P7-2（决策 162/164）：把天光可见度体积交给光照。体积按 frame slot 各持一份 ——
+// 跟随相机时扩展在本槽里重烘，而本槽的上一轮 GPU 工作刚被 beginFrame 的栅栏确认完成，
+// 所以重烘只写本槽的缓冲，不会和另一槽的在飞帧抢同一份数据。
 if (skyVisibilityExtension != nullptr)
-    skyVisibilityExtension->setScene(scene.get());
+skyVisibilityExtension->perFrameUpdate(scene.get(), scene->getCamera().getPosition(), frameInFlight);
 if (skyVisibilityExtension != nullptr && skyVisibilityExtension->volumeReady() && renderResources)
 {
 const glm::vec3 origin = skyVisibilityExtension->visibilityOrigin();
-renderResources->skyVisibilityBuffer = skyVisibilityExtension->visibilityBuffer();
+renderResources->skyVisibilityBuffer =
+skyVisibilityExtension->visibilityBuffer(frameInFlight);
 renderResources->skyVisibilityOriginAndVoxelSize =
 glm::vec4(origin, skyVisibilityExtension->visibilityVoxelSize());
 renderResources->skyVisibilityResolution = skyVisibilityExtension->volumeResolution();
@@ -282,12 +287,9 @@ renderResources->skyVisibilityBuffer = VK_NULL_HANDLE;
 renderResources->skyVisibilityEnabled = false;
 }
 
-		// P1-2：到达目标帧时请求 RenderDoc 抓帧。
-		if (renderDoc.shouldCapture(renderer->getFrameNumber()))
-			renderDoc.triggerCapture();
-
-		// beginFrame 已确认本 frame slot 的上一轮 GPU 工作完成，可以安全覆写 UBO。
-		const uint32_t frameInFlight = renderer->getCurrentFrameInFlightIndex();
+// P1-2：到达目标帧时请求 RenderDoc 抓帧。
+if (renderDoc.shouldCapture(renderer->getFrameNumber()))
+renderDoc.triggerCapture();
 		const EngineSettings& settings = scene->getSettings();
 
 		// TAA：先取本帧的亚像素抖动，再抖一份投影给实际光栅化用。抖动只进 UBO

@@ -6,7 +6,9 @@
 #include "Render/RenderResources.h"
 #include "Render/SkyOcclusion.h"
 #include "Render/SceneDistanceField.h"
+#include "Scene/Scene.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +29,17 @@ constexpr VkFormat kSliceFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr int32_t kBakeResolution = 48;
 constexpr float kBakeMaxDistance = 3.0f;
 constexpr std::size_t kMaxSceneTriangles = 40000;
+// 决策 164：相机离体积中心超过「半径的一半」才重烘 —— 阈值太小会让一次摇镜
+// 每帧都在烘（48³ 一次约 3~5 ms），太大则相机走到边缘才补，遮挡会先空一块。
+constexpr float kFollowThreshold = 0.5f;
+// 决策 164：质心探测只取少量三角形就够（只要方向对，不需要完整装配）。
+constexpr std::size_t kProbeTriangles = 256;
+
+double nowMillis()
+{
+    using clock = std::chrono::steady_clock;
+    return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
+}
 
 struct SlicePush
 {
@@ -102,6 +115,7 @@ SkyOcclusionDebugExtension::~SkyOcclusionDebugExtension()
 {
     // 与 P8-3 的两处教训一致：这个对象比设备活得久，析构里不碰 Vulkan。
     (void)pipeline.release();
+    (void)gpuIntegrator.release();
 }
 
 void SkyOcclusionDebugExtension::init(ExtensionRegistry& registry)
@@ -118,36 +132,80 @@ void SkyOcclusionDebugExtension::setupView(ViewInfo& view)
     viewportExtent = view.extent;
 }
 
-void SkyOcclusionDebugExtension::bakeVolume()
+// 决策 164：GPU 积分。SkyOcclusion::compute 是「全量回读」的参考接口（自带
+// vkQueueWaitIdle），一次重烘虽然仍偏重，但比 CPU 积分（48³ 实测 79.65 ms）快一个
+// 数量级；重烘本来就被 r.p7.volumeFollowInterval 节流。不回读的常驻 GPU 体积留给下一步。
+// 命令池本对象自己建（Renderer 的池拿不到），进程生命周期内不销毁 —— 与本类其它
+// Vulkan 对象同一套约定（设备先于本对象销毁，析构里不碰 Vulkan）。
+bool SkyOcclusionDebugExtension::integrateGpu(const DistanceField& field, std::vector<float>& visibility)
 {
+    if (gpuIntegrator == nullptr)
+    {
+        const auto families = device.findPhysicalQueueFamilies();
+        if (!families.graphicsFamily.has_value())
+            return false;
+        VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        poolInfo.queueFamilyIndex = families.graphicsFamily.value();
+        if (vkCreateCommandPool(device.getDevice(), &poolInfo, nullptr, &bakePool) != VK_SUCCESS)
+            return false;
+        gpuIntegrator = std::make_unique<SkyOcclusion>(device, bakePool);
+    }
+    std::string integrateError;
+    if (!gpuIntegrator->compute(field.values(), field.resolution(), field.origin(), field.voxelSize(),
+                                kBakeMaxDistance, 24, visibility, integrateError))
+    {
+        std::fprintf(stderr, "[p7] GPU integrate failed (%s); falling back to CPU\n", integrateError.c_str());
+        return false;
+    }
+    return true;
+}
+
+void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t frameSlot)
+{
+    if (frameSlot >= kFramesInFlight)
+        return;
+    const float bakeStart = nowMillis();
+    float collectMs = 0.0f;
+    float buildMs = 0.0f;
+    float integrateMs = 0.0f;
+
     DistanceField field(kBakeResolution);
     const int32_t source = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeSource"));
     const float radius = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.p7.volumeRadius"));
+    // 决策 164 修正：场景源模式下如果场景还没注入，宁可本帧不烘，也不要偷偷退回装配体 ——
+    // 那会烘出一份「不是这个场景」的体积，而且体积和体素尺寸都会静默换掉（0.1330 -> 0.2979）。
+    if (source >= 1 && scene_ == nullptr)
+        return;
 
     std::vector<glm::vec3> assembly = makeAssembly();
     glm::vec3 boundsMin(-4.0f, -0.5f, -4.0f);
     glm::vec3 boundsMax(4.0f, 2.5f, 4.0f);
     if (source >= 1 && scene_ != nullptr)
     {
+        const float collectStart = nowMillis();
         tiny::SceneTriangleSoup soup;
         std::string sourceError;
-        const glm::vec3 center(0.0f);
         if (tiny::collectSceneTriangles(*scene_, center, radius, kMaxSceneTriangles, soup, sourceError))
         {
             assembly = soup.triangles;
             const glm::vec3 margin(0.25f);
             boundsMin = soup.boundsMin - margin;
             boundsMax = soup.boundsMax + margin;
-            std::printf("[p7] scene volume source | entities=%d triangles=%d outside_region=%d truncated=%d radius=%.2f\n",
+            std::printf("[p7] scene volume source | entities=%d triangles=%d outside_region=%d truncated=%d center=(%.2f, %.2f, %.2f) radius=%.2f\n",
                 static_cast<int32_t>(soup.entities), static_cast<int32_t>(soup.triangles.size() / 3),
-                static_cast<int32_t>(soup.trianglesOutsideRegion), soup.truncated ? 1 : 0, static_cast<double>(radius));
+                static_cast<int32_t>(soup.trianglesOutsideRegion), soup.truncated ? 1 : 0,
+                static_cast<double>(center.x), static_cast<double>(center.y), static_cast<double>(center.z),
+                static_cast<double>(radius));
         }
         else
         {
             std::fprintf(stderr, "[p7] scene volume source failed (%s); falling back to assembly\n", sourceError.c_str());
         }
+        collectMs = nowMillis() - collectStart;
     }
 
+    const float buildStart = nowMillis();
     std::string buildError;
     if (!field.build(assembly, boundsMin, boundsMax, buildError, kBakeMaxDistance))
     {
@@ -155,21 +213,23 @@ void SkyOcclusionDebugExtension::bakeVolume()
         return;
     }
 
+    buildMs = nowMillis() - buildStart;
+
+    const float integrateStart = nowMillis();
     std::vector<float> visibility;
-    SkyOcclusion::integrateCpu(field.values(), field.resolution(), field.origin(), field.voxelSize(),
-                               kBakeMaxDistance, 24, visibility);
+    const bool gpuPath = tiny::cvar::Registry::instance().getInt("r.p7.volumeIntegrate") != 0;
+    const bool gpuOk = gpuPath && integrateGpu(field, visibility);
+    if (!gpuOk)
+        SkyOcclusion::integrateCpu(field.values(), field.resolution(), field.origin(), field.voxelSize(),
+                                   kBakeMaxDistance, 24, visibility);
+    integrateMs = nowMillis() - integrateStart;
     if (visibility.empty())
         return;
 
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(visibility.size()) * sizeof(float);
-    if (volumeBuffer != VK_NULL_HANDLE && bytes != volumeBytes)
-    {
-        vmaDestroyBuffer(device.getVmaAllocator(), volumeBuffer, volumeAllocation);
-        volumeBuffer = VK_NULL_HANDLE;
-        volumeAllocation = VK_NULL_HANDLE;
-        volumeMapped = nullptr;
-    }
-    if (volumeBuffer == VK_NULL_HANDLE)
+    if (volumeBytes != 0 && bytes != volumeBytes)
+        destroyVolumeBuffers();
+    if (volumeBuffers[frameSlot] == VK_NULL_HANDLE)
     {
         VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         bufferInfo.size = bytes;
@@ -182,21 +242,22 @@ void SkyOcclusionDebugExtension::bakeVolume()
                           VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo info{};
         if (vmaCreateBuffer(device.getVmaAllocator(), &bufferInfo, &allocInfo,
-                            &volumeBuffer, &volumeAllocation, &info) != VK_SUCCESS)
+                            &volumeBuffers[frameSlot], &volumeAllocations[frameSlot], &info) != VK_SUCCESS)
         {
             std::fprintf(stderr, "[p7] visibility volume buffer creation failed\n");
             return;
         }
-        volumeMapped = info.pMappedData;
+        volumeMapped[frameSlot] = info.pMappedData;
         volumeBytes = bytes;
     }
-    if (volumeMapped == nullptr)
+    if (volumeMapped[frameSlot] == nullptr)
         return;
 
-    std::memcpy(volumeMapped, visibility.data(), static_cast<size_t>(bytes));
-    vmaFlushAllocation(device.getVmaAllocator(), volumeAllocation, 0, bytes);
+    std::memcpy(volumeMapped[frameSlot], visibility.data(), static_cast<size_t>(bytes));
+    vmaFlushAllocation(device.getVmaAllocator(), volumeAllocations[frameSlot], 0, bytes);
 
     volumeResolutionValue = field.resolution();
+    volumeCenter = center;
     origin = field.origin();
     voxelSize = field.voxelSize();
     baked = true;
@@ -208,9 +269,106 @@ void SkyOcclusionDebugExtension::bakeVolume()
         minValue = std::fmin(minValue, value);
         maxValue = std::fmax(maxValue, value);
     }
-    std::printf("[p7] visibility volume | resolution=%d voxel=%.4f triangles=%d visibility=[%.3f, %.3f]\n",
+    std::printf("[p7] visibility volume | slot=%u center=(%.2f, %.2f, %.2f) bboxOrigin=(%.2f, %.2f, %.2f) resolution=%d voxel=%.4f triangles=%d visibility=[%.3f, %.3f] bake=%.2f ms (collect=%.2f build=%.2f integrate=%.2f path=%s)\n",
+        static_cast<unsigned>(frameSlot),
+        static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z),
+        static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z),
         volumeResolutionValue, static_cast<double>(voxelSize), static_cast<int32_t>(assembly.size() / 3),
-        static_cast<double>(minValue), static_cast<double>(maxValue));
+        static_cast<double>(minValue), static_cast<double>(maxValue),
+        static_cast<double>(nowMillis() - bakeStart), static_cast<double>(collectMs), static_cast<double>(buildMs), static_cast<double>(integrateMs),
+        gpuOk ? "gpu" : "cpu");
+}
+
+void SkyOcclusionDebugExtension::destroyVolumeBuffers()
+{
+    for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
+    {
+        if (volumeBuffers[slot] == VK_NULL_HANDLE)
+            continue;
+        vmaDestroyBuffer(device.getVmaAllocator(), volumeBuffers[slot], volumeAllocations[slot]);
+        volumeBuffers[slot] = VK_NULL_HANDLE;
+        volumeAllocations[slot] = VK_NULL_HANDLE;
+        volumeMapped[slot] = nullptr;
+    }
+    volumeBytes = 0;
+    baked = false;
+}
+
+void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& cameraPosition, uint32_t frameSlot)
+{
+    scene_ = scene;
+    if (frameSlot >= kFramesInFlight || !created)
+        return;
+
+    const int32_t source = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeSource"));
+    const bool follow = tiny::cvar::Registry::instance().getBool("r.p7.volumeFollow") &&
+                        source >= 1 && scene_ != nullptr;
+    const float radius = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.p7.volumeRadius"));
+
+    const int32_t interval = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeFollowInterval"));
+    ++framesSinceRebake;
+    const bool slotEmpty = volumeBuffers[frameSlot] == VK_NULL_HANDLE;
+    // 中心要和「真正烘过的中心」比，不能和 field.origin() 比 —— 后者是体积的包围盒角点，
+    // 拿它做距离判断会每帧都判成「飘走了」（第一版就是这么错的：39 帧 39 次重烘）。
+    // 决策 164 修正：中心不能放在相机眼睛上 —— 天光可见度的消费点在相机前方，
+    // 眼睛站在模型外 8 个单位时，以眼为心的球（半径 6）会把模型整块排除在外
+    // （实测 outside=15452，于是静默退回装配体体积）。改成「眼睛 + 前方 × 半径 × 比例」，
+    // 球心落在真正被着色的一片几何上。
+    glm::vec3 desired(0.0f);
+    if (follow && scene_ != nullptr)
+    {
+        // 决策 164 修正二：不要从视图矩阵里解「前向」—— 行/列、yaw 约定、符号各错一次，
+        // 球心第一版飞到相机背后（z=8 时中心跑到 9.8），第二版仍然朝远离模型的方向偏。
+        // 改成用数据说话：在眼睛周围探一次几何质心，朝它挪 radius × 比例（默认半个半径）。
+        // 这样球心总是落在「真正被着色的那一片几何」上，与相机的旋转约定无关。
+        const float leadFraction = static_cast<float>(
+            tiny::cvar::Registry::instance().getFloat("r.p7.volumeFollowForward"));
+        // 每帧探一次（256 个三角形 ≈ 0.02 ms）：摇镜只转不挪，眼睛位置不变但能看见的
+        // 几何变了，靠「眼睛移动多少」判断会漏掉整段旋转。
+        {
+            SceneTriangleSoup probe;
+            std::string probeError;
+            if (collectSceneTriangles(*scene_, cameraPosition, radius * 1.5f, kProbeTriangles, probe, probeError))
+            {
+                glm::vec3 mean(0.0f);
+                for (const glm::vec3& vertex : probe.triangles)
+                    mean += vertex;
+                mean /= static_cast<float>(probe.triangles.size());
+                const glm::vec3 toGeometry = mean - cameraPosition;
+                const float distanceToGeometry = glm::length(toGeometry);
+                if (distanceToGeometry > 1e-4f)
+                {
+                    const float step = glm::min(radius * leadFraction, distanceToGeometry);
+                    desired = cameraPosition + toGeometry / distanceToGeometry * step;
+                }
+                else
+                {
+                    desired = cameraPosition;
+                }
+            }
+            else if (baked)
+            {
+                desired = volumeCenter;   // 探不到几何（相机在看空处）：别乱搬，保持原中心
+            }
+        }
+    }
+    const bool drifted = follow && baked &&
+                        glm::distance(desired, volumeCenter) > radius * kFollowThreshold;
+    const bool throttled = interval > 0 && framesSinceRebake < static_cast<uint32_t>(interval);
+    if (!slotEmpty && !(drifted && !throttled))
+        return;
+
+    if (drifted)
+    {
+        ++recenterCount;
+    }
+    framesSinceRebake = 0;
+    const glm::vec3 center = follow ? desired : glm::vec3(0.0f);
+    bakeVolume(center, frameSlot);
+    if (drifted)
+        std::printf("[p7] volume recentered | center=(%.2f, %.2f, %.2f) radius=%.2f rebakes=%d\n",
+            static_cast<double>(volumeCenter.x), static_cast<double>(volumeCenter.y),
+            static_cast<double>(volumeCenter.z), static_cast<double>(radius), recenterCount);
 }
 
 void SkyOcclusionDebugExtension::createResources(VkExtent2D viewport)
@@ -276,7 +434,7 @@ void SkyOcclusionDebugExtension::createResources(VkExtent2D viewport)
         targets[frame] = renderGraph.createTexture(desc);
     }
 
-    bakeVolume();
+    bakeVolume(glm::vec3(0.0f), 0);
     created = true;
     std::printf("[p7] visibility slice resources created | %ux%u\n", viewport.width, viewport.height);
 }
@@ -302,14 +460,7 @@ void SkyOcclusionDebugExtension::destroyResources()
         vkDestroyDescriptorSetLayout(device.getDevice(), setLayout, nullptr);
         setLayout = VK_NULL_HANDLE;
     }
-    if (volumeBuffer != VK_NULL_HANDLE)
-    {
-        vmaDestroyBuffer(device.getVmaAllocator(), volumeBuffer, volumeAllocation);
-        volumeBuffer = VK_NULL_HANDLE;
-        volumeAllocation = VK_NULL_HANDLE;
-        volumeMapped = nullptr;
-        volumeBytes = 0;
-    }
+    destroyVolumeBuffers();
     baked = false;
     created = false;
 }
@@ -331,32 +482,32 @@ void SkyOcclusionDebugExtension::insertPass(RenderGraph& graph, RenderGraphBlack
     }
     if (!created)
         createResources(viewportExtent);
-    if (!baked || volumeBuffer == VK_NULL_HANDLE)
+    const uint32_t frame = graph.frameSlot();
+    if (!baked || frame >= kFramesInFlight || volumeBuffers[frame] == VK_NULL_HANDLE)
         return;
     if (slice <= 0)
         return;   // 体积已备好给光照采样用，本帧不插调试图。
 
-    const uint32_t frame = graph.frameSlot();
     if (frame >= kFramesInFlight || !targets[frame].valid())
         return;
 
-    VkDescriptorBufferInfo bufferInfo{ volumeBuffer, 0, volumeBytes };
+    VkDescriptorBufferInfo bufferInfo{ volumeBuffers[frame], 0, volumeBytes };
     VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     write.dstBinding = 0;
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     write.pBufferInfo = &bufferInfo;
 
-    if (!set)
+    if (sliceSets[frame] == VK_NULL_HANDLE)
     {
         VkDescriptorSetAllocateInfo allocateInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
         allocateInfo.descriptorPool = pool;
         allocateInfo.descriptorSetCount = 1;
         allocateInfo.pSetLayouts = &setLayout;
-        if (vkAllocateDescriptorSets(device.getDevice(), &allocateInfo, &set) != VK_SUCCESS)
+        if (vkAllocateDescriptorSets(device.getDevice(), &allocateInfo, &sliceSets[frame]) != VK_SUCCESS)
             throw std::runtime_error("SkyOcclusionDebugExtension: descriptor set allocation failed");
     }
-    write.dstSet = set;
+    write.dstSet = sliceSets[frame];
     vkUpdateDescriptorSets(device.getDevice(), 1, &write, 0, nullptr);
 
     auto& pass = graph.addGraphicsPass("P7VisibilitySlice");
@@ -365,7 +516,7 @@ void SkyOcclusionDebugExtension::insertPass(RenderGraph& graph, RenderGraphBlack
     SlicePush push{};
     push.originAndVoxelSize = glm::vec4(origin, voxelSize);
     push.params = glm::vec4(static_cast<float>(volumeResolutionValue), static_cast<float>(slice - 1), 0.5f, 0.0f);
-    const VkDescriptorSet descriptor = set;
+    const VkDescriptorSet descriptor = sliceSets[frame];
 
     pass.execute([this, descriptor, push](VkCommandBuffer cmd)
     {

@@ -6,6 +6,8 @@
 #include "RHI/RenderGraph.h"
 #include "Render/RenderResources.h"
 #include "Core/FrameInFlight.h"
+#include "Render/DistanceField.h"
+#include "Render/SkyOcclusion.h"
 
 #include <vulkan/vulkan.h>
 
@@ -41,18 +43,29 @@ public:
 
     // 决策 162：光照消费那一步要用到同一份体积 —— 这里只暴露只读句柄，
     // 缓冲区归属仍在本扩展（谁烘烤谁持有），光照侧只写描述符。
-    VkBuffer visibilityBuffer() const { return baked ? volumeBuffer : VK_NULL_HANDLE; }
+    // 决策 164：体积按 frame slot 各持一份，读的人要按本帧槽位取。
+    VkBuffer visibilityBuffer(uint32_t frameSlot) const
+    {
+        return (baked && frameSlot < kFramesInFlight) ? volumeBuffers[frameSlot] : VK_NULL_HANDLE;
+    }
     glm::vec3 visibilityOrigin() const { return origin; }
     float visibilityVoxelSize() const { return voxelSize; }
 
     // 决策 163：由 FirstApp 每帧注入场景指针；volumeSource=1 时用它收集三角形。
     void setScene(Scene* scene) { scene_ = scene; }
 
+    // 决策 164：每帧喂「场景 + 相机世界位置 + 本帧槽位」；跟随开着且相机离开
+    // 体积中心超过半个半径时，在本槽里重烘（本槽上一轮 GPU 工作已被 beginFrame 的
+    // 栅栏确认完成，重烘只写本槽的缓冲，不会和另一槽的在飞帧抢）。
+    void perFrameUpdate(Scene* scene, const glm::vec3& cameraPosition, uint32_t frameSlot);
+
 
 private:
     void createResources(VkExtent2D viewport);
     void destroyResources();
-    void bakeVolume();
+    void bakeVolume(const glm::vec3& center, uint32_t frameSlot);
+    bool integrateGpu(const DistanceField& field, std::vector<float>& visibility);
+    void destroyVolumeBuffers();
     void insertPass(RenderGraph& graph, RenderGraphBlackboard& blackboard);
 
     Device& device;
@@ -65,14 +78,19 @@ private:
     Scene* scene_ = nullptr;
     bool baked = false;
 
-    VkBuffer volumeBuffer = VK_NULL_HANDLE;
-    VmaAllocation volumeAllocation = VK_NULL_HANDLE;
-    void* volumeMapped = nullptr;
+    std::array<VkBuffer, kFramesInFlight> volumeBuffers{};
+    std::array<VmaAllocation, kFramesInFlight> volumeAllocations{};
+    std::array<void*, kFramesInFlight> volumeMapped{};
     VkDeviceSize volumeBytes = 0;
+    // 决策 164：积分搬到 GPU（复用决策 160 的计算管线）。CPU 积分在 48³、12 方向 × 24 步上
+    // 实测 79.65 ms，跟随相机根本跑不动；GPU 同一口径是毫秒级。
+    // 生命周期同 pipeline：设备先于本对象销毁，所以析构里只放指针、不碰 Vulkan。
+    std::unique_ptr<SkyOcclusion> gpuIntegrator;
+    VkCommandPool bakePool = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFramesInFlight> sliceSets{};
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> pipeline;
 
@@ -81,6 +99,9 @@ private:
     int32_t volumeResolutionValue = 0;
     glm::vec3 origin{ 0.0f };
     float voxelSize = 0.0f;
+    int32_t recenterCount = 0;
+    glm::vec3 volumeCenter{ 0.0f };   // 决策 164：体积中心（跟随模式下由几何质心决定）
+    uint32_t framesSinceRebake = 0;
 };
 
 } // namespace tiny::viewext

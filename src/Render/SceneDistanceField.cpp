@@ -1,5 +1,7 @@
 #include "Render/SceneDistanceField.h"
 
+#include <string>
+
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
 #include "Scene/Model.h"
@@ -45,6 +47,8 @@ bool tiny::collectSceneTriangles(Scene& scene,
     glm::vec3 boundsMin(std::numeric_limits<float>::max());
     glm::vec3 boundsMax(-std::numeric_limits<float>::max());
 
+    glm::vec3 firstCentroid(0.0f);
+    bool firstCentroidSet = false;
     for (auto entity : view)
     {
         const auto& mesh = view.get<MeshComponent>(entity);
@@ -78,6 +82,11 @@ bool tiny::collectSceneTriangles(Scene& scene,
             const glm::vec3 b = glm::vec3(world.matrix * glm::vec4(vertices[indices[i + 1]].position, 1.0f));
             const glm::vec3 c = glm::vec3(world.matrix * glm::vec4(vertices[indices[i + 2]].position, 1.0f));
             const glm::vec3 centroid = (a + b + c) / 3.0f;
+            if (firstCentroidSet == false)
+            {
+                firstCentroid = centroid;
+                firstCentroidSet = true;
+            }
             if (!insideRegion(centroid, regionCenter, regionHalfExtent))
             {
                 ++out.trianglesOutsideRegion;
@@ -100,7 +109,16 @@ bool tiny::collectSceneTriangles(Scene& scene,
 
     if (out.triangles.empty())
     {
-        error = "scene distance field: no triangles inside the region";
+        // 决策 164：空结果必须自己说出原因 —— 第一次烘出 15,452 三角形、第二次烘同一个
+        // 区域却是「没有三角形」，光看这句话分不清是区域不对还是实体少了。
+        error = "scene distance field: no triangles inside the region (entities=" +
+                std::to_string(out.entities) + " skipped=" + std::to_string(out.entitiesSkipped) +
+                " outside=" + std::to_string(out.trianglesOutsideRegion) +
+                " firstCentroid=(" + std::to_string(firstCentroid.x) + ", " +
+                std::to_string(firstCentroid.y) + ", " + std::to_string(firstCentroid.z) +
+                ") center=(" + std::to_string(regionCenter.x) + ", " +
+                std::to_string(regionCenter.y) + ", " + std::to_string(regionCenter.z) +
+                ") half=" + std::to_string(regionHalfExtent) + ")";
         return false;
     }
 

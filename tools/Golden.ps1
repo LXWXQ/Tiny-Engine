@@ -79,7 +79,8 @@ $cases = [ordered]@{
     "p7" = @(
         @{ Name = "p7-visibility-x"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=1"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p7-sky-occlusion"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.skyOcclusion=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
-        @{ Name = "p7-visibility-scene"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=2", "--set", "r.p7.volumeSource=1"); MaxMean = 1.0; MaxOver8 = 0.5 }
+        @{ Name = "p7-visibility-scene"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=2", "--set", "r.p7.volumeSource=1"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p7-volume-follow";   Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,8,0,210"; Extra = @("--set", "r.p7.skyOcclusion=true", "--set", "r.p7.volumeSource=1", "--set", "r.p7.volumeFollow=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
     )
 }
 

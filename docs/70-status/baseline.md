@@ -1151,3 +1151,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 光照差异 | `mean_diff 41.49`、`diff_px 8.345%`、`hole_like 2.561%`，bbox 恰为头盔 |
 | 金标 | 新增 `p7-visibility-scene`，全量 **14 条 PASS**（`mean=0.0000`） |
 | 门禁 | `PreCommit -Mode Standard` 10/10、`DocCheck PASS`、`RepoGuards -All PASS` |
+### ④ 第五十一步：可见度体积跟随相机（2026-12-04，决策 164）
+
+| 项 | 读数 |
+|---|---|
+| 相机位置 | `VulkanCamera` 记录 `position`（`setViewYXZ` 唯一写入点），`getPosition()` 暴露 |
+| 体积槽 | 按 frame slot 各一份（`visibilityBuffer(frameSlot)`），两槽可持不同中心的体积 |
+| 球心 | `眼睛 + 朝 256 三角形质心方向 × min(半径×0.5, 距离)`，阈值 0.5 半径、节流 8 帧 |
+| 烘烤耗时 | 84.02 → **7.02 ms**（collect 0.47 / build 3.27 / integrate 2.66，GPU 积分） |
+| GPU/CPU 对账 | `diff_px(>2)=0.000%`、`max_delta=1`（z=4.2）/ `0`（z=8） |
+| 跟随证据 | z=8：`recentered center=(-0.22,0.47,5.05)`，14,358 三角形 / voxel 0.1276；z=12 不搬；z=4.2 未过阈值 |
+| 开关 | `r.p7.volumeFollow`(缺省 0) / `r.p7.volumeFollowInterval`(8) / `r.p7.volumeFollowForward`(0.5) / `r.p7.volumeIntegrate`(1) |
+| 金标 | 新增 `p7-volume-follow`；全量 **15 条 PASS**（p7 四条 `diff_px=0`） |
+

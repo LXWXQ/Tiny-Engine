@@ -6879,3 +6879,51 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 1. 「体积从哪来」是这一步的全部价值：装配体能证明公式对，只有场景能证明特性对。
 2. 场景源与装配体的差异应当**只落在被遮挡物体的像素上** —— 这次 8.345% 的差异 bbox 恰好等于头盔，是最有力的正确性证据。
 3. 跨会话重拍时 4 条旧金标出现 3~4 个像素、`max=1` 的差异：逐位复现只在同一会话内成立，判据要留 1.0 的均值容差。
+## 决策 164：可见度体积跟随相机（P7-2 第五步）
+
+**背景**：决策 163 把体积的输入换成场景三角形，但中心仍然写死在 `bakeVolume()` 里的 `const glm::vec3 center(0.0f)`，半径 6.0 —— 相机一离开原点就丢掉遮挡，`outside_region` 只是不报错，画面会静默变样。决策 163 结尾把这件事留到「clipmap 分级接入光照」时一起做，理由是 `VulkanCamera` 不暴露世界位置。这一步先补位置 + 跟随，分级仍留给 clipmap。
+
+**做法**
+1. `src/Scene/Camera.h` 加 `glm::vec3 position{ 0.0f };` 与 `const glm::vec3& getPosition() const`；`src/Scene/Camera.cpp:18` 的 `setViewYXZ` 首行 `this->position = position;` —— 位置只在唯一写入点记录，不从视图矩阵反解（理由见坑 4）。
+2. 体积按帧槽各一份：`SkyOcclusionDebugExtension` 的 `volumeBuffers / volumeAllocations / volumeMapped / sliceSets` 由单份改成数组，新增 `visibilityBuffer(uint32_t frameSlot)`；`src/Core/ApplicationRender.cpp:263` 把 `frameInFlight` 提前，改调 `perFrameUpdate(scene.get(), scene->getCamera().getPosition(), frameInFlight)`。理由：`beginFrame()` 只保证本槽上一轮 GPU 工作完成，另一槽仍可能在飞；`LightingPass` 的 `skySets[frame]` 本来也是每帧槽一份，语义对齐。
+3. 球心 = 眼睛 + 朝可见几何的 lead：每帧 `collectSceneTriangles(*scene_, cameraPosition, radius * 1.5f, 256, probe, probeError)`，取质心 `desired = cameraPosition + dir * min(radius * leadFraction, dist)`，`leadFraction = r.p7.volumeFollowForward`（0.5）。**不把球心直接放在眼睛上**（理由见坑 3）。
+4. 触发：`glm::distance(desired, volumeCenter) > radius * kFollowThreshold`（0.5），`r.p7.volumeFollowInterval`（8 帧）节流；探不到几何时 `desired = volumeCenter`，看空处不搬中心。
+5. 积分搬上 GPU：复用工坊已有的 `SkyOcclusion::compute(...)`（惰性建 `VK_COMMAND_POOL_CREATE_TRANSIENT_BIT` 池 + `gpuIntegrator`），`r.p7.volumeIntegrate`（缺省 1）切换，失败打印 `[p7] GPU integrate failed (...); falling back to CPU` 回 CPU。
+
+**读数（48³ / 12 方向 × 24 步 / 15,452 三角形，`m141-temporal-accum`）**
+
+| 项 | CPU 积分 | GPU 积分 |
+|---|---|---|
+| 总烘烤 | 84.02 ms | **7.02 ms** |
+| collect | 0.52 ms | 0.47 ms |
+| build（有符号距离） | 3.34 ms | 3.27 ms |
+| integrate（可见度） | 79.65 ms | **2.66 ms** |
+
+12 倍。瓶颈从 `integrateCpu`（24 方向球体追踪 × 110,592 体素）换成 `build`，因此「GPU 建 SDF」和「体积常驻 GPU 不回读」是下一步的自然目标。
+
+**GPU / CPU 对账**：同场景同帧像素 `diff_px(>2)=0.000%`，`max_delta=1`（相机 z=4.2）、`0`（z=8）；体素值层面误差在 1/255 量化内。
+
+**跟随证据**
+
+| 机位 | 结果 |
+|---|---|
+| `0,1,8,0,180` | 首烘 `center=(0,0,0) triangles=15452 voxel=0.1330`；`[p7] volume recentered center=(-0.22, 0.47, 5.05) radius=6.00 rebakes=1`，重烘 `14,358 三角形 / outside_region=1094 / voxel=0.1276` |
+| `0,1,12,0,0` | 探针球（9 单位）内无几何 → 不搬中心（`desired = volumeCenter`） |
+| `0,1,4.2,0,210` | `desired` 只移 1.56 < 阈值 3 → 不重烘 |
+| `--camera-pan 60`（纯旋转） | 0 次重烘 —— 几何相对眼睛没动，中心本来就不该动，这是设计而不是 bug |
+
+**坑**
+1. `drifted` 最初拿 `field.origin()` 比距离，而 `origin` 是包围盒角点（-3.07, -3.03, -3.31），不是区域中心 → 每帧都判「飘走」，40 帧 39 次重烘。修法是新增成员 `volumeCenter`（`bakeVolume` 里赋值）参与比较，并把日志字段改名为 `bboxOrigin=`。
+2. `nowMillis()` 用 `std::chrono::duration<float, std::milli>` 从 epoch 起算，float 尾数不够 → 计时全失真（bake 84 ms 而分项和只有 12 ms）。改成 `double`。
+3. 球心放眼睛上：相机在 z=8 时以眼为心、半径 6 的球把模型整块排除，`collectSceneTriangles` 返回 `no triangles inside the region (entities=1 skipped=0 outside=15452)`，于是**静默退回装配体体积**（体素 0.1330 → 0.2979），两槽拿到不同分辨率的体积。
+4. 从视图矩阵解前向：先写 `-glm::vec3(view[0][2], view[1][2], view[2][2])`（行/列搞反），球心飞到相机背后（`center=(2.40, 1.00, 9.80)`）；改 `-glm::normalize(glm::vec3(glm::inverse(view)[2]))` 仍朝远离模型的方向（`center=(-2.40, 1.00, 6.20)`）。这套视图矩阵的 yaw/符号约定不可靠，最终改成「朝几何质心挪」，不再猜。
+5. `--camera-pan` 只转不移，用「眼睛移动多少」判断要不要重探会漏掉整段旋转 → 跟随开启时每帧都探（256 个三角形 ≈ 0.02 ms，代价可忽略）。
+
+**教训**
+1. 判断「有没有飘走」必须拿「区域中心」而不是「包围盒角点」——两者差一个半边长，量级正好等于阈值。
+2. 计时用 float 从 epoch 起算是隐形炸弹：真正的 bug 会被「分项和小于总数」这条反常暴露，看到这个现象先怀疑计时器。
+3. 探针球心决定了「看得见什么」：球心错时错误表现不是崩溃，而是**静默回退到旧数据**（装配体体积），所以回退路径必须打印，日志里也要带 `triangles/outside_region` 两个数。
+4. 相机位置有唯一写入点时就用它，别从矩阵反解 —— 反解的错误是「方向对偶地错」，肉眼很难判断。
+
+**验证**：新增金标 `p7-volume-follow`（`m141-temporal-accum` + 相机 `0,1,8,0,210` + `r.p7.volumeFollow=true` + 场景源，画面里头盔在右侧 8 米处），它锁住「体积在 z=8 重新居中」后的整帧光照；`tools\Golden.ps1` 全量 `cases=15 passed=15 failed=0 elapsed=46.8s RESULT: PASS`，原有 p7 三条 `diff_px=0`（缺省 `r.p7.volumeFollow=0` 与提交 `911a890` 逐像素一致）。
+
