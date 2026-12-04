@@ -64,10 +64,12 @@ void PresentPass::init()
     createPipeline();
 }
 
-void PresentPass::updateBloomDescriptor(uint32_t frame)
+void PresentPass::updateBloomDescriptor(uint32_t frame, VkImageView colorView)
 {
+    const VkImageView color = colorView != VK_NULL_HANDLE ? colorView : renderGraph.getView(resources.taaOutput[frame]);
+    boundColorViews[frame] = color;
     VkDescriptorImageInfo infos[4] = {
-        { sampler, renderGraph.getView(resources.taaOutput[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { sampler, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { sampler, renderGraph.getView(resources.bloomResult[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { positionSampler, renderGraph.getView(resources.gbPosition[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         // 速度图用最近邻取样：线性过滤会把两片不同深度的速度混在一起，拖影会「黏」在轮廓上。
@@ -87,10 +89,12 @@ void PresentPass::updateBloomDescriptor(uint32_t frame)
     vkUpdateDescriptorSets(device.getDevice(), 4, writes, 0, nullptr);
 }
 
-void PresentPass::updateNoBloomDescriptor(uint32_t frame)
+void PresentPass::updateNoBloomDescriptor(uint32_t frame, VkImageView colorView)
 {
+    const VkImageView color = colorView != VK_NULL_HANDLE ? colorView : renderGraph.getView(resources.taaOutput[frame]);
+    boundColorViews[frame] = color;
     VkDescriptorImageInfo infos[3] = {
-        { sampler, renderGraph.getView(resources.taaOutput[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { sampler, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { positionSampler, renderGraph.getView(resources.gbPosition[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { positionSampler, renderGraph.getView(resources.gbVelocity[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
@@ -219,7 +223,22 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     const bool bloomEnabled = frameInfo.settings.bloomEnabled;
     auto& pass = graph.addGraphicsPass("Present");
 
-    pass.read(resources.taaOutput[frame]);
+    // P8-3 第二步：扩展可以置换 Present 的输入（`viewext::PresentSourceOverride`）。
+    // 读不到就退回 taaOutput —— 关闭扩展时这一行等价于旧行为，画面逐字节一致。
+    const tiny::viewext::PresentSourceOverride* sourceOverride =
+        graph.getBlackboard().find<tiny::viewext::PresentSourceOverride>();
+    const bool overrideColor = sourceOverride != nullptr && sourceOverride->texture.valid();
+    const RenderGraph::TextureHandle colorSource = overrideColor
+        ? sourceOverride->texture
+        : resources.taaOutput[frame];
+    const VkImageView overrideView = overrideColor ? graph.getView(colorSource) : VK_NULL_HANDLE;
+    if (boundColorViews[frame] != (overrideView != VK_NULL_HANDLE ? overrideView : renderGraph.getView(resources.taaOutput[frame])))
+    {
+        updateBloomDescriptor(frame, overrideView);
+        updateNoBloomDescriptor(frame, overrideView);
+    }
+
+    pass.read(colorSource);
     if (bloomEnabled)
         pass.read(resources.bloomResult[frame]);
     pass.read(resources.gbPosition[frame]);

@@ -1162,3 +1162,9 @@ Requested 字段、`Diagnostics.h` 的六个字段；读侧只剩「注册表 + 
 验证：`--viewext-selftest` 8 组 16 条断言 PASS；真实帧循环 `prePass=450 / postPass=450 / prePostProcess=30`（30 帧）；`--viewext-trace` 插的 `ExtProbe` 落在 `SunFlare` 与 `Present` 之间且真的被录制；开销在噪声内；`Validation 0/0`。
 
 没做完的：P8-3 第二步（胶片颗粒，验收 ≤ 2 文件）卡在资源 —— `hdrScene`/`taaOutput`/`taaHistory` 全被占用，同 Pass 读写同一纹理是非法 feedback loop，需要扩展自建 RT + Present 输入置换（或先做不落像素的扩展演示）。
+
+## ④ 第三十六步：P8-3 第二步 —— 胶片颗粒验收扩展点（决策 148）
+
+`PresentPass` 加了输入置换点（`viewext::PresentSourceOverride`），`FilmGrainExtension` 自建目标/管线、
+在 `BeforePresent` 插 `ExtFilmGrain`（0.0655 ms），扩展关闭时走与旧版完全相同的分支。
+plan 的 P8 验收「新增一个后处理特性」达成：特性本身 2 个 C++ 文件 + 1 个 shader。

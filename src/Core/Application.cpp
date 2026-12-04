@@ -21,6 +21,7 @@
 #include "RHI/FrameStats.h"
 #include "RHI/StatRegistry.h"
 #include "Render/ViewExtension.h"
+#include "Render/Extensions/FilmGrainExtension.h"
 #include "Render/GpuScene.h"
 #include "Render/SparsePageAllocator.h"
 #include "Render/VirtualShadowMap.h"
@@ -274,6 +275,14 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 			std::cout << "[Diag] --gpu-timing not active (not compiled in or device lacks timestamps)\n";
 	}
 	renderResources = std::make_unique<RenderResources>();
+	// P8-3 第二步：胶片颗粒扩展。关闭时（r.ext.grain=0）它不插 Pass、Present 也不置换输入。
+	if (vulkanDevice && renderGraph && renderResources)
+	{
+		auto grainExtension =
+			std::make_unique<tiny::viewext::FilmGrainExtension>(*vulkanDevice, *renderGraph, *renderResources);
+		grainExtension->init(viewExtensions);
+		viewExtensions.add(std::move(grainExtension));
+	}
 
 	// 注意顺序：Scene::init 里要加载 glTF，而 glTF 材质需要立刻分配描述符槽位，
 	// 所以 DescriptorManager 必须先于 Scene 创建并初始化。
@@ -2442,6 +2451,10 @@ void FirstApp::registerEngineCVars()
                           "统计注册表（P8-2）：关掉后 observe/accumulate 立即返回，用来量它的开销");
     registry.registerBool("r.ui.statPanel", false,
                           "显示统计注册表面板（Pass 计时 + 每帧计数器）：开启时自动启用 GPU 计时");
+    registry.registerBool("r.ext.grain", false,
+                          "P8-3 演示扩展：胶片颗粒（BeforePresent 插一段，经 PresentSourceOverride 置换 Present 输入）");
+    registry.registerFloat("r.ext.grain.strength", 0.09f, 0.0f, 0.5f,
+                           "胶片颗粒强度（0..0.5，扩展内部再夹一次）");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。

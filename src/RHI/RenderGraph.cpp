@@ -115,6 +115,7 @@ void RenderGraph::beginFrame(VkCommandBuffer graphicsCommandBuffer,
     computeCmd = computeCommandBuffer;
     crossQueueDependencies = {};
     currentFrameSlot = frameSlot;
+    currentFrameNumber = frameNumber;
     pendingImageBarriers.clear();
     tiny::framestats::beginFrame();
     // T-09：绑定缓存的窗口与帧统计对齐（都在这里开一帧），两张表才能互相校验。

@@ -10,6 +10,7 @@
 #include <memory>
 #include <array>
 #include "Core/FrameInFlight.h"
+#include "Render/ViewExtension.h"
 
 // Final post-processing pass:
 // HDR scene + Bloom -> camera motion blur -> exposure -> ACES -> gamma ->
@@ -55,8 +56,9 @@ private:
 
     void createDescriptorLayout();
     void createPipeline();
-    void updateBloomDescriptor(uint32_t frame);
-    void updateNoBloomDescriptor(uint32_t frame);
+    // P8-3 第二步：colorView 非空时用它替换 resources.taaOutput[frame]（扩展置换 Present 输入）。
+    void updateBloomDescriptor(uint32_t frame, VkImageView colorView = VK_NULL_HANDLE);
+    void updateNoBloomDescriptor(uint32_t frame, VkImageView colorView = VK_NULL_HANDLE);
 
     Device& device;
     Swapchain& swapchain;
@@ -82,4 +84,7 @@ private:
     // 编辑器模式下 ImGui 由 UiCompositePass 绘制。
     bool renderImGui = true;
     bool motionBlurMatrix = false;
+
+    // 每个 frame slot 上一次写进描述符的颜色视图；置换开关切换时靠它决定要不要重写。
+    std::array<VkImageView, kFramesInFlight> boundColorViews{};
 };

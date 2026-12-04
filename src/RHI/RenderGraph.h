@@ -312,6 +312,10 @@ public:
 
     // T-06：图级黑板。生命周期一帧 —— beginFrame 清空，写方在 beginFrame 之后写，
     // 读方在 addToGraph 里用 find<T>() 取；nullptr 表示"本帧没人提供"。
+    // P8-3：扩展要按 frame slot 建目标、按帧号驱动噪声相位，所以把这两个读数暴露出来。
+    uint32_t frameSlot() const { return currentFrameSlot; }
+    uint64_t frameNumber() const { return currentFrameNumber; }
+
     tiny::RenderGraphBlackboard& getBlackboard() { return blackboard; }
     const tiny::RenderGraphBlackboard& getBlackboard() const { return blackboard; }
 
@@ -559,6 +563,7 @@ private:
     std::function<void(const char*, bool)> passObserver;   // P8-3：见 setPassObserver
     GpuProfiler* gpuProfiler = nullptr;   // P1-1
     uint32_t currentFrameSlot = 0;
+    uint64_t currentFrameNumber = 0;
 
     // TM-10：准备阶段并行。jobSystem 为空时无条件走串行路径（headless 测试也走）。
     JobSystem* jobSystem = nullptr;

@@ -6220,3 +6220,52 @@ plan 的 P8 验收是「实现一个新的后处理特性（如胶片颗粒）�
 2. **成员名不能与访问器同名**：`bool enabled;` + `bool enabled() const` 直接编不过（`C2365`/`C2659`），改成 `enabledFlag`。
 3. **lambda 形参要写全限定名**：`subscribePostProcess` 的 lambda 在全局命名空间里写成 `RenderGraphBlackboard&` 会报 `C2061 语法错误: 标识符 "RenderGraphBlackboard"`，正确写法是 `tiny::RenderGraphBlackboard&`（`RenderGraph` 在全局可见，不需要限定）。这个错看起来像「头文件没包含」，实际是名字查找。
 4. 空 Pass 也可能被执行（本轮 `ExtProbe` 没有任何附件、没有读写，仍然进了录制循环）—— 所以「插进去了」可以只靠 `prePass` 日志证明，不必先造一张纹理。
+
+## 决策 148：P8-3 第二步 —— 用「胶片颗粒」验收扩展点（一次性的输入置换点 + 2 个文件的特性）
+
+**背景**：决策 147 把「插入一段 Pass」的成本压到一条订阅，但后处理链的**末端**还缺一个口子：
+想在最终画面上再叠一层效果，Present 已经在 tonemap 并把结果写进交换链，扩展只能改 `PresentPass.cpp`。
+plan 的 P8 验收写的是「实现一个新的后处理特性（如胶片颗粒），改动文件数 ≤ 2（现在需 4~6 个）」，
+所以第二步就是把这个口子开出来，并拿胶片颗粒当第一个用户。
+
+**做法**
+1. 图级黑板新增 `viewext::PresentSourceOverride { RenderGraph::TextureHandle texture; }`
+   （定义在 `src/Render/ViewExtension.h`，因为它要用 `RenderGraph::TextureHandle`）。
+2. `PresentPass::addToGraph` 先查这个载荷：命中就 `pass.read(override)` 并采样它，
+   未命中退回 `resources.taaOutput[frame]` —— 关闭扩展时走的是与旧版**完全相同**的分支。
+   两个 `updateBloomDescriptor/updateNoBloomDescriptor` 增加 `colorView` 形参，
+   并用 `boundColorViews[frame]` 记住上次写入的视图，只在真的换了才重写描述符。
+3. `RenderGraph` 暴露 `frameSlot()` / `frameNumber()`：扩展要按 frame slot 建目标、按帧号驱动噪声相位。
+4. `FilmGrainExtension`（`src/Render/Extensions/FilmGrainExtension.{h,cpp}`）自己干完所有活：
+   建两张 HDR 目标（每 frame slot 一张）、自建 sampler/描述符集/管线布局/图形管线
+   （复用现成 `fullscreen.vert.spv` + 新 `shaders/film_grain.frag`）、在 `BeforePresent` 订阅里插
+   `ExtFilmGrain`、最后把目标登记进 `PresentSourceOverride`。
+
+**读数**（Release、1920×1080、`-Scenario default -Runs 4`、同一构建）
+| 组态 | Geometry | 扩展自己的 Pass |
+|---|---|---|
+| `r.ext.grain=0` | 1.2882 ms | 不存在 |
+| `r.ext.grain=1` | 1.2903 ms | `ExtFilmGrain` 0.0655 ms（1.9%） |
+
+- 自检：`--cvar-selftest` 27/0、`--viewext-selftest` 16 条断言 PASS、`--meshlet-cull-selftest` 30/0、
+  `--selftest 30` → `Validation errors=0 warnings=0`。
+- 视觉：`build-ninja/passtime/arm148/grain-off.png` 与 `grain-on-default.png`（强度 0.09）
+  逐像素 `mean_diff 19.54`、`over8 41.98%`；强度 0.25 时 `mean_diff 41.57`。几何/剔除读数不变。
+- 插入顺序：`TAA → SunFlare → ExtFilmGrain → Present → PresentTransition`（`--viewext-trace`）。
+
+**改动文件数（plan 的验收口径）**
+- 特性本身 = `FilmGrainExtension.cpp` + `FilmGrainExtension.h`（2 个 C++ 文件）+ 1 个 shader；
+- 一次性基建 = `ViewExtension.h` 的载荷 + `PresentPass.{h,cpp}` 的置换分支 + `RenderGraph` 两个访问器，
+  之后**任何**后处理扩展都不再需要碰它们。
+
+**踩的坑（都是这一轮修掉的）**
+1. 扩展创建点放在 `renderResources` 之前（那时成员还是 null）⇒ `--viewext-list` 显示 `extensions=0`。创建点必须在资源就绪之后。
+2. `~FilmGrainExtension()` 里销毁 Vulkan 对象 ⇒ 退出时 `0xC0000005`：扩展由比 `Device` 活得久的注册表持有。深了一层：把析构改成空之后仍然崩，因为 `std::unique_ptr<Pipeline>` 成员的析构会调 `vkDestroyPipeline` —— 现在显式 `pipeline.release()` 放弃那点显存。
+3. 惰性创建漏了：`insertPass` 只判 `created` 却从不调 `createResources` ⇒ Pass 永不插入（表现是既没有 `[viewext] film-grain resources created` 这行日志，`Validation` 也照样 0/0）。
+4. 新 `.frag` 放在 `shaders/` 下由 GLOB 自动编译，但**必须重跑一次 cmake 配置**才进构建图；漏了会得到 `failed to open file: …film_grain.frag.spv`。
+5. `setupView` 的基类签名是 `ViewInfo&`（非 const），`TINY_SHADER_DIR` 要 `#include "AssetPaths.h"`，`Pipeline` 没有 `getHandle()`（用 `bind()`）。
+
+**教训**
+1. 扩展的生命周期要短于 `Device`；任何在析构里 `vkDestroy*` 的写法都要先问「谁先死」——成员对象的析构也算析构。
+2. 「关闭时与旧版逐字节一致」比「打开时有效果」更值钱：它是这个口子敢留在主链上的理由。
+3. 端到端验证要盯日志里的锚点（如「资源已创建」）—— 只看 `Validation 0/0` 会把「根本没跑」当成「跑得很好」。

@@ -959,3 +959,14 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 开销 | `r.ext.enabled=0` Geometry `1.2923 ms` vs `=1` `1.2895 ms`（噪声内） |
 | 回归 | `--cvar-selftest` 27/0、`[legacy] aliases=9` PASS、`--meshlet-cull-selftest` PASS、`--selftest 30` → `Validation errors=0 warnings=0` |
 | 未做 | P8-3 第二步（胶片颗粒 ≤ 2 文件）卡在「没有空闲 HDR 目标」，需扩展自建 RT + Present 输入置换，已记 backlog |
+
+### ④ 第三十六步：P8-3 第二步 —— 胶片颗粒验收扩展点（2026-12-04，决策 148）
+
+| 项目 | 读数 |
+|---|---|
+| 扩展 Pass | `ExtFilmGrain` 0.0655 ms（1.9%） |
+| Geometry（关/开） | 1.2882 / 1.2903 ms |
+| 视觉差异（强度 0.09） | `mean_diff 19.54`、`over8 41.98%` |
+| 插入顺序 | `TAA → SunFlare → ExtFilmGrain → Present → PresentTransition` |
+| 特性改动文件数 | 2 个 C++ 文件 + 1 个 shader（一次性置换点已在本决策付出） |
+| 自检 | `viewext 16 条断言 PASS`、`Validation errors=0 warnings=0` |

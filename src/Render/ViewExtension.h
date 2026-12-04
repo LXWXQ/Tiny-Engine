@@ -62,6 +62,16 @@ enum class Anchor : uint32_t
     After = 1
 };
 
+// P8-3 第二步：后处理链的「输入置换点」。
+//
+// 扩展在 `BeforePresent` 插完自己的 Pass 后，把它写出的纹理登记到图级黑板；
+// PresentPass 优先采样它，读不到就退回 `resources.taaOutput[frame]`。
+// 没有这一层，「新增一个后处理」就必须改 PresentPass（多一个文件）。
+struct PresentSourceOverride
+{
+    RenderGraph::TextureHandle texture;
+};
+
 class IViewExtension
 {
 public:
