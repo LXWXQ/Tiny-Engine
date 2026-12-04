@@ -134,7 +134,8 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── borrowed-techniques.md     可借鉴技术清单（TM 系列）
     │   ├── ue-borrowing-plan.md       UE 借鉴改造总纲（分层 / 分类 / 分阶段）
     │   ├── terrain-plan.md            程序化地形实施方案（F2 / D-18）
-    │   └── source-migration-plan.md   Source 迁移改造计划（M1）
+    │   ├── source-migration-plan.md   Source 迁移改造计划（M1）
+    │   └── scene-fx-editor-plan.md    场景效果与编辑器工具补齐计划（A/B 清单 + M1~M3）
     ├── RTR4-KB/                       渲染知识库（外部参考，26 章 / 191 节）
     │   ├── README.md                  入口：三级下钻与文件地图
     │   ├── INDEX.md                   章目录、加载预算、已知局限
@@ -279,6 +280,7 @@ updated: 2026-11-30
 | roadmap | [borrowed-techniques](80-roadmap/borrowed-techniques.md) | 决定下一项基础改造 |
 | roadmap | [ue-borrowing-plan](80-roadmap/ue-borrowing-plan.md) | UE 借鉴改造排期 |
 | roadmap | [source-migration-plan](80-roadmap/source-migration-plan.md) | 确认某项 M1 改造是否做完 |
+| roadmap | [scene-fx-editor-plan](80-roadmap/scene-fx-editor-plan.md) | 决定下一步加哪个场景效果 / 编辑器工具 |
 | editor | [editor](90-editor/README.md) | **做编辑器任何改动前** |
 | editor | [architecture](90-editor/architecture.md) | 加面板 / 改接缝 |
 | editor | [commands](90-editor/commands.md) | 加可撤销操作 |

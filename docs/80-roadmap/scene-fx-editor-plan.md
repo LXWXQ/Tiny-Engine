@@ -1,0 +1,297 @@
+---
+id: roadmap/scene-fx-editor-plan
+title: 场景效果与编辑器工具补齐计划
+type: roadmap
+scope: src/Render, src/Scene, src/Editor, shaders, tools/Golden.ps1
+read-when: 要决定下一步往场景里加哪个效果或哪个编辑器工具时
+size: ~300 行
+updated: 2026-12-04
+---
+
+# 场景效果与编辑器工具补齐计划
+
+> 本文是「先定方案、后按方案开发」的清单与排序：每个条目都写清落点、判据、开关、金标和工期估算，
+> 做完一条就把状态改成 ✅ 并补一条读数。单项技术判定与阶段验收协议沿用
+> [ue-borrowing-plan](ue-borrowing-plan.md) 的 §5.1 三道硬闸门，本文不复写。
+
+## 0. 结论先行
+
+**引擎缺的不是渲染能力，是「场景能表达的东西」。**
+
+仓库里已经有 25 个 Pass、44 个着色器（32 个 frag + 12 个 comp）、48 个已注册 CVar、15 条金标；
+但场景数据模型里**没有灯**、没有材质实例、没有后处理体积、没有贴花，
+`src/Scene/SceneDescription.h:46 EntityDescription` 能写的只有 name / transform / meshPath /
+`MaterialDescription`（7 个 PBR 标量 + 3 张贴图路径）/ `components` 元数据组件。
+于是「代码改了很多，画面还是同一张脸」——因为画面里可被表达的东西一件都没加。
+
+### 0.1 三档结论
+
+| 档 | 批次 | 项数 | 工期估算 | 一句话 |
+|---|---|---|---|---|
+| 立刻做 | M1 | 7 | ~18 人日 | 先让效果**可见且可调**：展示场景、光照预设、灯光实体化 + 光照面板、视口显示模式、效果预设与 A/B、色彩分级、材质面板 |
+| 接着做 | M2 | 8 | ~22 人日 | 画面质感：高度雾、镜头效果、PCSS、变换工装、组件预设、相机书签、场景模板、粒子预设 |
+| 以后 | M3 | 7 | ~26 人日 | 后处理体积、贴花、接触阴影、性能折线图、GTAO、材质实例、体积云多散射 |
+
+M1 验收只看四件事，全部可量化：
+
+1. `tools/Golden.ps1` 从 15 条涨到 **20 条**，其中 4 条是「同一镜头、四套光照预设」；
+2. 打开 showcase 场景后，用**一个下拉框**在 4 套光照预设之间切换，全屏像素差 `>8` 比例 ≥ 20%（要肉眼可见地不同）；
+3. 视口显示模式 6 种（Lit / Unlit / Wireframe / 法线 / 深度 / AO），切到 Unlit 时 `lighting.frag` 分支跳过且帧时间下降；
+4. 材质面板改 `roughnessFactor` 后，**不重新加载场景**，下一帧画面变化（金标 diff 可测）。
+
+### 0.2 为什么不是先做「更炫的后处理」
+
+后处理是**乘数**，场景内容是被乘数。在只有 1 个方向光 + 一块头盔的场景里加暗角、色差、脏镜头，
+像素差会集中在 4 个角上，但「场景穷」这件事一点没变。所以顺序是：
+**内容与调参（M1）→ 质感（M2）→ 局部精细效果（M3）**。
+
+## 1. 现状盘点
+
+### 1.1 渲染侧：能力过剩
+
+| 类别 | 已有 | 落点 |
+|---|---|---|
+| G-Buffer 与前向混合 | 几何 / 玻璃 / 水面 / 植被 / 粒子 / 手模 | `src/Render/{GeometryPass,GlassPass,WaterPass,VegetationPass,ParticlePass,ViewModelPass}.cpp` |
+| 阴影 | CSM 3 级 + 虚拟阴影图（8192² 图集 / 128² 页 / 4 级 clipmap） | `src/Render/ShadowPass.cpp`、`src/Render/VirtualShadowMap.cpp` |
+| 光照 | 延迟光照 + 聚类灯（build/cull 两个 compute） | `src/Render/LightingPass.cpp`、`shaders/cluster_build.comp`、`shaders/cluster_cull.comp` |
+| 屏幕空间 | SSAO、SSR、平面反射 | `src/Render/SSAOPass.cpp`、`src/Render/SSRPass.cpp`、`src/Render/ReflectionPass.cpp` |
+| 后处理链 | 自动曝光、Bloom、TAA、运动模糊（在 Present）、胶片颗粒扩展 | `src/Render/{AutoExposurePass,BloomPass,TAAPass,PresentPass}.cpp`、`src/Render/Extensions/FilmGrainExtension.cpp` |
+| 大气 | 体积云、体积雾、太阳盘与光晕、几何天空 | `src/Render/{CloudPass,FogVolumePass,SunFlarePass}.cpp`、`shaders/sky_geometry.frag` |
+| 几何 | meshlet GPU 剔除与替换绘制、GPU 地形 + LOD + 4 槽材质 | `src/Render/MeshletCullPass.cpp`、`src/Render/TerrainComputeGenerator.cpp` |
+| P7 光照扩展 | 距离场 / clipmap / 可见度体积 / 天光遮蔽消费 | `src/Render/{DistanceField,DistanceFieldClipmap,SkyOcclusion}.cpp` |
+
+### 1.2 场景数据模型：能力稀缺
+
+- `src/Scene/SceneDescription.h:46 EntityDescription`：`name / translation / rotation / scale / parentIndex /
+  meshPath / isSkybox / isGrid / isSkyGeometry / isCamera / isTerrain / isCharacter / material / components`。
+- `src/Scene/SceneDescription.h:29 MaterialDescription`：7 个标量 + `albedoMap / normalMap / metallicRoughnessMap`。
+- `src/Scene/SceneComponents.h:30-168` 12 个场景级单例组件（Environment / Shadows / Bloom / Ssao / Ssr /
+  MotionBlur / Taa / Water / Fog / Clouds / Sun / Vegetation）：**整帧生效，没有空间范围**。
+- 点光源不可作者化：`src/Render/LightSources.cpp:7 addPointLight()` 只能程序化调用，
+  实际来源是 `src/Core/ApplicationRender.cpp:386-394` 的 Fireflies 采样与 `buildStressField` 压测场。
+- 没有 decal、没有 post-process volume、没有材质实例、没有反射探针实体。
+
+### 1.3 编辑器：骨架齐全
+
+- 面板 7 个：Assets / 命令行选项 / Console / Hierarchy / History / Inspector / Render / Viewport（`src/Editor/panels/`）。
+- `src/Scene/ComponentRegistry.h` 是 UE 形态的组件元数据表：稳定 id + 显示名 + 分类 + 属性 getter/setter +
+  `ComponentScope::Entity | Scene`，配 Add Component 向导（`src/Editor/panels/RenderSettingsPanel.cpp:183-188`）。
+- 视口已有拾取、gizmo、拖拽落点生成实体（`src/Editor/panels/ViewportPanel.cpp:152-175`，走命令栈可撤销）。
+- 结论：**「加一个能在检查器里改、能存盘、能撤销的组件」成本已经很低**；贵的是效果本身和「视口里看得见」。
+
+### 1.4 五个缺口
+
+| # | 缺口 | 后果 | 由谁补 |
+|---|---|---|---|
+| 1 | 场景里没有灯 | 夜景 / 室内 / 路灯 / 霓虹全部无法表达 | A1 + B2 |
+| 2 | 没有色彩分级与视口可视化 | 效果差别看不出来，调参只能靠猜 | A3 + B1 |
+| 3 | 没有展示内容 | 15 条金标全是探针场景，没人看得到「好看的样子」 | A13 + B8 |
+| 4 | 效果开关散在 48 个 CVar 里 | 切一组效果要背 5 个参数名 | A2 + B3 |
+| 5 | 材质只能改文件 | 改 roughness 要重开场景 | B9 |
+
+## 2. 排序方法
+
+三个特征各自 1~3 分，合成一个优先级分：
+
+**P = 3 × I + 2 × F − 2 × D**
+
+| 特征 | 1 分 | 2 分 | 3 分 |
+|---|---|---|---|
+| **D 实现难度** | 有现成落点，1~2 人日 | 3~5 人日，要动数据模型或新 Pass | ≥6 人日，新子系统或多 Pass 协作 |
+| **I 场景重要性** | 局部点缀（特定机位才可见） | 改变某类物体或某段距离的观感 | 整帧氛围或所有物体 |
+| **F 使用频率** | 偶尔用一次 | 常用 | 每次调场景都要动 |
+
+分档：**P ≥ 11 → M1；8~10 → M2；5~7 → M3；≤ 4 → 不做（进 §7）**。
+同分时先做 D 小的（先把「能表达」的地基铺好）。
+
+## 3. 特效清单
+
+### 3.1 总表
+
+| 编号 | 项 | 落点 | D | I | F | P | 批次 |
+|---|---|---|---|---|---|---|---|
+| A1 | 灯光实体化（LightComponent + 场景序列化 + 编辑器摆灯） | `src/Scene/FeatureComponents.*`、`src/Scene/SceneComponents.cpp`、`src/Render/LightSources.cpp` | 2 | 3 | 3 | 11 | M1 |
+| A2 | 光照与天空预设（正午 / 黄金时刻 / 阴天 / 夜晚） | `src/Scene/SceneComponents.cpp`、`config/engine.json` | 1 | 3 | 3 | 13 | M1 |
+| A3 | 色调映射与色彩分级（AgX 或 ACES + 白平衡 / 对比 / 饱和度 + 3D LUT） | `shaders/present.frag`、`src/Render/PresentPass.cpp` | 2 | 3 | 3 | 11 | M1 |
+| A13 | showcase 展示场景 | `tools/scenes/showcase/*.scene.json` | 1 | 3 | 3 | 13 | M1 |
+| A5 | 高度雾 + 局部密度（在现有体积雾上加高度衰减） | `shaders/fog_volume.frag`、`src/Scene/SceneComponents.h` | 2 | 3 | 3 | 11 | M1 |
+| A6 | 镜头效果组合（暗角 + 色差 + 脏镜头） | `shaders/present.frag` | 1 | 2 | 2 | 8 | M2 |
+| A8 | 粒子预设（雨 / 雪 / 火星 / 烟） | `src/Render/ParticlePass.cpp`、`src/Scene/FeatureComponents.h` | 1 | 2 | 2 | 8 | M2 |
+| A10 | 阴影接触硬化（PCSS，即 ue-borrowing P7-3） | `shaders/shadow.frag`、`shaders/lighting.frag` | 2 | 2 | 3 | 8 | M2 |
+| A4 | 后处理体积（盒内覆盖 bloom / 曝光 / 雾 / 暗角） | 新 `src/Render/PostProcessVolume.{h,cpp}` | 3 | 3 | 2 | 7 | M3 |
+| A7 | 贴花（盒投影，走前向混合 Pass） | 新 `src/Render/DecalPass.*` | 2 | 2 | 2 | 6 | M3 |
+| A9 | 接触阴影（屏幕空间，与 SSAO 取 max） | `shaders/ssao.frag` | 2 | 2 | 2 | 6 | M3 |
+| A16 | GTAO 替换 SSAO 核 | `shaders/ssao.frag`、`src/Render/SSAOPass.cpp` | 2 | 2 | 2 | 6 | M3 |
+| A14 | 体积云多散射近似 | `shaders/cloud.frag` | 2 | 2 | 1 | 4 | 不做 |
+| A11 | 反射探针实体与捕获 | `src/Render/ReflectionPass.cpp` | 3 | 2 | 2 | 4 | 不做 |
+| A12 | 表面湿润度 / 雨渍 | `shaders/lighting.frag` | 3 | 1 | 1 | -1 | 不做 |
+| A15 | 天光大气 LUT（transmittance + multiscatter） | `shaders/sky_geometry.frag` | 3 | 3 | 2 | 7 | M3（与 ue-borrowing P7-4 合并做） |
+
+### 3.2 关键项拆解
+
+**A1 灯光实体化**（M1，4 人日）
+
+- 新增 `LightComponent`（`src/Scene/FeatureComponents.h` 同一套路：`Point / Spot / Directional` 三种 `type`，
+  `color / intensity / radius / range / castShadow`，`enumLabels` 用 Combo），在 `src/Scene/SceneComponents.cpp`
+  里注册到 `ComponentRegistry`（`ComponentScope::Entity`）—— 这样**序列化、Inspector、撤销、预制体全部免费**。
+- 渲染侧：`src/Core/ApplicationRender.cpp` 每帧遍历带 `LightComponent` 的实体，填 `LightSources::addPointLight`；
+  spot 需要给 `GpuPointLight` 加 `direction + cosInner/cosOuter`（`src/Render/LightSources.h:15` 现在是 32 字节，扩到 64 字节）。
+- 判据：场景里放 8 盏灯，`lightSources.size()==8` 且光斑落在预期地面位置（截图 + 质心误差 < 1 像素）；
+  关掉全部灯后画面退化为「只有方向光」，与改动前 `diff_px(>2)=0`。
+- 开关：`r.light.local=0/1`（默认 1）。
+- 金标：`p8-lights-8`（新增）。
+
+**A2 光照与天空预设**（M1，2 人日）
+
+- 4 套预设，每套就是一组 `SceneEnvironmentComponent / SceneSunComponent / SceneCloudsComponent /
+  SceneFogComponent` 的取值 + 曝光：正午（`lightIntensity 1.0 / sun 12 / clouds 0.45`）、
+  黄金时刻（太阳夹角 12°、`sun color (1.0,0.72,0.45)`、clouds 0.55、雾密度 ×2）、
+  阴天（`lightIntensity 0.35`、clouds 0.85、`sun intensity 2`）、夜晚（`lightIntensity 0.04`、sun 0.3、曝光 ×3）。
+- 落点：`config/presets/lighting/*.json`（新目录）+ `src/Scene/SceneComponents.cpp` 的一个应用函数；
+  编辑器侧由 B3 的下拉框调用。
+- 判据：四套预设两两全屏 `diff_px(>8)` ≥ 20%，且每套单独跑 15 条金标不回归（预设是纯参数，不应影响几何）。
+- 开关：预设本身无开关（它就是参数集合）；每套预设可被手动改回默认。
+
+**A3 色调映射与色彩分级**（M1，4 人日）
+
+- 现状：`shaders/present.frag` 只做运动模糊 + 简单曝光；没有 tonemap 曲线选择，没有白平衡。
+- 做：`SceneColorGradingComponent`（`tonemap: 0=Reinhard 1=ACES 2=AgX`、`whiteBalance`、`contrast`、
+  `saturation`、`lutPath`）；LUT 走 32³ 3D 纹理（`TextureLibrary` 已有加载路径），没有 LUT 时跳过采样。
+- 判据：同一帧切 ACES / AgX，天空高光区 `>0.95` 像素占比差 ≥ 15%（可见差别），
+  且单帧 present 阶段 GPU 时间增加 ≤ 0.15 ms。
+- 开关：`r.render.tonemap`（0=旧路径，1=新路径）、`r.render.colorGrading`。
+- 金标：`p8-tonemap-aces`、`p8-tonemap-agx`。
+
+**A13 showcase 展示场景**（M1，3 人日）
+
+- 一条场景放「会被看见的东西」：地形 128 m + 水面 + 8 盏灯 + 头盔（现有资产）+ 3 个立方体阵列 +
+  植被密度 40 簇/m² + 云层。构图刻意让三件事同框：远处地形（雾 + 大气）、中景水面（反射）、近景材质球。
+- 判据：金标 `p8-showcase-*` 四条（对应四套光照预设），任意一条 `max_delta ≤ 1`；
+  场景文件 < 40 KB（只存参数，不存网格）。
+
+**A5 高度雾**（M1，3 人日）
+
+- 现状 `SceneFogComponent`（`src/Scene/SceneComponents.h:95`）只有 `start / density` 两个线性参数；
+  `shaders/fog_volume.frag` 已有 raymarch。
+- 做：加 `heightFalloff / heightBase / anisotropy`，在雾的步进里按高度指数衰减；与云、太阳光晕共存。
+- 判据：把相机升到 60 m，地面雾浓度相对 2 m 高度下降 ≥ 80%（读 `--dump-fog-probe`，新增 3×1 探针）；
+  帧时间增加 ≤ 0.2 ms。
+
+## 4. 编辑器工具清单
+
+### 4.1 总表
+
+| 编号 | 项 | 落点 | D | I | F | P | 批次 |
+|---|---|---|---|---|---|---|---|
+| B1 | 视口显示模式（Lit / Unlit / Wireframe / 法线 / 深度 / AO） | 新 `src/Editor/panels/ViewportModeBar.cpp`、`src/Render/PresentPass.cpp` | 1 | 3 | 3 | 13 | M1 |
+| B3 | 效果预设下拉 + 一键 A/B（对比关掉全部后处理） | `src/Editor/panels/RenderSettingsPanel.cpp` | 1 | 3 | 3 | 13 | M1 |
+| B2 | 光照面板（灯光列表 / 多选 / 参数 / 阴影开关） | 新 `src/Editor/panels/LightingPanel.cpp` | 2 | 3 | 3 | 11 | M1 |
+| B9 | 材质面板（PBR 标量 + 贴图槽 + 预览球） | 新 `src/Editor/panels/MaterialPanel.cpp`、`src/Core/MaterialSystem.cpp` | 2 | 3 | 3 | 11 | M1 |
+| B4 | 变换工装（吸附：网格 / 15° 角度；世界 / 局部；多选） | `src/Editor/Gizmo.cpp`、`src/Editor/panels/ViewportPanel.cpp` | 2 | 2 | 3 | 8 | M2 |
+| B5 | 组件预设与复制粘贴 | `src/Scene/ComponentRegistry.cpp`、`src/Editor/Commands.cpp` | 1 | 2 | 2 | 8 | M2 |
+| B6 | 相机书签与截图对比 | `src/Editor/EditorLayer.cpp`、`tools/Screenshot.ps1` | 1 | 2 | 2 | 8 | M2 |
+| B8 | 场景模板（空白 / 展示 / 地形 / 水面 / 室内） | `tools/scenes/templates/`、`src/Editor/EditorLayer.cpp` | 1 | 2 | 2 | 8 | M2 |
+| B7 | 性能折线图（按 Pass 的 GPU 时间曲线） | `src/Editor/panels/ConsolePanel.cpp`、`src/RHI/StatRegistry.h` | 1 | 1 | 3 | 7 | M3 |
+| B10 | 材质实例（per-entity 覆盖，不改共享材质） | `src/Core/MaterialSystem.cpp`、`src/Scene/SceneDescription.h` | 2 | 2 | 2 | 6 | M3 |
+| B11 | 资产导入设置（sRGB / mipmap / 压缩） | `src/Scene/GLTFLoader.cpp` | 3 | 2 | 2 | 4 | 不做 |
+| B12 | 编辑器内跑金标并显示 diff | `tools/Golden.ps1`、`src/Editor/EditorLayer.cpp` | 2 | 1 | 2 | 3 | 不做 |
+| B13 | Sequencer / 时间轴 | 新子系统 | 3 | 1 | 1 | -1 | 不做 |
+| B14 | 蓝图 / 可视化脚本 | 新子系统 | 3 | 3 | 2 | 7 | 不做（成本 >> 收益） |
+
+### 4.2 关键项拆解
+
+**B1 视口显示模式**（M1，2 人日）
+
+- 视口左上角一排按钮（快捷键 `1`~`6`，与 UE 一致）：Lit / Unlit / Wireframe / 法线 / 深度 / AO。
+- 实现走 P8-3 的扩展点：`IViewExtension` 已有 6 个钩子 + `subscribePostProcess`，
+  新增 `PresentPass` 的「输入替换」入口（`r.p7.visibilitySlice` 已经用同一条路，见决策 161）——
+  **不新建渲染路径**，只在 present 之前插一个全屏 Pass 画调试 buffer。
+- Unlit 走 `r.render.unlit=1`：`lighting.frag` 直接输出 `albedo`，跳过聚类灯循环与阴影采样。
+- 判据：切到 Unlit，`lighting` 阶段 GPU 时间下降 ≥ 40%；切 Wireframe 用 `VK_POLYGON_MODE_LINE`
+  （需要 `fillModeNonSolid` 特性，`selfTest` 里查一次，不支持则按钮置灰）。
+
+**B3 效果预设下拉 + A/B**（M1，2 人日）
+
+- 下拉框：`自定义 / 全开 / 仅几何 / 仅光照 / 只看后处理`；右侧一个「A/B」开关按住时把
+  `r.render.noTaa + noBloom + noSsao + noSsr + noShadows` 全置 1（复用已有 CVar，不新增状态）。
+- 判据：切换下拉后 `--stats-frame` 打印的 Pass 数随之变化（全开 11 → 仅几何 6）；
+  A/B 按下时 HUD 显示当前生效开关列表。
+
+**B9 材质面板**（M1，4 人日）
+
+- 选中实体 → 面板显示 `MaterialComponent` 的 7 个标量 + 3 个贴图槽（拖拽 `TINY_ASSET_PATH` 即可换图）；
+  改动走 `CommandStack` 生成一条可撤销命令，直接改 `Material` 实例的 UBO/描述符集，
+  **不写回场景文件**（存盘时由 `SceneSerializer` 决定写不写，见 `docs/90-editor/serialization.md`）。
+- 预览球：复用 `IBLBaker` 已生成的 irradiance/prefilter 立方图，用一个 128×128 离屏目标 + 现有 `mrt.frag` 材质。
+- 判据：改 `roughnessFactor` 0.15 → 0.9，预览球与视口内实体高光半径同时变化；撤销一次回到原值。
+
+## 5. 分批路线
+
+### M1「让场景能表达、能看得见」（7 项，~18 人日）
+
+顺序（每步都能独立提交）：A13 showcase → A2 预设 → B3 下拉 → A1 灯 + B2 面板 → B1 视口模式 →
+A3 色彩分级 → B9 材质面板 → A5 高度雾。
+
+验收：
+1. `tools/Golden.ps1` 20 条全绿（新增 5 条：`p8-showcase-noon/golden-hour/overcast/night`、`p8-lights-8`）；
+2. 四套预设两两 `diff_px(>8) ≥ 20%`；视口 6 模式可切，Unlit 下降 ≥ 40%；
+3. `DocCheck` / `RepoGuards -All` / `PreCommit -Mode Standard` 三道门禁不掉链（步骤数不变，仍是 10 步）；
+4. 每条效果都有独立 CVar 回退，关掉后与改动前逐像素 `diff_px(>2) = 0`。
+
+### M2「质感」（8 项，~22 人日）
+
+A5 之后的高度雾细节（各向异性）、A6 镜头效果、A10 PCSS、B4 变换工装、B5 组件预设、B6 相机书签、
+B8 场景模板、A8 粒子预设。
+
+验收：金标 24 条；PCSS 在 8 盏灯的夜景下软阴影半径随距离变化（探针读数：近 3 像素 / 远 11 像素）；
+相机书签回放后与原帧 `max_delta ≤ 1`（这条把「相机位姿存横」变成可回归的）。
+
+### M3「局部精细效果」（7 项，~26 人日）
+
+A4 后处理体积、A7 贴花、A9 接触阴影、A16 GTAO、B7 性能折线图、B10 材质实例、A15 天光大气（与
+[ue-borrowing-plan](ue-borrowing-plan.md) 的 P7-4 合并）。
+
+验收：单条效果都有「开 / 关」金标对（同一镜头两次截图，`diff_px(>2)` 落在预期区域 bbox 内）。
+
+## 6. 单项实施模板
+
+任何一项开工前先把这 8 步写进当轮计划，缺一步就不开工（这是本清单的准入条件）：
+
+1. **数据**：新增字段落在哪个组件、是否进 `SceneDescription`（进则 `version` 是否要加）；
+2. **落点**：改哪些文件（本文每项已给），是否需要新 Pass / 新 shader；
+3. **开关**：一个 CVar（`r.<域>.<名>`），默认值写进 `src/Core/ApplicationCVars.cpp` 的注册表；
+4. **判据**：至少一个数字（ms / 像素比例 / 计数），写清怎么量（探针 / `--stats-frame` / `image_diff.py`）；
+5. **金标**：一条新金标进 `tools/Golden.ps1` 的用例表，跑 `-Update` 后**只提交新增那张图**；
+6. **回退**：开关关掉后与改动前逐像素 `diff_px(>2)=0`；
+7. **文档**：`docs/60-debug-profiling/pitfalls.md` 记录本轮踩的坑，`docs/70-status/baseline.md` 记读数；
+8. **门禁**：`DocCheck` + `RepoGuards -All` + `PreCommit -Mode Standard`，再 `git push`。
+
+## 7. 明确不做
+
+| 项 | 不做的理由 |
+|---|---|
+| Sequencer / 时间轴 | 没有动画与过场需求；先把静态画面做好 |
+| 蓝图 / 可视化脚本 | 引擎逻辑都在 C++ 的 `SystemScheduler` 里，加一层脚本等于重写调度；成本 >> 收益 |
+| 关卡流送 / 世界分区 | 当前最大场景 2401 对象、地形半径 1 chunk；没有大世界需求（另见 tech-debt #6 长时运行未验证） |
+| 资产导入设置界面 | glTF 导入是「一次成型」的，没有美术工作流；真要做应在上游改资产，而不是在编辑器里点 |
+| 反射探针实体 | 平面反射已覆盖当前构图；探针要解决的是「室内多处反射」，M3 之后再评估 |
+| 深度学习超分（DLSS / TSR CNN） | 需要训练与额外依赖；`ITemporalUpscaler` 接口已留缝（P5-5） |
+
+## 8. 风险
+
+| 风险 | 触发条件 | 缓解 |
+|---|---|---|
+| 效果越加越慢 | 任意一项让 1080p 帧时间 +>1 ms | 每项都必须报「增量 ms」，超预算就换低成本的近似（如 PCSS 用 8 采样而非 32） |
+| 金标变成噪声 | 金标数 > 30 后跑一轮 > 2 分钟 | 按批次拆 `tools/golden/<phase>/`，`Golden.ps1` 支持 `-Phase` 只跑一批 |
+| 组件爆炸 | `ComponentRegistry` 里条目 > 40 | 组件按 `分类` 折叠；对象组件与场景单例分开目录（现在已分开） |
+| 预设与手动改冲突 | 用户改完参数再切预设 | 预设只写自己那几个字段，并在 HUD 标「已偏离预设」 |
+| 已知债拖累 | 修 TD-24（跟随不重烘）之前做「体积常驻 GPU」 | 顺序写死：TD-24 → 体积常驻 GPU → 其余 |
+
+## 9. 维护规则
+
+- 一项做完：本文表里 `P` 列保留、批次列改 ✅，并在该项小节末尾加一行「实测」；同时更新
+  `docs/70-status/baseline.md`（读数）与 `docs/70-status/milestones.md`（叙述）。
+- 新增项：先给 D/I/F 三分数（写清理由），P ≥ 11 才能插进当前批次；插队必须改本文并说明原因。
+- 与 [ue-borrowing-plan](ue-borrowing-plan.md) 的边界：那篇是「引擎机制」（RDG / GPUScene / VSM / meshlet），
+  本篇是「场景内容与编辑器」；重叠项（A10 = P7-3、A15 = P7-4）在本文只写「与 P7-x 合并」，不重复判据。
+- 相关：`docs/70-status/tech-debt.md`（TD-24 跟随、TD-25 总纲漂移）、`docs/90-editor/panels.md`（加面板规则）。
