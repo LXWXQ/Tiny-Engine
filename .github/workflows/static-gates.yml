@@ -1,0 +1,25 @@
+# Static gates that can be honest without a GPU.
+#
+# The golden regression (tools/Golden.ps1) needs a real Vulkan device, so it runs
+# locally through the git hooks (tools/PreCommit.ps1 -Mode Full). What is left for
+# CI is exactly what CI can verify: the documentation system and the deterministic
+# repository guards.
+name: static-gates
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  docs-and-guards:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Documentation system
+        shell: pwsh
+        run: ./tools/DocCheck.ps1
+
+      - name: Repository guards
+        shell: pwsh
+        run: ./tools/RepoGuards.ps1 -All

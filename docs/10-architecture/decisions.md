@@ -6309,3 +6309,46 @@ plan 的 P8 验收写的是「实现一个新的后处理特性（如胶片颗�
 2. `powershell -File` 不传数组；多 token 参数要么同进程调用，要么走 `-Command`。这条在决策 130 与决策 142 各踩一次，这是第三次。
 3. 工具脚本里用「退出码 + stderr 文本」双通道判断原生命令结果时，先确认 `$ErrorActionPreference` 不会把 stderr 变成异常。
 4. 金标用例必须确定性：最初把「统计面板截图」放进 p8（想守决策 146 的 HUD），面板里有 fps / 计时数字，两次运行必然不同，只能换成速度差视图。凡是要进金标的东西，先问「它每次输出的字节一样吗」。
+
+## 决策 150：P8-4 第二步 —— 门禁接进提交、推送与 CI，一条命令三档
+
+**背景。** 决策 149 让金标「一条命令能跑」，但没人**自动**跑它。本轮之前反复出现的两类事故都是「靠人眼发现」的：测量探针留在声称最终版的树里（决策 127/141/144 各一次），以及补丁脚本把文件的换行/BOM 搞混后，后续所有字节替换静默失效（决策 130 的 0 字节文件、决策 148 丢掉所有制表符、本轮 EOL 翻倍）。
+
+**做法。**
+
+1. `tools/PreCommit.ps1` 是唯一入口，三档成本换覆盖：
+   - `-Mode Fast`：文档系统（`DocCheck.ps1`）+ 仓库守卫（`RepoGuards.ps1`），1.5 s —— 提交前跑。
+   - `-Mode Standard`：+ 5 个引擎自检（`--cvar-selftest`、`--stats-registry-selftest`、`--viewext-selftest`、`--meshlet-cull-selftest`、`--selftest 30 --hidden`），3.6 s —— 推送前跑。
+   - `-Mode Full`（或 `-Golden`）：+ `Golden.ps1` 分阶段金标；`-Build` 另加增量构建。
+   失败时打印该步日志末 25 行，汇总行 `[precommit] mode=… steps=… passed=… failed=… elapsed=…s`，有失败退出码 1。
+2. `tools/RepoGuards.ps1` 三道静态守卫（不需要 GPU、确定性）：
+   - **探针残留**：`TEMPCHEAPFRAG`（决策 127 廉价片元）、`TEMPNOSKYBOX`（决策 144）、`TEMPSENTINEL`（决策 141）、`TEMPDEBUG`。规则表写在脚本里并注明各自来自哪个决策 —— 守卫要能解释「为什么这条是错的」。
+   - **混合换行**：同一文件里既有 CRLF 又有孤立 LF/CR 即失败（这是补丁脚本最常见的污染形态）。
+   - **BOM 漂移**：改动文件相对 `HEAD` 的 UTF-8 BOM 有无变化（评审里看不见，但会让按 strict codec 解码的脚本直接失败）。
+   缺省只扫改动文件，`-All` 扫全仓（CI 用）。
+3. `.githooks/{pre-commit,pre-push}` 两个钩子，`tools/PreCommit.ps1 -InstallHooks` 一次性 `git config core.hooksPath .githooks`；`pre-push` 认 `TINY_PRECOMMIT_FULL=1` 升到 Full。
+4. `.github/workflows/static-gates.yml`：CI 只跑 `DocCheck.ps1` 与 `RepoGuards.ps1 -All`。文件头写明理由 —— 金标要真 Vulkan 设备，托管 runner 没有；把「CI 能诚实验证的部分」和「只能本地验证的部分」分开，比让 CI 假装全绿好。
+
+**读数。**
+
+| 档位 | 步骤 | 耗时 | 结果 |
+|---|---|---|---|
+| Fast | docs、guards | 1.5 s | 2/2 PASS |
+| Standard | + cvar/statreg/viewext/meshlet-cull/selftest | 3.6 s | 7/7 PASS |
+| Full | + golden（11 用例） | ~40 s | 11/11 PASS（决策 149 已测） |
+| `RepoGuards -All` | 417 个文件 | 2.5 s | PASS |
+
+负测试（守卫必须能证伪自己）：往 `shaders/fullscreen.vert` 写一行 `// TEMPDEBUG_SHOULD_FAIL` → `[guards] FAIL probe residue shaders\fullscreen.vert:9` + `[precommit] FAILED: step=guards exit=1`，整体退出码 1；还原后立即回到 PASS。
+
+**它上线第一分钟就抓到三个真问题。**
+
+1. `tools/RepoGuards.ps1` 自己第一次写入时 CR 被翻倍：`crlf=142 lf=0 cr=140` —— 原因是写文件时 `newline="\r\n"` 作用在**已经是 CRLF** 的文本上。修法是写之前先归一化成 `\n`（这条从此成为所有补丁脚本的固定前置）。
+2. `tools/GenerateLargeScene.py`、`tools/image_diff.py`、`tools/meshlet/analyze_asset.py` 各有一行 CRLF 混在 LF 文件里（历史上某次 `Add-Content` 留下的），已统一成 LF。
+3. `Start-Process -ArgumentList` 不会给参数加引号，仓库路径 `…\Vs code Demo\…` 含空格时被切成两半（`Processing -File 'C:\Users\Admin\Desktop\Vs' failed`）。改用 `& $file @args` splatting 原生调用 + `$LASTEXITCODE`。
+
+**代价与教训。**
+
+1. 门禁要分层：提交前 1.5 s 才有人愿意留；需要 GPU 的一律留给 pre-push / 手动。
+2. 规则表必须带「为什么」—— 半年后看到 `TEMPCHEAPFRAG` 这个名字没人知道它是探针还是特性开关。
+3. 守卫自身也会被污染：写完文件立刻跑一次 `RepoGuards`，否则错误会被后续字节替换放大（本轮就是先被自己抓到的）。
+4. CI 只做它能诚实做的事；渲染回归留在本地钩子，并把这个取舍写进工作流文件的头注释。

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Standard gate: Fast + engine self tests (~45 s).
+# Set TINY_PRECOMMIT_FULL=1 to run the Full tier (adds the staged golden regression).
+MODE=Standard
+if [ "$TINY_PRECOMMIT_FULL" = "1" ]; then
+    MODE=Full
+fi
+exec powershell -NoProfile -ExecutionPolicy Bypass -File tools/PreCommit.ps1 -Mode "$MODE"

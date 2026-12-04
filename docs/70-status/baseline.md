@@ -983,3 +983,17 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 集成 | `Validate.ps1 -Only p8-golden-diff -NoBuild -Incremental` → `PASS p8-golden-diff (all phases)` |
 | 生成资产 | `build-ninja/golden-assets/`（116 MB；`Validate.ps1` 清 `build/` 不再影响金标） |
 | 修掉的旧 bug | `Screenshot.ps1` 的 `-ExtraArgs` 从未转发、`-File` 传数组被打散、`-BuildDir` 绝对路径拼重、`$ErrorActionPreference` 吞掉比对退出码 |
+
+### ④ 第三十八步：P8-4 第二步 —— 门禁接进提交、推送与 CI（2026-12-04，决策 150）
+
+| 项目 | 读数 |
+|---|---|
+| 入口 | `tools/PreCommit.ps1 -Mode Fast|Standard|Full`（`-Build` / `-Golden` / `-ListSteps` / `-InstallHooks`） |
+| Fast | 文档系统 + 仓库守卫，**1.5 s**，2/2 PASS（提交前） |
+| Standard | +5 个引擎自检（cvar/statreg/viewext/meshlet-cull/selftest），**3.6 s**，7/7 PASS（推送前） |
+| Full | + 分阶段金标 11 用例，约 40 s（决策 149） |
+| 静态守卫 | `tools/RepoGuards.ps1`：探针残留 / 混合换行 / BOM 漂移；`-All` 扫 417 文件 PASS |
+| 负测试 | 注入 `TEMPDEBUG` → `FAIL probe residue` + 整体退出码 1；还原后 PASS |
+| 钩子 | `.githooks/{pre-commit,pre-push}`，`-InstallHooks` 设 `core.hooksPath`；`TINY_PRECOMMIT_FULL=1` 升 Full |
+| CI | `.github/workflows/static-gates.yml`（DocCheck + RepoGuards -All；渲染回归明确留给本地，理由写在文件头） |
+| 上线即刻抓到的 | 守卫脚本自身 CR 翻倍、3 个 python 文件混行、`Start-Process -ArgumentList` 空格切参数 |

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fast gate: documentation system + repository guards (~6 s).
+# Install with: powershell -NoProfile -ExecutionPolicy Bypass -File tools/PreCommit.ps1 -InstallHooks
+# Bypass a single commit with: git commit --no-verify
+exec powershell -NoProfile -ExecutionPolicy Bypass -File tools/PreCommit.ps1 -Mode Fast

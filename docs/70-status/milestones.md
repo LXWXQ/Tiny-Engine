@@ -1176,3 +1176,9 @@ P8-4 要的是「每阶段一条命令生成 `build/golden/<phase>/` 并出 diff
 实测 11/11 PASS 且全部 `mean=0.0000`（逐位可复现），全量 37 s；负测试可证伪（冒充金标 → FAIL + 退出码 1）。`Validate.ps1` 的 `p8-golden-diff` 改为调用它，不再各存一份用例表。
 
 顺带清掉四个长期潜伏的工具 bug：`Screenshot.ps1` 的 `-ExtraArgs` 从未转发、`powershell -File` 把数组参数打散（`Unknown preset 'r.ext.grain=false'`）、`$ErrorActionPreference=Stop` 把 `image_diff.py` 的 stderr 变成异常导致退出码误判为 2、`-BuildDir` 绝对路径被拼重。生成资产从 `build/`（会被 `Validate.ps1` 清空，本轮真被删过一次）搬到 `build-ninja/golden-assets/`，由 `tools/PrepareGoldenAssets.ps1` 统一生产。
+
+## ④ 第三十八步：P8-4 第二步 —— 门禁接进提交、推送与 CI（2026-12-04，决策 150）
+
+P8-4 第一步让金标「一条命令能跑」，第二步让它在**该跑的时候自己跑**。`tools/PreCommit.ps1` 分三档：Fast（文档 + 仓库守卫，1.5 s）挂 `pre-commit`，Standard（+5 个引擎自检，3.6 s）挂 `pre-push`，Full（+11 条金标）留给发版/写决策前；`-InstallHooks` 一次设好 `core.hooksPath`。
+
+新增 `tools/RepoGuards.ps1` 三道不需要 GPU 的静态守卫 —— 探针残留（规则表注明每个标记来自哪个决策）、混合换行、BOM 漂移；上线第一分钟就抓到守卫脚本自己 CR 翻倍、三个 python 文件混行、以及 `Start-Process` 在含空格路径上切参数。CI 只跑 DocCheck + RepoGuards，头注释写明「金标要真 Vulkan 设备，托管 runner 没有」，不做假绿的覆盖面。

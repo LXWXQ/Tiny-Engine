@@ -22,6 +22,9 @@ updated: 2026-10-30
 | 截图 + 金标准 diff | `tools/Screenshot.ps1` | PNG + 差异分数 |
 | 分阶段金标回归 | `tools/Golden.ps1 -Phase p6` | `tools/golden/<phase>/<case>.png` + `build-ninja/golden-run/<phase>/<case>.diff.png`（逐案 PASS/FAIL，有失败退出码 1） |
 | 金标生成资产 | `tools/PrepareGoldenAssets.ps1` | `build-ninja/golden-assets/`（2M 三角形 `.obj`/`.scene.json` + 两个 `.idx`；`Validate.ps1` 清 `build/` 不会删） |
+| 提交/推送门禁 | `tools/PreCommit.ps1 -Mode Fast\|Standard\|Full [-Build] [-Golden]` | 一步一行日志 + 汇总行 + 退出码（Fast 1.5 s / Standard 3.6 s / Full ≈40 s） |
+| 静态守卫 | `tools/RepoGuards.ps1 [-All] [-ListRules]` | 探针残留 / 混合换行 / BOM 漂移，退出码 1 表示违规 |
+| 安装 git 钩子 | `powershell -File tools/PreCommit.ps1 -InstallHooks` | `core.hooksPath = .githooks`（pre-commit=Fast，pre-push=Standard） |
 | RenderDoc CLI 抓帧 | `tools/Capture.ps1` | `.rdc` |
 | 依赖安装 | `tools/SetupDependencies.ps1` | `3rdParty/` |
 | 剖析依赖安装 | `tools/SetupProfiling.ps1` | `3rdParty/tracy`、`3rdParty/renderdoc/renderdoc_app.h` |

@@ -1,0 +1,131 @@
+[CmdletBinding()]
+param(
+    [ValidateSet("Fast", "Standard", "Full")]
+    [string]$Mode = "Standard",
+    [string]$BuildDir = "build-ninja",
+    [string]$Config = "Release",
+    [switch]$Build,
+    [switch]$Golden,
+    [string]$GoldenPhase = "p5,p6,p8",
+    [switch]$All,
+    [switch]$InstallHooks,
+    [switch]$ListSteps,
+    [int]$TailLines = 25
+)
+
+# One entry point for "did I break something?".
+#
+# Modes are the gate tiers, and the git hooks in .githooks/ map onto them:
+#   Fast     doc system + repository guards            (pre-commit,  ~6 s)
+#   Standard Fast + engine self tests                  (pre-push,   ~45 s)
+#   Full     Standard + staged golden regression       (before a release/decision)
+#
+# Rendering checks are deliberately local-only: the golden cases need a Vulkan
+# device, which hosted CI runners do not have. The CI workflow therefore runs the
+# doc check and the repository guards, which are the checks that can be honest
+# without a GPU.
+$ErrorActionPreference = "Stop"
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $repoRoot
+
+if ($InstallHooks) {
+    & git -C $repoRoot config core.hooksPath .githooks
+    if ($LASTEXITCODE -ne 0) { throw "git config core.hooksPath failed with exit code $LASTEXITCODE" }
+    Write-Host "[precommit] hooks installed: core.hooksPath = .githooks"
+    Write-Host "[precommit] pre-commit runs -Mode Fast, pre-push runs -Mode Standard (TINY_PRECOMMIT_FULL=1 -> Full)"
+    exit 0
+}
+
+$exe = Join-Path $repoRoot (Join-Path $BuildDir (Join-Path $Config "TinyEngine.exe"))
+$powershell = "powershell"
+
+function New-Step {
+    param([string]$Name, [string]$File, [string[]]$Arguments, [string]$Description)
+    return [pscustomobject]@{
+        Name = $Name
+        File = $File
+        Arguments = $Arguments
+        Description = $Description
+    }
+}
+
+$fastSteps = @(
+    (New-Step -Name "docs" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "DocCheck.ps1")) -Description "documentation system (docs/00-meta/doc-rules.md)"),
+    (New-Step -Name "guards" -File $powershell -Arguments (@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "RepoGuards.ps1")) + $(if ($All) { @("-All") } else { @() })) -Description "probe residue, mixed line endings, BOM drift")
+)
+
+$engineSteps = @(
+    (New-Step -Name "cvar" -File $exe -Arguments @("--cvar-selftest") -Description "CVar registry + legacy flag alias table"),
+    (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
+    (New-Step -Name "viewext" -File $exe -Arguments @("--viewext-selftest") -Description "view extensions (P8-3)"),
+    (New-Step -Name "meshlet-cull" -File $exe -Arguments @("--meshlet-cull-selftest") -Description "meshlet cull CPU/GPU parity"),
+    (New-Step -Name "selftest" -File $exe -Arguments @("--selftest", "30", "--hidden") -Description "30-frame render self test + validation layers")
+)
+
+$buildStep = New-Step -Name "build" -File "cmd" -Arguments @("/c", ("call ""C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"" >nul && ninja -C " + $BuildDir + " -f build-" + $Config + ".ninja")) -Description "incremental " + $Config + " build"
+
+$goldenStep = New-Step -Name "golden" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "Golden.ps1"), "-Phase", $GoldenPhase, "-BuildDir", $BuildDir, "-Config", $Config) -Description "staged golden regression (" + $GoldenPhase + ")"
+
+$steps = @()
+$steps += $fastSteps
+if ($Mode -ne "Fast") { $steps += $engineSteps }
+if ($Build) { $steps += $buildStep }
+if ($Golden -or $Mode -eq "Full") { $steps += $goldenStep }
+
+if ($ListSteps) {
+    Write-Host ("[precommit] mode={0} steps={1}" -f $Mode, $steps.Count)
+    foreach ($s in $steps) {
+        Write-Host ("  {0,-14} {1}" -f $s.Name, $s.Description)
+    }
+    Write-Host ("  exe: {0} ({1})" -f $exe, $(if (Test-Path -LiteralPath $exe) { "found" } else { "MISSING" }))
+    exit 0
+}
+
+$logDir = Join-Path $repoRoot (Join-Path $BuildDir "precommit")
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+$failed = @()
+$started = Get-Date
+$index = 0
+foreach ($step in $steps) {
+    $index++
+    $out = Join-Path $logDir ($step.Name + ".out.txt")
+    if ((Test-Path -LiteralPath $step.File) -eq $false -and -not [System.IO.Path]::IsPathRooted($step.File) -and $step.File -eq "cmd") {
+        # "cmd" is resolved from PATH below.
+    } elseif ($step.File -eq $exe -and -not (Test-Path -LiteralPath $exe)) {
+        $failed += ("step=" + $step.Name + " (missing binary: " + $exe + ")")
+        Write-Host ("[precommit] FAIL {0,-14} binary missing: {1}" -f $step.Name, $exe)
+        continue
+    }
+    $stepStart = Get-Date
+    # Native invocation with splatting: Start-Process joins -ArgumentList
+    # without quoting, which breaks every path under "Vs code Demo".
+    & $step.File @($step.Arguments) > $out 2>&1
+    $code = $LASTEXITCODE
+    if ($null -eq $code) { $code = 0 }
+    $seconds = ((Get-Date) - $stepStart).TotalSeconds
+    if ($code -eq 0) {
+        Write-Host ("[precommit] PASS {0,-14} {1,6:N1}s  {2}" -f $step.Name, $seconds, $step.Description)
+    } else {
+        Write-Host ("[precommit] FAIL {0,-14} {1,6:N1}s  exit={2}  {3}" -f $step.Name, $seconds, $code, $step.Description)
+        if (Test-Path -LiteralPath $out) {
+            $lines = @(Get-Content -LiteralPath $out -Tail $TailLines)
+            if ($lines.Count -gt 0) {
+                Write-Host "  --- last lines ---"
+                foreach ($line in $lines) { Write-Host ("  " + $line) }
+            }
+        }
+        $failed += ("step=" + $step.Name + " exit=" + $code)
+    }
+}
+
+$elapsed = ((Get-Date) - $started).TotalSeconds
+$passed = $steps.Count - $failed.Count
+$summary = ("[precommit] mode={0} steps={1} passed={2} failed={3} elapsed={4:N1}s" -f $Mode, $steps.Count, $passed, $failed.Count, $elapsed)
+Write-Host $summary
+if ($failed.Count -gt 0) {
+    Write-Host ("[precommit] FAILED: " + ($failed -join "; "))
+    exit 1
+}
+Write-Host "[precommit] PASS"
+exit 0
