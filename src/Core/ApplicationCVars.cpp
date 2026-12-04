@@ -1,0 +1,586 @@
+#include "Application.h"
+#include "CVar.h"
+
+// Win32 文件对话框（编辑器 Open/Save 用）。
+// 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
+// WIN32_LEAN_AND_MEAN 必须在 windows.h 之前定义，NOMINMAX 防止 min/max 宏
+// 和 <algorithm> 的 std::min/std::max 打架。
+#ifdef _WIN32
+#  define WIN32_LEAN_AND_MEAN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <commdlg.h>
+#  pragma comment(lib, "comdlg32.lib")
+#endif
+#include "AssetPaths.h"
+#include "Core/FrameInfo.h"
+#include "Core/StartupLog.h"
+#include "RHI/PipelineStats.h"
+#include "RHI/FrameStats.h"
+#include "RHI/StatRegistry.h"
+#include "Render/ViewExtension.h"
+#include "Render/Extensions/FilmGrainExtension.h"
+#include "Render/GpuScene.h"
+#include "Render/SparsePageAllocator.h"
+#include "Render/VirtualShadowMap.h"
+#include "RHI/RenderGraphBlackboard.h"
+#include "Render/FramePayloads.h"
+#include "RHI/StateCache.h"
+#include "RHI/ResourceStats.h"
+#include "RHI/QueueStats.h"
+#include "Core/CliCatalog.h"
+#include "Core/AssetPath.h"
+#include "Core/AppEvents.h"
+#include "Core/EventBus.h"
+#include "RHI/ShaderReload.h"
+#include "RHI/ScratchArena.h"
+#include "RHI/FormatTable.h"
+#include "RHI/TransientProbe.h"
+#include "RHI/RenderGraphAlias.h"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include "Render/GeometryPass.h"
+#include "Render/LightingPass.h"
+#include "Render/CloudPass.h"
+#include "Render/FogVolumePass.h"
+#include "Render/BloomPass.h"
+#include "Render/PresentPass.h"
+#include "Render/UiCompositePass.h"
+#include "Render/EditorOverlayPass.h"
+#include "Render/SSAOPass.h"
+#include "Render/GlassPass.h"
+#include "Render/WaterPass.h"
+#include "Render/ParticlePass.h"
+#include "Render/ViewModelPass.h"
+#include "Render/VegetationPass.h"
+#include "Render/ReflectionPass.h"
+#include "Render/SSRPass.h"
+#include "Core/Material.h"
+#include "Scene/SceneComponents.h"
+#include "Render/TAAPass.h"
+#include "Render/SunFlarePass.h"
+#include "Render/ShadowPass.h"
+#include "Scene/FeatureComponents.h"
+#include "Scene/Components.h"
+#include "Scene/SkyCamera.h"
+#include "Editor/SceneSerializer.h"
+#include <cmath>
+#include <unordered_map>
+
+#include "Voxel/VoxelChunk.h"
+#include "Render/ComputeProbePass.h"
+#include "Render/CrossQueueProbePass.h"
+#include "Render/SubresourceProbePass.h"
+#include "Render/AutoExposurePass.h"
+#include "Render/ClusterBuildPass.h"
+#include <stdexcept>
+#include <iostream>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <unordered_set>
+#include <stb_image_write.h>
+#include "Core/Profiler.h"
+#include "RHI/GpuProfiler.h"
+#include "RHI/Breadcrumbs.h"
+#include "Core/TemporaryHashmap.h"
+
+
+namespace
+{
+
+void setBoolCVar(const char* name, bool value)
+{
+	std::string error;
+	if (!tiny::cvar::Registry::instance().set(name, value ? "true" : "false", error))
+	{
+		std::fprintf(stderr, "[cvar] %s\n", error.c_str());
+	}
+}
+
+} // namespace
+
+void FirstApp::setResizeTestEnabled(bool enabled)
+{
+	resizeTestEnabled = enabled;
+}
+
+void FirstApp::setMaterialStressEnabled(bool enabled)
+{
+	materialStressEnabled = enabled;
+}
+
+void FirstApp::setComputeProbeEnabled(bool enabled)
+{
+	computeProbePassPtr->setEnabled(enabled);
+}
+
+void FirstApp::setSubresourceTestEnabled(bool enabled)
+{
+if (subresourceProbePassPtr != nullptr)
+subresourceProbePassPtr->setMode(enabled
+? SubresourceProbePass::Mode::Positive
+: SubresourceProbePass::Mode::Disabled);
+}
+
+void FirstApp::setRenderScale(float scale)
+{
+	scene->getSettings().renderScale = std::clamp(scale, 0.25f, 1.0f);
+}
+
+void FirstApp::setBloomEnabled(bool enabled)
+{
+	// 和 ImGui 里那两个复选框走的是完全相同的路径
+	scene->getSettings().bloomEnabled = enabled;
+}
+
+void FirstApp::setSSAOEnabled(bool enabled)
+{
+	scene->getSettings().ssaoEnabled = enabled;
+}
+
+void FirstApp::setTAAMatrixReprojection(bool enabled)
+{
+// P5-2 的回退开关：把重投影来源从「速度图」切回「上一帧矩阵 × 当前世界位置」。
+// TAAPass 在 initAll() 里才创建，所以先记字段，创建后再转发。
+taaMatrixReprojection = enabled;
+if (taaPassPtr != nullptr)
+taaPassPtr->setMatrixReprojection(enabled);
+}
+
+void FirstApp::setVelocityProbe(bool enabled)
+{
+velocityProbe = enabled;
+if (taaPassPtr != nullptr)
+taaPassPtr->setVelocityProbe(enabled);
+}
+
+void FirstApp::setVelocityDiffView(bool enabled)
+{
+    velocityDiffView = enabled;
+    if (taaPassPtr != nullptr)
+        taaPassPtr->setVelocityDiffView(enabled);
+}
+
+void FirstApp::setVelocityRawView(bool enabled)
+{
+    // 决策 136 复核（三）：把速度附件原样读回来（texelFetch），判断附件里到底存了什么。
+    velocityRawView = enabled;
+    if (taaPassPtr != nullptr)
+    {
+        taaPassPtr->setVelocityRawView(enabled);
+    }
+}
+
+void FirstApp::setTAAClassicKernel(bool enabled)
+{
+// P5-3 的回退开关：退回 3x3 全收的邻域（不做世界半径过滤、也不按覆盖率降权重）。
+taaClassicKernel = enabled;
+if (taaPassPtr != nullptr)
+taaPassPtr->setClassicKernel(enabled);
+}
+
+void FirstApp::setMotionBlurMatrix(bool enabled)
+{
+	// P5-4 的回退开关：PresentPass 在 initAll() 里创建，这里只记下来、创建后转发。
+	if (presentPassPtr != nullptr)
+		presentPassPtr->setMotionBlurMatrix(enabled);
+}
+
+void FirstApp::setTAAEnabled(bool enabled)
+{
+	// 与 ImGui 面板共用同一条路径；关掉后 TAA Pass 仍会运行（输出当前帧），
+	// 只是历史权重为 0 —— 下游 Bloom/Present 始终能读到合法的 taaOutput。
+	scene->getSettings().taaEnabled = enabled;
+}
+
+void FirstApp::setWaterEnabled(bool enabled)
+{
+	scene->getSettings().waterEnabled = enabled;
+}
+
+void FirstApp::setSSREnabled(bool enabled)
+{
+	// SSR 只在水面存在时有意义；描述符重建由帧循环里的 ssrWanted 检查负责。
+	scene->getSettings().ssrEnabled = enabled;
+}
+
+void FirstApp::setGpuSceneEnabled(bool enabled)
+{
+	setBoolCVar("r.gpuscene.enabled", enabled);
+	scene->getSettings().gpuSceneEnabled = enabled;
+}
+
+void FirstApp::setGpuSceneForced(bool forced)
+{
+	setBoolCVar("r.gpuscene.force", forced);
+	scene->getSettings().gpuSceneForce = forced;
+}
+
+void FirstApp::setGpuMergedBuffers(bool enabled)
+{
+	setBoolCVar("r.gpuscene.noMergedBuffers", !enabled);
+	scene->getSettings().gpuMergedBuffers = enabled;
+}
+
+void FirstApp::setMeshletCullEnabled(bool enabled)
+{
+    meshletCullRequested = enabled;
+    // 与 setMeshletRender 同一个坑：构造期的注入块在 main 调 setter 之前就跑完了，
+    // 这里不补一次转发，--meshlet-cull 就是个空开关（装配会一直走 CPU 命令表）。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(enabled);
+}
+
+void FirstApp::setMeshletDebugInstances(uint32_t count)
+{
+    meshletDebugInstancesRequested = (count == 0u) ? 1u : count;
+    // 与 setMeshletCullEnabled 同一个坑：构造期注入块跑在 setter 之前，这里必须补一次转发。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletDebugInstances(meshletDebugInstancesRequested);
+}
+
+void FirstApp::setMeshletPerCluster(bool on)
+{
+    meshletPerClusterRequested = on;
+    // 与 setMeshletCullEnabled 同一个坑：构造期注入块跑在 setter 之前，这里必须补一次转发。
+    // 顺序也要紧：必须在 loadMeshletRenderAsset 之前落到 GeometrySystem 上，装载时才知道选哪条臂。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletPerCluster(on);
+}
+
+void FirstApp::setCameraPan(float pixelsPerFrame)
+{
+    cameraPanPixelsRequested = pixelsPerFrame;
+    // 视口高度与投影要到首帧才知道，所以这里只是补一次；render() 每帧还会再刷一遍。
+    if (scene == nullptr)
+    {
+        return;
+    }
+    scene->getCameraController().setPanPixelsPerFrame(
+        cameraPanPixelsRequested,
+        scene->getCamera().getProjection(),
+        vulkanSwapchain ? static_cast<int>(vulkanSwapchain->getSwapChainExtent().height) : 0);
+}
+
+void FirstApp::setMeshletFullIndex(bool on)
+{
+    meshletFullIndexRequested = on;
+    // 同 setMeshletPerCluster：构造期注入块跑在 setter 之前，这里补一次转发，
+    // 而且必须落在 loadMeshletRenderAsset 之前才知道选哪条臂。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletFullIndex(on);
+}
+
+void FirstApp::setMeshletLodDebug(bool on)
+{
+    // 同 setMeshletReplace：构造期注入块可能早于 setter，这里补一次转发。
+    meshletLodDebugRequested = on;
+    if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+    {
+        geometryPassPtr->getGeometrySystem()->setMeshletLodDebug(on);
+    }
+}
+
+void FirstApp::setMeshletCheapFrag(bool on)
+{
+    // 同 setMeshletLodDebug：构造期注入块可能早于 setter，这里补一次转发。
+    meshletCheapFragRequested = on;
+    if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+    {
+        geometryPassPtr->getGeometrySystem()->setMeshletCheapFrag(on);
+    }
+}
+
+void FirstApp::setMeshletLodBasePixels(float pixels)
+{
+    // 同 setMeshletLodDebug：构造期注入块可能早于 setter，这里补一次转发。
+    meshletLodBasePixelsRequested = pixels;
+    if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+    {
+        geometryPassPtr->getGeometrySystem()->setMeshletLodBasePixels(pixels);
+    }
+}
+
+void FirstApp::setMeshletReplace(bool on)
+{
+    meshletReplaceRequested = on;
+    // 同 setMeshletPerCluster：构造期注入块可能早于 setter，这里补一次转发。
+    // 替换绘制只影响「画哪颗」，与臂选择无关，所以不要求顺序。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    geometryPassPtr->getGeometrySystem()->setMeshletReplace(on);
+}
+
+void FirstApp::setMeshletRender(bool enabled, const std::string& assetPath)
+{
+    meshletRenderRequested = enabled;
+    meshletRenderAssetPath = assetPath;
+    // 这个 setter 由 main 在 FirstApp 构造之后调用，构造期那段注入已经跑过了，
+    // 所以必须在这里补一次装载 + 打开；否则 --meshlet-render 只是个空开关。
+    if (geometryPassPtr == nullptr || geometryPassPtr->getGeometrySystem() == nullptr)
+    {
+        return;
+    }
+    GeometrySystem* geometrySystem = geometryPassPtr->getGeometrySystem();
+    if (!enabled)
+    {
+        geometrySystem->setMeshletRenderEnabled(false);
+        return;
+    }
+    std::string error;
+    if (geometrySystem->loadMeshletRenderAsset(meshletRenderAssetPath.c_str(), error))
+    {
+        geometrySystem->setMeshletRenderEnabled(true);
+    }
+    else
+    {
+        std::cerr << "[meshlet-render] 装载失败，装配保持关闭：" << error << std::endl;
+    }
+}
+
+void FirstApp::setHiZEnabled(bool enabled)
+{
+	// Hi-Z 已在 2026-12-01 退役（决策 109）：金字塔不再构建，这个开关只剩兼容作用。
+	scene->getSettings().hizEnabled = enabled;
+}
+
+void FirstApp::setShadowsEnabled(bool enabled)
+{
+	scene->getSettings().shadowEnabled = enabled;
+}
+
+void FirstApp::setCsmEnabled(bool enabled)
+{
+	scene->getSettings().csmEnabled = enabled;
+}
+
+void FirstApp::setShadowGpuBatchEnabled(bool enabled)
+{
+	scene->getSettings().shadowGpuBatch = enabled;
+}
+
+void FirstApp::setVsmEnabled(bool enabled)
+{
+	EngineSettings& settings = scene->getSettings();
+	// P4-4e：VSM 是默认路径，CSM 只在回退（--no-vsm）时重新打开。两条路都在这一处
+	// 对齐，免得出现「VSM 和 CSM 都不画」或「两个各画一遍」的中间态。
+	settings.csmEnabled = !enabled;
+	if (settings.vsmEnabled == enabled)
+		return;
+	settings.vsmEnabled = enabled;
+	// P4-6：全局描述符在构造函数里就写好了（那时 main 还没调到这里），所以开关一变
+	// 就得重建一次 —— 否则 binding 20/21 还挂在 CSM 的比较采样器与材质 factor 缓冲上，
+	// 比较采样器喂给 sampler2D 的采样结果恒为 1.0，整片地都不带阴影。
+	rebuildGlobalDescriptors();
+}
+
+void FirstApp::setGpuSceneMinScreenPixels(float pixels)
+{
+	scene->getSettings().gpuSceneMinScreenPixels = pixels;
+}
+
+void FirstApp::setGpuSceneExternalDebugCount(uint32_t count)
+{
+	scene->getSettings().gpuSceneExternalDebugCount = count;
+}
+
+void FirstApp::setTerrainBatchEnabled(bool enabled)
+{
+	scene->getSettings().terrainBatchEnabled = enabled;
+}
+
+void FirstApp::setStreamingWorldEnabled(bool enabled, int32_t radius)
+{
+	streamingWorldEnabled = enabled;
+	streamingWorldRadius = std::clamp(radius, 1, Scene::kMaxStreamingRadius);
+}
+
+void FirstApp::setStreamingFly(bool enabled, float speed)
+{
+	streamingFlyEnabled = enabled;
+	streamingFlySpeed = speed > 0.0f ? speed : 12.0f;
+}
+
+void FirstApp::setStreamingFlyRadius(float radius)
+{
+	streamingFlyRadius = radius > 1.0f ? radius : 220.0f;
+}
+
+void FirstApp::setOriginRebaseEnabled(bool enabled)
+{
+	scene->getSettings().originRebaseEnabled = enabled;
+}
+
+void FirstApp::setOriginRebaseThreshold(float threshold)
+{
+	scene->getSettings().originRebaseThreshold = threshold > 1.0f ? threshold : 1024.0f;
+}
+
+void FirstApp::setStreamingBudget(float milliseconds)
+{
+	scene->setStreamingTerrainBudget(milliseconds);
+}
+
+void FirstApp::setUpdateProfiling(bool enabled)
+{
+	scene->setUpdateProfiling(enabled);
+}
+
+void FirstApp::setCrossQueueTestEnabled(bool enabled)
+{
+	crossQueueProbePassPtr->setEnabled(enabled);
+}
+
+void FirstApp::registerEngineCVars()
+{
+    auto& registry = tiny::cvar::Registry::instance();
+    // 决策 130 复核：下限放到 0，保留旧哨兵语义（<= 1 交给 GeometrySystem 回落到缺省 128）。
+    registry.registerFloat("r.meshlet.lodBase", 128.0, 0.0, 8192.0,
+                           "LOD 0 对应的屏幕半径（像素）；越大越早切到粗层，缺省 128，0 表示用缺省");
+    registry.registerBool("r.meshlet.cheapFrag", false,
+                          "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
+    registry.registerBool("r.debug.velocityDiff", false,
+        "决策 136：把速度图与矩阵重投影的差画成颜色（红=不一致，绿=有速度但一致，蓝=静止）");
+	registry.registerBool("r.debug.velocityRaw", false,
+		"决策 136 复核（三）：把速度附件按 texelFetch 原样画出来（红/绿=xy，蓝=模长）");
+    registry.registerBool("r.meshlet.lodDebug", false,
+                          "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
+    registry.registerBool("r.ext.enabled", true,
+                          "视图扩展点（P8-3）：关掉后 6 个钩子与订阅全部不派发，用来量开销");
+    registry.registerBool("r.stats.registry", true,
+                          "统计注册表（P8-2）：关掉后 observe/accumulate 立即返回，用来量它的开销");
+    registry.registerBool("r.ui.statPanel", false,
+                          "显示统计注册表面板（Pass 计时 + 每帧计数器）：开启时自动启用 GPU 计时");
+    registry.registerBool("r.ext.grain", false,
+                          "P8-3 演示扩展：胶片颗粒（BeforePresent 插一段，经 PresentSourceOverride 置换 Present 输入）");
+    registry.registerFloat("r.ext.grain.strength", 0.09f, 0.0f, 0.5f,
+                           "胶片颗粒强度（0..0.5，扩展内部再夹一次）");
+    registry.registerBool("r.ui.panels", true,
+                          "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
+    // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
+    registry.registerBool("r.meshlet.perCluster", false,
+                          "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");
+    registry.registerBool("r.meshlet.fullIndex", false,
+                          "对照臂：整批簇用一条全索引命令，不可见簇靠 VS 读 state[] 退化（决策 111）");
+    registry.registerBool("r.meshlet.replace", false,
+                          "替换绘制：meshlet 顶替同名模型，并从合并批次里排除它（决策 116）");
+    // 决策 130 复核：旧参数没有上限，64 太窄（决策 107 的曲线用了 1/2/4/8，但探针允许更大倍数）。
+    // 决策 143（P2 候选 A）：GPU 驱动提交臂的提交顺序探针。
+    registry.registerInt("r.gpuscene.depthSort", 0, 0, 2,
+                         "P2 探针：GPU 场景提交顺序（0=材质桶序，1=组级前到后深度序，2=组级+组内实例深度序）");
+    registry.registerInt("r.meshlet.instances", 1, 1, 1024,
+                         "成本模型探针：同簇数下把每簇 instanceCount 乘 N（决策 107，范围 1..1024）");
+    // P8-1 第二步（决策 145）：旧 `--no-xxx` 参数的目标 CVar。旧参数经
+    // `src/Core/LegacyFlags.cpp` 的别名表写进这里，读侧只剩 applyEngineCVars() 与
+    // 少数使用点，不再有「Requested 字段 + 注入块」那条会丢设置的转发链（决策 144 的事故）。
+    registry.registerBool("r.gpuscene.enabled", true, "P2：GPU 场景（实例表持久化 + 打包提交）总开关");
+    registry.registerBool("r.gpuscene.force", false, "P2：强制走 GPU 场景路径（忽略「物体太少不值得」的判定）");
+    registry.registerBool("r.gpuscene.noMergedBuffers", false,
+                          "P2 对照臂：逐模型独立缓冲（决策 108 的倍率基准，等价旧 --no-merged-buffers）");
+    registry.registerBool("r.render.passCull", false,
+                          "T-05：Pass 剔除（本引擎暂无「输出无人读」的 Pass，缺省关，供实验）");
+    registry.registerBool("r.render.passCullDryRun", false, "T-05：只打印会被剔除的 Pass，不真的跳过");
+    registry.registerBool("r.render.noAsyncSplit", false, "T-07：不给渲染图第二段图形命令缓冲，退回单次提交");
+    registry.registerBool("r.render.noSingleFrameTargets", false,
+                          "T-04b：关掉「同帧目标合成一张」，跨帧目标重叠两个帧槽");
+    registry.registerBool("r.render.noBloom", false, "旧 --no-bloom：只给主视图关 Bloom（决策 152 迁移）");
+    registry.registerBool("r.render.bloom", false, "旧 --bloom：强制打开 Bloom（场景里没有 Bloom 组件时也开）");
+    registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
+    registry.registerBool("r.render.noTaa", false, "旧 --no-taa（决策 152 迁移）");
+    registry.registerBool("r.render.noWater", false, "旧 --no-water（决策 152 迁移）");
+    registry.registerBool("r.render.noSsr", false, "旧 --no-ssr（决策 152 迁移）");
+    registry.registerBool("r.render.noHiZ", false, "旧 --no-hiz（决策 152 迁移）");
+    registry.registerBool("r.render.noShadows", false, "旧 --no-shadows（决策 152 迁移）");
+    registry.registerBool("r.render.noShadowBatch", false, "旧 --no-shadow-batch（决策 152 迁移）");
+    registry.registerBool("r.render.noTerrainBatch", false, "旧 --no-terrain-batch（决策 152 迁移）");
+    registry.registerBool("r.render.noCsm", false, "旧 --no-csm：只用于计时对照（决策 152 迁移）");
+    registry.registerBool("r.render.noVsm", false, "旧 --no-vsm（决策 152 迁移）");
+    registry.registerBool("r.render.vsm", false, "旧 --vsm：请求 VSM，同时决定图集是否分配（决策 152 迁移）");
+    registry.registerBool("r.streaming.noOriginRebase", false, "旧 --no-origin-rebase（决策 152 迁移）");
+}
+
+void FirstApp::applyEngineCVars()
+{
+    registerEngineCVars();
+    const auto& registry = tiny::cvar::Registry::instance();
+    setMeshletPerCluster(registry.getBool("r.meshlet.perCluster"));
+    setMeshletFullIndex(registry.getBool("r.meshlet.fullIndex"));
+    setMeshletReplace(registry.getBool("r.meshlet.replace"));
+    setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
+    setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
+    setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
+    setVelocityDiffView(registry.getBool("r.debug.velocityDiff"));
+	setVelocityRawView(registry.getBool("r.debug.velocityRaw"));
+    setMeshletDebugInstances(static_cast<std::uint32_t>(registry.getInt("r.meshlet.instances")));
+    // P8-1 第二步：这三个设置此前靠 FirstApp 的 Requested 字段 + 注入块转发（决策 144 修过
+    // 一次「被 --scene 的场景重建覆盖」）。现在生效点就是这里：每次 applyEngineCVars() 都从
+    // 注册表重新落一次，setter 只负责往注册表写值。
+    if (scene != nullptr)
+    {
+        scene->getSettings().gpuSceneEnabled = registry.getBool("r.gpuscene.enabled");
+        scene->getSettings().gpuSceneForce = registry.getBool("r.gpuscene.force");
+        scene->getSettings().gpuMergedBuffers = !registry.getBool("r.gpuscene.noMergedBuffers");
+    }
+
+    tiny::stats::Registry::instance().setEnabled(
+        tiny::cvar::Registry::instance().getBool("r.stats.registry"));
+    viewExtensions.setEnabled(tiny::cvar::Registry::instance().getBool("r.ext.enabled"));
+}
+
+void FirstApp::saveConfig()
+{
+	// 相机位姿和渲染参数分两次写，但两次都会"读回已有内容再替换自己那一段"，
+	// 所以顺序无关、也不会互相覆盖（见 EngineConfig::save 的说明）。
+	EngineConfig::save(scene->getSettings());
+
+	CameraState cam;
+	// 存档永远写绝对坐标：运行期原点会随浮动原点 rebase 移动，直接写局部
+	// 坐标会让下次启动的相机位置凭空偏移 worldOrigin。
+	cam.position = scene->getCameraTransform().getTranslation() +
+	               glm::vec3(scene->getWorldOrigin());
+	cam.rotation = scene->getCameraTransform().getEuler();
+	EngineConfig::save(cam);
+}
+
+void FirstApp::loadConfig()
+{
+	EngineConfig::load(scene->getSettings());
+	// “重新加载配置”把 engine.json 当作新的默认值：同步重建场景功能组件，
+	// 否则 Inspector 里显示的还是旧值，而渲染却已经用了新配置。
+	scene->resetSceneComponentsFromSettings();
+
+	CameraState cam;
+	cam.position = scene->getCameraTransform().getTranslation();
+	cam.rotation = scene->getCameraTransform().getEuler();
+	if (EngineConfig::load(cam))
+	{
+		// 配置文件里是绝对坐标，落到 Transform 上要减去当前原点（启动时通常为 0）。
+		scene->getCameraTransform().setTranslation(
+			cam.position - glm::vec3(scene->getWorldOrigin()));
+		scene->getCameraTransform().setEuler(cam.rotation);
+		// Treat a camera teleport as a cut, not as a giant motion-blur path.
+		hasPreviousViewProjection = false;
+	}
+
+	// 标题是按配置改的，重载之后也要跟着变 —— 否则用户会以为没生效
+	glfwSetWindowTitle(window, scene->getSettings().windowTitle.c_str());
+}

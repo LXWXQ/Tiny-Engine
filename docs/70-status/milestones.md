@@ -1205,3 +1205,10 @@ ini 只写「与注册默认值不同的项」——写全表会让下次改默�
 两个坑：一是助手块的花括号边界切错时，错误会漂到链接期（脚本现在对每个输出文件断言 `{` 数等于 `}` 数）；二是 `float toolbarHeight() { … }` 这类一行函数没被 inline 正则覆盖，四个 TU 各一份定义给了 `LNK2005`——头文件里的自由函数应当无条件 `inline`。
 
 验证：引擎自检 30 帧 exit 0、验证层 0/0；编辑器自检 30 帧 exit 0 且 13 条 `[Editor] … selfTest PASS`；金标 11/11 `mean=0.0000`；编辑器界面截图 `build-ninja/passtime/arm153/editor-ui.png` 面板齐全。最大文件从 5,394 行降到 2,398 行（自检），日常改动落在 1,305 行以内。同类大件还有 `src/Scene/Scene.cpp`（6,295 行）与 `src/Core/Application.cpp`（3,824 行）。
+## 4 第四十二步：拆 `Application.cpp`（4,229 行 → 5 个 TU + 1 个内部头）
+
+先量函数级行数：`FirstApp::FirstApp` 1,439 行、`render()` 501、`runHeadlessSelfTest()` 387，再加 49 个只写一行 CVar 的 setter——文件大是这几处撑起来的，不是函数多。于是把 62 个成员函数按职责整体搬走，函数体一字未改：CVar setter 与配置读写进 `ApplicationCVars.cpp`（527 行），`run`/`render`/`update` 进 `ApplicationRender.cpp`（751 行），自检与诊断进 `ApplicationDiagnostics.cpp`（613 行），编辑器集成进 `ApplicationEditor.cpp`（386 行）；构造函数等启动序列留在 `Application.cpp`（1,903 行），因为初始化顺序有语义。
+
+两个坑：文件头的 `#define STB_IMAGE_IMPLEMENTATION` 不能跟着 include 列表复制到四个新 TU（会重复定义 stb 实现），所以新 TU 只拿前 91 行；匿名名字空间助手要按调用点决定「带走」还是「提到 `ApplicationInternal.h`」——`kViewportSettleFrames` 被 `update` 与 `initEditor` 同时用到，留在文档里的匿名名字空间就直接 `C2065`。
+
+验证：构建全过；引擎自检 30 帧 exit 0、验证层 0/0；编辑器自检 30 帧 exit 0、13 条 `[Editor] … selfTest PASS`；金标 11/11 PASS。

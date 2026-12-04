@@ -1,0 +1,830 @@
+#include "Application.h"
+#include "CVar.h"
+
+// Win32 文件对话框（编辑器 Open/Save 用）。
+// 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
+// WIN32_LEAN_AND_MEAN 必须在 windows.h 之前定义，NOMINMAX 防止 min/max 宏
+// 和 <algorithm> 的 std::min/std::max 打架。
+#ifdef _WIN32
+#  define WIN32_LEAN_AND_MEAN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <commdlg.h>
+#  pragma comment(lib, "comdlg32.lib")
+#endif
+#include "AssetPaths.h"
+#include "Core/FrameInfo.h"
+#include "Core/StartupLog.h"
+#include "RHI/PipelineStats.h"
+#include "RHI/FrameStats.h"
+#include "RHI/StatRegistry.h"
+#include "Render/ViewExtension.h"
+#include "Render/Extensions/FilmGrainExtension.h"
+#include "Render/GpuScene.h"
+#include "Render/SparsePageAllocator.h"
+#include "Render/VirtualShadowMap.h"
+#include "RHI/RenderGraphBlackboard.h"
+#include "Render/FramePayloads.h"
+#include "RHI/StateCache.h"
+#include "RHI/ResourceStats.h"
+#include "RHI/QueueStats.h"
+#include "Core/CliCatalog.h"
+#include "Core/AssetPath.h"
+#include "Core/AppEvents.h"
+#include "Core/EventBus.h"
+#include "RHI/ShaderReload.h"
+#include "RHI/ScratchArena.h"
+#include "RHI/FormatTable.h"
+#include "RHI/TransientProbe.h"
+#include "RHI/RenderGraphAlias.h"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include "Render/GeometryPass.h"
+#include "Render/LightingPass.h"
+#include "Render/CloudPass.h"
+#include "Render/FogVolumePass.h"
+#include "Render/BloomPass.h"
+#include "Render/PresentPass.h"
+#include "Render/UiCompositePass.h"
+#include "Render/EditorOverlayPass.h"
+#include "Render/SSAOPass.h"
+#include "Render/GlassPass.h"
+#include "Render/WaterPass.h"
+#include "Render/ParticlePass.h"
+#include "Render/ViewModelPass.h"
+#include "Render/VegetationPass.h"
+#include "Render/ReflectionPass.h"
+#include "Render/SSRPass.h"
+#include "Core/Material.h"
+#include "Scene/SceneComponents.h"
+#include "Render/TAAPass.h"
+#include "Render/SunFlarePass.h"
+#include "Render/ShadowPass.h"
+#include "Scene/FeatureComponents.h"
+#include "Scene/Components.h"
+#include "Scene/SkyCamera.h"
+#include "Editor/SceneSerializer.h"
+#include <cmath>
+#include <unordered_map>
+
+#include "Voxel/VoxelChunk.h"
+#include "Render/ComputeProbePass.h"
+#include "Render/CrossQueueProbePass.h"
+#include "Render/SubresourceProbePass.h"
+#include "Render/AutoExposurePass.h"
+#include "Render/ClusterBuildPass.h"
+#include <stdexcept>
+#include <iostream>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <unordered_set>
+#include <stb_image_write.h>
+#include "Core/ApplicationInternal.h"
+
+using tiny::appdetail::kViewportSettleFrames;
+#include "Core/Profiler.h"
+#include "RHI/GpuProfiler.h"
+#include "RHI/Breadcrumbs.h"
+#include "Core/TemporaryHashmap.h"
+
+
+namespace
+{
+
+    void pushFrameStatsToRegistry(const RenderTelemetry& telemetry, float dt)
+    {
+        tiny::stats::Registry& registry = tiny::stats::Registry::instance();
+
+        registry.observe("draw.calls", "提交", "count", static_cast<double>(telemetry.drawCalls), tiny::stats::Kind::Counter);
+        registry.observe("draw.triangles", "提交", "count", static_cast<double>(telemetry.triangles), tiny::stats::Kind::Counter);
+        registry.observe("draw.vertices", "提交", "count", static_cast<double>(telemetry.vertices), tiny::stats::Kind::Counter);
+        registry.observe("draw.descriptorSets", "提交", "count", static_cast<double>(telemetry.descriptorBinds), tiny::stats::Kind::Counter);
+        registry.observe("cull.subMeshes", "剔除", "count", static_cast<double>(telemetry.subMeshesCulled), tiny::stats::Kind::Counter);
+        registry.observe("cull.lodSkipped", "剔除", "count", static_cast<double>(telemetry.lodSubMeshesSkipped), tiny::stats::Kind::Counter);
+
+        const tiny::framestats::FrameCounts counts = tiny::framestats::currentFrame();
+        registry.observe("pass.recorded", "渲染图", "count", static_cast<double>(counts.passes), tiny::stats::Kind::Counter);
+        registry.observe("pass.skipped", "渲染图", "count", static_cast<double>(counts.skippedPasses), tiny::stats::Kind::Counter);
+        registry.observe("barrier.calls", "渲染图", "count", static_cast<double>(counts.barrierCalls), tiny::stats::Kind::Counter);
+        registry.observe("barrier.entries", "渲染图", "count", static_cast<double>(counts.barrierEntries), tiny::stats::Kind::Counter);
+        registry.observe("barrier.skippedSameState", "渲染图", "count", static_cast<double>(counts.skippedSameState), tiny::stats::Kind::Counter);
+        registry.observe("barrier.skippedCrossQueue", "渲染图", "count", static_cast<double>(counts.skippedCrossQueue), tiny::stats::Kind::Counter);
+        registry.observe("pipeline.binds", "渲染图", "count", static_cast<double>(counts.pipelineBinds), tiny::stats::Kind::Counter);
+        registry.observe("pipeline.redundant", "渲染图", "count", static_cast<double>(counts.redundantBinds), tiny::stats::Kind::Counter);
+
+        registry.observe("frame.cpuMs", "帧", "ms", static_cast<double>(dt) * 1000.0, tiny::stats::Kind::Gauge);
+        registry.observe("frame.fps", "帧", "fps", dt > 0.0f ? 1.0 / static_cast<double>(dt) : 0.0, tiny::stats::Kind::Gauge);
+
+        registry.endFrame();
+    }
+
+} // namespace
+
+void FirstApp::run()
+{
+// TM-19：--print-formats 只做一件事 —— 把本机对本引擎用到的格式的能力打出来然后退出。
+// 放在 run() 的最前面（而不是 finalizeDiagnostics）是因为它不需要渲染任何一帧：
+// 用户要的是"改格式之前先查一眼"，跑 600 帧再打印就没人愿意用了。
+if (diagnosticsOptions.printFormats)
+{
+const std::vector<VkFormat> formats = {
+GBufferFormat::Position,
+GBufferFormat::Normal,
+GBufferFormat::Albedo,
+GBufferFormat::Pbr,
+vulkanDevice->findDepthFormat(),
+vulkanSwapchain->getSwapChainImageFormat(),
+VK_FORMAT_R16G16B16A16_SFLOAT,   // HDR / TAA / Bloom 金字塔
+VK_FORMAT_R16G16_SFLOAT,         // Hi-Z / 运动矢量一类双通道中间目标
+VK_FORMAT_R32_UINT,              // 簇 / 索引这类整数目标
+VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+};
+tiny::formats::print(tiny::formats::query(vulkanDevice->getPhysicalDevice(), formats), stdout);
+return;
+}
+
+	// TM-18：--probe-transient 只回答一个问题 —— 本机能不能用惰性分配。
+	// 桌面独显几乎总是「没有那个内存类型」，所以打印完就退出，不改任何分配策略。
+	if (diagnosticsOptions.probeTransient)
+	{
+		const std::vector<tiny::transient::Target> targets = {
+			{ "HDR 场景", kHdrSceneFormat },
+			{ "TAA 输出", kHdrSceneFormat },
+			{ "Bloom 金字塔", kHdrSceneFormat },
+			{ "SSAO 输出", VK_FORMAT_R8_UNORM },
+			{ "SSAO 模糊源", VK_FORMAT_R32G32B32A32_SFLOAT },
+			{ "深度", vulkanDevice->findDepthFormat(), true },
+		};
+		const uint32_t lazyTypes =
+			tiny::transient::countLazilyAllocatedMemoryTypes(vulkanDevice->getPhysicalDevice());
+		tiny::transient::print(
+			tiny::transient::probe(vulkanDevice->getPhysicalDevice(), targets), lazyTypes, stdout);
+		return;
+	}
+
+	// TM-16：--print-assets 打三个根的解析结果与热重载登记数，然后**继续**跑 ——
+	// 它回答的是"现在到底在找哪个目录"，用户往往紧接着就要看画面。
+	if (diagnosticsOptions.printAssets)
+	{
+		tiny::assetpath::print(stdout);
+		tiny::hotreload::report(stdout);
+	}
+
+	// TM-17：--print-events 打 latched 事件的当前值与订阅者数量。
+	if (diagnosticsOptions.printEvents)
+		tiny::events::print(stdout);
+
+	// 编辑器在这里惰性初始化，而不是构造函数里。
+	// 原因：main() 是"先构造 FirstApp，再按命令行参数调 setEditorEnabled"，
+	// 而 initEditor 依赖 ImGui 后端与场景全部就绪 —— 放到 run() 开头两个条件都满足。
+	if (editorRequested && !editorLayer)
+		initEditor();
+
+	if (screenshotCapture.isEnabled() && screenshotAutoTarget)
+		screenshotCapture.setTargetFrame(60);   // 交互模式：预热后第 60 帧
+while (!glfwWindowShouldClose(window))
+{
+glfwPollEvents();
+
+// 点窗口关闭按钮时，编辑器有未保存修改就先撤销关闭、转成"确认后再退出"。
+// 放在这里是因为只有引擎知道窗口要关了，而"要不要拦"是编辑器的文档语义。
+if (glfwWindowShouldClose(window) && editorLayer &&
+        editorLayer->getState().documentWritable() &&
+        editorLayer->getState().documentDirty)
+{
+    glfwSetWindowShouldClose(window, GLFW_FALSE);
+    editorLayer->requestExitConfirmation();
+}
+if (!handleWindowMaintenance())
+{
+ImGui_ImplGlfw_Sleep(10);
+continue;
+}
+
+auto newTime = std::chrono::high_resolution_clock::now();
+float frameTime = std::chrono::duration<float, std::chrono::seconds::period>(newTime - currentTime).count();
+currentTime = newTime;
+
+auto updateStart = std::chrono::high_resolution_clock::now();
+update(frameTime);
+auto updateEnd = std::chrono::high_resolution_clock::now();
+render(frameTime);
+auto renderEnd = std::chrono::high_resolution_clock::now();
+
+// 帧时间进直方图：平均 FPS 看不出「卡一下」，median / p95 / max 才看得出。
+tiny::framestats::recordFrameTime(static_cast<double>(frameTime) * 1000.0);
+updateMsAccum += std::chrono::duration<double, std::milli>(updateEnd - updateStart).count();
+renderMsAccum += std::chrono::duration<double, std::milli>(renderEnd - updateEnd).count();
+++profiledFrames;
+
+		TINY_PROFILE_FRAME_MARK(); 
+// 每 5 秒打一行性能摘要。
+// 除了日常观察，这在"无头验证"（重定向 stdout 跑一遍看验证层）时特别有用 ——
+// 没有它就无法区分"渲染正常"和"卡死在第一帧"。
+++framesSincePerfLog;
+auto perfNow = std::chrono::high_resolution_clock::now();
+const float perfElapsed = std::chrono::duration<float>(perfNow - lastPerfLog).count();
+if (perfElapsed >= 5.0f)
+{
+const RenderTelemetry& t = scene->getTelemetry();
+std::cout << "[Perf] " << static_cast<int>(framesSincePerfLog / perfElapsed) << " FPS"
+<< " | draw calls " << t.drawCalls
+<< " | desc binds " << t.descriptorBinds
+<< " | triangles " << t.triangles
+<< " | vertices " << t.vertices
+<< " | update " << (updateMsAccum / profiledFrames * 1000.0) << "us"
+<< " | render " << (renderMsAccum / profiledFrames * 1000.0) << "us\n";
+framesSincePerfLog = 0;
+updateMsAccum = 0.0;
+renderMsAccum = 0.0;
+profiledFrames = 0;
+lastPerfLog = perfNow;
+}
+}
+vkDeviceWaitIdle(vulkanDevice->getDevice());
+}
+
+void FirstApp::render(float dt)
+{
+	TINY_ZONE_SCOPED("render");
+	// P8-2：帧边界必须早于 renderer->beginFrame —— 后者会读回上一轮 GPU 计时，
+	// 那些样本属于「本帧」的统计桶。
+	tiny::stats::Registry::instance().beginFrame();
+	if (auto commandBuffer = renderer->beginFrame())
+	{
+		scene->beginFrameTelemetry();
+
+		// P1-2：到达目标帧时请求 RenderDoc 抓帧。
+		if (renderDoc.shouldCapture(renderer->getFrameNumber()))
+			renderDoc.triggerCapture();
+
+		// beginFrame 已确认本 frame slot 的上一轮 GPU 工作完成，可以安全覆写 UBO。
+		const uint32_t frameInFlight = renderer->getCurrentFrameInFlightIndex();
+		const EngineSettings& settings = scene->getSettings();
+
+		// TAA：先取本帧的亚像素抖动，再抖一份投影给实际光栅化用。抖动只进 UBO
+		// （几何/玻璃/天空统一），不能污染阴影、CPU 剔除和 FrameInfo 的未抖动
+		// 投影 —— 编辑器线框/包围盒一旦跟着抖就会明显发颤。
+		const glm::mat4 unjitteredProjection = scene->getCamera().getProjection();
+		glm::mat4 renderProjection = unjitteredProjection;
+		const VkExtent2D renderExtent = renderGraph->getExtent(renderResources->hdrScene[frameInFlight]);
+// 决策 142：摇镜步长要用当帧视口高度换算，所以每帧刷一次（0 时完全不碰控制器）。
+if (cameraPanPixelsRequested != 0.0f)
+{
+scene->getCameraController().setPanPixelsPerFrame(cameraPanPixelsRequested, unjitteredProjection,
+static_cast<int>(renderExtent.height));
+}
+		if (temporalUpscaler != nullptr)
+		{
+			const glm::vec2 jitter = temporalUpscaler->prepareFrame(renderer->getFrameNumber(),
+				renderExtent, settings.taaEnabled, settings.taaJitterScale);
+			if (settings.taaEnabled && renderExtent.width > 0 && renderExtent.height > 0)
+			{
+				renderProjection[2][0] += 2.0f * jitter.x / static_cast<float>(renderExtent.width);
+				renderProjection[2][1] += 2.0f * jitter.y / static_cast<float>(renderExtent.height);
+			}
+		}
+		const glm::mat4 currentViewProjection = unjitteredProjection * scene->getCamera().getView();
+
+		GlobalUbo ubo{};
+		ubo.projectionView = renderProjection * scene->getCamera().getView();
+		ubo.previousProjectionView = hasPreviousViewProjection
+			? previousViewProjection
+			: currentViewProjection;
+		ubo.cameraPos = glm::vec4(scene->getCameraTransform().getTranslation(), 1.0f);
+		ubo.lightDirection = scene->getSettings().directionalLightDir;
+		ubo.lightColor = scene->getSettings().directionalLightColor;
+		// TM-13：点光源。以前这里是 ubo.numLights = 0 —— 引擎此前根本没有点光源，
+		// lighting.frag 里的逐灯循环是死代码。现在两条路径都填：
+		//   逐灯路径：灯整块上传到 set 0 binding 19 的灯缓冲（P2-6 搬家前是 UBO
+		//             里的固定数组，上限 100；现在由缓冲容量决定，最多 kMaxPointLights 盏）；
+		//   聚簇路径：灯数据走 SSBO，片元只遍历自己所在簇的灯表。
+		// 贴地采样：压力场与萤火虫都必须压在地表附近，否则"灯在半空、可见片元在地面"，
+		// 半径再大也照不到。这里按体素地形重算高度（与 createVoxelWorld 同 seed / baseY）。
+		std::unordered_map<uint64_t, voxel::Chunk> groundChunks;
+		const auto sampleGround = [&groundChunks](float x, float z, float& outY) -> bool
+		{
+			const float fx = std::floor(x);
+			const float fz = std::floor(z);
+			const int32_t cx = voxel::Chunk::toChunkCoord(static_cast<int32_t>(fx));
+			const int32_t cz = voxel::Chunk::toChunkCoord(static_cast<int32_t>(fz));
+			const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32)
+				| static_cast<uint64_t>(static_cast<uint32_t>(cz));
+
+			auto it = groundChunks.find(key);
+			if (it == groundChunks.end())
+			{
+				voxel::Chunk chunk;
+				chunk.generate(20251104ull, cx, cz, 0);
+				it = groundChunks.emplace(key, std::move(chunk)).first;
+			}
+
+			const int32_t lx = voxel::Chunk::toLocal(static_cast<int32_t>(fx));
+			const int32_t lz = voxel::Chunk::toLocal(static_cast<int32_t>(fz));
+			for (int32_t y = voxel::Chunk::kSize - 1; y >= 0; --y)
+			{
+				if (voxel::isSolid(it->second.get(lx, y, lz)))
+				{
+					outY = static_cast<float>(y) + 1.0f;
+					return true;
+				}
+			}
+			return false;
+		};
+
+		// 萤火虫：区域内 N 个有形状、有颜色的光源。形状走 ParticlePass 的 billboard，
+		// 光照仍走 LightSources —— 两边用同一份采样，光点与它照亮的地面才对得上。
+		if (diagnosticsOptions.fireflies > 0 && particlePassPtr != nullptr)
+		{
+			if (fireflies.empty())
+			{
+				// 沿视线方向摆，而不是"猜地面高度"：地形网格与体素世界是两套数据，
+				// 拿任一套定高都可能把灯埋进山里或浮到海面上。沿视线摆在画面中段，
+				// 屏幕上看得到、半径也够照到它后面的地面。
+				const glm::mat4 view = scene->getCamera().getView();
+				const glm::vec3 forward(view[0][2], view[1][2], view[2][2]);
+				const glm::vec3 probe = scene->getCameraTransform().getTranslation() + forward * 25.0f;
+
+				fireflies.configure(diagnosticsOptions.fireflies, probe,
+					diagnosticsOptions.firefliesRadius);
+			}
+
+			fireflyClock += dt;
+			fireflies.update(fireflyClock);
+
+			// 光照：萤火虫自己带半径与亮度，直接转成点光源。
+			lightSources.clear();
+			std::vector<ParticleInstance> fireflyInstances;
+			fireflyInstances.reserve(fireflies.size());
+			for (const FireflySample& sample : fireflies.samples())
+			{
+				const glm::vec3 color(sample.color);
+				// 照亮用的是 sample.light（半径 6~9 米），不是发光点的直径（0.4~0.8 米）——
+				// 这两件事混用的话，灯只有几十厘米范围，地面上一点光斑都看不到。
+				lightSources.addPointLight(glm::vec3(sample.positionSize),
+					sample.light.x, color, sample.light.y);
+
+				ParticleInstance instance;
+				instance.positionSize = sample.positionSize;
+				// 粒子着色器会把颜色乘 1.4，所以这里先乘 0.62 保住色相：
+				// 直接给饱和色会被削顶成白点，冷暖两群就分不出来了。
+				const float alpha = std::min(1.0f, sample.color.w * 0.85f);
+				instance.color = glm::vec4(color * 0.62f, alpha);
+				fireflyInstances.push_back(instance);
+			}
+
+			particlePassPtr->setExtraInstances(std::move(fireflyInstances));
+		}
+		else if (particlePassPtr != nullptr)
+		{
+			particlePassPtr->setExtraInstances({});
+		}
+
+if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
+		{
+			// 相机未必看着原点（--selftest 的默认机位离原点很远），压力场必须铺在
+			// 相机前方，否则量到的是"一盏灯都没进视锥"。引擎的投影是 GL 式加 Y 翻转，
+			// 剪裁空间 w 等于视空间 z，可见几何的 z 为正 —— 所以视图矩阵的第三行
+			// 就是世界前方向量，不需要取负。
+			const glm::mat4 stressView = scene->getCamera().getView();
+			const glm::vec3 stressForward(stressView[0][2], stressView[1][2], stressView[2][2]);
+			// 铺开半径同时决定"铺多远"：灯如果都堆在 22 米处，而画面中心的地面在七十米外，
+			// 半径 8 米的灯一个片元也够不到 —— 实测就是"加了灯画面几乎不变"。
+			const float stressDistance = std::max(22.0f, diagnosticsOptions.lightStressRadius);
+			const glm::vec3 stressCenter = scene->getCameraTransform().getTranslation()
+				+ stressForward * stressDistance + glm::vec3(0.f, 1.5f, 0.f);
+			// 贴地采样：压力场默认铺在相机前方半空，但可见片元在地面上，距离常常二三十米，
+			// 单灯半径 8 米照不到 —— 实测就是"加了灯画面几乎不变"。这里按体素地形重算高度
+			// （与 createVoxelWorld 同一个 seed / baseY），把灯压到地表上方 1.2 米。
+			lightSources.buildStressField(diagnosticsOptions.lightStress, stressCenter,
+				diagnosticsOptions.lightStressRadius, sampleGround);
+		}
+
+		// P2-6：灯不再逐盏写进 UBO，直接整块上传到 set 0 binding 19 的灯缓冲。
+		// 上限由缓冲容量（kMaxPointLights）决定，UBO 里只剩灯数。
+		const auto& pointLights = lightSources.lights();
+		const uint32_t appliedLightCount = static_cast<uint32_t>(
+			std::min<size_t>(pointLights.size(), kMaxPointLights));
+		ubo.numLights = static_cast<int>(appliedLightCount);
+		descriptorManager->uploadLights(frameInFlight, pointLights.data(),
+			static_cast<VkDeviceSize>(appliedLightCount) * sizeof(GpuPointLight));
+		if (loggedAppliedLights != appliedLightCount)
+		{
+			loggedAppliedLights = appliedLightCount;
+			std::cout << "[Lights] lightBuffer | applied=" << appliedLightCount
+				<< " requested=" << pointLights.size()
+				<< " capacity=" << kMaxPointLights << std::endl;
+		}
+
+		ubo.clusterParams = glm::vec4(0.0f, 0.1f, 5000.0f, 0.0f);
+
+		const bool clusterEnabled =
+			diagnosticsOptions.clusteredLighting && !pointLights.empty() && renderExtent.width > 0;
+		const bool clusterOnGpu = clusterEnabled && diagnosticsOptions.clusteredGpuBuild;
+		if (clusterBuildPassPtr != nullptr)
+			clusterBuildPassPtr->setEnabled(clusterOnGpu);
+
+		if (clusterEnabled)
+		{
+			// 两条路径产出同一份消费者输入（ranges / indices）：
+			//   CPU：紧凑排布（内存小，但 512 盏灯在 Debug 下要花十几毫秒）
+			//   GPU：定长槽位（索引固定占 3.4 MiB/帧槽，一次 dispatch 算完）
+			if (clusterOnGpu)
+			{
+				clusteredLighting.prepareParams(scene->getCamera().getView(), unjitteredProjection,
+					0.1f, 5000.0f, renderExtent.width, renderExtent.height,
+					static_cast<uint32_t>(pointLights.size()));
+			}
+			else
+			{
+				clusteredLighting.build(pointLights, scene->getCamera().getView(), unjitteredProjection,
+					0.1f, 5000.0f, renderExtent.width, renderExtent.height);
+			}
+
+			const auto& clusterParams = clusteredLighting.params();
+			const auto& clusterRanges = clusteredLighting.ranges();
+			const auto& clusterIndices = clusteredLighting.indices();
+
+			auto& scratch = vulkanDevice->getScratch();
+			const VkDeviceSize paramsBytes = sizeof(clusterParams);
+			const VkDeviceSize rangesBytes = clusterOnGpu
+				? static_cast<VkDeviceSize>(ClusteredLighting::kClusterCount) * sizeof(ClusterRange)
+				: static_cast<VkDeviceSize>(clusterRanges.size()) * sizeof(ClusterRange);
+			// 索引可能为空（没有一盏灯落进任何簇），但仍然要给描述符一个合法范围。
+			const VkDeviceSize indicesBytes = clusterOnGpu
+				? static_cast<VkDeviceSize>(ClusteredLighting::kClusterCount) *
+					ClusteredLighting::kMaxLightsPerCluster * sizeof(uint32_t)
+				: std::max<VkDeviceSize>(clusterIndices.size() * sizeof(uint32_t), 4);
+			const VkDeviceSize lightsBytes = pointLights.size() * sizeof(GpuPointLight);
+
+			// 四张表按偏移当同一块内存用（一次 vkUpdateDescriptorSets 写四条），
+			// 所以必须先 reserve：否则 allocate 中途扩容会换 buffer，偏移就对不上了。
+			scratch.reserve(frameInFlight,
+				paramsBytes + rangesBytes + indicesBytes + lightsBytes + 4 * 256);
+
+			const tiny::ScratchArena::Block paramsBlock =
+				scratch.allocate(frameInFlight, paramsBytes, 256);
+			std::memcpy(paramsBlock.mapped, &clusterParams, sizeof(clusterParams));
+
+			const tiny::ScratchArena::Block rangesBlock = scratch.allocate(frameInFlight, rangesBytes, 256);
+			if (!clusterOnGpu)
+				std::memcpy(rangesBlock.mapped, clusterRanges.data(), rangesBytes);
+
+			const tiny::ScratchArena::Block indicesBlock = scratch.allocate(frameInFlight, indicesBytes, 256);
+			if (!clusterOnGpu && !clusterIndices.empty())
+				std::memcpy(indicesBlock.mapped, clusterIndices.data(),
+					clusterIndices.size() * sizeof(uint32_t));
+
+			const tiny::ScratchArena::Block lightsBlock = scratch.allocate(frameInFlight, lightsBytes, 256);
+			std::memcpy(lightsBlock.mapped, pointLights.data(), lightsBytes);
+
+			// 保险：reserve 之后四块必须同 buffer，否则 GPU 建簇认的偏移就是错的。
+			if (clusterOnGpu && (rangesBlock.buffer != paramsBlock.buffer ||
+					indicesBlock.buffer != paramsBlock.buffer || lightsBlock.buffer != paramsBlock.buffer))
+			{
+				std::fprintf(stderr, "[Clusters] 暂存区四段落在了不同 buffer，本帧退回 CPU 建簇\n");
+				clusterBuildPassPtr->setEnabled(false);
+				clusteredLighting.build(pointLights, scene->getCamera().getView(),
+					unjitteredProjection, 0.1f, 5000.0f, renderExtent.width, renderExtent.height);
+				std::memcpy(rangesBlock.mapped, clusterRanges.data(), rangesBytes);
+				if (!clusterIndices.empty())
+					std::memcpy(indicesBlock.mapped, clusterIndices.data(),
+						clusterIndices.size() * sizeof(uint32_t));
+			}
+
+			DescriptorManager::ClusterBinding binding;
+			binding.buffer = paramsBlock.buffer;
+			binding.paramsOffset = paramsBlock.offset;
+			binding.paramsSize = paramsBlock.size;
+			binding.rangesOffset = rangesBlock.offset;
+			binding.rangesSize = rangesBlock.size;
+			binding.indicesOffset = indicesBlock.offset;
+			binding.indicesSize = indicesBlock.size;
+			binding.lightsOffset = lightsBlock.offset;
+			binding.lightsSize = lightsBlock.size;
+			descriptorManager->updateClusterBindings(frameInFlight, binding);
+
+			ubo.clusterParams = glm::vec4(1.0f, 0.1f, 5000.0f, 0.0f);
+		}
+		ubo.exposure = scene->getSettings().exposure;
+
+		// F6：级联矩阵每帧重算（相机一动阴影就要跟），然后写进 UBO 尾部。
+		if (shadowPassPtr != nullptr)
+		{
+			shadowPassPtr->setEnabled(settings.shadowEnabled);
+			shadowPassPtr->updateCascades(scene->getCamera().getView(),
+				scene->getCamera().getProjection(), settings.directionalLightDir);
+
+			// P4-3：虚拟阴影图的三级 clipmap 跟着同一台相机滚动（中心吸附到页网格）。
+			// 只有真的建了图集（--dump-vsm-resources）才算：没有采样方之前，默认路径不该为它花
+			// 一帧的 CPU，也不该多打一行输出。
+			if (virtualShadowMap && virtualShadowMap->isAllocated())
+			{
+			    const glm::mat4 vsmCameraView = scene->getCamera().getView();
+			    const glm::vec3 vsmCameraPosition = glm::vec3(glm::inverse(vsmCameraView)[3]);
+			    virtualShadowMap->updateClipmaps(vsmCameraPosition, settings.directionalLightDir);
+			}
+
+			const auto& cascades = shadowPassPtr->getCascades();
+			for (uint32_t cascade = 0; cascade < ShadowPass::kCascadeCount; ++cascade)
+				ubo.shadowMatrices[cascade] = cascades[cascade].viewProjection;
+			ubo.shadowCascadeSplits = glm::vec4(cascades[0].splitDistance,
+				cascades[1].splitDistance, cascades[2].splitDistance,
+				static_cast<float>(ShadowPass::kCascadeCount));
+
+			ubo.shadowParams = glm::vec4(1.0f / static_cast<float>(ShadowPass::kResolution),
+				settings.shadowEnabled ? settings.shadowStrength : 0.0f, 1.5f,
+				settings.shadowEnabled ? 1.0f : 0.0f);
+			// P4-4e：CSM 退出默认路径之后，那三张级联深度图这一帧根本没被渲染过
+			// （布局仍是 SHADER_READ_ONLY，内容无意义），所以着色器要整条跳过 CSM
+			// 采样、直接用 VSM 的结果。y 是 shadowFilterParams 里一直空着的保留位。
+			ubo.shadowFilterParams.y = settings.csmEnabled ? 1.0f : 0.0f;
+
+			// P4-6：虚拟阴影图。只有建了图集、开关打开、且阴影本身没关时才把三级
+			// clipmap 搬进 UBO；否则 vsmParams.x = 0，着色器整条走 CSM（--no-vsm）。
+			const bool vsmActive = virtualShadowMap && virtualShadowMap->isAllocated()
+				&& settings.vsmEnabled && settings.shadowEnabled;
+			ubo.vsmParams = glm::vec4(vsmActive ? 1.0f : 0.0f,
+				static_cast<float>(VirtualShadowMap::kPageSize),
+				static_cast<float>(VirtualShadowMap::kAtlasResolution),
+				static_cast<float>(VirtualShadowMap::kPageTableAxis));
+			if (vsmActive)
+			{
+				const auto& vsmLevels = virtualShadowMap->getClipmaps();
+				for (uint32_t level = 0; level < vsmLevels.size() && level < 4u; ++level)
+				{
+					ubo.vsmMatrices[level] = vsmLevels[level].lightViewProjection;
+					ubo.vsmLevels[level] = glm::vec4(vsmLevels[level].center,
+						vsmLevels[level].worldExtent * 0.5f);
+				}
+				// 四级整级都渲染，所以页 -> 级内瓦片是恒等映射。
+				virtualShadowMap->updatePageTable(frameInFlight);
+			}
+		}
+
+		// B：距离雾参数。和阴影无关，即使 ShadowPass 被关掉也要写入。
+		ubo.fogParams = glm::vec4(std::max(settings.fogStart, 0.0f),
+			std::max(settings.fogDensity, 0.0f), 0.0f,
+			settings.fogEnabled ? 1.0f : 0.0f);
+
+		memcpy(uboMapped[frameInFlight], &ubo, sizeof(ubo));
+		// 持久映射的 UBO 不保证落在 HOST_COHERENT 内存，必须显式 flush，
+		// 否则 GPU 可能读到上一帧的旧数据（对 non-coherent 堆是未定义行为）。
+		// vmaFlushAllocation 对 coherent 内存是空操作，可以无条件调用。
+		vmaFlushAllocation(vulkanDevice->getVmaAllocator(),
+			globalUboAllocations[frameInFlight], 0, sizeof(ubo));
+
+		// C1：开关在运行时变化时重新绑定 binding12。关闭平面反射后若还留着
+		// 反射纹理，该纹理本帧没有 Pass 写入/转换布局，验证层会报 40 条错误。
+		const bool reflectionWanted = settings.waterEnabled && settings.waterPlanarReflection &&
+			(scene->getRegistry().view<TerrainComponent>().size() > 0 ||
+			 scene->getRegistry().view<VoxelChunkComponent>().size() > 0);
+		// F6-01：SSR 同理 —— 关闭后若还绑着上一帧的 SSR 纹理，那张图本帧没有
+		// Pass 写入，布局停在 COLOR_ATTACHMENT，验证层会直接报错。
+		const bool ssrWanted = settings.ssrEnabled && settings.waterEnabled &&
+			(scene->getRegistry().view<TerrainComponent>().size() > 0 ||
+			 scene->getRegistry().view<VoxelChunkComponent>().size() > 0);
+		if (reflectionWanted != reflectionDescriptorsEnabled ||
+			ssrWanted != ssrDescriptorsEnabled)
+			rebuildGlobalDescriptors();
+
+		// C1：反射相机由未抖动的投影 + 镜像 view 推导，避免 TAA 抖动被放大成
+		// 反射里的位移；主 UBO 的副本在反射 pass 里再改 projectionView/cameraPos。
+		if (reflectionPassPtr != nullptr)
+			reflectionPassPtr->prepareFrame(ubo, scene->getCamera().getView(),
+				unjitteredProjection, settings.waterLevel);
+
+		FrameInfo frameInfo{
+			frameInFlight,
+			renderer->getCurrentImageIndex(),
+			renderer->getFrameNumber(),
+			dt,
+			commandBuffer,
+			scene->getSettings(),
+			scene->getTelemetry(),
+			scene->getDisplayTelemetry(),
+			scene->getRegistry(),
+			scene->getVisibleEntities(),
+			scene->getCamera().getProjection(),
+			scene->getCamera().getView(),
+			globalUboBuffers[frameInFlight],
+			descriptorManager.get(),
+			&scene->getCameraTransform(),
+			&scene->getCameraController()
+		};
+		// 决策 139：抖动后的投影必须递给 meshlet 路径 —— 否则它的几何是整屏唯一不抖的，
+		// 速度也恒为 0（静态相机下相邻两帧的未抖动 MVP 完全相同）。
+		frameInfo.renderProjectionMatrix = renderProjection;
+
+// F6-02：读回两帧前的亮度统计并推进曝光。必须在 endFrame 之前 ——
+// Present 用的是本帧算出来的这个值。
+// T-06：这些交接值不再挂到 FrameInfo 上，直接进图级黑板交给消费方。
+float exposureOverride = 0.0f;
+if (autoExposurePassPtr != nullptr && diagnosticsOptions.autoExposure)
+exposureOverride = autoExposurePassPtr->update(frameInFlight, dt);
+
+// C1c：模拟插值权重由编辑器按播放态写入 Scene，这里每帧搬进帧数据。
+const float renderAlpha = scene->renderInterpolationAlpha();
+const uint64_t renderTick = scene->simulationTick();
+
+// 编辑器选中项交给渲染侧（画包围盒用）
+entt::entity selectedEntity = entt::null;
+if (editorLayer)
+selectedEntity = editorLayer->getState().selection.primary();
+
+// W1：把配置存取交给 UI 层。用回调而不是让 ImGuiSystem 持有 FirstApp，
+// 保持"UI 不依赖引擎总控"这条边界。
+tiny::payload::ConfigCallbacks configCallbacks{};
+configCallbacks.save = [this] { saveConfig(); };
+configCallbacks.load = [this] { loadConfig(); };
+if (editorLayer)
+{
+configCallbacks.isEditorMode = [this] { return editorLayer != nullptr; };
+configCallbacks.buildEditorUI = [this, &frameInfo]
+{
+editorLayer->setFrameSlot(frameInfo.frameInFlightIndex);
+editorLayer->drawUI();
+};
+}
+
+// D-1(b)：所有 Pass 把自己的工作声明进渲染图，
+// 屏障、布局转换、vkCmdBeginRendering 全部由渲染图负责。
+// T-07：把第二段图形命令缓冲交给图；--no-async-split 时置空，退回单次提交。
+renderGraph->setSecondaryGraphicsCommandBuffer(
+	tiny::cvar::Registry::instance().getBool("r.render.noAsyncSplit")
+		? VK_NULL_HANDLE
+		: renderer->getSecondaryGraphicsCommandBuffer());
+renderGraph->beginFrame(commandBuffer, renderer->getComputeCommandBuffer(), renderer->getCurrentFrameInFlightIndex(), renderer->getFrameNumber());
+// T-06：beginFrame 刚清空黑板，这里挂本帧的交接载荷（生命周期一帧）。
+{
+auto& blackboard = renderGraph->getBlackboard();
+blackboard.set(tiny::payload::ExposureOverride{ exposureOverride });
+blackboard.set(tiny::payload::SelectionHighlight{ selectedEntity });
+blackboard.set(tiny::payload::RenderInterpolation{ renderAlpha, renderTick });
+blackboard.set(std::move(configCallbacks));
+frameInfo.blackboard = &blackboard;
+}
+
+// D-2：ImGui 面板在"黑板填好之后、Pass 注册之前"生成绘制列表。
+// 放在这个位置是为了让面板读到本帧载荷（曝光覆盖等），同时保持改动当帧生效。
+// P8-3：视图扩展点 —— setupView（相机/视图已定、Pass 尚未注册）与 beginFrame。
+// 目前 setupView 是只读通知：扩展改 ViewInfo 不会回写到相机，接多视图时再补回写路径。
+{
+	tiny::viewext::ViewInfo viewInfo{};
+	viewInfo.view = frameInfo.viewMatrix;
+	viewInfo.projection = frameInfo.projectionMatrix;
+	viewInfo.extent = vulkanSwapchain->getSwapChainExtent();
+	viewInfo.deltaSeconds = dt;
+	viewInfo.frameNumber = renderer->getFrameNumber();
+	viewExtensions.setupView(viewInfo);
+	viewExtensions.beginFrame(*renderGraph, renderGraph->getBlackboard());
+}
+
+imguiSystem->prepareDrawData(frameInfo);
+		renderPipeline.registerAll(*renderGraph, frameInfo, &viewExtensions);
+		// 渲染完成 -> 把这张交换链图像转入 PRESENT_SRC_KHR 供 present
+		renderGraph->presentTransition(renderResources->swapchainImages[frameInfo.swapchainImageIndex]);
+		renderGraph->endFrame();
+		viewExtensions.endFrame();   // P8-3：录制之后的收尾钩子
+
+		// P1-4：目标帧读回一张图到 staging buffer（present 之前）。
+		// 默认拍交换链（含 ImGui）；--screenshot-viewport 拍编辑器离屏视口（纯 3D）。
+		if (screenshotCapture.isTargetFrame(renderer->getFrameNumber()))
+		{
+			if (diagnosticsOptions.screenshotViewport && editorLayer &&
+				renderResources->editorViewportEnabled)
+			{
+				// 视口纹理在 UiCompositePass 里被声明为 read，此刻处于 SHADER_READ_ONLY_OPTIMAL。
+				// 拷完必须转回同一布局：渲染图记录的布局必须与真实布局一致，
+				// 否则下一帧它会用错误的 oldLayout 插屏障，验证层立刻报错。
+				screenshotCapture.recordCopy(commandBuffer,
+					renderGraph->getImage(renderResources->editorViewport[frameInFlight]),
+					renderResources->editorViewportExtent,
+					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			}
+			else
+			{
+				screenshotCapture.recordCopy(commandBuffer,
+					vulkanSwapchain->getImage(frameInfo.swapchainImageIndex),
+					vulkanSwapchain->getSwapChainExtent());
+			}
+		}
+
+		const auto& crossQueue = renderGraph->getCrossQueueDependencies();
+		// P1-1：收集本帧的 Tracy GPU zone（必须在命令缓冲结束前）。
+		gpuProfiler.collect(commandBuffer);
+renderer->endFrame(crossQueue.computeToGraphics, crossQueue.graphicsToCompute, renderGraph->usedSecondaryGraphics());
+
+		// TM-16：热重载检查放在 endFrame 之后 —— 命令缓冲已提交，录制期结束；
+		// poll 内部发现有变化才会 vkDeviceWaitIdle（没变化只是几十次 stat）。
+		if (diagnosticsOptions.hotReload)
+			tiny::hotreload::poll();
+
+		if (editorLayer)
+			editorLayer->endFrame();
+
+		// This frame is fully submitted. It becomes the reprojection source for
+		// the next frame's camera motion blur.
+		// 存未抖动的 VP：下一帧的 TAA 重投影与相机运动模糊都以它为基准，
+		// 抖动只能留在当帧的光栅化投影里。
+		previousViewProjection = currentViewProjection;
+		hasPreviousViewProjection = true;
+
+		// P8-2：命令都提交完了，telemetry / framestats 的本帧计数才算齐。
+		pushFrameStatsToRegistry(scene->getTelemetry(), dt);
+		if (screenshotCapture.hasPendingCopy())
+		{
+			vkDeviceWaitIdle(vulkanDevice->getDevice());
+			screenshotCapture.writePng(diagnosticsOptions.screenshotPath);
+		}
+	}
+	else
+	{
+		// Acquire failed after update() already started an ImGui frame.
+		imguiSystem->discardFrame();
+	}
+}
+
+void FirstApp::update(float dt)
+{
+	TINY_ZONE_SCOPED("update");
+	imguiSystem->newFrame();
+
+	// 编辑器每帧的第一步：处理快捷键与播放状态。
+	// 必须在 NewFrame 之后（ImGui 的按键状态此时才有效），
+	// 且在 scene->update 之前（编辑器可能要改场景，改动应当当帧生效）。
+	// 帧首统一应用视口尺寸变更。放在这里而不是 UI 构建期，是因为重建纹理
+	// 需要 vkDeviceWaitIdle，而 UI 构建时命令缓冲已在录制。
+	// 【为什么要防抖】拖拽窗口边缘时面板尺寸每帧都在变。每帧重建 = 每帧一次
+	// vkDeviceWaitIdle + 两张全屏纹理重建，缩放会卡成幻灯片。
+	// 判据是"尺寸连续 kViewportSettleFrames 帧没再变"，也就是用户松手了。
+	++viewportDebounceClock;
+	if (editorLayer && pendingEditorViewportExtent.width > 0)
+	{
+		const VkExtent2D current = renderResources->editorViewportExtent;
+		const bool sizeDiffers = pendingEditorViewportExtent.width != current.width ||
+			pendingEditorViewportExtent.height != current.height;
+		const bool settled = (viewportDebounceClock - viewportRequestFrame) >= kViewportSettleFrames;
+		if (sizeDiffers && settled)
+			createEditorViewportTextures(pendingEditorViewportExtent);
+	}
+
+	if (editorLayer)
+		editorLayer->beginFrame(dt, false);
+
+	// 纵横比必须用**视口**尺寸而不是窗口尺寸。
+	// 用窗口尺寸会让画面在编辑器里横向拉伸（视口比窗口窄），
+	// 而且取景范围与运行时模式不一致。
+	float aspect = vulkanSwapchain->getSwapChainExtent().width /
+		(float)vulkanSwapchain->getSwapChainExtent().height;
+	if (editorLayer && renderResources->editorViewportExtent.width > 0)
+	{
+		aspect = renderResources->editorViewportExtent.width /
+			(float)renderResources->editorViewportExtent.height;
+	}
+	// 相机输入门控：
+//   * 编辑器模式下，只有鼠标位于 3D 视口内才允许相机响应键鼠；
+//   * 正在输入文字（例如资产面板的过滤框）时一律屏蔽 ——
+//     CameraController 直接读 GLFW，不知道 ImGui 正在吃键盘，
+//     不屏蔽的话在过滤框里敲 "wasd" 相机会跟着跑。
+bool allowCameraInput = true;
+if (editorLayer)
+{
+const editor::EditorState& editorState = editorLayer->getState();
+// 鼠标在视口内、或者已经按住右键/中键在看了 —— 后者很重要：
+// 拖拽视角时鼠标可能移出视口矩形，只按 hover 判断会让视角"拖一半就停"。
+const bool looking = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS ||
+                     glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+allowCameraInput = (editorState.viewportHovered || looking) && !ImGui::GetIO().WantTextInput;
+// 拖 gizmo 时也不能让相机跟着转
+if (editorState.gizmo.isDragging())
+allowCameraInput = false;
+// B-07: Play 模式下键盘归角色控制器，编辑器相机保持不动。
+if (editorState.playState != editor::PlayState::Editing)
+allowCameraInput = false;
+}
+
+// F2-a：--streaming-fly。相机沿半径 220 的圆周前移，让流送中心跨越 chunk
+// 边界，从而真的触发加载与卸载；不飞的话只会加载原地那一圈。
+if (streamingFlyEnabled)
+{
+	// F2-c：直线巡航而不是绕圈。绕圈时相机到原点的距离始终等于半径，rebase
+	// 之后下一帧又被拉回半径处，会每帧触发一次；直线巡航才能让局部坐标
+	// 反复「走到阈值 -> 被 rebase 拉回原点附近」，原点也才真的在前进。
+	streamingFlyTravel += static_cast<double>(streamingFlySpeed) * static_cast<double>(dt);
+	const glm::dvec3 absolute(streamingFlyTravel, 0.0,
+		std::sin(static_cast<float>(streamingFlyTravel) * 0.05f) * streamingFlyRadius * 0.08);
+	const glm::dvec3 local = absolute - scene->getWorldOrigin();
+	scene->getCameraTransform().setTranslation(glm::vec3(local.x, 14.0f, local.z));
+	// forward = (sin(yaw), 0, cos(yaw))，朝 +X 前进即 yaw = pi/2。
+	scene->getCameraTransform().setEuler(glm::vec3(0.0f, glm::half_pi<float>(), 0.0f));
+}
+
+scene->update(dt, window, aspect, allowCameraInput);
+}

@@ -1038,3 +1038,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS，`mean=0.0000` |
 | 界面 | `build-ninja/passtime/arm153/editor-ui.png` |
 | 踩坑 | 一行函数漏 `inline` → `LNK2005` 四条；助手块花括号多删一个只在链接期暴露 |
+### 4 第四十二步：拆 `Application.cpp`（4,229 行 → 5 个 TU + 1 个内部头）
+
+| 项 | 结果 |
+|---|---|
+| 切分 | `Application.cpp` 1,903 / `ApplicationCVars.cpp` 527 / `ApplicationRender.cpp` 751 / `ApplicationDiagnostics.cpp` 613 / `ApplicationEditor.cpp` 386 / `ApplicationInternal.h` 8 |
+| 搬走 | 62 个成员函数（49 个 setter + CVar 注册应用 + run/render/update + 自检与诊断 + 编辑器集成） |
+| 保留 | 构造函数（1,439 行初始化序列）、析构、窗口/交换链/描述符/材质装载 |
+| 逻辑改动 | 零 |
+| 引擎自检 | exit 0、`[Validation] errors=0 warnings=0` |
+| 编辑器自检 | exit 0、13 条 `[Editor] … selfTest PASS` |
+| 金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS |
+| 踩坑 | stb 实现定义只能留一份；`kViewportSettleFrames` 被两个 TU 用到需提到 `ApplicationInternal.h`；按花括号深度切函数边界 |

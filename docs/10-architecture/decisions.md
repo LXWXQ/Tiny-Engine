@@ -6525,3 +6525,35 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 1. 「按行号切文件」必须自带结构断言（花括号平衡、每个符号恰好出现一次），否则错误会漂到链接期。
 2. 搬移时不改逻辑 → 金标 + 两个二进制自检足以证明等价；一旦顺手改逻辑，验证成本立刻翻倍。
 3. 覆盖率要按「哪些二进制能跑到这段代码」算，不能只看金标数量。
+## 决策 154：拆 `Application.cpp`（4,229 行 → 5 个 TU + 1 个内部头，行为不变）
+
+**背景**：`src/Core/Application.cpp` 4,229 行。按函数归属拆开前先看清结构——大头不是函数数量，而是三处：`FirstApp::FirstApp` 构造体 1,439 行、`render()` 501 行、`runHeadlessSelfTest()` 387 行，外加 40 多个只写一行 CVar 的 setter。
+
+**做法**：按职责把 62 个成员函数整体搬走，函数体一字未改；构造/析构与窗口、交换链、全局描述符、材质装载等启动序列留在 `Application.cpp`（构造函数的初始化顺序有语义，动它风险与收益不成比例）。
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `src/Core/Application.cpp` | 1,903 | 构造函数（初始化序列）、析构、窗口与交换链、描述符、材质与 PBR 纹理装载 |
+| `src/Core/ApplicationCVars.cpp` | 527 | 49 个 setter + `registerEngineCVars` / `applyEngineCVars` / `saveConfig` / `loadConfig`（含 `setBoolCVar` 助手） |
+| `src/Core/ApplicationRender.cpp` | 751 | `run` / `render` / `update`（含 `pushFrameStatsToRegistry` 助手） |
+| `src/Core/ApplicationDiagnostics.cpp` | 613 | `runHeadlessSelfTest` / `finalizeDiagnostics` / 设备丢失与子资源自检 / 材质压力步 |
+| `src/Core/ApplicationEditor.cpp` | 386 | `initEditor` / `shutdownEditor` / 视口纹理三件套（含 Win32 宽字符助手） |
+| `src/Core/ApplicationInternal.h` | 8 | `tiny::appdetail::kViewportSettleFrames`（原本在匿名名字空间里，被 `update` 与 `initEditor` 同时用到） |
+
+**踩坑**：
+1. `#define STB_IMAGE_IMPLEMENTATION` 与 `#include <stb_image.h>` 在文件头（第 92-93 行）。整块 include 列表复制到四个新 TU 会让 stb 的实现在多个 TU 里重复定义 ⇒ 新 TU 只拿到前 91 行的 include，实现定义仍只在 `Application.cpp` 里一份。
+2. 匿名名字空间里的助手是「谁用谁带走」：`setBoolCVar` 跟着 setter 走、`pushFrameStatsToRegistry` 跟着 `render` 走、Win32 宽字符三件套跟着 `initEditor` 走——但如果两个 TU 都要用（`kViewportSettleFrames` 被 `update` 与 `initEditor` 同时用到），就必须提到 `ApplicationInternal.h`，否则第二个 TU 报 `C2065 未声明的标识符`。
+3. 切函数边界时用「从定义行开始数花括号深度」而不是「找到第一个只有 `}` 的行」：后者在 500 行级的 `render()` 里会提前收尾，把后面上百行误判成另一个函数（第一版扫描把 `render` 算成 30 行）。
+
+**验证**：
+- 构建：`ninja -C build-ninja -f build-Release.ninja` 全过（新 TU 由 `file(GLOB_RECURSE ...)` 自动纳入）。
+- `TinyEngine.exe --selftest 30 --hidden` → exit 0、`[Validation] errors=0 warnings=0`、`zero-overhead guard PASS`。
+- `TinyEditor.exe --selftest 30 --hidden` → exit 0，`[Editor] selfTest PASS` 等 13 条全过、验证层 0/0。
+- `tools/Golden.ps1 -Config Release -Phase p5,p6,p8` → 11/11 PASS（`RESULT: PASS`）。
+
+**收益**：单文件从 4,229 行降到 1,903 行；改一个 CVar setter 只需在 527 行的文件里找；启动序列仍集中在一处，改初始化顺序不用跨文件。
+
+**教训**：
+1. 「大文件」通常是少数几个巨型函数撑起来的，拆分前先量函数级行数，否则会把时间花在搬 40 个四行函数上。
+2. 文件头如果有 `#define XXX_IMPLEMENTATION` 之类的单一定义，复制 include 列表前必须切掉那一段。
+3. 匿名名字空间助手在拆分时是隐式依赖：先 grep 每个助手的调用点，再决定「带走」还是「提到内部头」。
