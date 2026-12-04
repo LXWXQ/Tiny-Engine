@@ -1063,3 +1063,14 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 编辑器自检 | exit 0，13 条 `[Editor] … selfTest PASS` |
 | 金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS |
 | 踩坑 | 脚本重跑读到已切过的源 → 六个空壳；夹在成员之间的助手块重复定义（C2084/C2011）；匿名名字空间的 `{` 被一起提取 → 后续全部掉进匿名名字空间（C2888/C2911） |
+
+### 4 第四十四步：P7-1a 距离场地基（决策 156）
+
+| 项 | 结果 |
+|---|---|
+| 新增 | `src/Render/DistanceField.{h,cpp}`（CPU 烘烤 96³ 有符号距离体积 + 三线性采样 + 梯度） |
+| 自检 | `--distance-field-selftest` → `[distfield] PASS \| checks=15 failures=0`，三个形状合计 0.1 s |
+| 读数 | 球心 -0.906、球面+0.5 → 0.526、梯度 z 0.999996；盒心 -0.477、面+0.5 → 0.513、角 0.889；薄墙前后 0.526 / 0.474 |
+| 门禁 | `PreCommit -Mode Standard` 10 步 4.0 s（新增 `distfield`） |
+| 端到端 | 引擎自检 30 帧 exit 0、验证层 0/0；编辑器自检 exit 0；金标 11/11 PASS |
+| 未做 | GPU clipmap（3 级 64³ + 页 8³ + 复用 P4-1 分配器）与光照消费（P7-2）归 P7-1b/P7-2 |

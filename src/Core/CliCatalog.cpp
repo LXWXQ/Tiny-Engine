@@ -132,6 +132,7 @@ const std::vector<UsageLine> kCatalog = {
     { "通用", "--cvar-save <path> [all]", "写 ini；缺省只写与注册默认值不同的项，加 all 写全表（决策 151）" },
     { "通用", "--exec <命令>", "按控制台命令语法执行一条（可重复）：set / get / list / reset / save / load / exec / help" },
     { "通用", "--exec-file <path>", "逐行执行命令脚本（# 注释与空行跳过）" },
+    { "剖析", "--distance-field-selftest", "决策 156（P7-1a）：烤一张 64³ 有符号距离体积（球/盒/薄墙），校验采样值与梯度" },
     { "通用", "--cvar-console-selftest", "控制台命令源纯逻辑自检（set/get/list/reset/save/load/脚本/历史）" },
     { "剖析", "--meshlet-lod-debug", "决策 121 探针：每 30 帧打印 LOD 选择器的输入分布（叶子簇的像素半径分位数 + 不同基数下的层级直方图）；等价于 --set r.meshlet.lodDebug=…" },
     { "剖析", "--meshlet-full-index", "对照臂：整批簇用一条全索引命令画，不可见簇靠 VS 读 state[] 退化（缺省是决策 114 的 run 合并命令：连续可见簇合一条命令，索引不搬）；等价于 --set r.meshlet.fullIndex=…" },

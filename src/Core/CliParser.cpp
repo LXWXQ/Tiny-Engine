@@ -1,4 +1,5 @@
 #include "Core/CliParser.h"
+#include "Render/DistanceField.h"
 
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
@@ -513,6 +514,13 @@ if (arg == "--viewext-selftest")
         }
         std::fprintf(stdout, "[cvar] 已写 %s（%s）\n", savePath.c_str(), saveAll ? "含默认值" : "只写改动项");
         continue;
+    }
+    if (arg == "--distance-field-selftest")
+    {
+        std::string fieldReport;
+        const bool fieldOk = tiny::DistanceField::selfTest(fieldReport);
+        std::fprintf(fieldOk ? stdout : stderr, "%s\n", fieldReport.c_str());
+        return fieldOk ? 0 : 1;
     }
     if (arg == "--cvar-console-selftest")
     {
