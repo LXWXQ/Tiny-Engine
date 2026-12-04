@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <array>
 #include <cmath>
 #include <iostream>
 
@@ -97,6 +98,9 @@ bool DistanceFieldClipmap::configure(const glm::vec3& originIn, float baseVoxelS
 void DistanceFieldClipmap::setTriangles(std::vector<glm::vec3> trianglesIn)
 {
     triangles = std::move(trianglesIn);
+    // 几何一变，所有缓存页的内容都不再可信。
+    for (Level& level : levels)
+        level.cache.clear();
     markAllDirty();
 }
 
@@ -104,6 +108,12 @@ void DistanceFieldClipmap::markAllDirty()
 {
     for (Level& level : levels)
         std::fill(level.dirty.begin(), level.dirty.end(), static_cast<uint8_t>(1u));
+}
+
+void DistanceFieldClipmap::clearCache()
+{
+    for (Level& level : levels)
+        level.cache.clear();
 }
 
 uint32_t DistanceFieldClipmap::markRegionDirty(const glm::vec3& worldMin, const glm::vec3& worldMax)
@@ -138,6 +148,46 @@ uint32_t DistanceFieldClipmap::dirtyPages() const
     return count;
 }
 
+namespace
+{
+
+void readBlock(const std::vector<float>& values, int32_t resolution, const glm::ivec3& base,
+               int32_t pageSize, std::vector<float>& out)
+{
+    out.assign(static_cast<std::size_t>(pageSize) * pageSize * pageSize, 0.0f);
+    for (int32_t z = 0; z < pageSize; ++z)
+        for (int32_t y = 0; y < pageSize; ++y)
+        {
+            const std::size_t src = (static_cast<std::size_t>(base.z + z) * resolution + (base.y + y)) * resolution +
+                                    static_cast<std::size_t>(base.x);
+            const std::size_t dst = (static_cast<std::size_t>(z) * pageSize + y) * pageSize;
+            if (src + static_cast<std::size_t>(pageSize) > values.size())
+                continue;
+            std::copy_n(values.begin() + static_cast<std::ptrdiff_t>(src), pageSize,
+                        out.begin() + static_cast<std::ptrdiff_t>(dst));
+        }
+}
+
+void writeBlock(std::vector<float>& values, int32_t resolution, const glm::ivec3& base,
+                int32_t pageSize, const std::vector<float>& in)
+{
+    if (in.size() < static_cast<std::size_t>(pageSize) * pageSize * pageSize)
+        return;
+    for (int32_t z = 0; z < pageSize; ++z)
+        for (int32_t y = 0; y < pageSize; ++y)
+        {
+            const std::size_t dst = (static_cast<std::size_t>(base.z + z) * resolution + (base.y + y)) * resolution +
+                                    static_cast<std::size_t>(base.x);
+            const std::size_t src = (static_cast<std::size_t>(z) * pageSize + y) * pageSize;
+            if (dst + static_cast<std::size_t>(pageSize) > values.size())
+                continue;
+            std::copy_n(in.begin() + static_cast<std::ptrdiff_t>(src), pageSize,
+                        values.begin() + static_cast<std::ptrdiff_t>(dst));
+        }
+}
+
+} // namespace
+
 uint32_t DistanceFieldClipmap::bakeDirty(std::string& error)
 {
     if (triangles.empty())
@@ -148,42 +198,90 @@ uint32_t DistanceFieldClipmap::bakeDirty(std::string& error)
 
     const auto start = std::chrono::steady_clock::now();
     uint32_t baked = 0;
+    uint32_t restored = 0;
     uint32_t total = 0;
     std::vector<glm::ivec3> pageBases;
+    std::vector<std::array<int64_t, 3>> pageKeys;
+
     for (Level& level : levels)
     {
         total += static_cast<uint32_t>(level.dirty.size());
-        for (int32_t z = 0; z < pagesPerAxisValue; ++z)
+        pageBases.clear();
+        pageKeys.clear();
+
+        const float pageWorld = level.voxelSize * static_cast<float>(pageSizeValue);
+        const std::array<int64_t, 3> originPage = {
+            static_cast<int64_t>(std::llround(level.origin.x / pageWorld)),
+            static_cast<int64_t>(std::llround(level.origin.y / pageWorld)),
+            static_cast<int64_t>(std::llround(level.origin.z / pageWorld)),
+        };
+
+        struct Restore
         {
+            glm::ivec3 base;
+            const std::vector<float>* values;
+        };
+        std::vector<Restore> restores;
+
+        for (int32_t z = 0; z < pagesPerAxisValue; ++z)
             for (int32_t y = 0; y < pagesPerAxisValue; ++y)
-            {
                 for (int32_t x = 0; x < pagesPerAxisValue; ++x)
                 {
                     const std::size_t index = pageIndex(x, y, z);
                     if (level.dirty[index] == 0u)
                         continue;
-                    pageBases.push_back(glm::ivec3(x * pageSizeValue, y * pageSizeValue, z * pageSizeValue));
-                    level.dirty[index] = 0u;
-                    ++baked;
+                    const std::array<int64_t, 3> key = { originPage[0] + x, originPage[1] + y, originPage[2] + z };
+                    const auto hit = level.cache.find(key);
+                    const glm::ivec3 base(x * pageSizeValue, y * pageSizeValue, z * pageSizeValue);
+                    if (hit != level.cache.end())
+                    {
+                        restores.push_back(Restore{ base, &hit->second });
+                        continue;
+                    }
+                    pageBases.push_back(base);
+                    pageKeys.push_back(key);
                 }
+
+        if (!pageBases.empty())
+        {
+            if (!level.gpu->bakePages(triangles, resolutionValue, level.origin, level.voxelSize,
+                                      maxDistanceValue, pageBases, pageSizeValue, error))
+                return 0;
+            baked += static_cast<uint32_t>(pageBases.size());
+            // 烤完立刻把这几页存进缓存（此时 CPU 镜像就是 GPU 结果）。
+            const std::vector<float>& values = level.gpu->values();
+            for (std::size_t i = 0; i < pageBases.size(); ++i)
+            {
+                std::vector<float> block;
+                readBlock(values, resolutionValue, pageBases[i], pageSizeValue, block);
+                level.cache[pageKeys[i]] = std::move(block);
             }
         }
 
-        // 一次提交烤完这一级的全部脏页：三角形只上传一次、回拷只做一次。
-        if (!pageBases.empty() &&
-            !level.gpu->bakePages(triangles, resolutionValue, level.origin, level.voxelSize,
-                                  maxDistanceValue, pageBases, pageSizeValue, error))
-            return 0;
-        pageBases.clear();
+        if (!restores.empty())
+        {
+            std::vector<float>& values = level.gpu->mutableValues();
+            for (const Restore& restore : restores)
+            {
+                writeBlock(values, resolutionValue, restore.base, pageSizeValue, *restore.values);
+                ++restored;
+            }
+            // 恢复是 CPU 侧改动，必须整卷推回 GPU（1 MB 量级，远低于重烤）。
+            if (!level.gpu->uploadValues(error))
+                return 0;
+        }
+
+        std::fill(level.dirty.begin(), level.dirty.end(), static_cast<uint8_t>(0u));
     }
     const auto end = std::chrono::steady_clock::now();
 
     lastStats.pagesTotal = total;
     lastStats.pagesBaked = baked;
-    lastStats.pagesSkipped = total - baked;
+    lastStats.pagesRestored = restored;
+    lastStats.pagesSkipped = total - baked - restored;
     lastStats.levels = static_cast<uint32_t>(levels.size());
     lastStats.milliseconds = std::chrono::duration<double, std::milli>(end - start).count();
-    return baked;
+    return baked + restored;
 }
 
 bool DistanceFieldClipmap::selfTest(Device& device, VkCommandPool commandPool, std::string& report)
@@ -229,7 +327,8 @@ bool DistanceFieldClipmap::selfTest(Device& device, VkCommandPool commandPool, s
         " pages=" + std::to_string(firstBaked) +
         " full_bake=" + std::to_string(fullMs) + " ms\n";
 
-    // 3) 脏页增量：只标一格页，应当只烤 3 级各 1 页。
+    // 3) 脏页增量：先清缓存，保证这一步量的是「真去 GPU 烤」而不是缓存恢复。
+    clipmap.clearCache();
     const uint32_t marked = clipmap.markRegionDirty(glm::vec3(-0.1f), glm::vec3(0.1f));
     const uint32_t dirtyBefore = clipmap.dirtyPages();
     const uint32_t incrementalBaked = clipmap.bakeDirty(error);
@@ -298,8 +397,96 @@ bool DistanceFieldClipmap::selfTest(Device& device, VkCommandPool commandPool, s
         " | voxel=" + std::to_string(v0) + "/" + std::to_string(v1) + "/" + std::to_string(v2) +
         " snapped_origin=" + std::to_string(o1.x) + "\n";
 
+    // 6) 页缓存：几何不变时窗口平移一个页，已烤过的页应当直接恢复、只烤新暴露的页。
+    const float pageWorld0 = clipmap.levelVoxelSize(0) * static_cast<float>(kPageSize);
+    const glm::vec3 shiftedOrigin = clipmap.levelOrigin(0) + glm::vec3(pageWorld0, 0.0f, 0.0f);
+    const int32_t perAxisCount = clipmap.pagesPerAxis();
+    const uint32_t pagesPerLevel = static_cast<uint32_t>(perAxisCount) * perAxisCount * perAxisCount;
+    // 平移量是 0 级的一页：1、2 级吸附后原点根本没动（页更长），所以它们整级都靠缓存恢复。
+    std::vector<glm::vec3> originsBefore;
+    for (int32_t level = 0; level < clipmap.levelCount(); ++level)
+        originsBefore.push_back(clipmap.levelOrigin(level));
+
+    if (!clipmap.configure(shiftedOrigin, 0.125f, 4.0f, error))
+    {
+        report += "[distfield-clipmap] FAIL | reconfigure: " + error + "\n";
+        return false;
+    }
+    uint32_t expectedBaked = 0;
+    uint32_t expectedRestored = 0;
+    for (int32_t level = 0; level < clipmap.levelCount(); ++level)
+    {
+        const float levelPageWorld = clipmap.levelVoxelSize(level) * static_cast<float>(kPageSize);
+        const float snappedX = std::floor(originsBefore[static_cast<std::size_t>(level)].x / levelPageWorld) * levelPageWorld;
+        const bool movedOnePage =
+            std::abs(clipmap.levelOrigin(level).x - snappedX) > 1e-4f;
+        if (movedOnePage)
+        {
+            expectedBaked += static_cast<uint32_t>(perAxisCount) * perAxisCount;
+            expectedRestored += static_cast<uint32_t>(perAxisCount - 1) * perAxisCount * perAxisCount;
+        }
+        else
+        {
+            expectedRestored += pagesPerLevel;
+        }
+    }
+
+    const uint32_t moved = clipmap.bakeDirty(error);
+    const Stats movedStats = clipmap.stats();
+    const bool cacheOk = moved == expectedBaked + expectedRestored &&
+                         movedStats.pagesBaked == expectedBaked &&
+                         movedStats.pagesRestored == expectedRestored;
+    allOk = allOk && cacheOk;
+    report += std::string("[distfield-clipmap] page cache ") + (cacheOk ? "ok" : "FAIL") +
+        " | baked=" + std::to_string(movedStats.pagesBaked) +
+        " restored=" + std::to_string(movedStats.pagesRestored) +
+        " (expect " + std::to_string(expectedBaked) + "/" + std::to_string(expectedRestored) + ")" +
+        " cost=" + std::to_string(movedStats.milliseconds) + " ms\n";
+
+    // 6b) 缓存不能改变结果：同一窗口从头烤一份，逐体素比较。
+    DistanceFieldClipmap fresh(device, commandPool, kResolution, kPageSize, 3);
+    fresh.setTriangles(sphere);
+    if (!fresh.configure(shiftedOrigin, 0.125f, 4.0f, error) || fresh.bakeDirty(error) == 0u)
+    {
+        report += "[distfield-clipmap] FAIL | reference bake: " + error + "\n";
+        return false;
+    }
+    float parityDelta = 0.0f;
+    for (int32_t level = 0; level < clipmap.levelCount(); ++level)
+    {
+        const std::vector<float>& cached = clipmap.levelValues(level);
+        const std::vector<float>& reference2 = fresh.levelValues(level);
+        if (cached.size() != reference2.size())
+        {
+            parityDelta = 1e9f;
+            break;
+        }
+        for (std::size_t i = 0; i < cached.size(); ++i)
+            parityDelta = std::max(parityDelta, std::abs(cached[i] - reference2[i]));
+    }
+    const bool parityOk = parityDelta == 0.0f;
+    allOk = allOk && parityOk;
+    report += std::string("[distfield-clipmap] cached vs fresh ") + (parityOk ? "ok" : "FAIL") +
+        " | max_delta=" + std::to_string(parityDelta) + "\n";
+
+    // 7) 几何变化必须让缓存整体失效。
+    clipmap.setTriangles(makeSphereTriangles(1.2f, 24, 12));
+    if (!clipmap.configure(shiftedOrigin, 0.125f, 4.0f, error))
+    {
+        report += "[distfield-clipmap] FAIL | reconfigure after geometry change: " + error + "\n";
+        return false;
+    }
+    clipmap.bakeDirty(error);
+    const Stats afterGeometry = clipmap.stats();
+    const bool invalidateOk = afterGeometry.pagesRestored == 0 &&
+                              afterGeometry.pagesBaked == static_cast<uint32_t>(perAxisCount * perAxisCount * perAxisCount * 3);
+    allOk = allOk && invalidateOk;
+    report += std::string("[distfield-clipmap] geometry invalidation ") + (invalidateOk ? "ok" : "FAIL") +
+        " | baked=" + std::to_string(afterGeometry.pagesBaked) +
+        " restored=" + std::to_string(afterGeometry.pagesRestored) + "\n";
+
     report += std::string("[distfield-clipmap] ") + (allOk ? "PASS" : "FAIL") +
-        " | checks=5 failures=" + std::to_string(allOk ? 0 : 1) + "\n";
+        " | checks=7 failures=" + std::to_string(allOk ? 0 : 1) + "\n";
     return allOk;
 }
 

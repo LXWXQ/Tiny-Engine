@@ -306,8 +306,10 @@ bool DistanceFieldGpu::runPages(const std::vector<glm::vec3>& triangleVertices, 
         destroyBuffer(outputBuffer);
         destroyBuffer(stagingBuffer);
         outputBuffer = createBuffer(voxelBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false);
-        stagingBuffer = createBuffer(voxelBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+                                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                                VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+        stagingBuffer = createBuffer(voxelBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
         outputCapacity = static_cast<uint32_t>(voxelBytes);
         stagingCapacity = static_cast<uint32_t>(voxelBytes);
         descriptorSet = VK_NULL_HANDLE;
@@ -496,6 +498,73 @@ bool DistanceFieldGpu::bakePages(const std::vector<glm::vec3>& triangleVertices,
 {
     return runPages(triangleVertices, resolution, origin, voxelSize, maxDistance, values_, error,
                     pageBases, pageSize, true);
+}
+
+bool DistanceFieldGpu::uploadValues(std::string& error)
+{
+    if (values_.empty() || outputBuffer.buffer == VK_NULL_HANDLE || stagingBuffer.buffer == VK_NULL_HANDLE ||
+        descriptorSet == VK_NULL_HANDLE)
+    {
+        error = "distance field gpu: no volume to upload";
+        return false;
+    }
+    const VkDeviceSize voxelBytes = static_cast<VkDeviceSize>(values_.size()) * sizeof(float);
+    if (stagingCapacity < static_cast<uint32_t>(voxelBytes))
+    {
+        error = "distance field gpu: staging buffer too small for upload";
+        return false;
+    }
+
+    std::memcpy(stagingBuffer.mapped, values_.data(), static_cast<std::size_t>(voxelBytes));
+    vmaFlushAllocation(device.getVmaAllocator(), stagingBuffer.allocation, 0, voxelBytes);
+
+    VkCommandBufferAllocateInfo cmdAlloc{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    cmdAlloc.commandPool = commandPool;
+    cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmdAlloc.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device.getDevice(), &cmdAlloc, &cmd) != VK_SUCCESS)
+    {
+        error = "distance field gpu: command buffer allocation failed";
+        return false;
+    }
+
+    VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &begin);
+    tiny::statecache::trackCommandBuffer(cmd);
+
+    VkMemoryBarrier hostToTransfer{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    hostToTransfer.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    hostToTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 1, &hostToTransfer, 0, nullptr, 0, nullptr);
+
+    VkBufferCopy copy{};
+    copy.size = voxelBytes;
+    vkCmdCopyBuffer(cmd, stagingBuffer.buffer, outputBuffer.buffer, 1, &copy);
+
+    VkMemoryBarrier transferToCompute{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    transferToCompute.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    transferToCompute.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 1, &transferToCompute, 0, nullptr, 0, nullptr);
+
+    vkEndCommandBuffer(cmd);
+
+    VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    const bool submitted = vkQueueSubmit(device.getGraphicsQueue(), 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS;
+    if (submitted)
+        vkQueueWaitIdle(device.getGraphicsQueue());
+    vkFreeCommandBuffers(device.getDevice(), commandPool, 1, &cmd);
+    if (!submitted)
+    {
+        error = "distance field gpu: upload submit failed";
+        return false;
+    }
+    return true;
 }
 
 void DistanceFieldGpu::destroy()

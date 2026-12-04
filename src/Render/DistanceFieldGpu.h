@@ -38,6 +38,9 @@ public:
     // 页模式（P7-1b 第二步）：只重烤 pageSize^3 的一块，页起点是体素坐标。
     // 体积内容（values_）在页之间保留，交付前不整体清空。
     // 一次提交里连烤多页：三角形只上传一次、回拷一次。
+    // 把 values_ 整卷推回 GPU（页缓存命中的页就是靠它恢复的）。
+    bool uploadValues(std::string& error);
+
     bool bakePages(const std::vector<glm::vec3>& triangleVertices, int32_t resolution,
                    const glm::vec3& origin, float voxelSize, float maxDistance,
                    const std::vector<glm::ivec3>& pageBases, int32_t pageSize, std::string& error);

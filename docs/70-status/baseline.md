@@ -1098,3 +1098,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 关键发现 | 页间 compute WAW 屏障 57.5 ms → 4.30 ms（13 倍） | 页写区间不重叠，屏障可省 |
 | 门禁 | `PreCommit -Mode Standard` 10 步 6.7 s；金标 11/11 PASS `mean=0.0000` | `Validation errors=0 warnings=0` |
 | 未做 | 相机移窗仍整级重烤；按世界页原点缓存跨帧复用；异步化 | 固定开销 2.16 ms 与脏页数无关 |
+
+### ④ 第四十七步：P7-1b 第三步 —— 页缓存，移窗只烤新暴露的页（2026-12-04，决策 159）
+
+| 项目 | 读数 | 说明 |
+|---|---|---|
+| 自检 | `[distfield-clipmap] PASS \| checks=7 failures=0` | 32³ / 页 8 / 三级 |
+| 移窗一页 | 烤 16 / 恢复 176，**1.22 ms** | 整级 4.72 ms ⇒ 只剩 26% |
+| 缓存正确性 | 缓存 vs 全新烘烤 `max_delta=0.000000` | 复用不改变结果 |
+| 几何变化 | 烤 192 / 恢复 0 | `setTriangles` 清缓存 |
+| 脏区（清缓存） | 24 页 2.24 ms，`marginal=14.7 us/page` | 与决策 158 同量级 |
+| 门禁 | PreCommit / 金标 11/11 / DocCheck | 见下 |
+| 未做 | 异步化、GPU 侧持久页表、零拷贝页更新 | 仍需整卷上传（1 MB） |

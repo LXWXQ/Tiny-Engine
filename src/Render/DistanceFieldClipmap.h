@@ -2,7 +2,9 @@
 
 #include "Render/DistanceFieldGpu.h"
 
+#include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +28,7 @@ public:
     {
         uint32_t pagesTotal = 0;
         uint32_t pagesBaked = 0;
+        uint32_t pagesRestored = 0;
         uint32_t pagesSkipped = 0;
         uint32_t levels = 0;
         double milliseconds = 0.0;
@@ -42,6 +45,8 @@ public:
     bool configure(const glm::vec3& origin, float baseVoxelSize, float maxDistance, std::string& error);
     void setTriangles(std::vector<glm::vec3> triangles);
     void markAllDirty();
+    // 丢掉页缓存（测「纯 GPU 烘烤」成本时用）。
+    void clearCache();
     uint32_t markRegionDirty(const glm::vec3& worldMin, const glm::vec3& worldMax);
 
     // 只烤脏页，返回实际烘焙的页数。
@@ -71,6 +76,8 @@ private:
         glm::vec3 origin{0.0f};
         float voxelSize = 1.0f;
         std::vector<uint8_t> dirty; // pagesPerAxisValue^3
+        // 页缓存：键是「世界页原点 / 页边长」，值是 pageSize^3 的体素。几何不变时移窗只需恢复。
+        std::map<std::array<int64_t, 3>, std::vector<float>> cache;
     };
 
     std::size_t pageIndex(int32_t x, int32_t y, int32_t z) const

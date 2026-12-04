@@ -6702,3 +6702,40 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 1. 屏障按需加：能证明写区间不重叠就不要加，加了要量。
 2. 报成本要分开报 marginal 与 fixed：混在一起的比值会把「页少的时候固定开销占大头」误读成「增量没优势」。
 3. 同一份着色器用 push constant 切换「整表/单页」比写两份便宜，自检口径也不需要维护两套。
+
+## 决策 159：P7-1b 第三步 —— 页缓存（按世界页原点复用），移窗不再整级重烤
+
+**背景。** 决策 158 把距离场切成三级 clipmap + 页 8³，但写明了边界：相机移窗时整级置脏、整级重烤（192 页全烤 4.59 ms）。页的内容只取决于世界位置与几何，跟窗口在哪无关，所以移窗时重叠部分的页其实是同一批数据 —— 这一步就是把它复用起来。
+
+**做法。**
+
+1. `DistanceFieldClipmap::Level` 加一份页缓存：`std::map<std::array<int64_t,3>, std::vector<float>>`，键是「世界页原点 / 页边长」的三元整数（原点本来就吸附到页网格，所以键是整数），值是 `pageSize³` 的体素。
+2. `bakeDirty()` 把每一页分成两种命运：缓存命中就 `writeBlock` 写回 CPU 镜像（计 `pagesRestored`），未命中才进 `bakePages` 的队列（计 `pagesBaked`）；烤完立刻把结果读块存回缓存。恢复完成后用 `DistanceFieldGpu::uploadValues()` 把整卷推回 GPU（1 MB 一次拷贝，远低于重烤）。
+3. `setTriangles()` 清空全部缓存 —— 几何一变，缓存内容不再可信；另加 `clearCache()` 供「只想量纯 GPU 成本」的测试使用。
+4. `DistanceFieldGpu::uploadValues()` 是新路径：staging 拷贝 + `HOST→TRANSFER` 屏障 + `TRANSFER→COMPUTE` 屏障；因此输出缓冲的 usage 补上 `TRANSFER_DST`、staging 补上 `TRANSFER_SRC`。
+
+**读数**（`--selftest 30 --hidden`，32³ / 页 8 / 三级 / 球 2,304 三角形，共 192 页）：
+
+| 判据 | 读数 |
+|---|---|
+| 页模式确定性 | `max_delta=0.000000`，192 页 4.72 ms |
+| 脏区增量（清缓存后） | 24 页 2.24 ms，`marginal=14.7 us/page`、`fixed=1.89 ms` |
+| **移窗一页（缓存命中）** | **烤 16 / 恢复 176，1.22 ms（整级的 26%）** |
+| 缓存 vs 全新烘烤 | **`max_delta=0.000000`** |
+| 几何变化 | 烤 192 / 恢复 0 |
+| 未脏页保持 | 区域外变化体素 0 |
+
+`[distfield-clipmap] PASS | checks=7 failures=0`；`Validation errors=0 warnings=0`。
+
+注意「烤 16 / 恢复 176」不是笔误：平移量取的是 0 级的一页（1.0 世界单位），而 1、2 级的页分别是 2.0、4.0，吸附之后它们的原点根本没动，于是两级整级靠缓存恢复 —— 这正好说明「页边长按级翻倍」会让高层天然更省。
+
+**三个坑。**
+
+1. **期望值不能按「级数 × 每级页数」拍**：第一版按 3 级各 16/48 写断言，实测 16/176 直接 FAIL。正确的期望要按「每级吸附后原点是否真的动了」逐级推。
+2. **缓存会污染「纯 GPU 成本」的测量**：缓存填满后脏区测试量到的是恢复成本（0.22 ms），于是 `marginal` 涨到 24 µs、`fixed` 算成负数。测纯 GPU 路径前必须 `clearCache()`。
+3. **中间文件带 BOM 会把源码写坏**：PowerShell `Set-Content -Encoding UTF8` 在 PS 5.1 会加 BOM，python 用 `"rb"` 读再拼接就把 BOM 留在了 `namespace` 前面，编译报 `C4430 缺少类型说明符 - 假定为 int`。写盘前用 `utf-8-sig` 读或事后剥 `\xef\xbb\xbf`。
+
+**边界（下一步）。**
+- 仍是同步 `vkQueueWaitIdle`；每级一次上传/回拷，`fixed` 约 1.9 ms。
+- 缓存只在 CPU 侧（每页 2 KB、三级合计 384 KB），GPU 侧没有持久页表。
+- 只烤「新暴露的页」目前仍需先把整卷推回 GPU；真正的零拷贝要页化的 GPU 存储（P4-1 的 sparse 页分配器）。
