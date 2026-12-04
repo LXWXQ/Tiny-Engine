@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 决定下一步做什么之前
 size: ~124 行
-updated: 2026-11-20
+updated: 2026-12-04
 ---
 
 # 当前技术债
@@ -93,6 +93,7 @@ updated: 2026-11-20
 | 21 | 体素网格化每块一个 job，提交阶段一次建 625 个实体（Release 7.9 ms，Debug 70.7 ms），没有总预算/取消 | 大半径首帧仍有可感停顿 | 体素预算（V-02） |
 | 22 | 体素没有 LOD，远距离仍全密网格 | 半径 12 的 triangles 27.6 万，随半径平方增长 | 体素 LOD（V-03） |
 | 23 | 体素世界半径上限 12（`Scene::kMaxVoxelRadius`），没有分页/流送 | 无法做更大世界 | 体素分页（V-05） |
+| 24 | `r.p7.volumeFollow` 开启后永不重烘：启动帧 `cameraPosition` 仍是 `(0,0,0)`，`collectSceneTriangles(scene, (0,0,0), radius * 1.5, ...)` 探不到几何，随后 `else if (baked) desired = volumeCenter;` 让 `drifted` 恒为假（`--selftest 120` 一次都没打印 `volume recentered`） | 跟随体积实际钉在装配体包围盒上，相机走远后可见度与场景不匹配；连带 `p7-volume-follow` 金标是空洞的（两次烘焙都走装配体），给人「跟随已验证」的错觉 | 下一步做「体积常驻 GPU」之前必须修：首帧不烘，等第一次 `cameraPosition` 非零再建；或探不到几何时用相机位置兜底。修完补一条以 `recentered` 日志行为断言的跟随金标（决策 165 补记） |
 
 > 编号 15 / 19 / 20 为空号（原条目已并入 §1），编号保持不变，因为其他文档用「tech-debt #N」引用这些行。
 
