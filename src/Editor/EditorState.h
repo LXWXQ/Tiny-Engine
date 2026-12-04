@@ -100,6 +100,9 @@ struct EditorState
     bool focusConsoleRequest = false;
     // B6：Ctrl+F 把焦点放进 Console 的搜索框（只请求一次）。
     bool consoleSearchFocusRequest = false;
+
+    // 决策 151：控制台命令行的聚焦请求（工具栏/快捷键「跳到命令输入」用）。
+    bool consoleCommandFocusRequest = false;
     // UX-08：地形创建是同步的（一次 build 会占满一帧），用两阶段请求：
     // 点击当帧只登记，下一帧把「生成中」画出来并 present，再下一帧才真正执行。
     // 这样用户至少看得到"它在干活"，而不是界面莫名卡住。

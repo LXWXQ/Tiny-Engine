@@ -57,6 +57,7 @@ $fastSteps = @(
 $engineSteps = @(
     (New-Step -Name "cvar" -File $exe -Arguments @("--cvar-selftest") -Description "CVar registry + legacy flag alias table"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
+    (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),
     (New-Step -Name "viewext" -File $exe -Arguments @("--viewext-selftest") -Description "view extensions (P8-3)"),
     (New-Step -Name "meshlet-cull" -File $exe -Arguments @("--meshlet-cull-selftest") -Description "meshlet cull CPU/GPU parity"),
     (New-Step -Name "selftest" -File $exe -Arguments @("--selftest", "30", "--hidden") -Description "30-frame render self test + validation layers")

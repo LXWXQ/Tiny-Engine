@@ -1,8 +1,10 @@
 #include "Editor/panels/ConsolePanel.h"
 #include "Editor/EditorState.h"
+#include "Core/CVarConsole.h"
 
 #include <imgui.h>
 
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -59,6 +61,39 @@ bool matchesSearch(const LogEntry& entry, const char* needle)
     return false;
 }
 
+
+// 决策 151：把「一整行命令 → 日志」抽出来，自检才能覆盖这段接线。
+// ImGui 输入控件本身没法无头驱动，那部分靠编辑器截图确认（arm151/editor-console2.png）。
+void executeIntoLog(EditorState& state, const std::string& line)
+{
+    if (line.empty())
+        return;
+    tiny::cvar::Console& console = tiny::cvar::Console::instance();
+    state.pushLog(LogEntry::Level::Info, "> " + line);
+    console.pushHistory(line);
+    const tiny::cvar::ConsoleResult result = console.execute(line);
+    const LogEntry::Level level = result.success ? LogEntry::Level::Info : LogEntry::Level::Error;
+    std::string lineBuffer;
+    for (const char character : result.output)
+    {
+        if (character == '\n')
+        {
+            if (!lineBuffer.empty())
+            {
+                state.pushLog(level, lineBuffer);
+                lineBuffer.clear();
+            }
+        }
+        else
+        {
+            lineBuffer += character;
+        }
+    }
+    if (!lineBuffer.empty())
+        state.pushLog(level, lineBuffer);
+    state.scrollLogToBottom = true;
+}
+
 } // namespace
 
 bool ConsolePanel::selfTest()
@@ -85,6 +120,35 @@ bool ConsolePanel::selfTest()
                   << " unicode=" << searchUnicode << std::endl;
         return false;
     }
+    // 决策 151：命令接线（命令 → 日志）也要覆盖。用只读命令，避免自检改注册表。
+    EditorState state;
+    const size_t logBefore = state.log.size();
+    executeIntoLog(state, "help");
+    const bool echoed = state.log.size() > logBefore && state.log[logBefore].text == "> help";
+    executeIntoLog(state, "get r.ui.statPanel");
+    // `get` 的输出可能带一行说明（帮助文本），所以不能在「最后一行」上断言：
+    // 在本次新增的行里找「名字 = 值」那一行。
+    bool readBack = false;
+    for (size_t index = logBefore; index < state.log.size(); ++index)
+    {
+        if (state.log[index].level == LogEntry::Level::Info &&
+            state.log[index].text.find("r.ui.statPanel = ") != std::string::npos)
+        {
+            readBack = true;
+            break;
+        }
+    }
+    executeIntoLog(state, "definitely-not-a-command");
+    const bool unknownFails = state.log[state.log.size() - 1].level == LogEntry::Level::Error;
+    if (!echoed || !readBack || !unknownFails)
+    {
+        std::cerr << "[Editor] console command selfTest FAIL | echo=" << echoed << " read=" << readBack
+                  << " unknown=" << unknownFails << std::endl;
+        return false;
+    }
+    std::cout << "[Editor] console command selfTest PASS | echo + get + unknown-command error"
+              << std::endl;
+
     std::cout << "[Editor] console filter selfTest PASS | level switches + case-insensitive search" << std::endl;
     return true;
 }
@@ -190,7 +254,11 @@ void ConsolePanel::draw(EditorState& state)
 
     ImGui::Separator();
 
-    ImGui::BeginChild("console_scroll", ImVec2(0, 0), ImGuiChildFlags_None,
+    // 决策 151：底部要给命令输入行留出高度 —— 子窗口用 (0, 0) 会吃满剩余空间，
+    // 输入行被挤成 0 高度（第一版就是这个现象，截图里只有日志没有输入框）。
+    const float consoleFooterHeight =
+        ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    ImGui::BeginChild("console_scroll", ImVec2(0, -consoleFooterHeight), ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
     // B3：循环带下标，才能把「最近一次错误」那一行高亮出来 ——
@@ -248,6 +316,52 @@ void ConsolePanel::draw(EditorState& state)
     }
 
     ImGui::EndChild();
+
+    // 决策 151：命令输入行。放在滚动区外面 —— 日志滚得再长，输入行也钉在面板底部。
+    // 结果逐行 pushLog，所以级别开关 / 搜索 / 复制这几条既有能力对它一样生效。
+    ImGui::Separator();
+    tiny::cvar::Console& console = tiny::cvar::Console::instance();
+    ImGui::SetNextItemWidth(-1.0f);
+    if (state.consoleCommandFocusRequest)
+    {
+        ImGui::SetKeyboardFocusHere();
+        state.consoleCommandFocusRequest = false;
+        historyCursor = static_cast<int>(console.history().size());
+    }
+    const bool submitted = ImGui::InputTextWithHint(
+        "##console_command",
+        "命令：help / set <名字> <值> / list [前缀] / get <名字> / reset all / save / load / exec <文件>",
+        commandBuffer, IM_ARRAYSIZE(commandBuffer), ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (submitted)
+    {
+        const std::string line(commandBuffer);
+        commandBuffer[0] = 0;
+        historyCursor = static_cast<int>(console.history().size());
+        executeIntoLog(state, line);
+        state.consoleCommandFocusRequest = true;
+    }
+    else if (ImGui::IsItemFocused())
+    {
+        const std::vector<std::string>& history = console.history();
+        const int historySize = static_cast<int>(history.size());
+        if (historyCursor < 0)
+        {
+            historyCursor = historySize;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && historyCursor > 0)
+        {
+            --historyCursor;
+        }
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && historyCursor < historySize)
+        {
+            ++historyCursor;
+        }
+        const std::string recalled = historyCursor < historySize ? history[static_cast<size_t>(historyCursor)]
+                                                                 : std::string();
+        std::snprintf(commandBuffer, sizeof(commandBuffer), "%s", recalled.c_str());
+    }
+
     ImGui::End();
 }
 

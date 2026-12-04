@@ -2,6 +2,7 @@
 #include "src/Core/JobSystem.h"
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
+#include "Core/CVarConsole.h"
 #include "Core/LegacyFlags.h"
 #include "src/Core/Diagnostics.h"
 #include "src/Core/StartupLog.h"
@@ -480,6 +481,67 @@ if (arg == "--viewext-selftest")
             std::fprintf(stderr, "[cvar] %s\n", cvarError.c_str());
             return 2;
         }
+        continue;
+    }
+    // 决策 151：控制台命令源 + ini 持久化。四条都是早退块 —— 那条 else-if 链已经顶到 C1061。
+    // 引擎的 CVar 在参数循环之前就注册好（:227），所以 --set 与这些命令看到的是同一份注册表。
+    if (arg == "--cvar-load" && i + 1 < argc)
+    {
+        const std::string path = argv[++i];
+        std::string loadReport;
+        const bool loaded = tiny::cvar::Console::instance().loadIni(path, loadReport);
+        std::fprintf(loaded ? stdout : stderr, "[cvar] %s\n", loadReport.c_str());
+        if (!loaded) { return 2; }
+        continue;
+    }
+    if (arg == "--cvar-save" && i + 1 < argc)
+    {
+        std::string savePath = argv[++i];
+        bool saveAll = false;
+        if (savePath == "all")
+        {
+            savePath = tiny::cvar::Console::defaultIniPath();
+            saveAll = true;
+        }
+        else if (i + 1 < argc && std::string(argv[i + 1]) == "all")
+        {
+            ++i;
+            saveAll = true;
+        }
+        std::string saveError;
+        if (!tiny::cvar::Console::instance().saveIni(savePath, saveAll, saveError))
+        {
+            std::fprintf(stderr, "[cvar] %s\n", saveError.c_str());
+            return 2;
+        }
+        std::fprintf(stdout, "[cvar] 已写 %s（%s）\n", savePath.c_str(), saveAll ? "含默认值" : "只写改动项");
+        continue;
+    }
+    if (arg == "--cvar-console-selftest")
+    {
+        std::string consoleReport;
+        const bool consoleOk = tiny::cvar::Console::selfTest(consoleReport);
+        std::fprintf(consoleOk ? stdout : stderr, "%s\n", consoleReport.c_str());
+        return consoleOk ? 0 : 1;
+    }
+    if (arg == "--exec" && i + 1 < argc)
+    {
+        const tiny::cvar::ConsoleResult execResult = tiny::cvar::Console::instance().execute(argv[++i]);
+        if (!execResult.output.empty())
+        {
+            std::fprintf(execResult.success ? stdout : stderr, "%s\n", execResult.output.c_str());
+        }
+        if (!execResult.success) { return 2; }
+        continue;
+    }
+    if (arg == "--exec-file" && i + 1 < argc)
+    {
+        const tiny::cvar::ConsoleResult scriptResult = tiny::cvar::Console::instance().executeScript(argv[++i]);
+        if (!scriptResult.output.empty())
+        {
+            std::fprintf(scriptResult.success ? stdout : stderr, "%s\n", scriptResult.output.c_str());
+        }
+        if (!scriptResult.success) { return 2; }
         continue;
     }
     if (arg == "--meshlet-instances" && i + 1 < argc)

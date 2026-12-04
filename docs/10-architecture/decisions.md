@@ -6352,3 +6352,65 @@ plan 的 P8 验收写的是「实现一个新的后处理特性（如胶片颗�
 2. 规则表必须带「为什么」—— 半年后看到 `TEMPCHEAPFRAG` 这个名字没人知道它是探针还是特性开关。
 3. 守卫自身也会被污染：写完文件立刻跑一次 `RepoGuards`，否则错误会被后续字节替换放大（本轮就是先被自己抓到的）。
 4. CI 只做它能诚实做的事；渲染回归留在本地钩子，并把这个取舍写进工作流文件的头注释。
+
+## 决策 151：P8-2 剩余两条 —— 控制台命令源与 ini 持久化（2026-12-04）
+
+### 背景
+
+P8-2 第一步（决策 146）解决的是「读数出去」：Pass 名自动成计时项、计数器进 HUD、`--stats-registry` 导出整表。
+plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控制台/脚本按名字设置）与 **ini 持久化**。
+勘察发现编辑器「Console」面板其实只是日志查看器（级别开关 + 关键字过滤 + 复制 + 清空），
+没有任何命令输入；而卡片命令行只有一个 `--set name=value`，改多个值只能堆一长串参数，也没法保存。
+
+### 做法
+
+新增 `src/Core/CVarConsole.{h,cpp}`（纯逻辑，无 UI、无 Vulkan）：
+
+1. **命令集 8 条**：`set / get / list / reset / save / load / exec / help`。`set` 的「值」取整行剩余部分，
+   所以字符串 CVar 可以带空格；`list <前缀>` 用来按名字族查（例如 `list r.meshlet.`）。
+2. **ini 持久化**：`saveIni` 只写「与注册默认值不同」的项（每行尾注 `# default: …`），`all` 才写全表；
+   `loadIni` 逐行 `name = value`，未知名字只警告（前向兼容：新引擎读老配置、老引擎读新配置都不炸），
+   已知名字赋值失败才算失败。读回时会剥掉 `  #` 之后的默认值尾注。
+3. **五个命令行入口**（全部走早退块，不进那条已顶到 C1061 的 else-if 链）：
+   `--cvar-load <path>`、`--cvar-save <path> [all]`、`--exec <命令>`（可重复）、`--exec-file <path>`、
+   `--cvar-console-selftest`。
+4. **编辑器 Console 面板**：滚动区**下方**加一行命令输入（`EnterReturnsTrue`），上/下方向键翻历史（60 条上限、连续重复不入栈）；
+   执行结果逐行 `pushLog`，所以级别开关、关键字搜索、复制这三条既有能力对命令输出一样生效。
+5. **门禁**：`tools/PreCommit.ps1` 的 Standard 档加一步 `cvar-console`，把命令源纳入提交前自检。
+6. **文档**：`docs/50-validation/cli-reference.md` 补 §3.2（此前**通篇没有** `--set`/`--cvar-list`/`--cvar-selftest`，是文档缺口）。
+
+### 读数
+
+| 检查 | 结果 |
+|---|---|
+| `--cvar-console-selftest` | `[cvarconsole] PASS | checks=25 failures=0`，退出码 0 |
+| save → reset all → load 往返 | ini 含 `r.test.count = 15`、不含未改动项；load 后取值恢复 15 |
+| 未知名字 | 报告里列出「第 N 行未知 CVar（跳过）」，整体仍成功 |
+| 已知名字越界 | 整体失败（退出码非 0），报告逐行给行号 |
+| 脚本含坏命令 | 整体失败，但成功行已生效 |
+| `--exec "get nope.cvar"` | `未注册的 CVar：nope.cvar`，退出码 2 |
+| `--cvar-save` + `--set r.ui.statPanel=true` | `已写 …（只写与默认值不同的项）` |
+| `PreCommit -Mode Standard` | 8 步全过（新增 `cvar-console`，4.1 s） |
+| 编辑器 Console 面板 | `[Editor] console command selfTest PASS \| echo + get + unknown-command error`（命令 → 日志这段接线）；输入行的位置与提示文字靠截图确认：`build-ninja/passtime/arm151/editor-console2.png` |
+| 文档缺口 | `cli-reference.md` 新增 §3.2（8 条命令 + ini 格式 + 取值规则） |
+
+### 四个实现坑（都不是设计问题，是环境与 API 的事实）
+
+1. `typeName` 是 `Registry` 的静态成员，在 `Console` 的成员函数里直接写 `typeName(...)` 编译失败
+   （`C2784`/模板推导失败的连环 note）——要写 `Registry::typeName(...)`。
+2. **本机（沙箱）只允许写工作区**：`std::ofstream` 打开 `C:\t9.ini`、`%TEMP%\x.ini` 一律失败，相对路径正常。
+   自检因此改成「逐目录试写」：`TINY_SELFTEST_TEMP` → `build-ninja` → `build` → 系统临时目录 → `.`，
+   第一个写得进去的用作自检 ini 位置。这个坑值得记：**自检不许假设系统临时目录可写**。
+3. `save` 的路径里可能有空格（本仓库就是 `…\Vs code Demo\…`）。第一版复用「名字 + 值」的空白切分，
+   路径被切成 `…\Desktop\Vs`，报「无法写入」。改成整段当路径、只把末尾的 ` all` 当关键字。
+4. **输入行被滚动区挤成 0 高度**：`ImGui::BeginChild("console_scroll", ImVec2(0, 0), …)` 会吃满剩余高度，
+   放在它后面的输入行只剩 0 像素 —— 编译通过、自检全绿、退出码 0，只有截图才看得出来。
+   修法是把子窗口高度写成 `ImVec2(0, -footerHeight)`（`GetFrameHeightWithSpacing() + ItemSpacing.y`），
+   给底部的输入行预留一行。**这条是「功能没显示」而不是「功能没实现」，只能靠看图发现。**
+
+### 教训
+
+1. 命令解析与注册表分层（`CVar.h` 管值、`CVarConsole.h` 管语法与文件），才能让同一个命令集同时服务
+   命令行、控制台、脚本 —— 也才能给命令解析写纯逻辑自检。
+2. 「只写改动项」的 ini 更适合当用户配置：写全表会让下次改默认值时旧文件里全是隐性覆盖。
+3. 自检要么自己挑可写目录，要么显式允许失败 —— 别把「环境只读」误报成「代码坏了」。

@@ -4,8 +4,8 @@ title: 命令行参数全表
 type: validation
 scope: main.cpp、src/Core/CliCatalog.cpp
 read-when: 加/改命令行参数、写自动化脚本、或不确定某个 flag 的行为
-size: ~215 行
-updated: 2026-11-30
+size: ~250 行
+updated: 2026-12-04
 ---
 
 # 命令行参数全表
@@ -164,6 +164,38 @@ updated: 2026-11-30
 | `--meshlet-instances <n>` | **成本模型探针，不是特性**：把每条 meshlet 命令的 `instanceCount` 设成 n，同簇数下每簇顶点工作翻 n 倍，用来分辨「每命令固定成本」与「每顶点成本」。> 1 时画面是错的（同一簇叠 n 遍） | 1；见决策 107 |
 | `--visibility-buffer-selftest` | 可见性缓冲（15 位簇 + 16 位三角形 + present 位）自检，15 条 | 0 |
 | `--draw-command-list-selftest` | 绘制命令表（稳定桶排序 + sortKey + 切换统计）自检，50 条；**目前只有数据层，没有运行时消费者** | 0 |
+## 3.2 CVar：名字入口、控制台命令与 ini（决策 129/130/145/151）
+
+同一个注册表（`src/Core/CVar.h`）有四个入口：命令行 `--set`、专用开关（`--no-bloom` 这类，内部也写同一张表）、
+编辑器控制台、ini 文件。名字、类型、范围只在注册表里定义一次，所以四处的行为一致。
+
+| 参数 | 作用 | 备注 |
+|---|---|---|
+| `--set <name=value>` | 按名字赋值，可重复 | **解析期就校验**：坏名字/越界/类型不符时退出码 2，不会带着半套配置开窗口 |
+| `--cvar-list` | 打印注册表（名字 / 类型 / 当前值 / 说明）后退出 | 找名字用 |
+| `--cvar-selftest` | 注册表 + 旧开关别名表的纯逻辑自检 | `PreCommit` 的 Standard 档会跑 |
+| `--cvar-load <path>` | 读 ini，逐行 `name = value` | 未知名字只警告（前向兼容），已知名字赋值失败 → 退出码 2 |
+| `--cvar-save <path> [all]` | 写 ini | 缺省只写「与注册默认值不同」的项，`all` 写全表 |
+| `--exec <命令>` | 执行一条控制台命令，可重复 | 在命令行的位置上生效：`--set` 在它后面的不会被它看到 |
+| `--exec-file <path>` | 逐行执行命令脚本（`#`、空行跳过） | 任一行失败 → 退出码 2，成功行仍然生效 |
+| `--cvar-console-selftest` | 命令源的纯逻辑自检（25 条） | 会先 `clear()` 注册表，只在早退路径里用 |
+
+命令语法（编辑器 Console 面板底部的输入行、`--exec`、脚本文件三者完全一致）：
+
+```text
+set <名字> <值>      值取整行剩余部分，所以字符串可以带空格
+get <名字>           当前值 + 类型 + 默认值 + 说明
+list [前缀]          列条目，非默认值会标出默认值
+reset <名字> | all
+save [路径] [all]    缺省 config/cvars.ini
+load [路径]
+exec <文件>
+help
+```
+
+ini 格式：`name = value`，`#`/`;` 起注释，`  #` 之后是 `save` 写的 `default:` 尾注（读回时会被剥掉）。
+文件是 UTF-8 无 BOM；路径带空格时命令行要加引号（`save` 之后整段都当路径，只有末尾的 ` all` 被当关键字）。
+
 ## 4. 常用组合
 
 ```powershell

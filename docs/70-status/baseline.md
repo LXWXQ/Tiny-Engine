@@ -997,3 +997,18 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 钩子 | `.githooks/{pre-commit,pre-push}`，`-InstallHooks` 设 `core.hooksPath`；`TINY_PRECOMMIT_FULL=1` 升 Full |
 | CI | `.github/workflows/static-gates.yml`（DocCheck + RepoGuards -All；渲染回归明确留给本地，理由写在文件头） |
 | 上线即刻抓到的 | 守卫脚本自身 CR 翻倍、3 个 python 文件混行、`Start-Process -ArgumentList` 空格切参数 |
+
+### ④ 第三十九步：P8-2 剩余两条 —— 控制台命令源与 ini 持久化（2026-12-04，决策 151）
+
+| 项目 | 读数 |
+|---|---|
+| 新入口 | `--cvar-load <path>` / `--cvar-save <path> [all]` / `--exec <命令>` / `--exec-file <path>` / `--cvar-console-selftest` |
+| 命令集 | `set / get / list [前缀] / reset <名字>|all / save [路径] [all] / load [路径] / exec <文件> / help`，命令行、编辑器 Console 面板、脚本文件共用同一套解析 |
+| 自检 | `[cvarconsole] PASS | checks=25 failures=0`（范围拒绝、含空格字符串、save→reset→load 往返、未知名、越界、脚本失败、历史去重） |
+| ini | `config/cvars.ini` 为缺省路径；只写与默认值不同的项（尾注 `# default: …`）；未知名字只警告，已知名字赋值失败才算失败 |
+| 控制台面板 | 输入行钉在滚动区下方，`Enter` 执行、上/下翻 60 条历史，输出走 `pushLog`（级别过滤/搜索/复制同样适用） |
+| 面板自检 | `[Editor] console command selfTest PASS \| echo + get + unknown-command error`；截图 `build-ninja/passtime/arm151/editor-console2.png`（第一版输入行被 `BeginChild(0,0)` 挤成 0 高度，只有截图能看出来） |
+| 坏参数 | `--exec "get nope.cvar"` → `未注册的 CVar：nope.cvar`，退出码 2 |
+| 门禁 | `PreCommit.ps1` Standard 档新增 `cvar-console` 一步，8 步全过 |
+| 环境坑 | 本机只允许写工作区：绝对路径 `%TEMP%`/`C:\` 一律写不进 ⇒ 自检改为逐目录试写（`TINY_SELFTEST_TEMP` → `build-ninja` → `build` → 系统临时目录 → `.`） |
+| 文档缺口修掉 | `docs/50-validation/cli-reference.md` 此前通篇没有 `--set`/`--cvar-list`/`--cvar-selftest`，本轮补 §3.2 |
