@@ -1,5 +1,6 @@
 #include "Render/DistanceFieldClipmap.h"
 #include "Render/DistanceFieldGpu.h"
+#include "Render/SkyOcclusion.h"
 #include "Application.h"
 #include "CVar.h"
 
@@ -218,6 +219,15 @@ throw std::runtime_error("GpuScene selfTest failed");
 		if (!tiny::DistanceFieldGpu::selfTest(*vulkanDevice, renderer->getCommandPool(), distanceFieldGpuReport))
 			throw std::runtime_error(distanceFieldGpuReport);
 		std::cout << distanceFieldGpuReport;
+	}
+
+	// P7-2（决策 160）：天空可见度体积 —— 平面半球 0.5、球内 0、远场 1、墙后压暗，
+	// 并与同公式的 CPU 参考逐体素对账（积分器对不对，和距离场对不对是两件事）。
+	{
+		std::string skyOcclusionReport;
+		if (!tiny::SkyOcclusion::selfTest(*vulkanDevice, renderer->getCommandPool(), skyOcclusionReport))
+			throw std::runtime_error(skyOcclusionReport);
+		std::cout << skyOcclusionReport;
 	}
 
 	// P7-1b 第二步（决策 158）：3 级 clipmap + 页 8^3，只重烤脏页。

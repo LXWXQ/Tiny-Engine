@@ -1,0 +1,100 @@
+#version 450
+
+// 决策 160（P7-2 第一步）：用距离体积算「天空可见度」。
+// 每个体素在余弦加权的半球方向集上做球体追踪（sphere tracing）：
+//   1) 距离 <= 0（在物体内部）直接 0；
+//   2) 否则对 12 个方向各走一条射线，步长 max(体素边长, 当前距离 * 0.75)；
+//   3) 命中任何表面则按该方向的 cos 权重计为遮挡，最后 visibility = 1 - 遮挡权重 / 总权重。
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer DistanceVolume { float distanceValues[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer OcclusionVolume { float visibility[]; };
+
+layout(push_constant) uniform Push
+{
+    vec4 originAndVoxelSize; // xyz 原点，w 体素边长
+    vec4 params;             // x 分辨率, y 方向数, z 最大追踪距离, w 最大步数
+} pc;
+
+const int kDirectionCount = 12;
+
+vec3 directionFor(int index)
+{
+    const float y = (float(index) + 0.5) / float(kDirectionCount);
+    const float r = sqrt(max(0.0, 1.0 - y * y));
+    const float phi = float(index) * 2.39996323;
+    return vec3(r * cos(phi), y, r * sin(phi));
+}
+
+float sampleVolume(vec3 voxelSpace, int resolution)
+{
+    const vec3 clamped = clamp(voxelSpace, vec3(0.0), vec3(float(resolution) - 1.0));
+    const ivec3 base = ivec3(floor(clamped));
+    const ivec3 next = min(base + ivec3(1), ivec3(resolution - 1));
+    const vec3 f = clamped - vec3(base);
+
+    float corner[8];
+    for (int i = 0; i < 8; ++i)
+    {
+        const ivec3 c = ivec3((i & 1) != 0 ? next.x : base.x, (i & 2) != 0 ? next.y : base.y, (i & 4) != 0 ? next.z : base.z);
+        corner[i] = distanceValues[(c.z * resolution + c.y) * resolution + c.x];
+    }
+    const float c00 = mix(corner[0], corner[1], f.x);
+    const float c10 = mix(corner[2], corner[3], f.x);
+    const float c01 = mix(corner[4], corner[5], f.x);
+    const float c11 = mix(corner[6], corner[7], f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
+void main()
+{
+    const ivec3 voxel = ivec3(gl_GlobalInvocationID);
+    const int resolution = int(pc.params.x);
+    if (any(greaterThanEqual(voxel, ivec3(resolution))))
+        return;
+
+    const int index = (voxel.z * resolution + voxel.y) * resolution + voxel.x;
+    const float voxelSize = pc.originAndVoxelSize.w;
+    const float maxDistance = pc.params.z;
+    const int maxSteps = int(pc.params.w);
+    const vec3 origin = pc.originAndVoxelSize.xyz;
+    const vec3 world = origin + (vec3(voxel) + 0.5) * voxelSize;
+
+    if (distanceValues[index] <= 0.0)
+    {
+        visibility[index] = 0.0;
+        return;
+    }
+
+    float blockedWeight = 0.0;
+    float totalWeight = 0.0;
+    for (int i = 0; i < kDirectionCount; ++i)
+    {
+        const vec3 dir = directionFor(i);
+        const float weight = dir.y; // 余弦加权
+        totalWeight += weight;
+
+        float t = voxelSize;
+        bool blocked = false;
+        for (int step = 0; step < maxSteps; ++step)
+        {
+            if (t > maxDistance)
+                break;
+            const vec3 p = world + dir * t;
+            const vec3 voxelSpace = (p - origin) / voxelSize - vec3(0.5);
+            if (any(lessThan(voxelSpace, vec3(0.0))) || any(greaterThan(voxelSpace, vec3(float(resolution) - 1.0))))
+                break; // 走出体积 = 看到天空
+            const float d = sampleVolume(voxelSpace, resolution);
+            if (d <= 0.5 * voxelSize)
+            {
+                blocked = true;
+                break;
+            }
+            t += max(0.5 * voxelSize, d * 0.75);
+        }
+        if (blocked)
+            blockedWeight += weight;
+    }
+
+    visibility[index] = clamp(1.0 - (totalWeight > 0.0 ? blockedWeight / totalWeight : 0.0), 0.0, 1.0);
+}
