@@ -22,6 +22,20 @@ const Alias kAliases[] = {
     { "--pass-cull", "r.render.passCull", "true", "T-05：打开 Pass 剔除（本引擎暂无输出无人读的 Pass，供实验）" },
     { "--pass-cull-dry-run", "r.render.passCullDryRun", "true", "T-05：只打印会被剔除的 Pass，不真的跳过" },
     { "--single-frame-targets", "r.render.noSingleFrameTargets", "false", "T-04b：显式打开（缺省就是开）" },
+    { "--no-bloom", "r.render.noBloom", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--bloom", "r.render.bloom", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-ssao", "r.render.noSsao", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-taa", "r.render.noTaa", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-water", "r.render.noWater", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-ssr", "r.render.noSsr", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-hiz", "r.render.noHiZ", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-shadows", "r.render.noShadows", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-shadow-batch", "r.render.noShadowBatch", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-terrain-batch", "r.render.noTerrainBatch", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-csm", "r.render.noCsm", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-vsm", "r.render.noVsm", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--vsm", "r.render.vsm", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
+    { "--no-origin-rebase", "r.streaming.noOriginRebase", "true", "决策 152：迁移自 main.cpp 长链的旧开关（缺省值与原分支一致）" },
 };
 
 constexpr std::size_t kAliasCount = sizeof(kAliases) / sizeof(kAliases[0]);
@@ -72,6 +86,20 @@ bool selfTest(std::string& report)
         add("r.render.passCullDryRun", false);
         add("r.render.noAsyncSplit", false);
         add("r.render.noSingleFrameTargets", false);
+        add("r.render.noBloom", false);
+        add("r.render.bloom", false);
+        add("r.render.noSsao", false);
+        add("r.render.noTaa", false);
+        add("r.render.noWater", false);
+        add("r.render.noSsr", false);
+        add("r.render.noHiZ", false);
+        add("r.render.noShadows", false);
+        add("r.render.noShadowBatch", false);
+        add("r.render.noTerrainBatch", false);
+        add("r.render.noCsm", false);
+        add("r.render.noVsm", false);
+        add("r.render.vsm", false);
+        add("r.streaming.noOriginRebase", false);
         return registry;
     };
 

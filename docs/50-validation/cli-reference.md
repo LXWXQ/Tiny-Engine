@@ -164,7 +164,7 @@ updated: 2026-12-04
 | `--meshlet-instances <n>` | **成本模型探针，不是特性**：把每条 meshlet 命令的 `instanceCount` 设成 n，同簇数下每簇顶点工作翻 n 倍，用来分辨「每命令固定成本」与「每顶点成本」。> 1 时画面是错的（同一簇叠 n 遍） | 1；见决策 107 |
 | `--visibility-buffer-selftest` | 可见性缓冲（15 位簇 + 16 位三角形 + present 位）自检，15 条 | 0 |
 | `--draw-command-list-selftest` | 绘制命令表（稳定桶排序 + sortKey + 切换统计）自检，50 条；**目前只有数据层，没有运行时消费者** | 0 |
-## 3.2 CVar：名字入口、控制台命令与 ini（决策 129/130/145/151）
+## 3.2 CVar：名字入口、控制台命令与 ini（决策 129/130/145/151/152）
 
 同一个注册表（`src/Core/CVar.h`）有四个入口：命令行 `--set`、专用开关（`--no-bloom` 这类，内部也写同一张表）、
 编辑器控制台、ini 文件。名字、类型、范围只在注册表里定义一次，所以四处的行为一致。
@@ -179,6 +179,21 @@ updated: 2026-12-04
 | `--exec <命令>` | 执行一条控制台命令，可重复 | 在命令行的位置上生效：`--set` 在它后面的不会被它看到 |
 | `--exec-file <path>` | 逐行执行命令脚本（`#`、空行跳过） | 任一行失败 → 退出码 2，成功行仍然生效 |
 | `--cvar-console-selftest` | 命令源的纯逻辑自检（25 条） | 会先 `clear()` 注册表，只在早退路径里用 |
+| `--cli-parser-selftest` | 命令行表驱动的纯逻辑自检（262 条：表项名字/成员指针/两表不重名/条目数/每个表项都在帮助表里） | `PreCommit` 会跑；改表后先跑它 |
+
+旧参数与 CVar 的对应（决策 152：这些开关现在只是一个别名，写进同一张注册表）：
+
+| 旧参数 | CVar | 旧参数 | CVar |
+|---|---|---|---|
+| `--no-bloom` | `r.render.noBloom` | `--no-vsm` | `r.render.noVsm` |
+| `--bloom` | `r.render.bloom` | `--vsm` | `r.render.vsm` |
+| `--no-ssao` | `r.render.noSsao` | `--no-csm` | `r.render.noCsm` |
+| `--no-taa` | `r.render.noTaa` | `--no-hiz` | `r.render.noHiz` |
+| `--no-water` | `r.render.noWater` | `--no-shadows` | `r.render.noShadows` |
+| `--no-ssr` | `r.render.noSsr` | `--no-shadow-batch` | `r.render.noShadowBatch` |
+| `--no-origin-rebase` | `r.streaming.noOriginRebase` | `--no-terrain-batch` | `r.render.noTerrainBatch` |
+
+诊断类 `--dump-*`、`--no-validate*` 等仍在 `src/Core/CliParser.cpp` 的 `kDiagFlags` 表里：它们服务于「跑一次就走」的排查，没有运行期改值需求。
 
 命令语法（编辑器 Console 面板底部的输入行、`--exec`、脚本文件三者完全一致）：
 

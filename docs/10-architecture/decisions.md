@@ -6414,3 +6414,81 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
    命令行、控制台、脚本 —— 也才能给命令解析写纯逻辑自检。
 2. 「只写改动项」的 ini 更适合当用户配置：写全表会让下次改默认值时旧文件里全是隐性覆盖。
 3. 自检要么自己挑可写目录，要么显式允许失败 —— 别把「环境只读」误报成「代码坏了」。
+
+## 决策 152：main.cpp 的命令行长链搬成表驱动，14 个渲染开关改由 CVar 承载（2026-12-04）
+
+### 背景
+
+`main.cpp` 的参数解析是一条单条 `if/else-if` 长链：1,249 行文件里 **147 条** `arg == "--xxx"` 分支挤在 `:245~:877`，新加一个开关要改两处（局部声明 + 链里插一段）。这个问题早就咬过人：决策 142 加 `--camera-pan` 时直接撞上 `C1061: 编译器限制: 块嵌套太深`，当时是挪成「链之前的早退块 + continue」绕过去的（`else if` 在语法上就是再嵌一层，那条链已到上限），backlog 第 61 行因此登记了「改表驱动」这笔债。
+
+同时链里还剩 14 个只做布尔开关的渲染/流式分支：不取参数、不改变流程，纯写一个字段，正是决策 129/130/145 设想的 CVar 用途（一份定义，命令行 / `--set` / 控制台 / ini 四个入口共用）。
+
+### 一、解析器搬出 main.cpp
+
+新增 `src/Core/CliParser.{h,cpp}`（`namespace tiny::cli`）：`struct Options` 收录原来散在 `main` 里的 73 个局部声明（含 `diag::Options diagOptions`），`int parse(int argc, char** argv, Options& out)` 返回 `-1` 表示继续、`>= 0` 表示进程退出码。
+
+| 部件 | 作用 |
+|---|---|
+| `kLocalFlags[]`（`FlagRow { const char* name; bool Options::* field; bool value; }`） | 29 条「一个开关 ≈ 一个布尔字段」，循环顶部线性查表命中即写字段 + `continue` |
+| `kDiagFlags[]`（`DiagFlagRow { const char* name; bool diag::Options::* field; }`） | 36 条诊断开关 |
+| 73 行 `auto& x = out.x;` 引用别名 | 搬来的分支体因此**一字未改**（`--scene` 那段仍是原样代码） |
+| 其余 68 条顺序早退块 | 需要取下一个参数的（`--scene`/`--camera`/`--set`…）留在链里，但**已不在同一条 else-if 链上**，新增开关不再加深嵌套 |
+
+`main.cpp` 从 1,249 行降到 **582 行**：原 `:132~:877` 换成 `tiny::cli::Options cli; const int cliExit = tiny::cli::parse(argc, argv, cli); if (cliExit >= 0) return cliExit;` + 72 行引用别名，装配代码一行没动。
+
+新增 `--cli-parser-selftest`（纯逻辑，302 条断言）：表项名字必须以 `--` 开头、成员指针非空、两表不重名、条目数必须是 29/36、**每个表项都必须出现在 `CliCatalog` 的帮助表里**。第一次跑就揪出一个从没写进帮助表的参数 `--no-serialize-frames`（`diag::Options::noSerializeFrames`，`Application.cpp:139` 用它关掉逐帧串行化），已补 `src/Core/CliCatalog.cpp` 条目。
+
+### 二、14 个开关迁到 CVar
+
+`src/Core/LegacyFlags.cpp` 的别名表从 9 条扩到 **23 条**（新增 14 条，声明值全部 `true`，缺省行为与原分支一致）：
+
+| 旧参数 | CVar | 旧参数 | CVar |
+|---|---|---|---|
+| `--no-bloom` | `r.render.noBloom` | `--no-shadows` | `r.render.noShadows` |
+| `--bloom` | `r.render.bloom` | `--no-shadow-batch` | `r.render.noShadowBatch` |
+| `--no-ssao` | `r.render.noSsao` | `--no-terrain-batch` | `r.render.noTerrainBatch` |
+| `--no-taa` | `r.render.noTaa` | `--no-csm` | `r.render.noCsm` |
+| `--no-water` | `r.render.noWater` | `--no-vsm` | `r.render.noVsm` |
+| `--no-ssr` | `r.render.noSsr` | `--vsm` | `r.render.vsm` |
+| `--no-hiz` | `r.render.noHiZ` | `--no-origin-rebase` | `r.streaming.noOriginRebase` |
+
+14 个 Bool 在 `FirstApp::registerEngineCVars()` 注册（缺省全部 `false`），`CliParser::parse()` 在参数循环结束后把旧字段**快照**一遍（`out.noBloom = registry.getBool("r.render.noBloom")` …）—— 几何/光照/阴影/流式那几百行装配代码因此零改动；将来想彻底删掉这些字段，只需改这一处读点。
+
+### 三、验证读数
+
+| 检查 | 结果 |
+|---|---|
+| `--cli-parser-selftest` | `[cli] flags=29 diag=36` + `[cli] PASS · checks=262 failures=0` |
+| `--cvar-selftest` | `cvar: 27 checks, 0 failures` + `[legacy] 别名表 PASS · aliases=23 failures=0` |
+| 开关生效 | 14 个参数全带时 `--cvar-list` 对应项全为 `true`；不带时全为 `false` |
+| 主路径 | `--selftest 30 --hidden` → `[Validation] errors=0 warnings=0`、`zero-overhead guard PASS`，exit 0 |
+| 视觉金标 | `tools/Golden.ps1 -Phase p5,p6,p8` → **11/11 PASS，全部 `mean=0.0000 diff_px=0`（逐位相同）** |
+| 门禁 | `tools/PreCommit.ps1 -Mode Standard` 9 步全过（新增 `cli-parser` 一步），4.0 s |
+
+### 四、这一步抓到的真问题
+
+**把 `diag::Options::vsm` 快照成 `getBool("r.render.vsm")` 会悄悄关掉 VSM。** `vsm` 的缺省值是 **true**（`Diagnostics.h:96` 注释写着「P4-4e 起是默认值，`--no-vsm` 关掉」），而 `r.render.vsm` 只是「旧 `--vsm` 参数」的开关（缺省 false）⇒ 快照后 `diagOptions.vsm` 从 true 变成 false，VSM 图集不再分配。
+
+表现非常隐蔽：`--selftest 30`、全部自检、`Validation errors=0` 全绿，只有金标能看出来 —— `p5-helmet-still` 与 `p6-multi-replace` 出现 `diff_px=7850 (0.379%)`、`max=45` 的差，全部集中在头盔副面甲下的天空反射边缘（逐像素均值差 2.9，肉眼几乎看不出）。定位方式：`git stash` 掉工作区 → 重建 HEAD（`2742cb2`）→ 同一场景截图 → 与金标比对**逐位相同**，反证差异由本轮改动引入；再逐字段核对快照与 `Options` 的缺省值，发现 `vsm` 这一项方向错了。修法：快照写成 `!registry.getBool("r.render.noVsm") || registry.getBool("r.render.vsm")`，金标随即回到 11/11 逐位相同。
+
+其余 6 个坑：
+
+1. `C1083 无法打开包括文件 「src/Core/Diagnostics.h」` —— 本工程 include 目录含 `src`，搬出 `main.cpp` 后必须写 `"Core/Diagnostics.h"`；`TextureBudget.h` 实际在 `RHI/`。
+2. `C2065 「cli」: 未声明的标识符` —— main.cpp 忘了 `#include "Core/CliParser.h"`。
+3. `C2374 「arg」: 重定义` —— 搬来的循环体里还留着原来的 `const std::string arg = argv[i];`。
+4. `C3861 「printUsage」: 找不到标识符` —— 那只是 `tiny::cli::printCatalog(stdout, argv[0])` 的薄包装，直接调真的那个。
+5. `C2064 项不会计算为接受 1 个参数的函数` —— `parse()` 里的 `auto& selfTest = out.selfTest;` 遮蔽了同名函数，函数改名 `tableSelfTest`。
+6. 文本模式写盘时同时指定 newline 和手拼 CRLF，产出双倍回车（581 行全部这样）；`RepoGuards.ps1` 的混合换行规则随后又抓到 `CliParser.cpp` 里 2 行孤立 LF。**文本模式写盘时 newline 会再次转义 LF**：要么 `newline=""` 手拼，要么统一写 LF 交给 newline 转换。
+
+### 代价
+
+- 链的分支数 147 → 133（29 条进表 + 14 条进别名表 + 4 条删除）；新加一个「纯开关」参数现在是**表里加一行**，`main.cpp` 一个字符都不用动。
+- 保留 68 条顺序早退块：它们要读 `argv[i+1]` 或做多步调用，塞进表里反而更难读 —— 表驱动只吃「无参数布尔开关」这一类，这是有意的边界。
+- 诊断类 `--dump-*` / `--no-validate*` 仍在 `kDiagFlags`：它们服务于「跑一次就走」的排查，没有运行期改值需求。
+
+### 教训
+
+1. **迁移字段要逐个核对缺省值，而不是照参数名的字面意思写**。`--vsm` 看着像「打开 VSM」，实际缺省已开，参数只是冗余确认；快照方向写反就是「功能静默消失」。
+2. 金标能抓到单元自检抓不到的东西：所有自检全绿、验证层 0 error，只有逐位比对才能发现「阴影路径换了」。
+3. 遇到「改了但想不出哪里能影响画面」时，**先 `git stash` 重建上一个提交做对照**，比逐行推理快得多。
+4. 表驱动不是「把所有分支都塞进表」：需要吃参数的、要提前 return 的，留在顺序早退块里更好读（C1061 的根因是**嵌套**，不是分支数）。

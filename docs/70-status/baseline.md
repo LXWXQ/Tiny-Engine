@@ -1012,3 +1012,17 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 门禁 | `PreCommit.ps1` Standard 档新增 `cvar-console` 一步，8 步全过 |
 | 环境坑 | 本机只允许写工作区：绝对路径 `%TEMP%`/`C:\` 一律写不进 ⇒ 自检改为逐目录试写（`TINY_SELFTEST_TEMP` → `build-ninja` → `build` → 系统临时目录 → `.`） |
 | 文档缺口修掉 | `docs/50-validation/cli-reference.md` 此前通篇没有 `--set`/`--cvar-list`/`--cvar-selftest`，本轮补 §3.2 |
+
+### ④ 第四十步：命令行长链搬成表驱动，14 个渲染开关改由 CVar 承载（2026-12-04，决策 152）
+
+| 项 | 读数 |
+|---|---|
+| `main.cpp` 行数 | 1,249 → **582**（解析部分搬进 `src/Core/CliParser.{h,cpp}`） |
+| 链的分支数 | 147 → 133（29 条进 `kLocalFlags`、14 条进别名表、4 条删除） |
+| 表规模 | `kLocalFlags` 29 条 / `kDiagFlags` 36 条（自检断言这两个数） |
+| `--cli-parser-selftest` | `[cli] PASS · checks=262 failures=0`（含「每个表项都要出现在 `CliCatalog` 帮助表里」） |
+| 别名表 | 9 → **23** 条：`[legacy] 别名表 PASS · aliases=23 failures=0` |
+| 主路径 | `--selftest 30 --hidden` → `errors=0 warnings=0`，exit 0 |
+| 视觉金标 | `Golden.ps1 -Phase p5,p6,p8` → 11/11 PASS，全部 `mean=0.0000 diff_px=0` |
+| 门禁 | `PreCommit.ps1 -Mode Standard` 9 步全过（新增 `cli-parser`），4.0 s |
+| 抓到的真问题 | `diag::Options::vsm` 缺省 `true`，快照写成 `getBool("r.render.vsm")` 会静默关掉 VSM ⇒ 金标 `p5-helmet-still` 出现 0.379% 反射边缘差（`max=45`），已改成 `!getBool("r.render.noVsm") \|\| getBool("r.render.vsm")` |

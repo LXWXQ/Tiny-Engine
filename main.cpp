@@ -3,6 +3,7 @@
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
 #include "Core/CVarConsole.h"
+#include "Core/CliParser.h"
 #include "Core/LegacyFlags.h"
 #include "src/Core/Diagnostics.h"
 #include "src/Core/StartupLog.h"
@@ -129,752 +130,85 @@ int main(int argc, char** argv)
     system("chcp 65001 > nul");
 #endif
 
-    bool selfTest = false;
-    bool noBloom = false;
-    bool forceBloom = false;   // --bloom：强制打开（默认跟随场景里的 Bloom 组件）
-    bool noTAA = false;
-    bool noSSAO = false;
-    bool noWater = false;
-    bool noSSR = false;
-    float gpuSceneMinPixels = 0.0f;
-    uint32_t gpuSceneExternal = 0u;
-    bool noHiZ = false;
-    bool noShadows = false;
-    // P4-6：虚拟阴影图。默认关（CSM 仍是默认路径），--vsm 开、--no-vsm 显式关，
-    // 后者是验收之后的回退开关。
-    bool vsmEnabled = true;
-    bool noShadowBatch = false;
-    bool noTerrainBatch = false;
-    // P4 验收②：只关 CSM 级联绘制，用来量「VSM 替代 CSM 后」的阴影 Pass 时间。
-    bool noCsm = false;
-    // F2-a：流送世界。radius 默认 3（7x7=49 个 chunk 实体，低于地形 GPU 选择的 64 个 slot 上限）。
-    bool streamingWorld = false;
-    int32_t streamingRadius = 3;
-    bool streamingFly = false;
-    float streamingFlySpeed = 12.0f;
-    // F2-c: origin rebase. Threshold is in world units.
-    bool originRebase = true;
-    float originThreshold = 0.0f;
-    float streamingFlyRadius = 0.0f;
-    float streamingBudgetMs = 0.0f;
-    bool jobTest = false;
-    bool handleTest = false;
-    bool traceTest = false;
-    bool gltfNodeTest = false;
-    bool packTest = false;
-    bool materialJsonTest = false;
-    bool terrainSculptTest = false;
-    bool textureBudgetTest = false;
-    bool tickTest = false;
-    bool renderInterpTest = false;
-    bool characterCollisionTest = false;
-    bool replayTest = false;
-    bool viewModelTest = false;
-    bool sky3dTest = false;
-    bool particleBench = false;
-bool audioTest = false;
-bool audioPlay = false;
-bool audioSpatialTest = false;
-    int textureBudgetMB = -1;   // < 0 表示命令行没给，保持不限制
-    std::string packBuildDir;
-    std::string packBuildOut;
-    bool crossQueueTest = false;
-    bool resizeTest = false;
-    bool materialStress = false;
-    bool subresourceTest = false;
-    bool subresourceErrorTest = false;
-    bool computeTest = false;
-    bool configTest = false;
-    bool deviceFaultTest = false;
-    bool diagTest = false;
-    bool windowHiddenFlag = false;
-    bool windowMinimizedFlag = false;
-    bool windowVisibleFlag = false;
-    // TinyEditor.exe 用 TINY_DEFAULT_EDITOR=1 编译，于是"打开就是编辑器"；
-    // TinyEngine.exe 不带这个宏，行为与引入编辑器之前完全一致。
-    // 两个 exe 共用同一份 main.cpp，差异只在这一个宏上。
-#ifdef TINY_DEFAULT_EDITOR
-    bool editorMode = true;
-#else
-    bool editorMode = false;
-#endif
-    std::string diagTestPath;
-    float renderScale = 1.0f;
-    int  selfTestFrames = 600;
-
-    diag::Options diagOptions;
-    // UX-02（B1）：未知参数不再静默忽略。--selftest 的帧数是唯一一个"值不跟 ++i 走"的
-    // 分支，所以用一个一次性标志把它放过去，别的多余 token 一律记进 unknownArgs。
-    std::vector<std::string> unknownArgs;
-    bool selfTestFramesPending = false;
-    bool meshletSelfTest = false;
-    bool drawCommandListSelfTest = false;
-    bool meshletCull = false;
-    bool meshletCullSelfTest = false;
-    bool visibilityBufferSelfTest = false;
-    std::string meshletAssetPath;
-    bool meshletRenderSelfTest = false;
-    std::string meshletRenderAssetPath;
-    bool meshletRender = false;
-    float cameraPanPixels = 0.0f;   // 决策 142：--camera-pan，每帧 N 个屏幕像素的匀速摇镜
-    // P6 成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）。
-    // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
-    // 决策 130：per-cluster / full-index / replace / lodBase / cheapFrag / lodDebug / instances
-    // 七个开关全部迁到 CVar（`--set r.meshlet.*`），下面的专用参数退化成一句赋值。
-    // 决策 116：替换绘制 —— 场景里与 meshlet 资产同名的模型退出合并批次，改由 meshlet 画。
-    // 决策 121 探针：打印 LOD 选择器的输入分布（每 30 帧一次）。
-    // 决策 121：LOD 0 对应的屏幕半径（像素），用来扫阈值标定。
-    // 决策 129：CVar 表要在解析之前登记，--set 才能当场校验。
-    FirstApp::registerEngineCVars();
-    // 决策 130 复核：旧专用参数只是往注册表写值 —— 坏值（类型 / 范围）必须当场报错退出，
-    // 不能把错误串丢掉静默退回缺省值，否则「--meshlet-instances 0」会悄悄按 1 跑完基准。
-    const auto setLegacyCVar = [](const char* name, const std::string& value) {
-        std::string error;
-        if (tiny::cvar::Registry::instance().set(name, value, error))
-        {
-            return true;
-        }
-        std::fprintf(stderr, "[cvar] %s\n", error.c_str());
-        return false;
-    };
-    for (int i = 1; i < argc; ++i)
+    tiny::cli::Options cli;
+    const int cliExit = tiny::cli::parse(argc, argv, cli);
+    if (cliExit >= 0)
     {
-        const std::string arg = argv[i];
-        // P4-2：放进下面那条大 else-if 链会撞 MSVC 的块嵌套上限（C1061），
-        // 所以这个只在启动阶段用一次的开关单独早退。
-        if (arg == "--dump-vsm-resources")
-        {
-            diagOptions.dumpVsmResources = true;
-            continue;
-        }
-        // 决策 142：判据机位（每帧绕 Y 轴摇 N 个屏幕像素）。同样走早退块 ——
-        // else-if 语义上等于嵌套一层，那条链再加分支就是 C1061。
-        if (arg == "--camera-pan" && i + 1 < argc)
-        {
-            cameraPanPixels = static_cast<float>(std::atof(argv[++i]));
-            continue;
-        }
-        // P4-6：同样走早退块 —— 那条 else-if 链再加两个分支就又是 C1061。
-        if (arg == "--vsm")
-        {
-            vsmEnabled = true;
-            diagOptions.vsm = true;
-            continue;
-        }
-        if (arg == "--no-vsm")
-        {
-            vsmEnabled = false;
-            diagOptions.vsm = false;
-            continue;
-        }
-        // P8-1 第二步（决策 145）：旧 --no-xxx 参数统一走别名表 —— 命中就往注册表写值。
-        // 表在 src/Core/LegacyFlags.cpp，新增旧参数只需加一行，不必再往下面那条
-        // else-if 长链里塞分支（那条链已经顶到 MSVC 的 C1061 块嵌套上限）。
-        {
-            bool matched = false;
-            std::string aliasError;
-            if (!tiny::legacy::apply(arg, tiny::cvar::Registry::instance(), matched, aliasError))
-            {
-                std::fprintf(stderr, "[cvar] %s\n", aliasError.c_str());
-                return 2;
-            }
-            if (matched)
-            {
-                continue;
-            }
-        }
-        // P8-3：视图扩展点。--viewext-list 退出时打印扩展与钩子计数；--viewext-selftest 纯逻辑自检。
-if (arg == "--viewext-trace")
-{
-    diagOptions.viewExtensionTrace = true;
-    continue;
-}
-if (arg == "--viewext-list")
-{
-    diagOptions.viewExtensionList = true;
-    continue;
-}
-if (arg == "--viewext-selftest")
-{
-    tiny::viewext::ExtensionRegistry registry;
-    std::string report;
-    const bool ok = registry.selfTest(report);
-    std::fputs(report.c_str(), stdout);
-    std::printf("[viewext] %s | checks=8\n", ok ? "PASS" : "FAIL");
-    return ok ? 0 : 1;
-}
-
-// P8-2：统计注册表。--stats-registry 打开「退出时导出整表」，面板走 r.ui.statPanel；
-        // 自检是纯逻辑（不碰 Vulkan），可以在这里直接跑完退出。
-        if (arg == "--stats-registry")
-        {
-            diagOptions.statsRegistry = true;
-            continue;
-        }
-        if (arg == "--stats-registry-selftest")
-        {
-            std::string report;
-            const bool ok = tiny::stats::Registry::instance().selfTest(report);
-            std::fputs(report.c_str(), ok ? stdout : stderr);
-            return ok ? 0 : 1;
-        }
-        // P4-6b：--scene 同样走早退块 —— 那条 else-if 链再加分支就是 C1061。
-        if (arg == "--scene" && i + 1 < argc)
-        {
-            diagOptions.scenePath = argv[++i];
-            continue;
-        }
-        // --no-csm：只用于计时实验。P4-4e 起 CSM 默认就不画了，这条留下来是为了
-        // 「VSM 打开 + 单独量 CSM 那部分」的对照。
-        if (arg == "--no-csm")
-        {
-            noCsm = true;
-            continue;
-        }
-        if (arg == "--help" || arg == "-h")
-        {
-            printUsage(argv[0]);
-            return EXIT_SUCCESS;
-        }
-        if (arg == "--list-options")
-        {
-            printUsage(argv[0]);
-            return EXIT_SUCCESS;
-        }
-        if (selfTestFramesPending && !arg.empty() &&
-            std::isdigit(static_cast<unsigned char>(arg[0])) != 0)
-        {
-            selfTestFramesPending = false;
-            continue;
-        }
-        // P6-3 运行时：--meshlet-asset <clusters.idx> 只装载并打印统计，用于验证装载器；
-        // 真接线由 GeometrySystem 读同一个开关（第三波）。
-        if (arg == "--meshlet-asset" && i + 1 < argc)
-        {
-            meshletAssetPath = argv[++i];
-            continue;
-        }
-        // P6-2：同样走早退块 —— 那条 else-if 链再加分支就是 C1061。
-        if (arg == "--meshlet-selftest")
-        {
-            meshletSelfTest = true;
-            continue;
-        }
-    // P6-3：簇剔除走早退块，运行时开关与 CPU 自检各一个。
-    if (arg == "--meshlet-cull")
-    {
-        meshletCull = true;
-        continue;
+        return cliExit;
     }
-    if (arg == "--meshlet-cull-selftest")
-    {
-        meshletCullSelfTest = true;
-        continue;
-    }
-    // P6-5：同样是链前早退块（else-if 链已经顶到 MSVC 的 C1061 上限）。
-    if (arg == "--visibility-buffer-selftest")
-    {
-        visibilityBufferSelfTest = true;
-        continue;
-    }
-    // P6-3 装配：自检与资产路径都走早退块（else-if 链已顶到 C1061）。
-    if (arg == "--meshlet-render-selftest")
-    {
-        meshletRenderSelfTest = true;
-        continue;
-    }
-    if (arg == "--meshlet-render-asset" && i + 1 < argc)
-    {
-        meshletRenderAssetPath = argv[++i];
-        continue;
-    }
-    // P6-3 装配：运行时打开整批簇路径并给 clusters.idx 路径（链前早退块）。
-    if (arg == "--meshlet-render" && i + 1 < argc)
-    {
-        meshletRender = true;
-        meshletRenderAssetPath = argv[++i];
-        continue;
-    }
-    // 决策 111 探针：--meshlet-per-cluster 切回逐簇间接命令（对照臂）；
-    // 缺省是决策 112 的紧凑索引单命令，--meshlet-full-index 是决策 111 的全索引单命令臂。
-    if (arg == "--meshlet-per-cluster")
-    {
-        if (!setLegacyCVar("r.meshlet.perCluster", "true")) { return 2; }
-        continue;
-    }
-    if (arg == "--meshlet-full-index")
-    {
-        if (!setLegacyCVar("r.meshlet.fullIndex", "true")) { return 2; }
-        continue;
-    }
-    if (arg == "--meshlet-replace")   // 决策 116：meshlet 替换绘制
-    {
-        if (!setLegacyCVar("r.meshlet.replace", "true")) { return 2; }
-        continue;
-    }
-    // P6 成本模型探针：同簇数下把每簇的 instanceCount 乘 N（--meshlet-instances N）。
-    if (arg == "--meshlet-lod-base" && i + 1 < argc)   // 决策 121：LOD 0 的屏幕半径
-    {
-        std::string cvarValue = argv[++i];
-        if (!setLegacyCVar("r.meshlet.lodBase", cvarValue)) { return 2; }
-        continue;
-    }
-    if (arg == "--meshlet-cheap-frag")   // 决策 127：几何耗时归因（片元只写常量）
-    {
-        if (!setLegacyCVar("r.meshlet.cheapFrag", "true")) { return 2; }
-        continue;
-    }
-    if (arg == "--meshlet-lod-debug")   // 决策 121：LOD 选择器输入分布
-    {
-        if (!setLegacyCVar("r.meshlet.lodDebug", "true")) { return 2; }
-        continue;
-    }
-    // 决策 129：通用 CVar 入口。列表与自检都是早退块（不进窗口/设备）。
-    if (arg == "--cvar-list")
-    {
-        FirstApp::registerEngineCVars();
-        const auto& registry = tiny::cvar::Registry::instance();
-        std::printf("[cvar] %zu 项\n", registry.entries().size());
-        for (const tiny::cvar::Entry* entry : registry.sortedEntries())
-        {
-            std::string value;
-            switch (entry->type)
-            {
-            case tiny::cvar::Type::Bool:
-                value = entry->boolValue ? "true" : "false";
-                break;
-            case tiny::cvar::Type::Int:
-                value = std::to_string(entry->intValue);
-                break;
-            case tiny::cvar::Type::Float:
-                value = std::to_string(entry->floatValue);
-                break;
-            case tiny::cvar::Type::String:
-                value = entry->stringValue;
-                break;
-            }
-            std::printf("[cvar] %-24s %-7s = %-12s %s\n", entry->name.c_str(),
-                        tiny::cvar::Registry::typeName(entry->type), value.c_str(), entry->help.c_str());
-        }
-        return 0;
-    }
-    if (arg == "--cvar-selftest")
-    {
-        std::string report;
-        const bool ok = tiny::cvar::Registry::selfTest(report);
-        std::fputs(report.c_str(), ok ? stdout : stderr);
-        // P8-1 第二步（决策 145）：旧开关别名表也要自检 —— 目标 CVar 必须已注册为 Bool，
-        // 且「写进去」必须真的改变读回值（同目标 CVar 的两条相反表项各用一份临时注册表）。
-        std::string aliasReport;
-        const bool aliasOk = tiny::legacy::selfTest(aliasReport);
-        std::fputs(aliasReport.c_str(), aliasOk ? stdout : stderr);
-        return (ok && aliasOk) ? 0 : 1;
-    }
-    if (arg == "--set" && i + 1 < argc)
-    {
-        // 解析阶段就校验（类型 / 范围 / 未知名），值先落进注册表：坏参数在开窗口、起线程之前
-        // 就返回 2，不会带着半套配置跑基准。
-        const std::string assignment = argv[++i];
-        std::string cvarError;
-        if (!tiny::cvar::Registry::instance().setFromAssignment(assignment, cvarError))
-        {
-            std::fprintf(stderr, "[cvar] %s\n", cvarError.c_str());
-            return 2;
-        }
-        continue;
-    }
-    // 决策 151：控制台命令源 + ini 持久化。四条都是早退块 —— 那条 else-if 链已经顶到 C1061。
-    // 引擎的 CVar 在参数循环之前就注册好（:227），所以 --set 与这些命令看到的是同一份注册表。
-    if (arg == "--cvar-load" && i + 1 < argc)
-    {
-        const std::string path = argv[++i];
-        std::string loadReport;
-        const bool loaded = tiny::cvar::Console::instance().loadIni(path, loadReport);
-        std::fprintf(loaded ? stdout : stderr, "[cvar] %s\n", loadReport.c_str());
-        if (!loaded) { return 2; }
-        continue;
-    }
-    if (arg == "--cvar-save" && i + 1 < argc)
-    {
-        std::string savePath = argv[++i];
-        bool saveAll = false;
-        if (savePath == "all")
-        {
-            savePath = tiny::cvar::Console::defaultIniPath();
-            saveAll = true;
-        }
-        else if (i + 1 < argc && std::string(argv[i + 1]) == "all")
-        {
-            ++i;
-            saveAll = true;
-        }
-        std::string saveError;
-        if (!tiny::cvar::Console::instance().saveIni(savePath, saveAll, saveError))
-        {
-            std::fprintf(stderr, "[cvar] %s\n", saveError.c_str());
-            return 2;
-        }
-        std::fprintf(stdout, "[cvar] 已写 %s（%s）\n", savePath.c_str(), saveAll ? "含默认值" : "只写改动项");
-        continue;
-    }
-    if (arg == "--cvar-console-selftest")
-    {
-        std::string consoleReport;
-        const bool consoleOk = tiny::cvar::Console::selfTest(consoleReport);
-        std::fprintf(consoleOk ? stdout : stderr, "%s\n", consoleReport.c_str());
-        return consoleOk ? 0 : 1;
-    }
-    if (arg == "--exec" && i + 1 < argc)
-    {
-        const tiny::cvar::ConsoleResult execResult = tiny::cvar::Console::instance().execute(argv[++i]);
-        if (!execResult.output.empty())
-        {
-            std::fprintf(execResult.success ? stdout : stderr, "%s\n", execResult.output.c_str());
-        }
-        if (!execResult.success) { return 2; }
-        continue;
-    }
-    if (arg == "--exec-file" && i + 1 < argc)
-    {
-        const tiny::cvar::ConsoleResult scriptResult = tiny::cvar::Console::instance().executeScript(argv[++i]);
-        if (!scriptResult.output.empty())
-        {
-            std::fprintf(scriptResult.success ? stdout : stderr, "%s\n", scriptResult.output.c_str());
-        }
-        if (!scriptResult.success) { return 2; }
-        continue;
-    }
-    if (arg == "--meshlet-instances" && i + 1 < argc)
-    {
-        std::string cvarValue = argv[++i];
-        if (!setLegacyCVar("r.meshlet.instances", cvarValue)) { return 2; }
-        continue;
-    }
-    // P3：命令表自检走早退块；那条 else-if 链再加分支就是 C1061。
-    if (arg == "--draw-command-list-selftest")
-    {
-        drawCommandListSelfTest = true;
-        continue;
-    }
-        if (arg == "--selftest")
-        {
-            selfTest = true;
-            selfTestFramesPending = true;
-            if (i + 1 < argc)
-            {
-                try { selfTestFrames = std::stoi(argv[i + 1]); }
-                catch (...) { /* 参数不是数字就沿用默认帧数 */ }
-            }
-        }
-        else if (arg == "--no-bloom") noBloom = true;
-        else if (arg == "--bloom") forceBloom = true;
-        else if (arg == "--print-formats") diagOptions.printFormats = true;
-        else if (arg == "--print-assets") diagOptions.printAssets = true;
-        else if (arg == "--hot-reload") diagOptions.hotReload = true;
-        else if (arg == "--print-events") diagOptions.printEvents = true;
-        else if (arg == "--probe-transient") diagOptions.probeTransient = true;
-        else if (arg == "--auto-exposure") diagOptions.autoExposure = true;
-        else if (arg == "--no-ssao")  noSSAO = true;
-        else if (arg == "--no-taa")   noTAA = true;
-        else if (arg == "--taa-matrix-reprojection") diagOptions.taaMatrixReprojection = true;
-        else if (arg == "--velocity-probe") diagOptions.velocityProbe = true;
-        else if (arg == "--taa-classic-kernel") diagOptions.taaClassicKernel = true;
-    else if (arg == "--motion-blur-matrix") diagOptions.motionBlurMatrix = true;
-        else if (arg == "--no-water") noWater = true;
-        else if (arg == "--no-ssr")   noSSR = true;
-        else if (arg == "--no-hiz") noHiZ = true;
-        else if (arg == "--no-shadows") noShadows = true;
-        else if (arg == "--no-shadow-batch") noShadowBatch = true;
-        else if (arg == "--no-terrain-batch") noTerrainBatch = true;
-        else if (arg == "--gpu-scene-min-px" && i + 1 < argc)
-        {
-            try { gpuSceneMinPixels = std::stof(argv[i + 1]); }
-            catch (...) { /* 参数不是数字就忽略 */ }
-            ++i;
-        }
-        else if (arg == "--gpu-scene-external" && i + 1 < argc)
-        {
-            try { gpuSceneExternal = static_cast<uint32_t>(std::stoul(argv[i + 1])); }
-            catch (...) { /* 参数不是数字就忽略 */ }
-            ++i;
-        }
-        else if (arg == "--streaming-world")
-        {
-            streamingWorld = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { streamingRadius = std::stoi(argv[i + 1]); }
-                catch (...) { /* 参数不是数字就忽略 */ }
-                ++i;
-            }
-            // 世界必须在 FirstApp 构造里创建（Scene 已就绪），所以同时写进 Options。
-            diagOptions.streamingWorld = true;
-            diagOptions.streamingRadius = streamingRadius;
-        }
-        else if (arg == "--voxel-world")
-        {
-            diagOptions.voxelWorld = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { diagOptions.voxelRadius = std::stoi(argv[i + 1]); }
-                catch (...) { /* 参数不是数字就忽略 */ }
-                ++i;
-            }
-        }
-        else if (arg == "--voxel-glass-demo")
-        {
-            diagOptions.voxelGlassDemo = true;
-        }
-        else if (arg == "--particle-demo")
-        {
-            diagOptions.particleDemo = true;
-        }
-        else if (arg == "--cloud-demo")
-        {
-            diagOptions.cloudDemo = true;
-        }
-        else if (arg == "--sun-demo")
-        {
-            diagOptions.sunDemo = true;
-        }
-        else if (arg == "--vegetation-demo")
-        {
-            diagOptions.vegetationDemo = true;
-        }
-        else if (arg == "--fog-demo")
-        {
-            diagOptions.fogDemo = true;
-        }
-        else if (arg == "--streaming-fly")
-        {
-            streamingFly = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { streamingFlySpeed = std::stof(argv[i + 1]); }
-                catch (...) { /* 参数不是数字就忽略 */ }
-                ++i;
-            }
-            diagOptions.streamingFly = true;
-            diagOptions.streamingFlySpeed = streamingFlySpeed;
-        }
-        else if (arg == "--no-origin-rebase")
-        {
-            originRebase = false;
-        }
-        else if (arg == "--origin-threshold")
-        {
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { originThreshold = std::stof(argv[i + 1]); }
-                catch (...) { }
-                ++i;
-            }
-        }
-        else if (arg == "--streaming-fly-radius")
-        {
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { streamingFlyRadius = std::stof(argv[i + 1]); }
-                catch (...) { }
-                ++i;
-            }
-        }        else if (arg == "--streaming-budget")
-        {
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { streamingBudgetMs = std::stof(argv[i + 1]); }
-                catch (...) { }
-                ++i;
-            }
-        }
-        else if (arg == "--jobtest")  jobTest = true;
-        else if (arg == "--handle-test") handleTest = true;
-        else if (arg == "--trace-test") traceTest = true;
-    else if (arg == "--gltf-node-test") gltfNodeTest = true;
-        else if (arg == "--pack-test") packTest = true;
-        else if (arg == "--material-json-test") materialJsonTest = true;
-        else if (arg == "--terrain-sculpt-test") terrainSculptTest = true;
-        else if (arg == "--texture-budget-test") textureBudgetTest = true;
-        else if (arg == "--tick-test") tickTest = true;
-        else if (arg == "--render-interp-test") renderInterpTest = true;
-        else if (arg == "--character-collision-test") characterCollisionTest = true;
-        else if (arg == "--replay-test") replayTest = true;
-    else if (arg == "--viewmodel-test") viewModelTest = true;
-    else if (arg == "--sky3d-test") sky3dTest = true;
-        else if (arg == "--particle-bench") particleBench = true;
-    else if (arg == "--audio-test") audioTest = true;
-    else if (arg == "--audio-play") audioPlay = true;
-    else if (arg == "--audio-spatial-test") audioSpatialTest = true;
-        else if (arg == "--texture-budget")
-        {
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                try { textureBudgetMB = std::stoi(argv[i + 1]); }
-                catch (...) { }
-                ++i;
-            }
-        }
-        else if (arg == "--pack-build")
-        {
-            if (i + 2 < argc)
-            {
-                packBuildDir = argv[i + 1];
-                packBuildOut = argv[i + 2];
-                i += 2;
-            }
-        }
-        else if (arg == "--cross-queue-test") crossQueueTest = true;
-        else if (arg == "--resize-test") resizeTest = true;
-        else if (arg == "--material-stress") materialStress = true;
-        else if (arg == "--subresource-test") subresourceTest = true;
-        else if (arg == "--subresource-error-test") subresourceErrorTest = true;
-        else if (arg == "--compute-test") computeTest = true;
-        else if (arg == "--config-test") configTest = true;
-        else if (arg == "--device-fault-test") deviceFaultTest = true;
-        else if (arg == "--diagnostics-test")
-        {
-            diagTest = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-') diagTestPath = argv[++i];
-        }
-        else if (arg == "--render-scale" && i + 1 < argc)
-        {
-            try { renderScale = std::stof(argv[++i]); }
-            catch (...) { /* keep default */ }
-        }
-        else if (arg == "--editor") editorMode = true;
-        else if (arg == "--screenshot-viewport") diagOptions.screenshotViewport = true;
-        else if (arg == "--update-profile") diagOptions.updateProfile = true;
-        else if (arg == "--stats-pipelines") diagOptions.statsPipelines = true;
-        else if (arg == "--stats-scratch") diagOptions.statsScratch = true;
-        else if (arg == "--alias-report") diagOptions.aliasReport = true;
-        else if (arg == "--parallel-prepare") diagOptions.parallelPrepare = true;
-        else if (arg == "--stats-rendergraph") diagOptions.statsRenderGraph = true;
-        else if (arg == "--stats-frame") diagOptions.statsFrame = true;
-        else if (arg == "--stats-shadow-timing") diagOptions.statsShadowTiming = true;
-        else if (arg == "--page-alloc-selftest") diagOptions.pageAllocSelftest = true;
-        else if (arg == "--no-pipeline-cache") diagOptions.noPipelineCache = true;
-        else if (arg == "--rt-pool") diagOptions.renderTargetPool = true;
-        else if (arg == "--stats-queue") diagOptions.statsQueue = true;
-else if (arg == "--no-gpu-scene-persist") diagOptions.noGpuScenePersist = true;
-        else if (arg == "--gpu-scene-persist") diagOptions.gpuScenePersist = true;
-else if (arg == "--cube-field")
-{
-uint32_t value = 0u;
-try { value = static_cast<uint32_t>(std::stoul(argv[++i])); }
-catch (...) { value = 0u; }
-diagOptions.cubeField = value;
-}
-        else if (arg == "--rebuild-structure") diagOptions.rebuildStructure = static_cast<uint32_t>(std::stoul(argv[++i]));
-        else if (arg == "--cube-field-motion") diagOptions.cubeFieldMotion = static_cast<uint32_t>(std::stoul(argv[++i]));
-        else if (arg == "--no-instance-cull") diagOptions.noInstanceCull = true;
-                else if (arg == "--serialize-frames") diagOptions.serializeFrames = true;
-        else if (arg == "--no-serialize-frames") diagOptions.noSerializeFrames = true;
-        else if (arg == "--clustered-lighting") diagOptions.clusteredLighting = true;
-        else if (arg == "--stats-clusters") diagOptions.statsClusters = true;
-        else if (arg == "--clustered-gpu-build") diagOptions.clusteredGpuBuild = true;
-        else if (arg == "--fireflies" && i + 1 < argc)
-        {
-            try
-            {
-                const int value = std::stoi(argv[++i]);
-                diagOptions.fireflies = static_cast<uint32_t>(std::min(std::max(value, 0), 256));
-            }
-            catch (...)
-            {
-            }
-        }
-        else if (arg == "--fireflies-radius" && i + 1 < argc)
-        {
-            try
-            {
-                const float radius = std::stof(argv[++i]);
-                diagOptions.firefliesRadius = std::min(std::max(radius, 1.0f), 500.0f);
-            }
-            catch (...)
-            {
-            }
-        }
-        else if (arg == "--light-stress-radius" && i + 1 < argc)
-        {
-            try
-            {
-                const float radius = std::stof(argv[++i]);
-                diagOptions.lightStressRadius = std::min(std::max(radius, 1.0f), 5000.0f);
-            }
-            catch (...)
-            {
-            }
-        }
-        else if (arg == "--light-stress" && i + 1 < argc)
-        {
-            try { diagOptions.lightStress = static_cast<uint32_t>(std::max(0, std::stoi(argv[++i]))); }
-            catch (...) { /* keep default */ }
-        }
-        else if (arg == "--camera" && i + 1 < argc)
-        {
-            float px = 0.0f, py = 0.0f, pz = 0.0f, pitch = 0.0f, yaw = 0.0f;
-            if (std::sscanf(argv[++i], "%f,%f,%f,%f,%f", &px, &py, &pz, &pitch, &yaw) == 5)
-            {
-                diagOptions.hasCameraOverride = true;
-                diagOptions.cameraPosition[0] = px;
-                diagOptions.cameraPosition[1] = py;
-                diagOptions.cameraPosition[2] = pz;
-                diagOptions.cameraPitch = pitch;
-                diagOptions.cameraYaw = yaw;
-            }
-        }
-        else if (arg == "--empty-scene") diagOptions.emptyScene = true;
-        else if (arg == "--runtime-mode") diagOptions.runtimeMode = true;
-        else if (arg == "--terrain-test") diagOptions.terrainTest = true;
-        else if (arg == "--hidden") windowHiddenFlag = true;
-        else if (arg == "--minimized") windowMinimizedFlag = true;
-        else if (arg == "--visible") windowVisibleFlag = true;
-        else if (arg == "--build-info") diagOptions.printBuildInfo = true;
-        else if (arg == "--gpu-timing") diagOptions.gpuTiming = true;
-        else if (arg == "--gpu-timing-csv" && i + 1 < argc)
-        {
-            diagOptions.gpuTimingCsvPath = argv[++i];
-            diagOptions.gpuTiming = true;
-        }
-        else if (arg == "--screenshot" && i + 1 < argc)
-        {
-            diagOptions.screenshot = true;
-            diagOptions.screenshotPath = argv[++i];
-        }
-        else if (arg == "--capture-frame" && i + 1 < argc)
-        {
-            try { diagOptions.captureFrame = std::stoi(argv[++i]); } catch (...) {}
-        }
-        else if (arg == "--screenshot-frame" && i + 1 < argc)
-        {
-            try { diagOptions.screenshotFrame = std::stoi(argv[++i]); } catch (...) {}
-            diagOptions.screenshot = true;
-        }
-        else if (arg == "--validation-jsonl" && i + 1 < argc)
-        {
-            diagOptions.validationJsonlPath = argv[++i];
-        }
-        else if (arg == "--validation-features" && i + 1 < argc)
-        {
-            std::stringstream ss(argv[++i]);
-            std::string token;
-            while (std::getline(ss, token, ','))
-            {
-                if (token == "bp" || token == "best-practices" || token == "all")
-                    diagOptions.validationBestPractices = true;
-                if (token == "sync" || token == "synchronization" || token == "syncval" || token == "all")
-                    diagOptions.validationSync = true;
-                if (token == "printf" || token == "debug-printf" || token == "all")
-                    diagOptions.validationDebugPrintf = true;
-                if (token == "gpuav" || token == "gpu-assisted")   // 单独指定：GPU-AV 较重且与 bindless 有兼容性风险，不并入 all
-                    diagOptions.validationGpuAssisted = true;
-            }
-        }
-        else
-        {
-            unknownArgs.push_back(arg);
-        }
-    }
+    // 决策 152：解析结果的引用别名 —— 下面的装配代码沿用原来的局部变量名，一行没动。
+    auto& selfTest = cli.selfTest;
+    auto& noBloom = cli.noBloom;
+    auto& forceBloom = cli.forceBloom;
+    auto& noTAA = cli.noTAA;
+    auto& noSSAO = cli.noSSAO;
+    auto& noWater = cli.noWater;
+    auto& noSSR = cli.noSSR;
+    auto& gpuSceneMinPixels = cli.gpuSceneMinPixels;
+    auto& gpuSceneExternal = cli.gpuSceneExternal;
+    auto& noHiZ = cli.noHiZ;
+    auto& noShadows = cli.noShadows;
+    auto& vsmEnabled = cli.vsmEnabled;
+    auto& noShadowBatch = cli.noShadowBatch;
+    auto& noTerrainBatch = cli.noTerrainBatch;
+    auto& noCsm = cli.noCsm;
+    auto& streamingWorld = cli.streamingWorld;
+    auto& streamingRadius = cli.streamingRadius;
+    auto& streamingFly = cli.streamingFly;
+    auto& streamingFlySpeed = cli.streamingFlySpeed;
+    auto& originRebase = cli.originRebase;
+    auto& originThreshold = cli.originThreshold;
+    auto& streamingFlyRadius = cli.streamingFlyRadius;
+    auto& streamingBudgetMs = cli.streamingBudgetMs;
+    auto& jobTest = cli.jobTest;
+    auto& handleTest = cli.handleTest;
+    auto& traceTest = cli.traceTest;
+    auto& gltfNodeTest = cli.gltfNodeTest;
+    auto& packTest = cli.packTest;
+    auto& materialJsonTest = cli.materialJsonTest;
+    auto& terrainSculptTest = cli.terrainSculptTest;
+    auto& textureBudgetTest = cli.textureBudgetTest;
+    auto& tickTest = cli.tickTest;
+    auto& renderInterpTest = cli.renderInterpTest;
+    auto& characterCollisionTest = cli.characterCollisionTest;
+    auto& replayTest = cli.replayTest;
+    auto& viewModelTest = cli.viewModelTest;
+    auto& sky3dTest = cli.sky3dTest;
+    auto& particleBench = cli.particleBench;
+    auto& audioTest = cli.audioTest;
+    auto& audioPlay = cli.audioPlay;
+    auto& audioSpatialTest = cli.audioSpatialTest;
+    auto& textureBudgetMB = cli.textureBudgetMB;
+    auto& packBuildDir = cli.packBuildDir;
+    auto& packBuildOut = cli.packBuildOut;
+    auto& crossQueueTest = cli.crossQueueTest;
+    auto& resizeTest = cli.resizeTest;
+    auto& materialStress = cli.materialStress;
+    auto& subresourceTest = cli.subresourceTest;
+    auto& subresourceErrorTest = cli.subresourceErrorTest;
+    auto& computeTest = cli.computeTest;
+    auto& configTest = cli.configTest;
+    auto& deviceFaultTest = cli.deviceFaultTest;
+    auto& diagTest = cli.diagTest;
+    auto& windowHiddenFlag = cli.windowHiddenFlag;
+    auto& windowMinimizedFlag = cli.windowMinimizedFlag;
+    auto& windowVisibleFlag = cli.windowVisibleFlag;
+    auto& editorMode = cli.editorMode;
+    auto& diagTestPath = cli.diagTestPath;
+    auto& renderScale = cli.renderScale;
+    auto& selfTestFrames = cli.selfTestFrames;
+    auto& diagOptions = cli.diagOptions;
+    auto& unknownArgs = cli.unknownArgs;
+    auto& meshletSelfTest = cli.meshletSelfTest;
+    auto& drawCommandListSelfTest = cli.drawCommandListSelfTest;
+    auto& meshletCull = cli.meshletCull;
+    auto& meshletCullSelfTest = cli.meshletCullSelfTest;
+    auto& visibilityBufferSelfTest = cli.visibilityBufferSelfTest;
+    auto& meshletAssetPath = cli.meshletAssetPath;
+    auto& meshletRenderSelfTest = cli.meshletRenderSelfTest;
+    auto& meshletRenderAssetPath = cli.meshletRenderAssetPath;
+    auto& meshletRender = cli.meshletRender;
+    auto& cameraPanPixels = cli.cameraPanPixels;
 
     // P6-2 自检：纯 CPU，不建窗口、不建设备；退出码就是判据（--meshlet-selftest 的 L1 用）。
     if (meshletSelfTest)

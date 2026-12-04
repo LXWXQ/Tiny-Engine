@@ -2483,6 +2483,20 @@ void FirstApp::registerEngineCVars()
     registry.registerBool("r.render.noAsyncSplit", false, "T-07：不给渲染图第二段图形命令缓冲，退回单次提交");
     registry.registerBool("r.render.noSingleFrameTargets", false,
                           "T-04b：关掉「同帧目标合成一张」，跨帧目标重叠两个帧槽");
+    registry.registerBool("r.render.noBloom", false, "旧 --no-bloom：只给主视图关 Bloom（决策 152 迁移）");
+    registry.registerBool("r.render.bloom", false, "旧 --bloom：强制打开 Bloom（场景里没有 Bloom 组件时也开）");
+    registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
+    registry.registerBool("r.render.noTaa", false, "旧 --no-taa（决策 152 迁移）");
+    registry.registerBool("r.render.noWater", false, "旧 --no-water（决策 152 迁移）");
+    registry.registerBool("r.render.noSsr", false, "旧 --no-ssr（决策 152 迁移）");
+    registry.registerBool("r.render.noHiZ", false, "旧 --no-hiz（决策 152 迁移）");
+    registry.registerBool("r.render.noShadows", false, "旧 --no-shadows（决策 152 迁移）");
+    registry.registerBool("r.render.noShadowBatch", false, "旧 --no-shadow-batch（决策 152 迁移）");
+    registry.registerBool("r.render.noTerrainBatch", false, "旧 --no-terrain-batch（决策 152 迁移）");
+    registry.registerBool("r.render.noCsm", false, "旧 --no-csm：只用于计时对照（决策 152 迁移）");
+    registry.registerBool("r.render.noVsm", false, "旧 --no-vsm（决策 152 迁移）");
+    registry.registerBool("r.render.vsm", false, "旧 --vsm：请求 VSM，同时决定图集是否分配（决策 152 迁移）");
+    registry.registerBool("r.streaming.noOriginRebase", false, "旧 --no-origin-rebase（决策 152 迁移）");
 }
 
 void FirstApp::applyEngineCVars()
