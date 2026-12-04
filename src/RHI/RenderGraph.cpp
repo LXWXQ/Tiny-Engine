@@ -575,6 +575,10 @@ void RenderGraph::endFrame()
         Pass& pass = *prepared.pass;
         const VkCommandBuffer passCmd = prepared.cmd;
 
+        // P8-3：Pass 观察者（扩展点）。只读钩子，见 setPassObserver 的注释。
+        if (passObserver)
+            passObserver(pass.name.c_str(), true);
+
         // ②：本 pass 的标记。崩溃后 breadcrumbs 会把「最后到达的那个名字」
         // 打出来 —— 这比对着一个故障地址二分注释代码快得多。
         Breadcrumbs* crumbs = nullptr;
@@ -626,6 +630,9 @@ void RenderGraph::endFrame()
             if (crumbs != nullptr)
                 crumbs->endPass(passCmd, Breadcrumbs::slotFor(currentFrameSlot, pass.isCompute), pass.name.c_str());
         }   // P1-1：结束本 pass 的 GPU zone 作用域
+
+        if (passObserver)
+            passObserver(pass.name.c_str(), false);
 
         // ---- 5) 记录本 Pass 造成的最终状态，供下一个 Pass 推导屏障 ----
         const int32_t passIndex = prepared.passIndex;

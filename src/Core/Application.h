@@ -230,6 +230,8 @@ private:
 	GpuTimer gpuTimer;
 	RenderDocHook renderDoc;
 	GpuProfiler gpuProfiler;
+	// P8-3：视图扩展点。6 个钩子 + 注册期订阅（往链里插后处理/Pass）。
+	tiny::viewext::ExtensionRegistry viewExtensions;
 	ScreenshotCapture screenshotCapture;
 	bool screenshotAutoTarget = false;
 	bool diagnosticsFinalized = false;

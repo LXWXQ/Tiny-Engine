@@ -20,6 +20,7 @@
 #include "RHI/PipelineStats.h"
 #include "RHI/FrameStats.h"
 #include "RHI/StatRegistry.h"
+#include "Render/ViewExtension.h"
 #include "Render/GpuScene.h"
 #include "Render/SparsePageAllocator.h"
 #include "Render/VirtualShadowMap.h"
@@ -192,7 +193,64 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 		// 关着时面板只显示计数器，并在面板里注明原因。
 		diagnosticsOptions.gpuTiming ||
 			tiny::cvar::Registry::instance().getBool("r.ui.statPanel"));
+	// P8-3：调试用扩展（--viewext-trace）：把 6 个钩子的到达顺序打一遍，
+	// 并在 BeforePresent 订阅里真的插一个空 Pass —— 用来证明「注册期插入」这条路径通。
+	if (diagnosticsOptions.viewExtensionTrace)
+	{
+		class TraceExtension final : public tiny::viewext::IViewExtension
+		{
+		public:
+			const char* name() const override { return "trace"; }
+			int priority() const override { return -100; }
+			void beginFrame(RenderGraph&, tiny::RenderGraphBlackboard&) override
+			{
+				if (frames == 0)
+					std::cout << "[viewext] trace: beginFrame" << std::endl;
+				++frames;
+			}
+			void prePass(RenderGraph&, const char* passName) override
+			{
+				if (frames == 1)
+					std::cout << "[viewext] trace: prePass " << passName << std::endl;
+			}
+			void prePostProcess(RenderGraph&, tiny::RenderGraphBlackboard&) override
+			{
+				if (frames <= 2) std::cout << "[viewext] trace: prePostProcess (anchor TAA)" << std::endl;
+			}
+			void endFrame() override
+			{
+				if (frames == 1)
+					std::cout << "[viewext] trace: endFrame" << std::endl;
+			}
+		private:
+			uint64_t frames = 0;
+		};
+
+		viewExtensions.add(std::make_unique<TraceExtension>());
+		viewExtensions.subscribePostProcess("trace", tiny::viewext::Stage::BeforePresent,
+			[logged = false](RenderGraph& graph, tiny::RenderGraphBlackboard&) mutable
+			{
+				auto& probe = graph.addGraphicsPass("ExtProbe");
+				probe.execute([](VkCommandBuffer) {});
+				if (!logged)
+				{
+					logged = true;
+					std::cout << "[viewext] trace: inserted ExtProbe before Present" << std::endl;
+				}
+			}, 10, "trace-probe");
+	}
+
 	renderGraph->setGpuTimer(&gpuTimer);
+	// P8-3：Pass 观察者接到扩展注册表上（只读钩子；插入走 RenderPipeline::registerAll 的订阅）。
+	renderGraph->setPassObserver([this](const char* passName, bool preRecording)
+	{
+		if (renderGraph == nullptr || passName == nullptr)
+			return;
+		if (preRecording)
+			viewExtensions.prePass(*renderGraph, passName);
+		else
+			viewExtensions.postPass(*renderGraph, passName);
+	});
 
 	// P8-2：Pass 名自动成计时项 —— 计时器每收回一个 pass 就把名字交给注册表，
 	// 新增 Pass 不需要任何额外登记代码。
@@ -2378,6 +2436,8 @@ void FirstApp::registerEngineCVars()
 		"决策 136 复核（三）：把速度附件按 texelFetch 原样画出来（红/绿=xy，蓝=模长）");
     registry.registerBool("r.meshlet.lodDebug", false,
                           "每 30 帧打印 LOD 选择器的输入分布（叶子屏幕半径分位数 + 各层占比）");
+    registry.registerBool("r.ext.enabled", true,
+                          "视图扩展点（P8-3）：关掉后 6 个钩子与订阅全部不派发，用来量开销");
     registry.registerBool("r.stats.registry", true,
                           "统计注册表（P8-2）：关掉后 observe/accumulate 立即返回，用来量它的开销");
     registry.registerBool("r.ui.statPanel", false,
@@ -2437,6 +2497,7 @@ void FirstApp::applyEngineCVars()
 
     tiny::stats::Registry::instance().setEnabled(
         tiny::cvar::Registry::instance().getBool("r.stats.registry"));
+    viewExtensions.setEnabled(tiny::cvar::Registry::instance().getBool("r.ext.enabled"));
 }
 
 // 决策 130 复核：删掉 setCVar —— 它没有调用点（解析期 app 还没构造），而且只映射 3 个名字，
@@ -3917,11 +3978,25 @@ frameInfo.blackboard = &blackboard;
 
 // D-2：ImGui 面板在"黑板填好之后、Pass 注册之前"生成绘制列表。
 // 放在这个位置是为了让面板读到本帧载荷（曝光覆盖等），同时保持改动当帧生效。
+// P8-3：视图扩展点 —— setupView（相机/视图已定、Pass 尚未注册）与 beginFrame。
+// 目前 setupView 是只读通知：扩展改 ViewInfo 不会回写到相机，接多视图时再补回写路径。
+{
+	tiny::viewext::ViewInfo viewInfo{};
+	viewInfo.view = frameInfo.viewMatrix;
+	viewInfo.projection = frameInfo.projectionMatrix;
+	viewInfo.extent = vulkanSwapchain->getSwapChainExtent();
+	viewInfo.deltaSeconds = dt;
+	viewInfo.frameNumber = renderer->getFrameNumber();
+	viewExtensions.setupView(viewInfo);
+	viewExtensions.beginFrame(*renderGraph, renderGraph->getBlackboard());
+}
+
 imguiSystem->prepareDrawData(frameInfo);
-		renderPipeline.registerAll(*renderGraph, frameInfo);
+		renderPipeline.registerAll(*renderGraph, frameInfo, &viewExtensions);
 		// 渲染完成 -> 把这张交换链图像转入 PRESENT_SRC_KHR 供 present
 		renderGraph->presentTransition(renderResources->swapchainImages[frameInfo.swapchainImageIndex]);
 		renderGraph->endFrame();
+		viewExtensions.endFrame();   // P8-3：录制之后的收尾钩子
 
 		// P1-4：目标帧读回一张图到 staging buffer（present 之前）。
 		// 默认拍交换链（含 ImGui）；--screenshot-viewport 拍编辑器离屏视口（纯 3D）。
@@ -4038,6 +4113,10 @@ void FirstApp::finalizeDiagnostics()
 
     // T-10：每帧屏障条数与管线绑定 / 冗余绑定。这是 P0 度量基线的另一半 ——
     // 「屏障少 25%」「状态切换少 40%」这两个验收门槛都从这三行数字起算。
+    // P8-3：--viewext-list 打印扩展、订阅与 6 个钩子的调用计数。
+    if (diagnosticsOptions.viewExtensionList)
+        std::cout << viewExtensions.listReport() << std::flush;
+
     // P8-2：--stats-registry 把注册表整表打出来（HUD 之外的第二条读取路径）。
     if (diagnosticsOptions.statsRegistry)
     {

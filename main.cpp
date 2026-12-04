@@ -12,6 +12,7 @@
 #include "src/RHI/TextureBudget.h"
 #include "src/RHI/PipelineStats.h"
 #include "src/RHI/StatRegistry.h"
+#include "src/Render/ViewExtension.h"
 #include "src/RHI/RenderGraphAlias.h"
 #include "src/Render/Meshlet.h"
 #include "src/Render/MeshletAsset.h"
@@ -281,7 +282,28 @@ bool audioSpatialTest = false;
                 continue;
             }
         }
-        // P8-2：统计注册表。--stats-registry 打开「退出时导出整表」，面板走 r.ui.statPanel；
+        // P8-3：视图扩展点。--viewext-list 退出时打印扩展与钩子计数；--viewext-selftest 纯逻辑自检。
+if (arg == "--viewext-trace")
+{
+    diagOptions.viewExtensionTrace = true;
+    continue;
+}
+if (arg == "--viewext-list")
+{
+    diagOptions.viewExtensionList = true;
+    continue;
+}
+if (arg == "--viewext-selftest")
+{
+    tiny::viewext::ExtensionRegistry registry;
+    std::string report;
+    const bool ok = registry.selfTest(report);
+    std::fputs(report.c_str(), stdout);
+    std::printf("[viewext] %s | checks=8\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+// P8-2：统计注册表。--stats-registry 打开「退出时导出整表」，面板走 r.ui.statPanel；
         // 自检是纯逻辑（不碰 Vulkan），可以在这里直接跑完退出。
         if (arg == "--stats-registry")
         {

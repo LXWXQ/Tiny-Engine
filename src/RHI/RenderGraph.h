@@ -319,6 +319,14 @@ public:
     // 默认构建为此一处也不产生（零分支、零命令）。
     void setGpuTimer(GpuTimer* timer) { gpuTimer = timer; }
     void setGpuProfiler(GpuProfiler* profiler) { gpuProfiler = profiler; }
+
+    // P8-3：Pass 观察者。每个**实际执行**（未被剔除/关闭）的 Pass 录制前后各回调一次，
+    // 第二参数 true 表示「即将开始录制」。这里只能观察（统计、调试叠加、改设置），
+    // 不许 addGraphicsPass —— endFrame 正在遍历 passes，插 Pass 会动到 vector。
+    void setPassObserver(std::function<void(const char*, bool)> observer)
+    {
+        passObserver = std::move(observer);
+    }
     inline void onPassTimingBegin(VkCommandBuffer cmd, uint32_t passIndex, const char* name)
     {
 #ifdef TINY_ENABLE_GPU_TIMING
@@ -548,6 +556,7 @@ private:
 
     // P0-4：GPU 计时（nullptr = 关闭；编译期关闭时该指针恒为 nullptr）。
     GpuTimer* gpuTimer = nullptr;
+    std::function<void(const char*, bool)> passObserver;   // P8-3：见 setPassObserver
     GpuProfiler* gpuProfiler = nullptr;   // P1-1
     uint32_t currentFrameSlot = 0;
 

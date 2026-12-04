@@ -3,6 +3,7 @@
 #include "RHI/RenderGraph.h"
 #include "Core/AppEvents.h"
 #include "Core/EventBus.h"
+#include "Render/ViewExtension.h"   // P8-3：订阅在 Pass 注册阶段插入
 
 // 有序持有若干 IRenderPass，逐通道执行。
 // D-1(b) 起改为「注册进渲染图」，而不是各自录制命令。
@@ -57,10 +58,21 @@ public:
     // 让调用方显式控制这个时机，比"藏在成员析构顺序里"安全得多。
     void clearAll() { passes.clear(); }
 
-    // 把所有 Pass 注册进渲染图（渲染图内部按注册顺序执行）
-    void registerAll(RenderGraph& graph, FrameInfo& frameInfo)
+    // 把所有 Pass 注册进渲染图（渲染图内部按注册顺序执行）。
+    // P8-3：extensions 非空时，每个 Pass 注册前/后各派发一次订阅（锚点插入）——
+    // 此时渲染图还没开始遍历，扩展可以安全地 addGraphicsPass 插进链里。
+    void registerAll(RenderGraph& graph, FrameInfo& frameInfo,
+                     tiny::viewext::ExtensionRegistry* extensions = nullptr)
     {
-        for (auto& pass : passes) pass->addToGraph(graph, frameInfo);
+        for (auto& pass : passes)
+        {
+            const std::string passName = pass->getName();
+            if (extensions != nullptr)
+                extensions->beforePass(graph, graph.getBlackboard(), passName.c_str());
+            pass->addToGraph(graph, frameInfo);
+            if (extensions != nullptr)
+                extensions->afterPass(graph, graph.getBlackboard(), passName.c_str());
+        }
     }
 
     const std::vector<std::unique_ptr<IRenderPass>>& getPasses() const

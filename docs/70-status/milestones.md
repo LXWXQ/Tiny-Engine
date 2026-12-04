@@ -1154,3 +1154,11 @@ Requested 字段、`Diagnostics.h` 的六个字段；读侧只剩「注册表 + 
 - 命令行：`--stats-registry` 退出导出整表、`--stats-registry-selftest` 纯逻辑 8 checks。
 - 取舍记录：面板显示「上一帧」而非「本帧」—— 面板在 `prepareDrawData()` 构建时本帧计数尚未产生；第一版全 0 的截图留在 `build-ninja/passtime/arm146/statpanel.png`。
 - 开销：`r.stats.registry` 开/关的 `Geometry` 差 0.0022 ms（噪声内）；不带 `--gpu-timing` 时 `zero-overhead guard PASS | queryPool=0` 不变。
+
+## ④ 第三十五步：P8-3 第一步 —— 视图扩展点（6 钩子 + 注册期订阅）（2026-12-04，决策 147）
+
+`src/Render/ViewExtension.{h,cpp}` 落地：`IViewExtension` 6 个只读观察钩子（`setupView`/`beginFrame`/`prePass`/`postPass`/`prePostProcess`/`endFrame`）+ `subscribePostProcess` 注册期订阅（4 个 `Stage` 映射到 `Lighting/TAA/Present` 三个锚点的前/后）。`RenderGraph` 多一个 `setPassObserver` 只读回调，`RenderPipeline::registerAll` 在每段前后调 `beforePass/afterPass`，`r.ext.enabled` 一键关闭。
+
+验证：`--viewext-selftest` 8 组 16 条断言 PASS；真实帧循环 `prePass=450 / postPass=450 / prePostProcess=30`（30 帧）；`--viewext-trace` 插的 `ExtProbe` 落在 `SunFlare` 与 `Present` 之间且真的被录制；开销在噪声内；`Validation 0/0`。
+
+没做完的：P8-3 第二步（胶片颗粒，验收 ≤ 2 文件）卡在资源 —— `hdrScene`/`taaOutput`/`taaHistory` 全被占用，同 Pass 读写同一纹理是非法 feedback loop，需要扩展自建 RT + Present 输入置换（或先做不落像素的扩展演示）。

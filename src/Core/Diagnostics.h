@@ -79,6 +79,10 @@ namespace diag
         bool statsFrame = false;
 // P8-2：退出时打印统计注册表整表（新增的数字不用再单独加开关）。
 bool statsRegistry = false;
+    // P8-3：--viewext-list 打印扩展注册表（扩展、订阅、钩子计数）。
+    bool viewExtensionList = false;
+    // P8-3：--viewext-trace 挂一个只记账的调试扩展，验证 6 个钩子与注册期插入真的在跑。
+    bool viewExtensionTrace = false;
 
         // P4 第零步：阴影 Pass 每级联 GPU 时间戳（CSM 基线尺子）。关闭时不建
         // query pool，零开销守卫会核对 queryCount == 0。

@@ -6180,3 +6180,43 @@ P8-2 的计划原文是「stat 注册表：Pass 名自动成计时项，计数�
 2. **帧边界位置是被读回时序决定的**，不是「帧开头就行」：GPU 计时样本在 `renderer->beginFrame` 里落地，清空必须抢在它前面。
 3. **类型不能从名字推断**：第一版 `observe()` 一律登记成 `Timer`，导出表里 16 个计数器全标着 `timer` —— 数据是对的、标签是错的，这种错在 HUD 上看起来只是分组奇怪，很容易漏。
 4. 新文件靠 `GLOB_RECURSE`（`CMakeLists.txt:116`）自动进构建，但要确认 `.obj` 真的出现在 `build-ninja/CMakeFiles/tiny_core.dir/Release/src/RHI/StatRegistry.cpp.obj`；`ninja: no work to do` 不代表新文件被编进去了。
+
+## 决策 147：P8-3 第一步 —— 视图扩展点（6 个钩子 + 注册期订阅），把「往链里插一段」从 Application.cpp 搬出去
+
+**日期**：2026-12-04
+**阶段**：P8（工具与工程化），`docs/80-roadmap/ue-borrowing-plan.md` §2.14 / §3 的 P8-3
+**前情**：plan §2.14 借的是 UE 的 `ISceneViewExtension`，但明确「不抄 19 个钩子全量」。P8-3 要的是三件事：一个能挂特性的扩展接口、一组在帧内固定位置触发的钩子、一个「往渲染链里插一段」的订阅入口。此前任何新特性都要改 `src/Core/Application.cpp` 的 `render()` + `RenderPipeline::registerAll` + `RenderGraph`，加一个后效应段要动 4~6 个文件。
+
+### 做法
+
+新增 `src/Render/ViewExtension.{h,cpp}`（`namespace tiny::viewext`），把「扩展」拆成两类接入方式：
+
+1. **只读观察钩子**（`IViewExtension` 的 6 个虚函数）：`setupView(ViewInfo&)`（每帧一次，给视锥/矩阵/尺寸）、`beginFrame(graph, board)`、`prePass(graph, passName)`、`postPass(graph, passName)`、`prePostProcess(graph, board)`（后处理锚点，缺省 `TAA`）、`endFrame()`。这些钩子在 `RenderGraph::endFrame` 的 pass 遍历中触发，**只允许看和改设置，不允许 `addGraphicsPass`**（在那里加 Pass 会让正在遍历的 vector 重分配）。
+2. **注册期订阅**（`subscribePostProcess(owner, Stage, callback, priority, description)`）：4 个 `Stage`（`AfterBasePass` / `BeforeTAA` / `AfterTAA` / `BeforePresent`）各映射到「某个 Pass 之前/之后」的锚点（`kStageAnchors[] = {{"Lighting", After}, {"TAA", Before}, {"TAA", After}, {"Present", Before}}`），由 `ExtensionRegistry::beforePass/afterPass` 在 `RenderPipeline::registerAll` 里调用 —— 那时还没开始建图，**可以自由插 Pass**。
+
+`ExtensionRegistry` 还提供：按 `priority` 稳定排序的扩展与订阅、`find/listReport`、`setEnabled/enabled`（CVar `r.ext.enabled`，关掉后 6 个钩子与订阅全部不派发）、`setPostProcessAnchor`、以及 7 个计数器的快照 `counters()`。
+
+### 验证
+
+1. `--viewext-selftest`（纯逻辑）：8 组 16 条断言 —— 优先级顺序、`find` 命中/未命中、空订阅与无回调被拒、越界 `Stage` 被拒、`Stage`→锚点映射、订阅按 priority 稳定排序、`clearSubscriptions` 只清指定 owner、停用不派发、启用后计数递增、锚点可改且空值被忽略。输出 `[viewext] PASS | checks=8`，exit 0。
+2. `--viewext-list --selftest 30`（真实帧循环）：`[viewext] hooks setupView=30 beginFrame=30 prePass=450 postPass=450 prePostProcess=30 endFrame=30` —— 450 = 15 个 Pass × 30 帧，`prePostProcess` 每帧恰好 1 次，`setupView`/`beginFrame`/`endFrame` 每帧 1 次。
+3. `--viewext-trace`（调试扩展，文件内 `TraceExtension`）：打印钩子到达顺序，并在 `BeforePresent` 订阅里真的插一个空 Pass `ExtProbe` —— 实际输出确认 `prePass … TAA → SunFlare → **ExtProbe** → Present → PresentTransition`，即插入位置正确且该 Pass 真的被执行（`prePass ExtProbe` 出现在遍历里）。
+4. 无回归：`--cvar-selftest` 27/0 + `[legacy] 别名表 PASS | aliases=9`；`--meshlet-cull-selftest` PASS；`--selftest 30` → `[Validation] errors=0 warnings=0`、`zero-overhead guard PASS`。
+5. 开销 A/B（`-Scenario default -Runs 4`）：`r.ext.enabled=0` → Geometry `1.2923 ms`；`=1` → `1.2895 ms`（差在噪声内；每次 Pass 两次回调，450 次/帧）。
+
+### 代价
+
+- 每帧多 450 次函数调用与一次 vector 遍历（实测噪声内）；代码 +约 470 行（含自检）。
+- `RenderGraph` 多一个 `setPassObserver` 回调（`GpuTimer` 之后第二个观察者，同一个遍历点）。
+- 只覆盖「渲染链上的插入点」，不覆盖资源置换：见下。
+
+### 没做完的部分（P8-3 第二步，已记入 backlog）
+
+plan 的 P8 验收是「实现一个新的后处理特性（如胶片颗粒），改动文件数 ≤ 2」。本轮只做完钩子与订阅层。**卡点是资源**：`Resources` 里没有空闲的 HDR 目标 —— `hdrScene` 被 TAA 读、`taaOutput` 被 Bloom/Present 读、`taaHistory` 两槽被 TAA ping-pong；而同一个 Pass 里读写同一张纹理是非法的 feedback loop。因此第二步必须在两者中选一条：要么给扩展「自建 RT（`Device` + `RenderGraph::createTexture`）+ 让 Present 的输入可被 blackboard 替换」，要么先做一个不落像素的扩展演示（统计/HUD 类）。前者的文件数取决于 `PresentPass` 是否已经通过 blackboard 取输入，需要先查。
+
+### 教训
+
+1. **「钩子里能不能改图」必须写进接口注释**：`prePass` 在遍历中触发，那里 `addGraphicsPass` 会让 vector 失效；把「插段」这件事挪到注册期订阅是唯一稳的做法。
+2. **成员名不能与访问器同名**：`bool enabled;` + `bool enabled() const` 直接编不过（`C2365`/`C2659`），改成 `enabledFlag`。
+3. **lambda 形参要写全限定名**：`subscribePostProcess` 的 lambda 在全局命名空间里写成 `RenderGraphBlackboard&` 会报 `C2061 语法错误: 标识符 "RenderGraphBlackboard"`，正确写法是 `tiny::RenderGraphBlackboard&`（`RenderGraph` 在全局可见，不需要限定）。这个错看起来像「头文件没包含」，实际是名字查找。
+4. 空 Pass 也可能被执行（本轮 `ExtProbe` 没有任何附件、没有读写，仍然进了录制循环）—— 所以「插进去了」可以只靠 `prePass` 日志证明，不必先造一张纹理。

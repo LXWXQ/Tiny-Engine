@@ -947,3 +947,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 截图 | `build-ninja/passtime/arm146/statpanel4.png`（面板展开、真实数值；`statpanel.png`/`statpanel2.png` 是折叠与全 0 的两版失败记录） |
 
 ⇒ 「加一个数字」从「改结构体 + 改面板 + 改自检」降到「一行 observe/accumulate」。
+
+### ④ 第三十五步：P8-3 第一步 —— 视图扩展点（6 钩子 + 注册期订阅）（2026-12-04，决策 147）
+
+| 项 | 结果 |
+|------|------|
+| 自检 | `--viewext-selftest` → `[viewext] PASS \| checks=8`（8 组 16 条断言） |
+| 真实帧循环 | `[viewext] hooks setupView=30 beginFrame=30 prePass=450 postPass=450 prePostProcess=30 endFrame=30`（450 = 15 Pass × 30 帧） |
+| 注册期插入 | `--viewext-trace` 在 `BeforePresent` 插 `ExtProbe`，遍历顺序 `TAA → SunFlare → ExtProbe → Present → PresentTransition`，`prePass ExtProbe` 真的出现在录制里 |
+| 开关 | CVar `r.ext.enabled`（缺省 true），关掉后 6 个钩子与订阅全部不派发 |
+| 开销 | `r.ext.enabled=0` Geometry `1.2923 ms` vs `=1` `1.2895 ms`（噪声内） |
+| 回归 | `--cvar-selftest` 27/0、`[legacy] aliases=9` PASS、`--meshlet-cull-selftest` PASS、`--selftest 30` → `Validation errors=0 warnings=0` |
+| 未做 | P8-3 第二步（胶片颗粒 ≤ 2 文件）卡在「没有空闲 HDR 目标」，需扩展自建 RT + Present 输入置换，已记 backlog |
