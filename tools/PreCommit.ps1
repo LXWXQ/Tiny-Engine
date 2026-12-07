@@ -56,13 +56,15 @@ $fastSteps = @(
 
 $engineSteps = @(
     (New-Step -Name "cvar" -File $exe -Arguments @("--cvar-selftest") -Description "CVar registry + legacy flag alias table"),
+    (New-Step -Name "effects" -File $exe -Arguments @("--dump-effects-selftest") -Description "effect registry (R1 B20)"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
     (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),
     (New-Step -Name "distfield" -File $exe -Arguments @("--distance-field-selftest") -Description "distance-field bake + sample (decision 156)"),
     (New-Step -Name "cli-parser" -File $exe -Arguments @("--cli-parser-selftest") -Description "CLI table-driven parse + help table parity (decision 152)"),
     (New-Step -Name "viewext" -File $exe -Arguments @("--viewext-selftest") -Description "view extensions (P8-3)"),
     (New-Step -Name "meshlet-cull" -File $exe -Arguments @("--meshlet-cull-selftest") -Description "meshlet cull CPU/GPU parity"),
-    (New-Step -Name "selftest" -File $exe -Arguments @("--selftest", "30", "--hidden") -Description "30-frame render self test + validation layers")
+    (New-Step -Name "selftest" -File $exe -Arguments @("--selftest", "30", "--hidden") -Description "30-frame render self test + validation layers"),
+    (New-Step -Name "effect-golden" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "CheckEffectGoldens.ps1"), "-BuildDir", $BuildDir, "-Config", $Config) -Description "every registered effect owns an ON/OFF golden pair (R1 B20)")
 )
 
 $buildStep = New-Step -Name "build" -File "cmd" -Arguments @("/c", ("call ""C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"" >nul && ninja -C " + $BuildDir + " -f build-" + $Config + ".ninja")) -Description "incremental " + $Config + " build"

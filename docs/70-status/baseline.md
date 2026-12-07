@@ -1238,3 +1238,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 证据 | 四种触发条件全部 exit 0 |
 | 金标 | p7 四条重基线（决策 170 的云关生效导致画面变化）；全量 `cases=26 passed=26 failed=0` |
 | 债务 | 关闭 TD-26 |
+
+### ④ 第五十九步：效果面板骨架 + 效果注册表（2026-12-07，决策 172）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | R1：B19 面板骨架 + B20 效果注册表 —— 特效工具系统的 W0 地基 |
+| 新增 | `src/Render/EffectRegistry.{h,cpp}`（10 条内置效果）、`src/Editor/panels/EffectPanelBase.h`、`tools/CheckEffectGoldens.ps1` |
+| 改造 | `MaterialPanel` 派生骨架 + `SetMaterialCommand`；CLI `--dump-effects` / `--dump-effects-selftest`；`Golden.ps1 -AutoEffectCases`；`PreCommit` 增加 `effects` / `effect-golden` |
+| 读数 | `[effects] selfTest PASS | effects=10`；注册表导出 10 行（exit 0） |
+| 金标 | 26 → **38** 条（p9 新增 12 条 on/off，全部由注册表生成；运动模糊无 CVar 故不生成） |
+| 门禁 | `PreCommit -Mode Standard` steps 10 → 12 |
+| 下一步 | R2：B23 统计与预算面板（读同一份注册表的 `budgetMs`） |

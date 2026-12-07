@@ -1,6 +1,7 @@
 #include "Core/CliParser.h"
 #include "Render/DistanceField.h"
 
+#include "Render/EffectRegistry.h"
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
 #include "Core/CVarConsole.h"
@@ -313,6 +314,18 @@ if (arg == "--viewext-selftest")
         {
             diagOptions.statsRegistry = true;
             continue;
+        }
+        if (arg == "--dump-effects")
+        {
+            diagOptions.dumpEffects = true;
+            continue;
+        }
+        if (arg == "--dump-effects-selftest")
+        {
+            std::string report;
+            const bool ok = tiny::EffectRegistry::instance().selfTest(report);
+            std::fputs(report.c_str(), ok ? stdout : stderr);
+            return ok ? 0 : 1;
         }
         if (arg == "--stats-registry-selftest")
         {

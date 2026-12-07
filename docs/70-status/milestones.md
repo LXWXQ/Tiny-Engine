@@ -1343,3 +1343,9 @@ A3 色彩分级把 present 阶段从「ACES 硬编码」变成「三档 tonemap 
 ## 第五十八步：金标全绿（决策 171）
 
 p7 那 4 条「稳定失败」其实不是拍不到图，而是拍到了图、进程却以 `0xC0000005` 退出——`Screenshot.ps1` 只看退出码，于是截图成功也判失败。二分到「只要烘过可见度体积就崩」之后，根因是 `SkyOcclusionDebugExtension` 的析构漏释放了决策 165 新增的 `DistanceFieldGpu`：这个扩展按约定比设备活得久，成员析构发生在 VMA allocator 销毁之后，`vmaDestroyBuffer` 直接打空。补一行 `(void)gpuField.release();` 之后，四种触发条件全部 exit 0，p7 四条金标重基线后全量 `cases=26 passed=26 failed=0`——项目第一次金标全绿。
+
+### 第五十九步：效果系统的第一层地基（2026-12-07，决策 172）
+
+R1 没有加任何新画面效果，它做的是「以后加效果不用再改三处」。效果注册表把 id、组件、CVar（含反向开关的 on/off 值）、Pass 名、1080p 预算、金标名收成一张表：`--dump-effects` 导出这张表，`Golden.ps1 -AutoEffectCases` 按它生成 on/off 金标用例（26 → 38 条），`PreCommit` 的 `effect-golden` 步骤再回来核对「注册过就必须有金标」——第一次运行就抓出注册表里一条不存在的 CVar（运动模糊）。
+
+编辑器侧，`EffectPanelBase` 提供开关 / 预算 / 预设入口 / A-B / 重置五件套，`MaterialPanel` 先改成派生它并把参数修改包成 `SetMaterialCommand`，撤销栈第一次能看见面板操作。预算行直接读统计注册表里同名 Pass 的均值与峰值，为后面的 B23（统计与预算面板）留好了数据通路。

@@ -13,6 +13,7 @@ param(
     [int]$Frame = 40,
     [switch]$KeepEngineConfig,
     [switch]$PrepareAssets,
+    [switch]$AutoEffectCases,
     [switch]$ListCases,
     [string]$VulkanSdk = $env:VULKAN_SDK
 )
@@ -97,6 +98,46 @@ $cases = [ordered]@{
         @{ Name = "p9-view-unlit";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=4", "--set", "r.render.unlit=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
     )
 }
+
+# R1 B20：效果注册表 -> 金标用例。注册表是唯一权威，这里不再手写一份。
+# 每条注册过的效果生成 <id>-on / <id>-off 两条用例；没有独立 CVar 的效果
+# （fog / clouds / sun，只由组件控制）跳过 —— 它们的开关金标在组件级用例里。
+function Merge-AutoEffectCases {
+    $engineExe = Join-Path $repoRoot (Join-Path $BuildDir (Join-Path $Config "TinyEngine.exe"))
+    if (-not (Test-Path -LiteralPath $engineExe)) {
+        throw "missing $engineExe (build TinyEngine before using -AutoEffectCases)"
+    }
+    $dumpArgs = @("--scene", "tools\scenes\showcase\showcase.scene.json",
+                  "--set", "r.render.noWater=true", "--selftest", "2", "--dump-effects")
+    $dumpOut = @(& $engineExe @dumpArgs 2>&1 | ForEach-Object { "$_" })
+    $added = 0
+    foreach ($line in $dumpOut) {
+        if ($line -notmatch '^\[effects\] id=') { continue }
+        $id = if ($line -match 'id=(\S+)') { $Matches[1] } else { "" }
+        $cvar = if ($line -match 'cvar=(\S+)') { $Matches[1] } else { "-" }
+        $on = if ($line -match ' on=(\S+)') { $Matches[1] } else { "" }
+        $off = if ($line -match ' off=(\S+)') { $Matches[1] } else { "" }
+        if ([string]::IsNullOrWhiteSpace($id) -or $cvar -eq "-" -or $cvar -eq "") { continue }
+        $base = @("--set", "r.render.noWater=true")
+        if ($cvar -eq "r.render.noWater") { $base = @() }
+        foreach ($pair in @(@("on", $on), @("off", $off))) {
+            if ([string]::IsNullOrWhiteSpace($pair[1])) { continue }
+            $extra = @($base) + @("--set", ($cvar + "=" + $pair[1]))
+            $cases["p9"] = @($cases["p9"]) + @(@{
+                Name = ("p9-effect-" + $id + "-" + $pair[0])
+                Scene = "tools\scenes\showcase\showcase.scene.json"
+                Camera = "0,3.6,-14,0,0"
+                Extra = $extra
+                MaxMean = 1.0
+                MaxOver8 = 0.5
+            })
+            $added += 1
+        }
+    }
+    Write-Host ("[golden] auto effect cases: {0}" -f $added)
+}
+
+if ($AutoEffectCases) { Merge-AutoEffectCases }
 
 function Show-Cases {
     foreach ($phase in $cases.Keys) {

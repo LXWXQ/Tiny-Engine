@@ -1,5 +1,7 @@
 #include "Editor/panels/MaterialPanel.h"
 
+#include "Editor/Commands.h"
+#include "Editor/CommandStack.h"
 #include "Editor/EditorState.h"
 #include "Scene/Components.h"
 #include "Scene/Scene.h"
@@ -7,6 +9,8 @@
 #include <imgui.h>
 
 #include <glm/glm.hpp>
+
+#include <memory>
 
 namespace editor
 {
@@ -25,25 +29,35 @@ const char* alphaModeLabel(AlphaMode mode)
     return "Opaque";
 }
 
+MaterialSnapshot snapshotOf(const Material& material)
+{
+    MaterialSnapshot snapshot;
+    snapshot.baseColor = material.baseColorFactor;
+    snapshot.metallic = material.metallicFactor;
+    snapshot.roughness = material.roughnessFactor;
+    snapshot.alphaCutoff = material.alphaCutoff;
+    snapshot.alphaMode = static_cast<int>(material.alphaMode);
+    return snapshot;
+}
+
+bool sameSnapshot(const MaterialSnapshot& a, const MaterialSnapshot& b)
+{
+    return a.baseColor == b.baseColor
+        && a.metallic == b.metallic
+        && a.roughness == b.roughness
+        && a.alphaCutoff == b.alphaCutoff
+        && a.alphaMode == b.alphaMode;
+}
+
 } // namespace
 
-void MaterialPanel::draw(EditorState& state)
+void MaterialPanel::drawBody(EditorState& state)
 {
-    if (!visible)
-        return;
-    ImGui::SetNextWindowSize(ImVec2(320.0f, 320.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(name(), &visible))
-    {
-        ImGui::End();
-        return;
-    }
-
     Scene* scene = state.services.scene;
     const entt::entity entity = state.selection.primary();
     if (scene == nullptr || entity == entt::null)
     {
         ImGui::TextDisabled("Select an entity with a material.");
-        ImGui::End();
         return;
     }
 
@@ -52,7 +66,6 @@ void MaterialPanel::draw(EditorState& state)
     if (materialComp == nullptr || !materialComp->material)
     {
         ImGui::TextDisabled("Selected entity has no material.");
-        ImGui::End();
         return;
     }
 
@@ -61,6 +74,9 @@ void MaterialPanel::draw(EditorState& state)
     ImGui::Text("Entity: %s", nameComp != nullptr ? nameComp->name.c_str() : "(unnamed)");
     ImGui::Text("Material: %s", material.name.empty() ? "(unnamed)" : material.name.c_str());
     ImGui::Separator();
+
+    // R1：整帧只产生一条命令 —— 先记 before，控件直接写 Material，最后比较后推命令。
+    const MaterialSnapshot before = snapshotOf(material);
 
     // 这些值写进 Material，由 DescriptorManager 每帧重写材质描述符后生效。
     ImGui::ColorEdit4("Base color", &material.baseColorFactor.x);
@@ -83,6 +99,10 @@ void MaterialPanel::draw(EditorState& state)
                                             : AlphaMode::OPAQUE_MODE;
     }
 
+    const MaterialSnapshot after = snapshotOf(material);
+    if (!sameSnapshot(before, after))
+        state.commands.execute(std::make_unique<SetMaterialCommand>(registry, entity, before, after, scene));
+
     ImGui::Separator();
     ImGui::TextDisabled("Texture slots (assigned / default)");
     const auto slot = [](const char* label, bool assigned)
@@ -96,8 +116,6 @@ void MaterialPanel::draw(EditorState& state)
     slot("AO", static_cast<bool>(material.aoMap));
     ImGui::TextDisabled("Slot: %u", materialComp->materialSetIndex);
     ImGui::TextDisabled("Alpha mode: %s", alphaModeLabel(material.alphaMode));
-
-    ImGui::End();
 }
 
 } // namespace editor

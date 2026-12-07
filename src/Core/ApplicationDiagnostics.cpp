@@ -4,6 +4,7 @@
 #include "Application.h"
 #include "CVar.h"
 
+#include "Render/EffectRegistry.h"
 // Win32 文件对话框（编辑器 Open/Save 用）。
 // 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
 // WIN32_LEAN_AND_MEAN 必须在 windows.h 之前定义，NOMINMAX 防止 min/max 宏
@@ -567,6 +568,10 @@ void FirstApp::finalizeDiagnostics()
         std::cout << viewExtensions.listReport() << std::flush;
 
     // P8-2：--stats-registry 把注册表整表打出来（HUD 之外的第二条读取路径）。
+    // R1 B20：效果注册表整表（纯 CPU 数据，放在注册表打印前面）。
+    if (diagnosticsOptions.dumpEffects)
+        tiny::EffectRegistry::instance().dump();
+
     if (diagnosticsOptions.statsRegistry)
     {
         const auto& entries = tiny::stats::Registry::instance().entries();

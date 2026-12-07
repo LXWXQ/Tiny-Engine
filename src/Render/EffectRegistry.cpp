@@ -1,0 +1,125 @@
+#include "Render/EffectRegistry.h"
+
+#include <cstdio>
+#include <sstream>
+
+namespace tiny
+{
+
+namespace
+{
+
+// 现有效果的内置表。新增效果时**在这里加一行**，然后按任务书 §2.3 的 8 步补齐。
+const EffectDescriptor kBuiltinEffects[] = {
+    { "bloom",      "Bloom",        "scene.bloom",     "r.render.noBloom",  "false", "true",  "Bloom",      0.35f, true },
+    { "ssao",       "SSAO",         "scene.ssao",      "r.render.noSsao",   "false", "true",  "SSAO",       0.25f, true },
+    { "ssr",        "SSR",          "scene.ssr",       "r.render.noSsr",    "false", "true",  "SSR",        0.45f, true },
+    { "taa",        "TAA",          "scene.taa",       "r.render.noTaa",    "false", "true",  "TAA",        0.20f, true },
+    { "water",      "Water",        "scene.water",     "r.render.noWater",  "false", "true",  "Water",      0.90f, true },
+    { "fog",        "Fog volume",   "scene.fog",       "",                  "",      "",      "FogVolume",  1.10f, true },
+    { "clouds",     "Clouds",       "scene.clouds",    "",                  "",      "",      "Cloud",      2.50f, true },
+    { "sun",        "Sun flare",    "scene.sun",       "",                  "",      "",      "SunFlare",   0.12f, true },
+    // 运动模糊没有独立 CVar（只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关），
+    // 所以这条没有 on/off 值：自动生成用例会跳过它（decision 172 的 effect-golden 步骤也会跳过）。
+    { "motion",     "Motion blur",  "scene.motionBlur","",                  "",      "",      "TAA",      0.30f, false },
+    { "grade",      "Tonemap",      "",                "r.grade.tonemap",   "1",     "0",     "Present",    0.20f, true },
+};
+
+} // namespace
+
+EffectRegistry& EffectRegistry::instance()
+{
+    static EffectRegistry registry;
+    return registry;
+}
+
+EffectRegistry::EffectRegistry()
+{
+    effects.reserve(sizeof(kBuiltinEffects) / sizeof(kBuiltinEffects[0]));
+    for (const EffectDescriptor& descriptor : kBuiltinEffects)
+        effects.push_back(descriptor);
+}
+
+bool EffectRegistry::add(const EffectDescriptor& descriptor)
+{
+    if (descriptor.id.empty())
+        return false;
+    if (find(descriptor.id) != nullptr)
+        return false;
+    effects.push_back(descriptor);
+    return true;
+}
+
+const EffectDescriptor* EffectRegistry::find(const std::string& id) const
+{
+    for (const EffectDescriptor& descriptor : effects)
+    {
+        if (descriptor.id == id)
+            return &descriptor;
+    }
+    return nullptr;
+}
+
+void EffectRegistry::dump() const
+{
+    std::printf("[effects] count=%zu\n", effects.size());
+    for (const EffectDescriptor& descriptor : effects)
+    {
+        std::printf("[effects] id=%s label=%s component=%s cvar=%s on=%s off=%s pass=%s budget=%.2f enabled=%d golden=p9-effect-%s\n",
+            descriptor.id.c_str(),
+            descriptor.label.c_str(),
+            descriptor.componentType.empty() ? "-" : descriptor.componentType.c_str(),
+            descriptor.cvar.empty() ? "-" : descriptor.cvar.c_str(),
+            descriptor.onValue.empty() ? "-" : descriptor.onValue.c_str(),
+            descriptor.offValue.empty() ? "-" : descriptor.offValue.c_str(),
+            descriptor.passName.empty() ? "-" : descriptor.passName.c_str(),
+            static_cast<double>(descriptor.budgetMs),
+            descriptor.enabledByDefault ? 1 : 0,
+            descriptor.id.c_str());
+    }
+}
+
+bool EffectRegistry::selfTest(std::string& report) const
+{
+    std::ostringstream out;
+    bool ok = true;
+    std::size_t index = 0;
+    for (const EffectDescriptor& descriptor : effects)
+    {
+        ++index;
+        if (descriptor.id.empty() || descriptor.label.empty())
+        {
+            out << "  [" << index << "] FAIL: id/label is empty\n";
+            ok = false;
+            continue;
+        }
+        if (descriptor.budgetMs <= 0.0f)
+        {
+            out << "  [" << index << "] " << descriptor.id << " FAIL: budget must be > 0\n";
+            ok = false;
+        }
+        if (!descriptor.cvar.empty() && descriptor.cvar.rfind("r.", 0) != 0)
+        {
+            out << "  [" << index << "] " << descriptor.id << " FAIL: cvar must start with r.\n";
+            ok = false;
+        }
+        if (!descriptor.cvar.empty() && (descriptor.onValue.empty() || descriptor.offValue.empty()))
+        {
+            out << "  [" << index << "] " << descriptor.id << " FAIL: cvar without on/off value\n";
+            ok = false;
+        }
+        for (std::size_t other = 0; other < index - 1; ++other)
+        {
+            if (effects[other].id == descriptor.id)
+            {
+                out << "  [" << index << "] " << descriptor.id << " FAIL: duplicate id\n";
+                ok = false;
+            }
+        }
+    }
+    out << "[effects] selfTest " << (ok ? "PASS" : "FAIL") << " | effects=" << effects.size() << "\n";
+    report = out.str();
+    return ok;
+}
+
+} // namespace tiny

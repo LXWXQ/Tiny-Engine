@@ -7159,3 +7159,36 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 - 崩溃点在 `[PipelineCache] 已保存` 之后，看起来像收尾清理问题，实际是成员析构顺序，`--selftest` 里弹 VMA 断言对话框是同一批症状的伴生现象。
 
 **教训**：把「退出码非 0」当成第一现场证据；`CAPTURE-FAIL` 与「像素不一致（`[diff] FAIL`）」是两种完全不同的失败，前者要查进程、后者才查画面。
+
+## 决策 172：R1 —— 效果面板骨架 + 效果注册表（特效工具系统的地基）
+
+**背景**：M1 之后效果越加越多（仓库里 26 个 `src/Render/*Pass.cpp`、48 个着色器、12 个场景组件），但「开关叫什么、1080p 预算多少、对应的金标是哪条」散落在 CVar 注册、Pass 实现、`tools/Golden.ps1` 三处。新增一个效果要改三处，漏了金标没人发现；B9 材质面板还在直接写 `Material`，撤销栈里看不到面板操作（任务书 §7 的「面板改动不可撤销」）。R1 就是把这份元数据收成一处。
+
+**做法**：
+- `src/Render/EffectRegistry.{h,cpp}`：`struct EffectDescriptor { id, label, componentType, cvar, onValue, offValue, passName, budgetMs, enabledByDefault }` + 内置表 10 条（bloom / ssao / ssr / taa / water / fog / clouds / sun / motion / grade）。`dump()` 打机器可读行 `[effects] id=… component=… cvar=… on=… off=… pass=… budget=… golden=p9-effect-<id>`；`selfTest()` 校验 id 唯一、`budget > 0`、cvar 以 `r.` 开头且必须成对给出 on/off 值。
+- CLI：`--dump-effects`（退出报告阶段打整表）、`--dump-effects-selftest`（纯逻辑，早退），沿用 `--stats-registry` 的写法。
+- `src/Editor/panels/EffectPanelBase.h`（header-only 基类）：开关按注册表的 `cvar/onValue/offValue` 读写（面板不发明开关名）、预算行同时显示统计注册表里同名 Pass 的均值/峰值、预设入口（B21 接入前只有 Default）、A/B 记录与切回（复用 `captureSceneComponentSnapshot` / `applySceneComponentSnapshot`）、重置组件；派生类只实现 `drawBody()`。
+- `MaterialPanel` 改为派生自该骨架，参数修改包成 `SetMaterialCommand`（`before/after` 快照）进撤销栈。
+- `tools/Golden.ps1 -AutoEffectCases`：跑一次 `--dump-effects` 解析注册表，自动生成 `p9-effect-<id>-on` / `-off` 用例（带独立 CVar 的 6 个效果 → 12 条）；`tools/CheckEffectGoldens.ps1` + `PreCommit` 新步骤 `effects`（注册表自检）与 `effect-golden`（每条注册效果都必须有 on/off 金标文件）。
+
+**读数**：
+
+| 项 | 值 |
+|---|---|
+| 注册表自检 | `[effects] selfTest PASS | effects=10` |
+| 注册表导出 | `[effects] count=10` + 10 行标配字段（exit 0） |
+| 金标用例 | 26 → **38**（新增 12 条 p9-effect-*：6 个带独立 CVar 的效果 × on/off） |
+| PreCommit | steps 10 → **12**（`effects`、`effect-golden`） |
+| 绘制预算 | bloom 0.35 / ssao 0.25 / ssr 0.45 / taa 0.20 / water 0.90 / fog 1.10 / clouds 2.50 / sun 0.12 / motion 0.30 / grade 0.20 ms |
+
+**坑**：
+- `r.render.noWater` 这类**反向开关**必须用 on/off 值表达（on=`false`），生成器不能靠猜；否则自动生成的「on」用例其实是关掉的画面。
+- `--dump-effects` 只在退出报告阶段打印，所以自动生成用例必须真跑一次引擎（`--selftest 2` 是最快的合法参数）。
+- `tools/Golden.ps1` 的 `$cases` 是字面量数组：**注释不能夹在两个元素之间**，否则会把紧随其后的那条用例一起吞掉（M1 时丢过两条）。
+- 面板里直接写组件属性会让撤销栈缺记录；`MaterialPanel` 必须包 `SetMaterialCommand`，A/B 快照这类「非编辑动作」则明确不进撤销栈。
+
+**教训**：把「每个效果都要有金标」写成机器检查（`effect-golden` 步骤），比写在文档里的约定可靠；注册表的价值不在面板，而在它成了金标生成与门禁的共同输入。第一次跑自动生成就抓出注册表自己的一处错：我按习惯给运动模糊写了 `r.render.noMotionBlur`，但仓库里**根本没有这条 CVar**（运动模糊只有 `scene.motionBlur` 组件 + 帧内 `setMotionBlurMatrix`），两条用例直接 `CAPTURE-FAIL exit=1`。
+
+**验证**：`--dump-effects-selftest` exit 0；`tools\Golden.ps1 -AutoEffectCases -ListCases` 列出 38 条；全量 diff `cases=38 passed=38 failed=0 elapsed=102.8s RESULT: PASS`；`tools\CheckEffectGoldens.ps1` 输出 `PASS | effects=10 cases=12 missing=0`；`PreCommit -Mode Standard` 12 步全过。
+
+**限制（明确不做）**：A/B 快照不进撤销栈；预设库（B21）尚未接入，预设下拉目前只有 Default 一档。
