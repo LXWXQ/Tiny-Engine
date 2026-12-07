@@ -683,6 +683,32 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.vegetationTreeColor = vegetation->treeColor;
         settings.vegetationTrunkColor = vegetation->trunkColor;
     }
+
+    // 决策 170：上面每段只在 enabled == true 时才改 settings，enabled == false 时什么都不做 ——
+    // 于是场景文件里「关掉水面/云/雾/太阳/阴影」会被 engine.json 的默认值覆盖，只有 --set 才管用
+    // （用户实测：scene.water.enabled=false 后水面照样在画）。这里补上显式的关闭分支。
+    if (const auto* shadows = registry.try_get<SceneShadowsComponent>(settingsEntity); shadows != nullptr && !shadows->enabled)
+        settings.shadowEnabled = false;
+    if (const auto* bloom = registry.try_get<SceneBloomComponent>(settingsEntity); bloom != nullptr && !bloom->enabled)
+        settings.bloomEnabled = false;
+    if (const auto* ssao = registry.try_get<SceneSsaoComponent>(settingsEntity); ssao != nullptr && !ssao->enabled)
+        settings.ssaoEnabled = false;
+    if (const auto* ssr = registry.try_get<SceneSsrComponent>(settingsEntity); ssr != nullptr && !ssr->enabled)
+        settings.ssrEnabled = false;
+    if (const auto* motionBlur = registry.try_get<SceneMotionBlurComponent>(settingsEntity); motionBlur != nullptr && !motionBlur->enabled)
+        settings.motionBlurEnabled = false;
+    if (const auto* taa = registry.try_get<SceneTaaComponent>(settingsEntity); taa != nullptr && !taa->enabled)
+        settings.taaEnabled = false;
+    if (const auto* water = registry.try_get<SceneWaterComponent>(settingsEntity); water != nullptr && !water->enabled)
+        settings.waterEnabled = false;
+    if (const auto* fog = registry.try_get<SceneFogComponent>(settingsEntity); fog != nullptr && !fog->enabled)
+        settings.fogEnabled = false;
+    if (const auto* clouds = registry.try_get<SceneCloudsComponent>(settingsEntity); clouds != nullptr && !clouds->enabled)
+        settings.cloudEnabled = false;
+    if (const auto* sun = registry.try_get<SceneSunComponent>(settingsEntity); sun != nullptr && !sun->enabled)
+        settings.sunEnabled = false;
+    if (const auto* vegetation = registry.try_get<SceneVegetationComponent>(settingsEntity); vegetation != nullptr && !vegetation->enabled)
+        settings.vegetationEnabled = false;
 }
 
 } // namespace scene

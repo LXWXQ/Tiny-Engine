@@ -594,6 +594,14 @@ void GeometrySystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout,
         throw std::runtime_error("GeometrySystem: pipeline layout failed!");
 }
 
+void GeometrySystem::recreatePipelines()
+{
+    // 决策 169：线框档切档 / 面板「重建管线」按钮都走这里。
+    // 管线在创建时就把多边形模式写死，所以只能重建；调用方必须在帧首、
+    // 命令缓冲未开始录制之前调用（vkDeviceWaitIdle 之后）。
+    createPipelines();
+}
+
 void GeometrySystem::createPipelines()
 {
     PipelineConfigInfo config{};

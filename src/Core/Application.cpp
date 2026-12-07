@@ -354,6 +354,13 @@ scene->init(*vulkanDevice, renderer->getCommandPool(), *descriptorManager,
 	{
 		scene->resetSceneComponentsFromSettings();
 	}
+	else
+	{
+		// 决策 170：上面 `getSettings() = loadedSettings` 把 buildFromDescription 里按文件
+		// 组件算出来的设置整段覆盖掉了（组件还留着文件值，设置却变回 engine.json）——
+		// 于是场景文件里关掉水/云/雾完全没用，只有 --set 才管用。这里按组件重新推导一次。
+		scene->syncSceneSettings();
+	}
 	// B-03: --terrain-test enables the GPU-vs-CPU selection parity mirror.
 	scene->getSettings().terrainGpuSelectionSelfTest = diagnosticsOptions.terrainTest;
 	if (hasCamera)

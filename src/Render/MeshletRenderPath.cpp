@@ -10,6 +10,7 @@
 
 #include "AssetPaths.h"  // TINY_SHADER_DIR：构建期生成，指向编译后的 .spv 目录
 #include "Render/MeshletRenderPathInternal.h"
+#include "Core/CVar.h"
 #include "Core/FrameInFlight.h"
 #include "RHI/GBuffer.h"  // GBufferFormat：管线附件格式必须与几何 pass 一致
 
@@ -742,7 +743,17 @@ namespace tiny::meshletrender
 
         VkPipelineRasterizationStateCreateInfo raster{};
         raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        // 决策 169（TD-29 的一部分）：meshlet 装配也吃 B1 线框开关。
+        // 这条管线只在初始化时建一次，所以切档仍要重启进程（GeometrySystem 可以热重建）。
+        bool fillModeNonSolid = false;
+        {
+            VkPhysicalDeviceFeatures availableFeatures{};
+            vkGetPhysicalDeviceFeatures(physicalDevice, &availableFeatures);
+            fillModeNonSolid = availableFeatures.fillModeNonSolid == VK_TRUE;
+        }
+        const bool meshletWireframe =
+            tiny::cvar::Registry::instance().getBool("r.render.wireframeView") && fillModeNonSolid;
+        raster.polygonMode = meshletWireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
         raster.cullMode = VK_CULL_MODE_NONE;
         raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
         raster.lineWidth = 1.0f;

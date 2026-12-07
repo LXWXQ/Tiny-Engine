@@ -271,6 +271,12 @@ void FirstApp::initEditor()
         viewportRequestFrame = viewportDebounceClock;
     };
 
+    // 决策 169：管线重建只置位，帧首统一重建（不能在 UI 构建期做）。
+    services.requestPipelineRebuild = [this]()
+    {
+        pendingPipelineRebuild = true;
+    };
+
     // 视口纹理的 ImGui 句柄。按 frame slot 各一张，因为两帧在飞时
     // 第 N+1 帧写视口会覆盖 GPU 仍在采样的第 N 帧内容。
     services.getViewportTextureId = [this](uint32_t frameSlot) -> ImTextureID

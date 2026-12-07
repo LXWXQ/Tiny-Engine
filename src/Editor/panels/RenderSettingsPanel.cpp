@@ -149,7 +149,7 @@ void RenderSettingsPanel::draw(EditorState& state)
     ImGui::Separator();
     drawPresets(state, *scene);
     ImGui::Separator();
-    drawViewModes();
+    drawViewModes(state);
     ImGui::Separator();
     drawCatalog(state, *scene);
     ImGui::Spacing();
@@ -667,22 +667,22 @@ void RenderSettingsPanel::drawPresets(EditorState& state, Scene& scene)
     }
 }
 
-void RenderSettingsPanel::drawViewModes()
+void RenderSettingsPanel::drawViewModes(EditorState& state)
 {
-    // B1：视口显示模式。0=Lit 1=Wireframe 2=Depth 3=Normals。
+    // B1：视口显示模式。0=Lit 1=Wireframe 2=Depth 3=Normals 4=Unlit 5=AO（决策 169 补第六档）。
     // 线框是 VK_POLYGON_MODE_LINE，只能在建管线时决定：命令行 --set 首帧生效，
     // 编辑器里切换需要对已建管线做重建（面板上有提示，不再是「写了没人读」的假开关）。
     tiny::cvar::Registry& registry = tiny::cvar::Registry::instance();
-    static const char* kViewModes[] = { "Lit", "Wireframe", "Depth", "Normals", "Unlit" };
+    static const char* kViewModes[] = { "Lit", "Wireframe", "Depth", "Normals", "Unlit", "AO" };
 
     ImGui::TextDisabled("B1 视口显示模式");
     int mode = registry.getInt("r.debug.view");
-    if (mode < 0 || mode > 4)
+    if (mode < 0 || mode > 5)
         mode = 0;
     ImGui::SetNextItemWidth(240.0f);
     if (ImGui::BeginCombo("##view_mode", kViewModes[mode]))
     {
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             const bool selected = (i == mode);
             if (ImGui::Selectable(kViewModes[i], selected))
@@ -698,6 +698,16 @@ void RenderSettingsPanel::drawViewModes()
                 ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    // 决策 169：线框的多边形模式在建管线时写死，切档后引擎会在下一帧开头自动重建；
+    // 这个按钮是给「改完着色器想立刻看到效果」用的手动入口。
+    if (ImGui::Button("重建管线"))
+    {
+        if (state.services.requestPipelineRebuild)
+            state.services.requestPipelineRebuild();
+        else
+            state.notifySuccess("当前运行模式没有提供管线重建回调");
     }
     ImGui::SameLine();
     if (ImGui::Button("命令行等价"))

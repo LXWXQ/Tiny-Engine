@@ -48,15 +48,16 @@ std::vector<PresetDefinition> buildPresets()
     PresetDefinition noon;
     noon.label = "Noon";
     noon.adjustments = {
-        { "scene.sun", "intensity", floatValue(18.0f) },
+        { "scene.sun", "intensity", floatValue(20.0f) },
         { "scene.sun", "color", colorValue(1.00f, 0.96f, 0.90f) },
         { "scene.sun", "angularRadius", floatValue(0.8f) },
-        { "scene.environment", "exposure", floatValue(1.00f) },
-        { "scene.environment", "lightIntensity", floatValue(1.00f) },
+        { "scene.environment", "exposure", floatValue(0.95f) },
+        { "scene.environment", "lightIntensity", floatValue(0.95f) },
         { "scene.environment", "lightColor", colorValue(1.00f, 0.98f, 0.95f) },
         { "scene.shadows", "strength", floatValue(0.85f) },
-        { "scene.fog", "density", floatValue(0.0002f) },
-        { "scene.clouds", "coverage", floatValue(0.35f) },
+        // 决策 169：把四套预设的云量/雾距拉开，否则正午与阴天两两差异只有 6%。
+        { "scene.fog", "density", floatValue(0.00012f) },
+        { "scene.clouds", "coverage", floatValue(0.25f) },
         // 决策 167：预设包含光方向。只有颜色的"预设"没有意义 ——
         // 阴影朝向就是光照的一部分，四套预设必须能从阴影方向上看出来。
         { "scene.environment", "lightDirection", vec3Value(0.35f, 1.0f, 0.25f) },
@@ -69,11 +70,11 @@ std::vector<PresetDefinition> buildPresets()
         { "scene.sun", "intensity", floatValue(12.0f) },
         { "scene.sun", "color", colorValue(1.00f, 0.62f, 0.30f) },
         { "scene.sun", "angularRadius", floatValue(1.8f) },
-        { "scene.environment", "exposure", floatValue(1.15f) },
-        { "scene.environment", "lightIntensity", floatValue(0.70f) },
+        { "scene.environment", "exposure", floatValue(1.20f) },
+        { "scene.environment", "lightIntensity", floatValue(0.66f) },
         { "scene.environment", "lightColor", colorValue(1.00f, 0.80f, 0.62f) },
         { "scene.shadows", "strength", floatValue(0.72f) },
-        { "scene.fog", "density", floatValue(0.0006f) },
+        { "scene.fog", "density", floatValue(0.0007f) },
         { "scene.clouds", "coverage", floatValue(0.50f) },
         // 低角度侧光：仰角约 10°，长阴影。
         { "scene.environment", "lightDirection", vec3Value(1.0f, 0.18f, 0.35f) },
@@ -83,17 +84,17 @@ std::vector<PresetDefinition> buildPresets()
     PresetDefinition overcast;
     overcast.label = "Overcast";
     overcast.adjustments = {
-        { "scene.sun", "intensity", floatValue(2.5f) },
+        { "scene.sun", "intensity", floatValue(2.0f) },
         { "scene.sun", "color", colorValue(0.72f, 0.76f, 0.82f) },
         { "scene.sun", "angularRadius", floatValue(3.0f) },
-        { "scene.environment", "exposure", floatValue(1.05f) },
-        { "scene.environment", "lightIntensity", floatValue(1.35f) },
+        { "scene.environment", "exposure", floatValue(1.10f) },
+        { "scene.environment", "lightIntensity", floatValue(1.45f) },
         { "scene.environment", "lightColor", colorValue(0.80f, 0.84f, 0.90f) },
         { "scene.shadows", "strength", floatValue(0.30f) },
-        { "scene.fog", "density", floatValue(0.0012f) },
-        { "scene.clouds", "coverage", floatValue(0.85f) },
+        { "scene.fog", "density", floatValue(0.0022f) },
+        { "scene.clouds", "coverage", floatValue(0.95f) },
         // 阴天：光接近天顶、略偏，阴影几乎没有方向性。
-        { "scene.environment", "lightDirection", vec3Value(0.2f, 1.0f, 0.6f) },
+        { "scene.environment", "lightDirection", vec3Value(0.15f, 1.0f, 0.75f) },
     };
     presets.push_back(overcast);
 

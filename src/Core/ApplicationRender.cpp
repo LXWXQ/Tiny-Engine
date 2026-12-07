@@ -905,6 +905,25 @@ void FirstApp::update(float dt)
 			createEditorViewportTextures(pendingEditorViewportExtent);
 	}
 
+	// 决策 169：B1 线框档切档 / 面板「重建管线」按钮。
+	// 多边形模式在建管线时就写死了，切档只能重建；这里在帧首、命令缓冲尚未录制时做，
+	// 所以 vkDeviceWaitIdle 是安全的（UI 构建期调用会死锁）。
+	{
+		const bool wireframeNow =
+			tiny::cvar::Registry::instance().getBool("r.render.wireframeView");
+		if (pendingPipelineRebuild || wireframeNow != lastWireframePipelineMode)
+		{
+			lastWireframePipelineMode = wireframeNow;
+			pendingPipelineRebuild = false;
+			if (geometryPassPtr != nullptr)
+			{
+				vkDeviceWaitIdle(vulkanDevice->getDevice());
+				geometryPassPtr->getGeometrySystem()->recreatePipelines();
+				std::cout << "[Pipelines] rebuilt | wireframe=" << (wireframeNow ? 1 : 0) << "\n";
+			}
+		}
+	}
+
 	if (editorLayer)
 		editorLayer->beginFrame(dt, false);
 

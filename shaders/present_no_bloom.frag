@@ -21,6 +21,8 @@ layout(set = 1, binding = 1) uniform sampler2D worldPosTex;
 layout(set = 1, binding = 2) uniform sampler2D velocityTex;
 // B1：G-Buffer 法线（世界空间，.a = 1 表示参与 SSAO；地形写 0）。
 layout(set = 1, binding = 3) uniform sampler2D normalTex;
+// 决策 169（B1 第六档）：SSAO 结果（单通道，线性过滤足够做可视化）。
+layout(set = 1, binding = 4) uniform sampler2D aoTex;
 
 layout(push_constant) uniform Push {
     float exposure;
@@ -141,6 +143,15 @@ vec3 GradeHdr(vec3 hdrColor, vec2 uv)
     {
         vec3 n = normalize(texture(normalTex, uv).xyz);
         return clamp(n * 0.5 + 0.5, 0.0, 1.0);
+    }
+
+    // B1：AO 可视化（4.5 < debugView < 5.5）：直接看 SSAO 的遮蔽值，越暗越遮。
+    if (pc.debugView > 4.5 && pc.debugView < 5.5)
+    {
+        // SSAO 的遮蔽通常只在接触处明显（开阔场景大部分是 1.0），
+        // 这里用指数把接近 1 的值压白、把接触阴影拉黑，才看得清。
+        float ao = clamp(texture(aoTex, uv).r, 0.0, 1.0);
+        return vec3(pow(ao, 6.0));
     }
 
     vec3 color = ApplyWhiteBalance(hdrColor);

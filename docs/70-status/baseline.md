@@ -1215,3 +1215,14 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | p6 资产 | `tools/GenerateLargeScene.py` 每顶点写 `vt`（平铺 8×8）+ 四段式面 + `normalMap` + `albedoMap`；资产用 `PrepareGoldenAssets.ps1 -Force` 重建（≈160 MB） |
 | 金标 | 26 条 `passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL）；p5/p6/p8/p9 因法线贴图全局生效而重基线，p7 用 `git checkout --` 保住 |
 | 编辑器 | `TinyEditor.exe` 重建（5212672 字节 / 14:46:50），白屏消失；截图确认完整 UI（菜单、工具条、Create、Assets 8 个模型、视口、Inspector+Render、Console、命令栏），状态栏 `377 FPS · 2.65 ms`，自检全 PASS |
+
+### ④ 第五十七步：场景组件成为渲染设置的唯一权威（2026-12-07，决策 170）
+
+| 项 | 读数 |
+|---|---|
+| 根因 | `buildFromDescription()` 按文件写了组件并 `syncSceneSettings()`，但紧接着 `Application.cpp:347 scene->getSettings() = loadedSettings;` 把设置整段覆盖回 `engine.json`；且 `syncSceneSettings()` 只有 `enabled == true` 分支，关不掉功能 |
+| 修法 | `Application.cpp` 在「文件写过组件」分支补 `else { scene->syncSceneSettings(); }`；`SceneComponents.cpp` 末尾补 11 条显式关闭分支（shadows/bloom/ssao/ssr/motionBlur/taa/water/fog/clouds/sun/vegetation） |
+| 证据 | 展示场景（`scene.water.enabled=false` + `scene.clouds.enabled=false`）修后不再打印 `[Cloud] first draw` / `[Water] first draw`；PNG 3 241 715 B → 1 537 042 B；与水/云在画时的差 `mean 65.20 / >8 75.60%` |
+| 向后兼容 | `--set r.render.noWater=true` 仍然有效（旧 CVar 保留），只是不再是唯一途径 |
+| 金标 | 重基线 13 条（p9 七 + p5 两 + p8 三 + p6 一），因为这些场景文件本来就写着「云关 / 雾关」；重基线后 `cases=26 passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL） |
+| 债务 | 关闭 TD-28（`scene.water.enabled=false` 无效） |

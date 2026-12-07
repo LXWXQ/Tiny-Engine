@@ -315,6 +315,12 @@ private:
 	// 每帧递增的计数器，仅用于视口尺寸防抖。
 	uint64_t viewportDebounceClock = 0;
 
+	// 决策 169：管线重建请求（面板按钮 / 线框档切换）。
+	// UI 层只置位，真正重建在 update() 帧首做 —— 那里命令缓冲还没开始录制。
+	bool pendingPipelineRebuild = false;
+	// 上一次建管线时的线框档，用来发现「用户切了档」。
+	bool lastWireframePipelineMode = false;
+
 	bool suppressAutoSave = false;
 	// F2-a：流送世界。streamingWorldEntity 是 TerrainStreamingComponent 的持有者，
 	// 换成坐标后 Scene::refreshStreamingTerrain 会按它增删 chunk 实体。

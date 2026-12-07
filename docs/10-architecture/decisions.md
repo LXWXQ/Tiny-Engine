@@ -7094,3 +7094,40 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 **验证**：`tools\Golden.ps1` diff 模式 `cases=26 passed=22 failed=4`（4 条为 TD-26）；p6 六条与 `p9-view-wireframe`/`p9-view-depth`/`p9-view-unlit` 0 差；聚光/方向光/编辑器三项均有实拍截图。三道静态门禁见提交记录。
 
 **仍待处理**：①`resources/Texture/normal.jpg` 近似平面法线（三通道 std≈1.2），p6 的法线细节实际靠 albedo 贴图补足，要更细的接缝检出仍需换素材（已记 tech-debt）；②`MeshletRenderPath` 的手写管线仍固定 `VK_POLYGON_MODE_FILL`，线框档不覆盖它；③Directional 只取「第一盏启用的方向光」，多盏方向光的行为需要在面板上说明或加警告。。
+
+## 决策 170：场景组件成为渲染设置的唯一权威（关掉水/云/雾真的生效）
+
+**背景**
+用户反复反馈「改了场景文件，画面什么都不变」：把 `scene.water.enabled` / `scene.clouds.enabled` 写成 `false`，水面与云照样在画，只有 `--set r.render.noWater=true` 才管用。上一轮（决策 166）只修了「载入后 `resetSceneComponentsFromSettings()` 把文件组件抹回配置」这一半，没修另一半。
+
+**根因（链条）**
+1. `Scene::buildFromDescription()`（`src/Scene/SceneDescription.cpp:802-826`）确实按文件写了一轮组件，末尾还调了 `syncSceneSettings()`。
+2. 但紧接着 `src/Core/Application.cpp:347` 又执行 `scene->getSettings() = loadedSettings;` —— 把刚按文件推导出来的设置**整段覆盖**回 `engine.json`。组件里还是文件值，设置里已经是配置值，两边从此不一致，而渲染只读设置。
+3. `scene::syncSceneSettings()`（`src/Scene/SceneComponents.cpp:473`）每段都是 `if (组件存在 && enabled)` 才写设置，`enabled == false` 时什么都不做 —— 即使再同步一次也关不掉功能。
+
+**做法**
+1. `src/Core/Application.cpp`：`if (!sceneFileAuthoredComponents) resetSceneComponentsFromSettings();` 之后补 `else { scene->syncSceneSettings(); }`，让「文件写了组件」的场景在配置覆盖之后再按组件推导一次设置。
+2. `src/Scene/SceneComponents.cpp`：`syncSceneSettings()` 末尾补 11 条显式关闭分支（shadows / bloom / ssao / ssr / motionBlur / taa / water / fog / clouds / sun / vegetation）——组件存在且 `enabled == false` 时把对应 `settings.*Enabled` 置 `false`。语义从「组件只是开关的上限」变成「组件就是开关」。
+
+**读数（`showcase.scene.json` 的 `scene.water.enabled=false` + `scene.clouds.enabled=false`，同一机位 `0,3.6,-14,0,0`）**
+| 状态 | 关键日志 | PNG 体积 | 与水/云在画时的差 |
+| 修前（不传 `--set r.render.noWater`） | `[Cloud] first draw coverage=0.64 base=800`、`[Water] first draw` | 3 241 715 B | — |
+| 只传 `--set r.render.noWater=true` | 云仍在（`[Cloud] first draw`） | 2 569 885 B | mean 16.81 / >8 43.44% |
+| 修后（什么都不传） | **没有** `[Cloud] first draw` / `[Water] first draw` | 1 537 042 B | mean 65.20 / >8 75.60% |
+
+**金标影响**：`tools\Golden.ps1` 由「4 条 p7 CAPTURE-FAIL + 16 PASS」变为需要重基线 13 条（p9 七条 + p5 两条 + p8 三条 + p6 一条），因为这些场景文件本来就写着「云关 / 雾关」，旧金标锁的是「忽略文件、用配置默认」的错误画面。重基线后 `cases=26 passed=22 failed=4`（4 条为 TD-26）。
+
+**坑**
+1. 只改 `syncSceneSettings()` 没用 —— 因为设置随后被 `getSettings() = loadedSettings` 覆盖，必须先定位这条覆盖语句。
+2. `[Cloud] first draw coverage=…` 这类首帧日志是判断「组件到底有没有生效」的最快证据：它打出的是 0.64（配置默认）而不是文件里的 0.45，直接说明组件没被用上。
+3. `sceneComponentsAuthored` 有两处来源（`src/Editor/SceneSerializer.cpp:270` 解析文件、`src/Scene/SceneDescription.cpp:199` 抓取快照），排查时要确认走的是哪一处，否则会误判成「文件没写组件」。
+4. PowerShell here-string 里写 C++ 片段时，制表符缩进会在传输中变形，按行号/按行内容匹配（`line.strip()`）比按多行字面量匹配可靠。
+
+**教训**
+1. 「A 覆盖 B」的 bug 往往有两层：先把 B 写对，再被 A 抹掉；只修一层会得到「日志对了、画面没变」。
+2. 组件同步函数用「只有 enabled 才写」的写法等于把「关闭」交给默认值，一旦默认值与文件相反就必然失效；同步函数必须能表达「关」。
+3. 金标大面积变化不一定是回归：先问「旧金标锁的是不是错的行为」，再决定重基线还是修代码。
+
+**验证**：`tools\Golden.ps1` diff `cases=26 passed=22 failed=4`；`showcase` 三种状态读数见上表；`--set r.render.noWater=true` 这条旧开关仍然有效（保留向后兼容）。
+
+**仍待处理**：`r.render.noWater` / `--no-water` 现在与组件开关并存，语义重复，建议后续统一成「组件权威、CVar 只做覆盖」并在 CLI 文档里写明优先级。

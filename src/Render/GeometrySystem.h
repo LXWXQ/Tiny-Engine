@@ -107,6 +107,10 @@ public:
     VkPipelineLayout getPipelineLayout() const { return pipelineLayout; }
     // A2：反射通道要自己的剔除，它得拿到 SceneGpuBatch 在渲染通道之外先跑一遍 compute。
     SceneGpuBatch* getSceneGpuBatch() const { return sceneGpuBatch; }
+    // 决策 169：B1 线框档切档要立刻生效 —— 管线在创建时写死多边形模式，只能重建。
+    // 内部复用 createPipelines()（那里用 make_unique 赋值，旧管线会被析构销毁）。
+    // 调用方必须在帧首、命令缓冲未开始录制时调用。
+    void recreatePipelines();
 
 private:
     void createPipelineLayout(VkDescriptorSetLayout globalSetLayout,

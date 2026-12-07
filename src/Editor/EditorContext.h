@@ -153,6 +153,11 @@ struct EngineServices
     // 编辑器不直接碰 swapchain / G-Buffer，只表达意图。
     std::function<void()> requestRenderTargetResize;
 
+    // 决策 169：请求引擎重建图形管线。B1 线框档的多边形模式在创建管线时就写死了，
+    // 面板切档或改完着色器后想立刻看到效果，只能重建。调用是异步的：引擎在下一帧
+    // 开头（命令缓冲未录制时）统一做，UI 构建期不会 vkDeviceWaitIdle。
+    std::function<void()> requestPipelineRebuild;
+
     // 把引擎日志推给编辑器控制台。
     std::function<void(const std::string&)> pushLog;
 

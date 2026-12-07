@@ -43,7 +43,8 @@ private:
 
     // A2 / B3：光照预设下拉 + A/B 对比；B1：视口显示模式。
     void drawPresets(EditorState& state, Scene& scene);
-    void drawViewModes();
+    // 决策 169：B1 六档（多一档 AO 可视化）+ 「重建管线」按钮（线框切档要重建管线才生效）。
+    void drawViewModes(EditorState& state);
 
     // B3 的 A/B 快照：按下「记录 A」时抓走全部场景组件值，按「切回 A」时整批写回。
     std::vector<scene::ComponentRecord> abSnapshot_;
