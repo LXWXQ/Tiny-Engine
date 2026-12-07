@@ -194,6 +194,28 @@ struct FogVolumeComponent
     glm::mat4 localMatrix() const;
 };
 
+// 灯光（A1）：把「场景里能摆灯」变成数据，而不是 48 个 CVar 里的压力场。
+//
+// 与萤火虫/压力场的区别：那是渲染侧的程序化光源，这里是**可作者化**的实体组件 ——
+// 位置取实体 WorldTransform 的平移，所以父节点、动画、预制体全部免费跟随。
+//
+// type：0 = Point（当前唯一完整支持的路径）、1 = Spot、2 = Directional。
+// Spot / Directional 只存参数，渲染侧暂按 Point 处理（GpuPointLight 现在是 32 字节，
+// 方向锥要扩到 64 字节并同步 lighting.frag，见 scene-fx-editor-plan.md 的 A1 步骤）。
+struct LightComponent
+{
+    bool enabled = true;
+    int type = 0;
+    glm::vec4 color{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float intensity = 6.0f;
+    // 影响半径（米）。lighting.frag 里 0 会回退到 30，所以这里不许填 0。
+    float radius = 8.0f;
+    // 阴影开关。点光源阴影还没接（阴影只有方向光 + VSM），先留参数给面板。
+    bool castShadow = false;
+    float spotAngleDegrees = 45.0f;
+    float spotSoftness = 0.35f;
+};
+
 // 粒子上限压力测试（M1-C3 前置测量）：在真实的 particleSystem 代码路径上
 // 填满 kMaxParticlesTotal 个粒子，测量每帧积分成本，并单独测量发射成本。
 // 只做测量不做断言（耗时随机器变化），返回 false 表示连基本不变量都不成立。

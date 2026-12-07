@@ -362,6 +362,10 @@ static_cast<int>(renderExtent.height));
 			return false;
 		};
 
+		// A1：灯表每帧重建 —— 场景灯（LightComponent）与萤火虫共用同一份，
+		// 所以清空必须放在两条来源之前，而不是只在萤火虫分支里清。
+		lightSources.clear();
+
 		// 萤火虫：区域内 N 个有形状、有颜色的光源。形状走 ParticlePass 的 billboard，
 		// 光照仍走 LightSources —— 两边用同一份采样，光点与它照亮的地面才对得上。
 		if (diagnosticsOptions.fireflies > 0 && particlePassPtr != nullptr)
@@ -383,7 +387,6 @@ static_cast<int>(renderExtent.height));
 			fireflies.update(fireflyClock);
 
 			// 光照：萤火虫自己带半径与亮度，直接转成点光源。
-			lightSources.clear();
 			std::vector<ParticleInstance> fireflyInstances;
 			fireflyInstances.reserve(fireflies.size());
 			for (const FireflySample& sample : fireflies.samples())
@@ -409,6 +412,39 @@ static_cast<int>(renderExtent.height));
 		{
 			particlePassPtr->setExtraInstances({});
 		}
+
+// A1 灯光实体化：场景里带 LightComponent 的实体每帧转成点光源。
+// 位置取 WorldTransform 的平移 —— 父节点、动画、预制体都免费跟随；
+// 还没有世界矩阵（刚加的实体）就退回本地平移，保证 Inspector 里加完就亮。
+if (tiny::cvar::Registry::instance().getBool("r.light.local"))
+{
+entt::registry& lightRegistry = scene->getRegistry();
+uint32_t sceneLightCount = 0;
+for (auto [entity, light] : lightRegistry.view<scene::LightComponent>().each())
+{
+// type 只支持 Point：Spot/Directional 的锥体要 GpuPointLight 扩到 64 字节，
+// 在那之前按 Point 处理会把一盏聚光灯变成整圈漫射，反而更误导。
+if (!light.enabled || light.type != 0 || light.intensity <= 0.0f)
+continue;
+
+glm::vec3 position(0.0f);
+if (lightRegistry.all_of<WorldTransformComponent>(entity))
+position = glm::vec3(
+lightRegistry.get<WorldTransformComponent>(entity).matrix[3]);
+else if (lightRegistry.all_of<TransformComponent>(entity))
+position = lightRegistry.get<TransformComponent>(entity).getTranslation();
+
+lightSources.addPointLight(position, light.radius, glm::vec3(light.color),
+light.intensity);
+++sceneLightCount;
+}
+
+if (sceneLightCount != loggedSceneLights)
+{
+loggedSceneLights = sceneLightCount;
+std::cout << "[Lights] scene | applied=" << sceneLightCount << std::endl;
+}
+}
 
 if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 		{

@@ -282,6 +282,8 @@ private:
 	bool taaClassicKernel = false;
 	// P2-6：灯数只在与上一次打印不同时打一行，避免每帧刷屏。
 	uint32_t loggedAppliedLights = 0xFFFFFFFFu;
+	// A1：场景灯（LightComponent）数量变化时才打印，避免刷屏。
+	uint32_t loggedSceneLights = 0xFFFFFFFFu;
 	double updateMsAccum = 0.0;
 	double renderMsAccum = 0.0;
 	uint32_t profiledFrames = 0;

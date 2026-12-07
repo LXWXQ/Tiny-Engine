@@ -1079,6 +1079,43 @@ void registerFeatureComponents(ComponentRegistry& registry)
               "steps", "Steps", &FogVolumeComponent::steps,
               1, 32, "每像素光线步数；越大越平滑，也越贵", 0.5f) },
         fogOptions));
+
+    // 灯光（A1）：走通用组件注册，序列化 / Inspector / 撤销 / 预制体全部免费。
+    // requiresTransform = true：位置来自世界矩阵平移，没有 Transform 就没有灯。
+    scene::ComponentOptions lightOptions;
+    lightOptions.requiresTransform = true;
+    lightOptions.description =
+        "可放置的点光源：位置跟随实体 Transform（含父节点与动画）。"
+        "type 的 Spot / Directional 目前只保存参数，渲染按 Point 处理。";
+    registry.add(makeComponentDescriptor<LightComponent>(
+        "light.point", "灯光 (Light)", "光照",
+        { makeBoolProperty<LightComponent>(
+              "enabled", "Enabled", &LightComponent::enabled,
+              "关闭后这盏灯不参与光照，保留所有设置"),
+          withEnumOptions(makeIntProperty<LightComponent>(
+                              "type", "Type", &LightComponent::type, 0, 2,
+                              "0=Point 1=Spot 2=Directional；Spot/Directional 暂按 Point 处理", 0.2f),
+                          { "Point", "Spot", "Directional" }),
+          makeColorProperty<LightComponent>(
+              "color", "Color", &LightComponent::color,
+              "灯的颜色；alpha 不参与计算"),
+          makeFloatProperty<LightComponent>(
+              "intensity", "Intensity", &LightComponent::intensity, 0.0f, 200.0f,
+              "亮度；6 大约是桌面台灯的观感", 0.05f),
+          makeFloatProperty<LightComponent>(
+              "radius", "Radius (m)", &LightComponent::radius, 0.25f, 200.0f,
+              "影响半径（米）；0 会被着色器回退成 30，所以最小 0.25", 0.1f),
+          makeBoolProperty<LightComponent>(
+              "castShadow", "Cast Shadow", &LightComponent::castShadow,
+              "点光源阴影还没接（阴影目前只覆盖方向光），参数先留给面板"),
+          makeFloatProperty<LightComponent>(
+              "spotAngleDegrees", "Spot Angle (deg)", &LightComponent::spotAngleDegrees,
+              1.0f, 89.0f, "聚光外锥半角；Spot 类型用，暂未参与渲染", 0.2f),
+          makeFloatProperty<LightComponent>(
+              "spotSoftness", "Spot Softness", &LightComponent::spotSoftness,
+              0.0f, 1.0f, "0=硬边 1=很软；Spot 类型用，暂未参与渲染", 0.005f) },
+        lightOptions));
+
 }
 
 void registerFeatureSystems(SystemScheduler& scheduler)

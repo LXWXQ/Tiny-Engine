@@ -488,6 +488,9 @@ registry.registerInt("r.p7.volumeBuildCompare", 0, 0, 1, "P7 探针：GPU 建 SD
 registry.registerFloat("r.p7.volumeFollowForward", 0.5f, 0.0f, 1.0f, "P7 探针：跟随中心相对眼睛沿视线前移的比例（× 半径）");
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
+    // A1（scene-fx-editor-plan）：场景灯（LightComponent）开关。
+    registry.registerBool("r.light.local", true,
+                          "场景灯：把带 LightComponent 的实体每帧转成点光源（A1）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
     registry.registerBool("r.meshlet.perCluster", false,
                           "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");

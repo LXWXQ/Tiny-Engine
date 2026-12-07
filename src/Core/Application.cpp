@@ -317,6 +317,7 @@ scene->init(*vulkanDevice, renderer->getCommandPool(), *descriptorManager,
 
 	// --scene：用场景文件替换默认内容。放在 init 之后、配置应用之前，
 	// 这样场景里的相机 / 设置仍会被 main 传进来的配置与 --camera 覆盖。
+	bool sceneFileAuthoredComponents = false;
 	if (!diagnosticsOptions.scenePath.empty())
 	{
 		scene::SceneDescription description;
@@ -334,8 +335,10 @@ scene->init(*vulkanDevice, renderer->getCommandPool(), *descriptorManager,
 		}
 		else
 		{
+			sceneFileAuthoredComponents = description.sceneComponentsAuthored;
 			std::cout << "[Scene] 已载入场景文件 " << diagnosticsOptions.scenePath
-				<< "（" << description.entities.size() << " 个实体）\n";
+				<< "（" << description.entities.size() << " 个实体，"
+				<< description.sceneComponents.size() << " 个场景组件）\n";
 		}
 	}
 
@@ -344,7 +347,13 @@ scene->init(*vulkanDevice, renderer->getCommandPool(), *descriptorManager,
 	scene->getSettings() = loadedSettings;
 	// 场景级组件（阴影 / Bloom / 雾…）是渲染设置的场景内副本；
 	// 配置只在 Scene 构造后到这里才可用，所以要在这里重建一次。
-	scene->resetSceneComponentsFromSettings();
+	// A13：场景文件里明确写过 sceneComponents 时，文件就是权威（buildFromDescription 已按文件恢复），
+	// 这里再按配置重建会把「雾 / 云 / 太阳 / 水」等整套场景外观抹回默认值 ——
+	// 表现就是「改了场景文件，画面什么都不变」。只有没写过该字段的旧文件才回落到配置。
+	if (!sceneFileAuthoredComponents)
+	{
+		scene->resetSceneComponentsFromSettings();
+	}
 	// B-03: --terrain-test enables the GPU-vs-CPU selection parity mirror.
 	scene->getSettings().terrainGpuSelectionSelfTest = diagnosticsOptions.terrainTest;
 	if (hasCamera)
