@@ -13,6 +13,7 @@
 #include "StateCache.h"
 #include "Core/AssetPath.h"
 #include "RHI/ShaderReload.h"
+#include "Core/CVar.h"
 
 Pipeline::Pipeline(Device& device, const std::string& vertFilepath, const std::string& fragFilepath, const PipelineConfigInfo& configInfo)
     : device(device), vertPath(vertFilepath), fragPath(fragFilepath), config(configInfo)
@@ -133,7 +134,16 @@ void Pipeline::createGraphicsPipeline(const std::string& vertFilepath, const std
     pipelineInfo.pVertexInputState = &vertexInputInfo;
     pipelineInfo.pInputAssemblyState = &configInfo.inputAssemblyInfo;
     pipelineInfo.pViewportState = &viewportInfo;
-    pipelineInfo.pRasterizationState = &configInfo.rasterizationInfo;
+    // 决策 167：B1 线框模式在**建管线时**决定多边形模式（VK_POLYGON_MODE_LINE 不是动态状态），
+    // 所以对已建管线改开关不会立刻生效 —— 命令行 --set r.render.wireframeView=true 在首帧前
+    // 生效（金标走这条路），编辑器里切换后需要重建管线（面板上有提示）。
+    VkPipelineRasterizationStateCreateInfo rasterizationInfo = configInfo.rasterizationInfo;
+    if (configInfo.wireframeEligible && device.supportsFillModeNonSolid() &&
+        tiny::cvar::Registry::instance().getBool("r.render.wireframeView"))
+    {
+        rasterizationInfo.polygonMode = VK_POLYGON_MODE_LINE;
+    }
+    pipelineInfo.pRasterizationState = &rasterizationInfo;
     pipelineInfo.pMultisampleState = &configInfo.multisampleInfo;
     pipelineInfo.pColorBlendState = &configInfo.colorBlendInfo;
     pipelineInfo.pDepthStencilState = &configInfo.depthStencilInfo;

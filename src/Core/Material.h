@@ -69,6 +69,14 @@ public:
 };
 
 // 静态成员变量需要在 .cpp 中或者这里做内联定义 (C++17 起可以使用 inline static)
+// 决策 167：占位材质判定 —— 既没有 albedo 贴图、基色也还是默认白。
+// 之前棋盘格只看「有没有 albedo 贴图」，于是任何只写了 baseColorFactor 的作者化材质
+// （场景 JSON 与 B9 材质面板）都会被棋盘格短路掉，基色在画面上完全看不出来。
+inline bool isPlaceholderMaterial(const Material& material)
+{
+    return !material.albedoMap && material.baseColorFactor == glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 inline VkDescriptorImageInfo Material::defaultWhiteTextureInfo{};
 inline VkDescriptorImageInfo Material::defaultBlackTextureInfo{};
 inline VkDescriptorImageInfo Material::defaultNormalTextureInfo{};

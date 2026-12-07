@@ -34,6 +34,11 @@ scene::PropertyValue colorValue(float r, float g, float b)
     return scene::PropertyValue::fromColor(glm::vec4(r, g, b, 1.0f));
 }
 
+scene::PropertyValue vec3Value(float x, float y, float z)
+{
+    return scene::PropertyValue::fromVec3(glm::vec3(x, y, z));
+}
+
 // 四套预设的读数来自 docs/80-roadmap/scene-fx-editor-plan.md 的 A2 一节：
 // 正午=高角度硬光、黄金时刻=低角度暖光长阴影、阴天=大面积柔光、夜晚=冷色低照度。
 std::vector<PresetDefinition> buildPresets()
@@ -52,6 +57,9 @@ std::vector<PresetDefinition> buildPresets()
         { "scene.shadows", "strength", floatValue(0.85f) },
         { "scene.fog", "density", floatValue(0.0002f) },
         { "scene.clouds", "coverage", floatValue(0.35f) },
+        // 决策 167：预设包含光方向。只有颜色的"预设"没有意义 ——
+        // 阴影朝向就是光照的一部分，四套预设必须能从阴影方向上看出来。
+        { "scene.environment", "lightDirection", vec3Value(0.35f, 1.0f, 0.25f) },
     };
     presets.push_back(noon);
 
@@ -67,6 +75,8 @@ std::vector<PresetDefinition> buildPresets()
         { "scene.shadows", "strength", floatValue(0.72f) },
         { "scene.fog", "density", floatValue(0.0006f) },
         { "scene.clouds", "coverage", floatValue(0.50f) },
+        // 低角度侧光：仰角约 10°，长阴影。
+        { "scene.environment", "lightDirection", vec3Value(1.0f, 0.18f, 0.35f) },
     };
     presets.push_back(golden);
 
@@ -82,6 +92,8 @@ std::vector<PresetDefinition> buildPresets()
         { "scene.shadows", "strength", floatValue(0.30f) },
         { "scene.fog", "density", floatValue(0.0012f) },
         { "scene.clouds", "coverage", floatValue(0.85f) },
+        // 阴天：光接近天顶、略偏，阴影几乎没有方向性。
+        { "scene.environment", "lightDirection", vec3Value(0.2f, 1.0f, 0.6f) },
     };
     presets.push_back(overcast);
 
@@ -97,6 +109,8 @@ std::vector<PresetDefinition> buildPresets()
         { "scene.shadows", "strength", floatValue(0.45f) },
         { "scene.fog", "density", floatValue(0.0008f) },
         { "scene.clouds", "coverage", floatValue(0.25f) },
+        // 夜晚：冷色高空月光，方向仍是天顶附近。
+        { "scene.environment", "lightDirection", vec3Value(0.3f, 1.0f, 0.5f) },
     };
     presets.push_back(night);
 

@@ -1321,3 +1321,11 @@ A13 展示场景之前一直摆不成，根因有两个都不在渲染：`sphere
 A3 色彩分级把 present 阶段从「ACES 硬编码」变成「三档 tonemap + 白平衡 + 饱和度/对比度/gamma」，代价是 push constant 从 32 字节涨到 64 字节，以及必须同步 `static_assert`、`present.frag`、`present_no_bloom.frag` 三处。读数上它几乎免费：showcase 60 帧三跑中位数，分级关 106.5 FPS、开 111.3 FPS，差异落在 ±10% 的帧间噪声里 —— 这也是一个教训：present 阶段的十几条 ALU 在 9 ms 的帧里根本测不出来，报告要写中位数和跑数，不能拿单次读数说话。
 
 本轮最值得记的教训是「新开关的缺省值就是金标的兼容性契约」。A2 预设最初缺省为 0（正午），启动即覆盖场景自带光照，p5/p8 金标当场从 0 差跳到 `mean 51.44 > 1.0`；把缺省改成 -1（不覆盖）并让下拉多一项 `None (keep scene values)` 之后，p5/p6/p8 全部回到 `mean=0.0000`。另外 4 条 p7 `CAPTURE-FAIL` 花了一些时间才证伪：把整个 `src/` 回退到上一提交仍然复现、崩溃点在 `[PipelineCache] 已保存` 之后、退出码 `0xC0000005`，说明是可见度切片资源在设备销毁前没有释放（TD-26），不是本轮引入。
+
+决策 167 是一次「回头补课」：决策 166 交上来的 M1 里有两个开关其实没接上——B1 面板切线框写错了 CVar 名（少一个 `View`，`set` 失败被丢弃），材质占位判定又把「没有 albedo 贴图」当成「没有材质」，于是任何没贴图的自定义材质都被判成占位。用户复核时把这两处叫「假接通」，并要求先修它们再谈新功能，因为验收表建立在这两个开关之上。
+
+修线框要动三层：`Device` 查 `fillModeNonSolid` 特性、`PipelineConfigInfo` 加一个 `wireframeEligible`（present 与全屏三角形必须留在 FILL，否则黑屏）、`Pipeline::create` 在命中开关时把光栅化状态换成本地副本再改 `polygonMode`。改完 showcase 的亮像素从 11317 掉到 7736，画面是真三角形线框——这才是「线框可用」的证据，而不是「面板能点」。
+
+材质那条更曲折：一路假设「描述符槽位错」「`materialFactors` 没上传」「shader 只读贴图」，最后用一次性 dump 打出真相——`[MaterialDump] RedProbe slot=2 name=DamagedHelmet`，场景写的 `M_RedProbe` 根本没进渲染。根因在 `FirstApp::initMaterials()`：它无条件把所有没有子网格材质槽位的实体（也就是全部 OBJ 模型）换成 hero 头盔材质，把 `SceneDescription` 刚按 JSON 建好的材质和槽位一起丢掉。加一行「已有非占位材质就跳过」之后，探针红像素从 0 变成 2709，showcase 的六个球终于看得出铬/金/粉陶/白/蓝/铜。代价是旧金标 `p9-showcase` 立刻差 15.76%——它锁的一直是「材质全错」的画面，这条又一次证明：金标只证明「和上次一样」。
+
+顺带把 B1 补到五档：Unlit 走 `GlobalUbo.debugFlags.x`（一个 UBO 位），Normals 走 present pass 新增的一个 binding（`gbNormal`），两者共用一次 `present.frag` 改动。这里踩到一个只有出图才能发现的坑——`push.debugView` 早就被写成 `getInt("r.debug.view) == 2 ? 1.0f : 0.0f` 的布尔值，于是法线档的 `> 2.5` 分支永远不可达；把值原样传下去才看得见彩色世界法线。

@@ -1088,7 +1088,7 @@ void SceneGpuBatch::buildInstances(FrameInfo& frameInfo)
         const uint32_t objectMaterialSlot = materialComp ? materialComp->materialSetIndex
                                                          : kInvalidMaterialSlot;
         const bool entityAlbedoFallback = materialComp && materialComp->material &&
-                                          !materialComp->material->albedoMap;
+                                          isPlaceholderMaterial(*materialComp->material);
 
         float checkerScale = 1.0f;
         const BoundsComponent* boundsComp = frameInfo.registry.try_get<BoundsComponent>(entity);

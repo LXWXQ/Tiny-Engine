@@ -30,6 +30,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
     mat4 vsmMatrices[4];
     vec4 vsmLevels[4];   // xyz = 级中心, w = halfExtent
     vec4 vsmParams;      // x = 启用, y = 页边长纹素, z = 图集分辨率, w = 每边页数
+    vec4 debugFlags;     // B1：x > 0.5 = Unlit（只输出 albedo）
 } ubo;
 
 // P2-6：灯数据从 UBO 搬进 storage buffer —— UBO 只剩 numLights，
@@ -528,5 +529,9 @@ void main() {
     // 曝光也一并挪到 PresentPass：曝光本质上是色调映射的输入缩放，
     // 放在这里会让 Bloom 的阈值随曝光联动，调曝光时辉光强度会跟着乱变。
     // =====================================================================
-    outColor = vec4(color, 1.0);
+    // B1 Unlit：只输出 albedo，跳过所有直接光 / 间接光 / 雾 / 天光遮蔽。
+    if (ubo.debugFlags.x > 0.5)
+        outColor = vec4(albedo, 1.0);
+    else
+        outColor = vec4(color, 1.0);
 }

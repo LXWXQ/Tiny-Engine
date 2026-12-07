@@ -23,6 +23,8 @@ layout(set = 1, binding = 0) uniform sampler2D hdrScene;
 layout(set = 1, binding = 1) uniform sampler2D bloomTex;
 layout(set = 1, binding = 2) uniform sampler2D worldPosTex;
 layout(set = 1, binding = 3) uniform sampler2D velocityTex;
+// B1：G-Buffer 法线（世界空间，.a = 1 表示参与 SSAO；地形写 0）。
+layout(set = 1, binding = 4) uniform sampler2D normalTex;
 
 layout(push_constant) uniform Push {
     float exposure;
@@ -135,15 +137,18 @@ vec3 ApplyWhiteBalance(vec3 color)
 vec3 GradeHdr(vec3 hdrColor, vec2 uv)
 {
     // B1：深度可视化（G-Buffer 世界位置到相机距离，0..200 米映射成白到黑）。
-    if (pc.debugView > 0.5 && pc.debugView < 1.5)
+    if (pc.debugView > 1.5 && pc.debugView < 2.5)
     {
         vec3 worldPos = texture(worldPosTex, uv).xyz;
         float d = clamp(length(worldPos - ubo.cameraPos.xyz) / 200.0, 0.0, 1.0);
         return vec3(pow(1.0 - d, 1.7));
     }
-    // B1：不做色调映射（直接看 HDR 裁切，排查过曝用）。
-    if (pc.debugView > 1.5)
-        return pow(clamp(hdrColor, 0.0, 1.0), vec3(1.0 / pc.gamma));
+    // B1：法线可视化（2.5 < debugView < 3.5）：世界空间法线映射到 0..1。
+    if (pc.debugView > 2.5 && pc.debugView < 3.5)
+    {
+        vec3 n = normalize(texture(normalTex, uv).xyz);
+        return clamp(n * 0.5 + 0.5, 0.0, 1.0);
+    }
 
     vec3 color = ApplyWhiteBalance(hdrColor);
     if (pc.tonemapMode < 0.5)

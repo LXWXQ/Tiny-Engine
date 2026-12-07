@@ -1190,3 +1190,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 金标 | 18 条：14 PASS + 4 条 p7 既有 `CAPTURE-FAIL`；新增 `p9-showcase`(0 diff) / `p9-lights-off`(0 diff) / `p9-grade`(mean 0.0109) |
 | 顺手修 | `src/Core/Application.cpp` 不再用 engine.json 默认值覆盖场景文件作者化的场景组件 |
 | 待定 | Unlit 模式、Normals 接通、A5 高度雾、四套预设金标、Spot/Directional 着色（见决策 166 末节） |
+
+### ④ 第五十四步：M1 修整 —— 两处「假接通」改成真接通 + Unlit / Normals（2026-12-07，决策 167）
+
+| 项 | 读数 |
+|---|---|
+| 线框（B1） | `PipelineConfigInfo::wireframeEligible` + `Device::supportsFillModeNonSolid()` + 建管线时读 `r.render.wireframeView` 换 `VK_POLYGON_MODE_LINE`；showcase 亮像素 11317 → 7736（−31.7%），图像确认是真三角形线框 |
+| 材质（TD-27 关闭） | 根因不是着色器：`FirstApp::initMaterials()` 用 hero 材质覆盖全部 OBJ 实体；跳过非占位材质后 `[MaterialDump] RedProbe slot=0 name=M_RedProbe`，探针红像素 0 → 2709，showcase 六个材质球变成可区分材质 |
+| Unlit | `GlobalUbo.debugFlags.x` + `lighting.frag` 直出 albedo + `r.render.unlit`；showcase mean (105.7, 121.6, 94.2) |
+| Normals | present pass 第 5/4 个 binding 绑 `gbNormal`，法线档 `clamp(n * 0.5 + 0.5)`；mean (68.2, 116.5, 48.6)；顺带修 `push.debugView` 被布尔化导致该档永远不可达 |
+| 预设光方向 | 四套预设补 `scene.environment.lightDirection`；两两 `mean 2.37~9.30`、`over8 4.67~51.28%` |
+| 金标 | 26 条：22 PASS + 4 条 p7 `CAPTURE-FAIL`（TD-26）；p6 五条与 p9 三条重基线，p5/p8 已回滚（仅 PNG 重编码噪声，像素 `max = 1`） |
+| 遗留 | 线框不覆盖 `MeshletRenderPath` 手写管线与 CloudPass；p6 金标因材质变平面化而接缝检出能力下降；Spot/Directional 仍未着色 |

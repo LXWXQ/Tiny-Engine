@@ -71,6 +71,10 @@ struct GlobalUbo
 	// x = 是否启用（0 = 整条走 CSM），y = 页边长（纹素），z = 图集分辨率，
 	// w = 每边页数。着色器用后三个把 uv 拆成「页 + 页内偏移」再拼图集 uv。
 	alignas(16) glm::vec4 vsmParams{ 0.f, 128.f, 8192.f, 32.f };
+
+	// B1（决策 167）：视口显示模式的全局开关位。x > 0.5 = Unlit
+	// （lighting.frag 直接输出 albedo，跳过直接光/间接光/雾/天光遮蔽）。
+	alignas(16) glm::vec4 debugFlags{ 0.f, 0.f, 0.f, 0.f };
 };
 
 // ---------------------------------------------------------------------------
@@ -105,7 +109,9 @@ static_assert(offsetof(GlobalUbo, vsmLevels) == 208 + 7 * sizeof(glm::mat4) + 5 
 	"GlobalUbo.vsmLevels offset mismatch");
 static_assert(offsetof(GlobalUbo, vsmParams) == 208 + 7 * sizeof(glm::mat4) + 9 * sizeof(glm::vec4),
 	"GlobalUbo.vsmParams offset mismatch");
-static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 10 * sizeof(glm::vec4),
+static_assert(offsetof(GlobalUbo, debugFlags) == 208 + 7 * sizeof(glm::mat4) + 10 * sizeof(glm::vec4),
+	"GlobalUbo.debugFlags offset mismatch");
+static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 11 * sizeof(glm::vec4),
 	"GlobalUbo size mismatch");
 
 struct SimplePushConstantData

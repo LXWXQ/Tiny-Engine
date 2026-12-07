@@ -598,6 +598,9 @@ void GeometrySystem::createPipelines()
 {
     PipelineConfigInfo config{};
     Pipeline::defaultPipelineConfigInfo(config, WIDTH, HEIGHT);
+    // 决策 167：下面这几条是场景几何管线（几何 / early-Z / grid / skybox / sky-geometry），
+    // 允许 B1 线框模式把多边形模式换成 VK_POLYGON_MODE_LINE；其余 pass 一律保持 FILL。
+    config.wireframeEligible = true;
 
     // 动态渲染：附件格式必须与渲染图里 writeColor 的顺序完全一致
     config.colorAttachmentFormats = {
@@ -1478,7 +1481,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         // 实体自带材质、但材质没有 albedo 贴图 -> 整实体走占位棋盘格。
         // glTF 的子网格材质另算（SubMesh::albedoFallback），不能在这里一刀切。
         const bool entityAlbedoFallback = materialComp && materialComp->material &&
-                                          !materialComp->material->albedoMap;
+                                          isPlaceholderMaterial(*materialComp->material);
 
         // 棋盘格密度：让"最大尺寸上约 6 格"。
         // 不用固定常数是因为模型的局部尺寸差异极大（debug_cube 与 Quad-Sphere

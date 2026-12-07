@@ -29,6 +29,10 @@ struct PipelineConfigInfo
     // 否则行为未定义（验证层的 VUID-vkCmdSetViewport-None-08971 等）。
     // 本项目所有图形管线统一启用 VIEWPORT + SCISSOR，见 defaultPipelineConfigInfo()。
     std::vector<VkDynamicState> dynamicStates{};
+
+    // 决策 167：只有场景几何管线允许被线框模式替换多边形模式。
+    // present / 全屏三角形 / 后处理必须保持 FILL —— 否则切成线框会把它们画成空的。
+    bool wireframeEligible = false;
 };
 
 class Pipeline 

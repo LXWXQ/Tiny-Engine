@@ -49,6 +49,8 @@ public:
 	bool hasDedicatedComputeQueue() const { return dedicatedComputeQueue; }
 	bool supportsMultiDrawIndirect() const { return multiDrawIndirectSupported; }
 	bool supportsDrawIndirectCount() const { return drawIndirectCountSupported; }
+	// 决策 167：B1 线框模式（VK_POLYGON_MODE_LINE）依赖可选特性 fillModeNonSolid。
+	bool supportsFillModeNonSolid() const { return fillModeNonSolidSupported; }
 	VkInstance getInstance() { return instance; }
 
 // P2-4：VK_EXT_device_fault。设备不支持时 reportDeviceFault() 返回 false。
@@ -114,6 +116,7 @@ private:
 	bool dedicatedComputeQueue = false;
 	bool multiDrawIndirectSupported = false;
 	bool drawIndirectCountSupported = false;
+	bool fillModeNonSolidSupported = false;
 bool deviceFaultSupported = false;
 // P2-4：扩展函数必须经 vkGetDeviceProcAddr 获取（导入库不导出它）。
 PFN_vkGetDeviceFaultInfoEXT pfnGetDeviceFaultInfoEXT = nullptr;

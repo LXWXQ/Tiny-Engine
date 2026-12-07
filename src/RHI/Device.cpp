@@ -377,6 +377,9 @@ void Device::createLogicalDevice()
     // B-03: GPU-selected terrain commands need vkCmdDrawIndexedIndirectCount.
     // If unsupported, GeometrySystem keeps the CPU command-building fallback.
     drawIndirectCountSupported = supported12.drawIndirectCount == VK_TRUE;
+    // 决策 167：B1 线框视图用 VK_POLYGON_MODE_LINE，它依赖可选特性 fillModeNonSolid。
+    // 不支持时线框档退化为填充（面板上标出来），不做静默「假接通」。
+    fillModeNonSolidSupported = supportedFeatures.features.fillModeNonSolid == VK_TRUE;
 
     // ---- D-3 bindless 需要的 1.2 次特性 ----
     // 只启真正必需的，不做"看到支持就全开"——每多开一个都要在这里写清用途，
@@ -447,6 +450,7 @@ void Device::createLogicalDevice()
     deviceFeatures.samplerAnisotropy = VK_TRUE;
     deviceFeatures.fragmentStoresAndAtomics = VK_TRUE;
     deviceFeatures.multiDrawIndirect = multiDrawIndirectSupported ? VK_TRUE : VK_FALSE;
+    deviceFeatures.fillModeNonSolid = fillModeNonSolidSupported ? VK_TRUE : VK_FALSE;
     if (validationGpuAssisted)
     {
         // 显式启用以避免验证层在 vkCreateDevice 时"强制"打开（它会警告）。

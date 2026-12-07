@@ -669,11 +669,11 @@ void RenderSettingsPanel::drawPresets(EditorState& state, Scene& scene)
 
 void RenderSettingsPanel::drawViewModes()
 {
-    // B1：视口显示模式。0=Lit 1=Wireframe 2=WireframeNoFill 3=Depth 4=Normals(未接)。
-    // Lit/Wireframe/Depth 三条都是既有渲染路径，这里只是把开关集中到一处；
-    // Normals 需要 G-Buffer 法线通道的读回，先记债（见 tech-debt）。
+    // B1：视口显示模式。0=Lit 1=Wireframe 2=Depth 3=Normals。
+    // 线框是 VK_POLYGON_MODE_LINE，只能在建管线时决定：命令行 --set 首帧生效，
+    // 编辑器里切换需要对已建管线做重建（面板上有提示，不再是「写了没人读」的假开关）。
     tiny::cvar::Registry& registry = tiny::cvar::Registry::instance();
-    static const char* kViewModes[] = { "Lit", "Wireframe", "Wireframe (no fill)", "Depth", "Normals (未接)" };
+    static const char* kViewModes[] = { "Lit", "Wireframe", "Depth", "Normals", "Unlit" };
 
     ImGui::TextDisabled("B1 视口显示模式");
     int mode = registry.getInt("r.debug.view");
@@ -689,9 +689,10 @@ void RenderSettingsPanel::drawViewModes()
             {
                 std::string error;
                 registry.set("r.debug.view", std::to_string(i), error);
-                // 线框是两个正交开关，切模式时一起改，避免残留。
-                registry.set("r.render.wireframe", i == 1 ? "1" : "0", error);
-                registry.set("r.render.wireframeNoFill", i == 2 ? "1" : "0", error);
+                // 线框开关必须用注册表里真实的名字（r.render.wireframeView）。
+                // 之前写成 r.render.wireframe，set 失败被忽略，于是「线框」档从来没打开过任何东西。
+                registry.set("r.render.wireframeView", i == 1 ? "1" : "0", error);
+                registry.set("r.render.unlit", i == 4 ? "1" : "0", error);
             }
             if (selected)
                 ImGui::SetItemDefaultFocus();

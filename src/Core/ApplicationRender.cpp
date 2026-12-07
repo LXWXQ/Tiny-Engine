@@ -462,6 +462,7 @@ std::cout << "[Lights] scene | applied=" << sceneLightCount << std::endl;
 }
 }
 
+
 if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 		{
 			// 相机未必看着原点（--selftest 的默认机位离原点很远），压力场必须铺在
@@ -499,6 +500,8 @@ if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 		}
 
 		ubo.clusterParams = glm::vec4(0.0f, 0.1f, 5000.0f, 0.0f);
+ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.unlit") ? 1.0f : 0.0f,
+    0.0f, 0.0f, 0.0f);
 
 		const bool clusterEnabled =
 			diagnosticsOptions.clusteredLighting && !pointLights.empty() && renderExtent.width > 0;

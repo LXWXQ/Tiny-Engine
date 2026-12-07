@@ -493,10 +493,10 @@ registry.registerFloat("r.p7.volumeFollowForward", 0.5f, 0.0f, 1.0f, "P7 探针�
                           "场景灯：把带 LightComponent 的实体每帧转成点光源（A1）");
     // scene-fx-editor-plan：A2 光照预设 / B1 视口显示模式 / A3 画面分级。
     registry.registerInt("r.scene.lightPreset", -1, -1, 3, "A2 光照预设（-1=不应用 0=正午 1=黄金时刻 2=阴天 3=夜晚）；默认 -1 以免覆盖场景自带光照");
-    registry.registerInt("r.debug.view", 0, 0, 4, "B1 视口显示模式（0=Lit 1=Wireframe 2=WireframeNoFill 3=Depth 4=Normals 未接）");
+    registry.registerInt("r.debug.view", 0, 0, 4, "B1 视口显示模式（0=Lit 1=Wireframe 2=Depth 3=Normals 4=Unlit；线框在建管线时生效）");
+registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 只输出 albedo，跳过所有光照");
     registry.registerBool("r.render.wireframeView", false, "B1 线框填充渲染（显示模式用）");
-    registry.registerBool("r.render.wireframeNoFill", false, "B1 线框不填充渲染（只画边）");
-    registry.registerInt("r.grade.tonemap", 0, 0, 3, "A3 色调映射（0=ACES 1=AgX 2=Reinhard 3=Linear）");
+        registry.registerInt("r.grade.tonemap", 0, 0, 3, "A3 色调映射（0=ACES 1=AgX 2=Reinhard 3=Linear）");
     registry.registerFloat("r.grade.saturation", 1.0f, 0.0f, 2.0f, "A3 饱和度");
     registry.registerFloat("r.grade.contrast", 1.0f, 0.5f, 2.0f, "A3 对比度");
     registry.registerFloat("r.grade.gamma", 2.2f, 1.0f, 3.0f, "A3 输出 gamma");

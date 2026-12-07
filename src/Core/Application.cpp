@@ -2060,6 +2060,14 @@ for (entt::entity entity : registry.view<MeshComponent, RenderTagComponent>())
     if (hasPerSubMeshMaterial) continue;
 
     MaterialComponent& materialComp = registry.get_or_emplace<MaterialComponent>(entity);
+
+    // 场景文件里显式写了材质的实体不能被覆盖（决策 167 / TD-27）：
+    // buildFromDescription 已经按 el.material 建好材质并分配了槽位，
+    // 原来这里无条件替换成 heroMat(DamagedHelmet)，作者的 baseColorFactor /
+    // metallic / roughness / 贴图全部丢弃 —— 表现就是"所有 OBJ 模型都变成铬球"。
+    if (materialComp.material && !isPlaceholderMaterial(*materialComp.material))
+        continue;
+
     materialComp.material = tag.isSkybox ? defaultMat : heroMat;
     materialComp.materialSetIndex = materialComp.material->descriptorSetIndex;
 }

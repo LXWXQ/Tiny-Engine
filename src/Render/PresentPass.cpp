@@ -69,16 +69,18 @@ void PresentPass::updateBloomDescriptor(uint32_t frame, VkImageView colorView)
 {
     const VkImageView color = colorView != VK_NULL_HANDLE ? colorView : renderGraph.getView(resources.taaOutput[frame]);
     boundColorViews[frame] = color;
-    VkDescriptorImageInfo infos[4] = {
+    VkDescriptorImageInfo infos[5] = {
         { sampler, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { sampler, renderGraph.getView(resources.bloomResult[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { positionSampler, renderGraph.getView(resources.gbPosition[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         // 速度图用最近邻取样：线性过滤会把两片不同深度的速度混在一起，拖影会「黏」在轮廓上。
         { positionSampler, renderGraph.getView(resources.gbVelocity[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        // B1（决策 167）：法线视图读 G-Buffer 法线，最近邻足够（只做可视化）。
+        { positionSampler, renderGraph.getView(resources.gbNormal[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
 
-    VkWriteDescriptorSet writes[4]{};
-    for (uint32_t i = 0; i < 4; ++i)
+    VkWriteDescriptorSet writes[5]{};
+    for (uint32_t i = 0; i < 5; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = sets[frame];
@@ -87,21 +89,23 @@ void PresentPass::updateBloomDescriptor(uint32_t frame, VkImageView colorView)
         writes[i].descriptorCount = 1;
         writes[i].pImageInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(device.getDevice(), 4, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device.getDevice(), 5, writes, 0, nullptr);
 }
 
 void PresentPass::updateNoBloomDescriptor(uint32_t frame, VkImageView colorView)
 {
     const VkImageView color = colorView != VK_NULL_HANDLE ? colorView : renderGraph.getView(resources.taaOutput[frame]);
     boundColorViews[frame] = color;
-    VkDescriptorImageInfo infos[3] = {
+    VkDescriptorImageInfo infos[4] = {
         { sampler, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { positionSampler, renderGraph.getView(resources.gbPosition[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { positionSampler, renderGraph.getView(resources.gbVelocity[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        // B1（决策 167）：法线视图读 G-Buffer 法线。
+        { positionSampler, renderGraph.getView(resources.gbNormal[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
 
-    VkWriteDescriptorSet writes[3]{};
-    for (uint32_t i = 0; i < 3; ++i)
+    VkWriteDescriptorSet writes[4]{};
+    for (uint32_t i = 0; i < 4; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = noBloomSets[frame];
@@ -110,13 +114,13 @@ void PresentPass::updateNoBloomDescriptor(uint32_t frame, VkImageView colorView)
         writes[i].descriptorCount = 1;
         writes[i].pImageInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(device.getDevice(), 3, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device.getDevice(), 4, writes, 0, nullptr);
 }
 
 void PresentPass::createDescriptorLayout()
 {
-    VkDescriptorSetLayoutBinding bloomBindings[4]{};
-    for (uint32_t i = 0; i < 4; ++i)
+    VkDescriptorSetLayoutBinding bloomBindings[5]{};
+    for (uint32_t i = 0; i < 5; ++i)
     {
         bloomBindings[i].binding = i;
         bloomBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -125,13 +129,13 @@ void PresentPass::createDescriptorLayout()
     }
 
     VkDescriptorSetLayoutCreateInfo bloomInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    bloomInfo.bindingCount = 4;
+    bloomInfo.bindingCount = 5;
     bloomInfo.pBindings = bloomBindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &bloomInfo, nullptr, &setLayout) != VK_SUCCESS)
         throw std::runtime_error("PresentPass: bloom descriptor layout creation failed");
 
-    VkDescriptorSetLayoutBinding noBloomBindings[3]{};
-    for (uint32_t i = 0; i < 3; ++i)
+    VkDescriptorSetLayoutBinding noBloomBindings[4]{};
+    for (uint32_t i = 0; i < 4; ++i)
     {
         noBloomBindings[i].binding = i;
         noBloomBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -140,7 +144,7 @@ void PresentPass::createDescriptorLayout()
     }
 
     VkDescriptorSetLayoutCreateInfo noBloomInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    noBloomInfo.bindingCount = 3;
+    noBloomInfo.bindingCount = 4;
     noBloomInfo.pBindings = noBloomBindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &noBloomInfo, nullptr, &noBloomSetLayout) != VK_SUCCESS)
         throw std::runtime_error("PresentPass: no-bloom descriptor layout creation failed");
@@ -244,6 +248,7 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         pass.read(resources.bloomResult[frame]);
     pass.read(resources.gbPosition[frame]);
     pass.read(resources.gbVelocity[frame]);   // P5-4：运动模糊读逐像素速度
+    pass.read(resources.gbNormal[frame]);     // B1：法线视图读 G-Buffer 法线
 
     // 输出目标二选一：编辑器离屏视口 or 交换链。
     // 视口纹理按 frame slot 各一张 —— 用 frameInfo.frameInFlightIndex 索引，
@@ -282,7 +287,8 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     push.whiteTint = gradeRegistry.getFloat("r.grade.tint");
     // B1：3 = Depth。其余模式（Lit / 线框）走各自已有的渲染路径，
     // 不需要 present 侧介入；Normals/AO 还没接进 shader，见 tech-debt。
-    push.debugView = gradeRegistry.getInt("r.debug.view") == 3 ? 1.0f : 0.0f;
+    // B1：整数值直接传给着色器，1=Depth 2=Depth(旧口径) 3=Normals
+    push.debugView = static_cast<float>(gradeRegistry.getInt("r.debug.view"));
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

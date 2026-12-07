@@ -86,7 +86,15 @@ $cases = [ordered]@{
     "p9" = @(
         @{ Name = "p9-showcase";   Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p9-lights-off"; Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.light.local=0"); MaxMean = 1.0; MaxOver8 = 0.5 },
-        @{ Name = "p9-grade";      Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=1", "--set", "r.grade.tonemap=1", "--set", "r.grade.saturation=1.25", "--set", "r.grade.whiteBalance=true", "--set", "r.grade.temp=5200"); MaxMean = 1.0; MaxOver8 = 0.5 }
+        @{ Name = "p9-grade";      Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=1", "--set", "r.grade.tonemap=1", "--set", "r.grade.saturation=1.25", "--set", "r.grade.whiteBalance=true", "--set", "r.grade.temp=5200"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-preset-noon";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=0"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-preset-golden";   Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=1"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-preset-overcast"; Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=2"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-preset-night";    Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=3"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-view-wireframe"; Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=1", "--set", "r.render.wireframeView=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-view-depth";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=2"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-view-normals";   Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=3"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-view-unlit";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=4", "--set", "r.render.unlit=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
     )
 }
 

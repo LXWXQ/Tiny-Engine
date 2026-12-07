@@ -7013,3 +7013,44 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 3. A5「高度雾 + 局部密度」不在这七项内，未做。
 4. A2 四套预设目前没有各自的金标（方案文档验收写的是新增 5 条：四套预设 + `p8-lights-8`），本轮加的是 `p9-showcase / p9-lights-off / p9-grade`；要不要把四套预设也锁成金标待定。
 5. Spot/Directional 只存参数、不参与着色（`shaders/lighting.frag` 仍是点光），真做需要把 `GpuLight` 扩到 64 字节并同步着色器。
+
+## 决策 167：把两处「假接通」改成真接通（线框 / 材质），并补 Unlit 与 Normals
+
+**背景**：决策 166 交付后用户复核指出两处「假接通」——(a) B1 面板切线框时写的是 `r.render.wireframe`，比注册名 `r.render.wireframeView` 少一个 `View`，`registry.set` 失败被丢弃，该档从未生效；(b) 材质占位判定 `entityAlbedoFallback` 用「没有 albedo 贴图」当「没有材质」，任何没贴图的自定义材质都被判成占位。用户判定这两处让 M1 的验收表本身不可信，要求先修，再一起做 Unlit + Normals（用一个 UBO 位 + 一个 descriptor binding，共享一次 `present.frag` 改动与一次金标），然后补四套预设金标，Spot 最后单独排。
+
+**做法**
+1. 线框真接通：`PipelineConfigInfo` 加 `bool wireframeEligible = false;`（只有场景几何允许换多边形模式，present/全屏三角形必须 FILL）；`Device` 查 `VkPhysicalDeviceFeatures::fillModeNonSolid` 并置 `deviceFeatures.fillModeNonSolid`；`Pipeline::create` 里把 `configInfo.rasterizationInfo` 拷成本地变量，命中 `wireframeEligible && supportsFillModeNonSolid() && r.render.wireframeView` 时改 `polygonMode = VK_POLYGON_MODE_LINE`；`GeometrySystem` 五条管线（几何 / early-Z / grid / skybox / sky-geometry）置 eligible；面板写回正确的 CVar 名。
+2. 占位判定：`src/Core/Material.h` 加 `inline bool isPlaceholderMaterial(const Material& material) { return !material.albedoMap && material.baseColorFactor == glm::vec4(1.0f, 1.0f, 1.0f, 1.0f); }`，`GeometrySystem` 与 `SceneGpuBatch` 两处调用点改用它。
+3. hero 材质不再覆盖场景作者材质（TD-27 根因）：`FirstApp::initMaterials()` 末尾的循环无条件把所有「子网格无材质槽位」的实体（即全部 OBJ 模型）`MaterialComponent` 换成 `heroMat`，而 `SceneDescription` 早已按 JSON 建好材质并分配槽位。改为 `if (materialComp.material && !isPlaceholderMaterial(*materialComp.material)) continue;`。
+4. Unlit：`GlobalUbo` 末尾加 `alignas(16) glm::vec4 debugFlags;`（`offsetof` / size 两个 `static_assert` 同步），`lighting.frag` 输出前判 `if (ubo.debugFlags.x > 0.5) outColor = vec4(albedo, 1.0);`，新增 `r.render.unlit`。
+5. Normals：present pass 两份布局各加一个 binding（bloom `binding = 4`、no-bloom `binding = 3`）绑 `resources.gbNormal[frame]`，法线档输出 `clamp(normalize(worldNormal) * 0.5 + 0.5, 0, 1)`；顺带修掉 `push.debugView` 被写成 `getInt("r.debug.view") == 2 ? 1.0f : 0.0f`（布尔化）导致 `> 2.5` 分支永远不可达的 bug。
+6. 预设加光方向：四套预设各补一条 `scene.environment.lightDirection`（Noon `(0.35,1,0.25)`、Golden `(1,0.18,0.35)`、Overcast `(0.2,1,0.6)`、Night `(0.3,1,0.5)`）。理由是只有颜色的「预设」没有意义 —— 阴影朝向本身就是光照的一部分。
+
+| 读数 | 修前 | 修后 |
+|---|---|---|
+| 线框亮像素（showcase，480×270 缩略） | 11317（实体） | 7736（真三角形线框，−31.7%） |
+| 材质探针红像素（红球 / 32400） | 0（铬球） | 2709 |
+| showcase 与旧金标差异 | — | `changed>2 = 15.7636%`（旧金标锁的是材质全错的画面） |
+| Unlit 画面 mean | — | (105.7, 121.6, 94.2)，球面无明暗渐变 |
+| Normals 画面 mean | — | (68.2, 116.5, 48.6)，世界空间法线彩色 |
+| Depth 画面 mean | 219.7 | 219.7（本轮未变） |
+| 四套预设两两 | 未量化 | `mean 2.37~9.30` / `over8 4.67~51.28%` |
+| 金标 | 18 条 14 PASS | 26 条 22 PASS + 4 条 p7 `CAPTURE-FAIL`（TD-26） |
+
+**坑**
+1. `GlobalUbo` 加字段必须同时改 `offsetof` 与 size 两个 `static_assert`，只改一个报 `error C2338: static_assert failed: 'GlobalUbo size mismatch'`（`src/Core/FrameInfo.h:112`）。
+2. `present_no_bloom.frag` 的 binding 数比 `present.frag` 少一（法线是 3 vs 4），改布局时两份要分别数。
+3. `push.debugView` 一旦被布尔化，`> 2.5` 的档位永远不可达 —— 这类「值传下去了但被压缩成 0/1」的 bug 只能靠出图证伪。
+4. `FirstApp::initMaterials()` 覆盖材质这件事与着色器无关，光看 `mrt.frag` 的 `albedoFallback` 判定会一直卡在「描述符槽位」的假设上；要先把「材质名和 baseColor 到底有没有到 GPU」用一次性 dump 打印出来。
+5. `tools\Golden.ps1 -Update` 会重写**全部**金标 PNG：p5/p8 像素 `max = 1`（只是 PNG 重编码噪声）必须 `git checkout --` 回滚，否则 diff 里出现 20 个文件但没有真实变化。
+6. p7 四条在 `-Update` 时会写出图像，但 diff 模式依旧 `CAPTURE-FAIL`（TD-26 未解），不要把它当成新基线。
+7. 场景里的 Camera 实体 rotation 与 `--camera` 诊断口径不同，探针必须显式传 `--camera`，否则拍到地平线。
+
+**教训**
+1. 「开关有注册、面板能点」不等于接通：要有消费者证据（换多边形模式后亮像素下降 31.7%；法线档出现彩色世界法线）。
+2. 金标锁住的可能是**错的画面**：`p9-showcase` 一直 0 差，是因为它把「材质全错」的画面锁成了基线；材质一修，15.76% 全变。金标只能证明「和上次一样」，不能证明「对」。
+3. 渲染开关的值要先确认真的到达 GPU（push constant 被布尔化就白做了），再谈效果。
+
+**验证**：`tools\Golden.ps1` diff 模式 `cases=26 passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL）；p5 两条 `max=1 / diff_px 37`、p8 三条 `max=1 / diff_px ≤ 77`、p6 五条与 p9 三条（showcase / lights-off）0 差、`p9-grade` `max 27 / over8 0.001%`。三道门禁见提交记录。
+
+**仍待处理**：①Spot/Directional 仍未参与着色（`GpuLight` 需 32 → 64 字节）；②线框档不覆盖 `MeshletRenderPath` 的手写管线与 CloudPass（云仍是实体）；③p6 五条金标因材质变平（`p6-2m.scene.json` 自己写的灰面材质现在生效了）接缝检出能力下降，需要给该场景补法线贴图或更细材质（已记 tech-debt）。

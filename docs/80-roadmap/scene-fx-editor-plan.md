@@ -249,7 +249,7 @@ A3 色彩分级 → B9 材质面板 → A5 高度雾。
 | A2 光照预设 | ✅ | `src/Scene/ScenePresets.{h,cpp}` + `r.scene.lightPreset` | 四套 × 9 属性；**缺省 -1 = 不覆盖场景** |
 | B3 预设下拉 + A/B | ✅ | `RenderSettingsPanel::drawPresets` | 下拉 + 记录/切回/丢弃快照 |
 | A1 灯 + B2 面板 | ✅ | `light.point` 组件 + `LightingPanel` | `r.light.local`(1)；`applied=5` 实测 |
-| B1 视口显示模式 | ⚠️ 四档接通 | `RenderSettingsPanel::drawViewModes` | Lit / Wireframe / Wireframe(no fill) / Depth 可用；**Unlit 未做、Normals 仅占位** |
+| B1 视口显示模式 | ✅ 五档接通 | `RenderSettingsPanel::drawViewModes` | Lit / Wireframe / Depth / Normals / Unlit 全部可用（决策 167 把线框真正接上 `VK_POLYGON_MODE_LINE`，并补 Unlit + Normals） |
 | A3 色彩分级 | ✅ | `PresentPass`(32→64 B) + 两个 present 着色器 | AgX / Reinhard / ACES + 饱和度 / 对比度 / gamma / 白平衡；11 条 `r.grade.*` |
 | B9 材质面板 | ✅ | `src/Editor/panels/MaterialPanel.{h,cpp}` | PBR 标量 + 五张贴图槽（只读）+ materialSetIndex |
 | A5 高度雾 | ❌ 不在七项内 | — | 仍留在 M1 清单里未开工 |
@@ -263,6 +263,18 @@ A3 色彩分级 → B9 材质面板 → A5 高度雾。
 5. 「每条效果都有独立 CVar 回退」：A1 `r.light.local`、A2 `r.scene.lightPreset`、A3 `r.grade.*`、B1 `r.render.wireframeView` / `r.render.wireframeNoFill`、B9 无 CVar（只改材质实例，回退靠撤销）。
 
 **留给用户决定**：①要不要给四套预设各补一条金标；②Unlit 要不要做（需要新增无光照通道）；③`Normals` 要不要接 G-Buffer 法线附件；④Spot/Directional 要不要真参与着色（`GpuLight` 需 32 → 64 字节）。
+
+#### M1 修整记录（2026-12-07，决策 167）
+
+| 项 | 结论 | 读数 |
+|---|---|---|
+| 线框（B1）真接通 | `fillModeNonSolid` 特性 + `wireframeEligible` + 建管线时换 `VK_POLYGON_MODE_LINE` | 亮像素 11317 → 7736 |
+| 材质（TD-27） | 根因是 `FirstApp::initMaterials()` 的 hero 材质覆盖，与着色器无关 | 探针红像素 0 → 2709；showcase 与旧金标差 15.76% |
+| Unlit | `GlobalUbo.debugFlags.x` + `r.render.unlit` | mean (105.7, 121.6, 94.2) |
+| Normals | present pass 新 binding 绑 `gbNormal` | mean (68.2, 116.5, 48.6) |
+| 四套预设 + 光方向 | 预设包含 `lightDirection`（否则阴影朝向不随预设变化） | 两两 `mean 2.37~9.30` / `over8 4.67~51.28%` |
+| 金标 | 26 条：22 PASS + 4 条 p7 `CAPTURE-FAIL`（TD-26） | `p9-preset-*` ×4、`p9-view-*` ×4 新增 |
+| 仍待决 | Spot/Directional 着色；线框不覆盖 `MeshletRenderPath` 与 CloudPass；p6 金标因材质变平而接缝检出下降 | — |
 
 ### M2「质感」（8 项，~22 人日）
 
