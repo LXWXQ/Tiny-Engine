@@ -281,6 +281,7 @@ updated: 2026-11-30
 | roadmap | [ue-borrowing-plan](80-roadmap/ue-borrowing-plan.md) | UE 借鉴改造排期 |
 | roadmap | [source-migration-plan](80-roadmap/source-migration-plan.md) | 确认某项 M1 改造是否做完 |
 | roadmap | [scene-fx-editor-plan](80-roadmap/scene-fx-editor-plan.md) | 决定下一步加哪个场景效果 / 编辑器工具 |
+| roadmap | [fx-tool-taskbook](80-roadmap/fx-tool-taskbook.md) | 每次开工「下一个效果 / 工具」时看任务卡与验收 |
 | editor | [editor](90-editor/README.md) | **做编辑器任何改动前** |
 | editor | [architecture](90-editor/architecture.md) | 加面板 / 改接缝 |
 | editor | [commands](90-editor/commands.md) | 加可撤销操作 |

@@ -4,7 +4,7 @@ title: 场景效果与编辑器工具补齐计划
 type: roadmap
 scope: src/Render, src/Scene, src/Editor, shaders, tools/Golden.ps1
 read-when: 要决定下一步往场景里加哪个效果或哪个编辑器工具时
-size: ~300 行
+size: ~400 行
 updated: 2026-12-04
 ---
 
@@ -117,11 +117,21 @@ M1 验收只看四件事，全部可量化：
 | A5 | 高度雾 + 局部密度（在现有体积雾上加高度衰减） | `shaders/fog_volume.frag`、`src/Scene/SceneComponents.h` | 2 | 3 | 3 | 11 | M1 |
 | A6 | 镜头效果组合（暗角 + 色差 + 脏镜头） | `shaders/present.frag` | 1 | 2 | 2 | 8 | M2 |
 | A8 | 粒子预设（雨 / 雪 / 火星 / 烟） | `src/Render/ParticlePass.cpp`、`src/Scene/FeatureComponents.h` | 1 | 2 | 2 | 8 | M2 |
-| A10 | 阴影接触硬化（PCSS，即 ue-borrowing P7-3） | `shaders/shadow.frag`、`shaders/lighting.frag` | 2 | 2 | 3 | 8 | M2 |
+| A10 | 阴影接触硬化（PCSS，即 ue-borrowing P7-3） | `shaders/shadow.frag`、`shaders/lighting.frag` | 2 | 2 | 3 | 8 | 已实现 |
 | A4 | 后处理体积（盒内覆盖 bloom / 曝光 / 雾 / 暗角） | 新 `src/Render/PostProcessVolume.{h,cpp}` | 3 | 3 | 2 | 7 | M3 |
 | A7 | 贴花（盒投影，走前向混合 Pass） | 新 `src/Render/DecalPass.*` | 2 | 2 | 2 | 6 | M3 |
 | A9 | 接触阴影（屏幕空间，与 SSAO 取 max） | `shaders/ssao.frag` | 2 | 2 | 2 | 6 | M3 |
 | A16 | GTAO 替换 SSAO 核 | `shaders/ssao.frag`、`src/Render/SSAOPass.cpp` | 2 | 2 | 2 | 6 | M3 |
+| A17 | 景深 DOF（半分辨率 CoC + 圆形散景，前景保留） | 新 `src/Render/DofPass.{h,cpp}`、`shaders/dof.frag`、`scene.dof` 组件 | 3 | 3 | 2 | 7 | M2 |
+| A18 | 体积光 / 神光（屏幕空间径向模糊，吃太阳与云的可见度） | 新 `src/Render/GodRayPass.{h,cpp}`、`shaders/godray.frag`、`scene.godrays` 组件 | 3 | 3 | 3 | 9 | M2 |
+| A19 | 屏幕扭曲（热浪 / 冲击波 / 水下折射，可被粒子驱动） | 新 `src/Render/DistortionPass.{h,cpp}`、`shaders/distortion.frag` | 2 | 2 | 2 | 6 | M2 |
+| A22 | 水下与焦散（水下雾 + 水面焦散投影 + 折射偏移） | `shaders/water.frag`、`src/Render/WaterPass.cpp`、`scene.water` 扩字段 | 2 | 2 | 2 | 6 | M2 |
+| A20 | 天气系统（雨 / 雪粒子 + 湿地反射 + 闪电补光） | `src/Render/ParticlePass.cpp`、新 `scene.weather` 组件、`shaders/lighting.frag` | 4 | 3 | 2 | 5 | M3 |
+| A21 | SSGI 颜色渗透（半分辨率、与 SSAO 复用采样） | 新 `src/Render/SsgiPass.{h,cpp}`、`shaders/ssgi.frag` | 4 | 3 | 2 | 5 | M3 |
+| A23 | NPR 描边 / 卡通光照（可选风格档） | `shaders/lighting.frag`、`shaders/mrt.frag`、`src/Render/GeometrySystem.cpp` | 2 | 2 | 2 | 6 | M3 |
+| A24 | 后处理质量档（`r.quality.*`：bloom mip / SSAO 核 / 雾云步数 / CSM 级联 / 阴影分辨率） | `src/Core/ApplicationCVars.cpp`、`src/Render/{BloomPass,SSAOPass,CloudPass,FogVolumePass,ShadowPass}.cpp` | 1 | 2 | 3 | 10 | M2 |
+| A25 | 曝光一致性（autoExposure ↔ 光照预设 / 曝光组件 / 效果体积联动，避免切换预设时忽明忽暗） | `src/Render/AutoExposurePass.cpp`、`src/Scene/ScenePresets.cpp` | 2 | 2 | 3 | 8 | M2 |
+| A27 | 云影投射（云层对地面的移动阴影，可与 A20 天气联动） | `shaders/cloud.frag`、`src/Render/ShadowPass.cpp` | 2 | 3 | 2 | 9 | M2 |
 | A14 | 体积云多散射近似 | `shaders/cloud.frag` | 2 | 2 | 1 | 4 | 不做 |
 | A11 | 反射探针实体与捕获 | `src/Render/ReflectionPass.cpp` | 3 | 2 | 2 | 4 | 不做 |
 | A12 | 表面湿润度 / 雨渍 | `shaders/lighting.frag` | 3 | 1 | 1 | -1 | 不做 |
@@ -197,6 +207,21 @@ M1 验收只看四件事，全部可量化：
 | B12 | 编辑器内跑金标并显示 diff | `tools/Golden.ps1`、`src/Editor/EditorLayer.cpp` | 2 | 1 | 2 | 3 | 不做 |
 | B13 | Sequencer / 时间轴 | 新子系统 | 3 | 1 | 1 | -1 | 不做 |
 | B14 | 蓝图 / 可视化脚本 | 新子系统 | 3 | 3 | 2 | 7 | 不做（成本 >> 收益） |
+| B19 | 效果面板统一骨架（开关 / 预设 / 参数 / A/B / 性能预算一体） | 新 `src/Editor/panels/EffectPanelBase.h`、各效果面板继承 | 2 | 3 | 3 | 11 | M2 |
+| B20 | 效果注册表 + 「开关对」金标自动生成 | 新 `src/Render/EffectRegistry.{h,cpp}`、`tools/Golden.ps1` 扩展 | 3 | 3 | 3 | 9 | M2 |
+| B16 | 材质预览球（Inspector / MaterialPanel 内即时预览，含环境光探针） | `src/Editor/panels/MaterialPanel.cpp`、新 `src/Render/PreviewSphere.{h,cpp}` | 1 | 2 | 3 | 10 | M2 |
+| B21 | 预设库资产（光照 / 效果 / 材质预设统一成 Preset 资产 + 浏览器面板） | 新 `src/Editor/panels/PresetPanel.*`、`config/presets/*.json` | 切换预设 ≤ 2 次点击，且写进 `.scene.json` |
+| B23 | 场景统计与效果预算面板 | 新 `src/Editor/panels/StatsPanel.*` | 逐效果 ms 与预算并在超限时变红 |
+| A24 | 后处理质量档 `r.quality.*` | `ApplicationCVars.cpp`、五个 Pass | 低/中/高三档帧率单调递增（读数表） |
+| A25 | 曝光一致性（autoExposure ↔ 预设） | `AutoExposurePass.cpp`、`ScenePresets.cpp` | 四套预设切换后整帧均值波动 ≤ 10% |
+| A27 | 云影投射 | `shaders/cloud.frag`、`ShadowPass.cpp` | 云影移动可见，关掉后 `diff_px(>8)` ≥ 5% |
+| B15 | 粒子编辑器（发射器曲线 / 颜色渐变 / 实时预览 / 预设） | 新 `src/Editor/panels/ParticlePanel.{h,cpp}`、`scene.particle` 组件扩展 | 2 | 2 | 2 | 6 | M4 |
+| B17 | 地形画刷补齐（抬升 / 平滑 / 抹平 / 绘材质 / 刷强度曲线） | `src/Editor/Gizmo.cpp`、新 `src/Editor/TerrainBrush.{h,cpp}` | 2 | 3 | 2 | 9 | M4 |
+| B18 | 光照 / 反射探头放置与捕获（体积内采样） | 新 `src/Editor/panels/ProbePanel.{h,cpp}`、`src/Render/ReflectionPass.cpp` | 3 | 2 | 1 | 2 | M4 |
+| B21 | 预设库资产（光照 / 效果 / 材质预设统一成 Preset 资产 + 浏览器面板） | 新 `src/Editor/panels/PresetPanel.{h,cpp}`、`config/presets/*.json` | 2 | 2 | 3 | 10 | M2 |
+| B22 | 资产缩略图与收藏（浏览器网格视图 + 收藏夹） | `src/Editor/panels/AssetBrowserPanel.cpp` | 2 | 1 | 3 | 7 | M4 |
+| B23 | 场景统计与效果预算面板（对象数 / 三角形 / 逐效果 ms / 预算超限提示） | 新 `src/Editor/panels/StatsPanel.{h,cpp}`、`src/RHI/StatRegistry.h` | 1 | 2 | 3 | 10 | M2 |
+| B24 | 命令面板（Ctrl+K 搜索并执行任何面板命令 / CVar / 场景操作） | 新 `src/Editor/panels/CommandPalettePanel.{h,cpp}` | 1 | 2 | 3 | 10 | M4 |
 
 ### 4.2 关键项拆解
 
@@ -276,20 +301,83 @@ A3 色彩分级 → B9 材质面板 → A5 高度雾。
 | 金标 | 26 条：22 PASS + 4 条 p7 `CAPTURE-FAIL`（TD-26） | `p9-preset-*` ×4、`p9-view-*` ×4 新增 |
 | 仍待决 | Spot/Directional 着色；线框不覆盖 `MeshletRenderPath` 与 CloudPass；p6 金标因材质变平而接缝检出下降 | — |
 
-### M2「质感」（8 项，~22 人日）
+### M2「真新增特效 + 效果系统」（7 项，~24 人日）
 
-A5 之后的高度雾细节（各向异性）、A6 镜头效果、A10 PCSS、B4 变换工装、B5 组件预设、B6 相机书签、
-B8 场景模板、A8 粒子预设。
+> 2026-12-07 重切：原 M2 的 A10（PCSS）经核实**仓库里早已实现**（`shaders/lighting.frag:213 SampleShadowPCSS`，
+> `scene.shadows.filterMode` 0=PCF / 1=PCSS 可直接切），已从清单移除；A5 / A6 / A8 降级为「打磨」并入 M3。
+> 重切后 M2 只放「仓库里完全不存在、且能一眼看出来」的效果与系统。
 
-验收：金标 24 条；PCSS 在 8 盏灯的夜景下软阴影半径随距离变化（探针读数：近 3 像素 / 远 11 像素）；
-相机书签回放后与原帧 `max_delta ≤ 1`（这条把「相机位姿存横」变成可回归的）。
+| 项 | 内容 | 落点 | 验收 |
+|---|---|---|---|
+| B19 | 效果面板统一骨架 `EffectPanelBase`（开关 / 预设 / 参数 / A/B / 性能预算） | 新 `src/Editor/panels/EffectPanelBase.h` | 新效果面板继承后 ≤ 40 行即可接入 |
+| B20 | 效果注册表 `EffectRegistry` + 「开关对」金标自动生成 | 新 `src/Render/EffectRegistry.{h,cpp}`、`tools/Golden.ps1` | 注册一个效果即自动得到 on/off 两条金标 |
+| A17 | 景深 DOF（半分辨率 CoC + 圆形散景） | 新 `src/Render/DofPass.*`、`shaders/dof.frag` | 开/关 `diff_px(>8)` ≥ 8%，近景对焦锐利 |
+| A18 | 体积光 / 神光（屏幕空间径向，吃太阳与云可见度） | 新 `src/Render/GodRayPass.*`、`shaders/godray.frag` | 太阳被云遮挡时强度自动下降（探针读数） |
+| A19 | 屏幕扭曲（热浪 / 冲击波 / 水下折射，可被粒子驱动） | 新 `src/Render/DistortionPass.*`、`shaders/distortion.frag` | 扭曲中心位移 ≥ 3 px，边缘为 0 |
+| A22 | 水下与焦散（水下雾 + 水面焦散投影 + 折射偏移） | `shaders/water.frag`、`src/Render/WaterPass.cpp`、`scene.water` | 水下相机画面整体色偏 + 焦散条纹可数 |
+| B16 | 材质预览球（含环境光探针，Inspector 内即时预览） | `src/Editor/panels/MaterialPanel.cpp`、新 `src/Render/PreviewSphere.*` | 改 `baseColorFactor` 预览球同帧变化 |
 
-### M3「局部精细效果」（7 项，~26 人日）
+验收：金标 26 + 新增 ≥ 10 条（M2 结束 ≥ 36 条）；每条新效果都有「开关对」；`TinyEditor` 与 `TinyEngine` 双目标重建通过。
 
-A4 后处理体积、A7 贴花、A9 接触阴影、A16 GTAO、B7 性能折线图、B10 材质实例、A15 天光大气（与
-[ue-borrowing-plan](ue-borrowing-plan.md) 的 P7-4 合并）。
+### M3「质感与天气」（9 项，~26 人日）
 
-验收：单条效果都有「开 / 关」金标对（同一镜头两次截图，`diff_px(>2)` 落在预期区域 bbox 内）。
+原 M2 的 A5 / A6 / A8 与原 M3 的 A4 / A7 / A9 / A16 / A15 合并，并新增天气、SSGI、NPR 三项真特效。
+
+| 项 | 内容 | 落点 |
+|---|---|---|
+| A20 | 天气系统（雨 / 雪粒子 + 湿地反射 + 闪电补光） | `src/Render/ParticlePass.cpp`、新 `scene.weather` |
+| A21 | SSGI 颜色渗透（半分辨率，复用 SSAO 采样） | 新 `src/Render/SsgiPass.*`、`shaders/ssgi.frag` |
+| A23 | NPR 描边 / 卡通光照（可选风格档） | `shaders/lighting.frag`、`shaders/mrt.frag` |
+| A4 | 后处理体积（盒内覆盖 bloom / 曝光 / 雾 / 暗角） | 新 `src/Render/PostProcessVolume.*` |
+| A7 | 贴花（盒投影，前向混合 Pass） | 新 `src/Render/DecalPass.*` |
+| A9 | 接触阴影（屏幕空间，与 SSAO 取 max） | `shaders/ssao.frag` |
+| A16 | GTAO 替换 SSAO 核 | `shaders/ssao.frag`、`src/Render/SSAOPass.cpp` |
+| A5 | 高度雾各向异性（打磨） | `shaders/fog_volume.frag`、`scene.fog` 扩字段 |
+| A6 / A8 | 镜头效果（暗角 / 色差 / 脏镜头）+ 粒子预设（打磨） | `shaders/present.frag`、`src/Render/ParticlePass.cpp` |
+
+验收：单条效果都有「开 / 关」金标对（同一镜头两次截图，`diff_px(>2)` 落在预期区域 bbox 内）；PCSS 软阴影半径随距离变化已在 M1 阶段实现，不再重复立项。
+
+### M4「工具系统」（8 项，~20 人日）
+
+| 项 | 内容 |
+|---|---|
+| B15 | 粒子编辑器（发射器曲线 / 颜色渐变 / 实时预览 / 预设） |
+| B17 | 地形画刷补齐（抬升 / 平滑 / 抹平 / 绘材质 / 强度曲线） |
+| B18 | 光照 / 反射探头放置与捕获 |
+| B4 | 变换工装（吸附：网格 / 15° 角度；世界 / 局部；多选） |
+| B5 | 组件预设与复制粘贴 |
+| B6 | 相机书签与截图对比 |
+| B8 | 场景模板（空白 / 展示 / 地形 / 水面 / 室内） |
+| B7 / B10 | 性能折线图 + 材质实例（per-entity 覆盖） |
+| B22 | 资产缩略图与收藏 |
+| B24 | 命令面板（Ctrl+K） |
+
+验收：每个工具都要有「不改 JSON 也能做出同样结果」的对照记录（操作前后 `.scene.json` 等价）。
+
+### 5.5 统一效果与工具系统（设计草案，待讨论）
+
+**四层结构**
+
+1. **内核层（Pass 契约）**：每个效果 = 一个 `RenderGraph` Pass + 一句 `pass.read(...)` 的显式依赖 + 一个统计项（`StatRegistry`）。
+   硬约束：不许读别人没声明过的资源（[decisions 决策 45]）、不许在 Pass 里读 CVar（参数一律从 `GlobalUbo` / push constant 传入）。
+2. **描述层（谁说了算）**：效果参数只有两个来源 —— **场景组件（权威）+ CVar（覆盖）**，二者语义在决策 170 已定：
+   组件值写进设置 → 设置写进 UBO；CVar 只做临时覆盖（`--set` 与面板用）。
+   新增「效果体积」（A4）后，叠加顺序固定为：全局组件 → 体积覆盖 → CVar 覆盖，顺序写进文档，不允许各处自行决定。
+3. **编辑层（面板骨架）**：`EffectPanelBase` 提供 开关 / 预设下拉 / 参数区 / A/B 快照 / 效果预算读数 五件套，
+   子类只声明「组件类型 + 参数列表」；所有写操作走 `CommandStack`（撤销栈统一，解决当前的缺口）。
+4. **验证层（金标与预算）**：`EffectRegistry` 登记 `id / 组件 / CVar / Pass / 面板 / 金标用例 / 帧预算(ms)`；
+   `tools/Golden.ps1` 按注册表自动生成「开/关」两条用例；`PreCommit` 新增「注册过的效果必须至少有 on/off 两条金标」。
+
+**两个注册表**
+
+| 注册表 | 内容 | 落点 |
+|---|---|---|
+| `EffectRegistry` | 效果 id、显示名、所属 Pass、组件类型、CVar 前缀、默认开/关、帧预算、金标用例名 | 新 `src/Render/EffectRegistry.{h,cpp}` |
+| `ToolRegistry` | 工具 id、面板类、快捷键、是否需要选中、是否可撤销 | 新 `src/Editor/ToolRegistry.{h,cpp}` |
+
+**一次接入的固定 8 步**（与 §6 模板对齐）：注册 → 组件字段 → 设置/Ubo 通路 → Pass → 开关 CVar → 面板继承骨架 → on/off 金标 → 文档与预算读数。
+
+**分期**：B19 + B20 在 M2 第一步落地（先有骨架，后面每个效果都省一半工作量）；M3 每项按骨架接入；M4 的工具复用 `ToolRegistry` 与 `EffectPanelBase` 的 A/B / 预设能力。
 
 ### M1 补充记录（2026-12-07，决策 168）
 
