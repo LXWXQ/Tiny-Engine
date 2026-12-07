@@ -923,4 +923,58 @@ bool SceneSerializer::terrainSculptJsonSelfTest()
     return ok;
 }
 
+
+bool SceneSerializer::writeComponentRecordsJson(const std::vector<scene::ComponentRecord>& records,
+                                                std::string& outJson,
+                                                std::string& errorMessage)
+{
+    errorMessage.clear();
+    try
+    {
+        json array = json::array();
+        for (const scene::ComponentRecord& record : records)
+        {
+            array.push_back(writeComponentRecord(record));
+        }
+        outJson = array.dump();
+        return true;
+    }
+    catch (const std::exception& exception)
+    {
+        errorMessage = std::string("cannot serialize component records: ") + exception.what();
+        return false;
+    }
+}
+
+bool SceneSerializer::readComponentRecordsJson(const std::string& text,
+                                               std::vector<scene::ComponentRecord>& outRecords,
+                                               std::string& errorMessage)
+{
+    errorMessage.clear();
+    outRecords.clear();
+    try
+    {
+        const json array = json::parse(text);
+        if (!array.is_array())
+        {
+            errorMessage = "component records must be a JSON array";
+            return false;
+        }
+        for (const json& item : array)
+        {
+            scene::ComponentRecord record = readComponentRecord(item);
+            if (record.type.empty())
+            {
+                continue;
+            }
+            outRecords.push_back(std::move(record));
+        }
+        return outRecords.empty() == false;
+    }
+    catch (const std::exception& exception)
+    {
+        errorMessage = std::string("cannot parse component records: ") + exception.what();
+        return false;
+    }
+}
 } // namespace editor

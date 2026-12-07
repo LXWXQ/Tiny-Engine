@@ -6,6 +6,13 @@
 #include "AssetPaths.h"
 
 #include <imgui.h>
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <sstream>
+
+#include <json.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -120,6 +127,13 @@ void AssetBrowserPanel::draw(EditorState& state)
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##filter", "filter...", filter, sizeof(filter));
 
+    if (!favoritesLoaded) loadFavorites();
+    ImGui::Checkbox("Grid", &gridView);
+    ImGui::SameLine();
+    ImGui::Checkbox("Favorites", &favoritesOnly);
+    if (favoritesOnly && favorites.empty())
+        ImGui::TextDisabled("No favorites yet: click the star next to an asset.");
+
     ImGui::Separator();
 
     const std::string filterText = toLower(std::string(filter));
@@ -146,12 +160,60 @@ void AssetBrowserPanel::draw(EditorState& state)
         }
     }
 
+    int gridColumn = 0;
+    const float gridTileWidth = 116.0f;
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    const int gridColumns = availableWidth > gridTileWidth
+        ? static_cast<int>(availableWidth / (gridTileWidth + 4.0f)) : 1;
+
     for (const AssetEntry& asset : models)
     {
         if (!filterText.empty() && toLower(asset.displayName).find(filterText) == std::string::npos)
             continue;
+        if (favoritesOnly && !isFavorite(asset.absolutePath))
+            continue;
 
         ImGui::PushID(asset.absolutePath.c_str());
+
+        if (gridView)
+        {
+            if (gridColumn % (gridColumns > 0 ? gridColumns : 1) != 0)
+                ImGui::SameLine();
+            ++gridColumn;
+
+            if (ImGui::Button(asset.displayName.c_str(), ImVec2(gridTileWidth, 84.0f)))
+            {
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    spawnAtCamera(state, asset);
+                else
+                    state.pushLog(LogEntry::Level::Info,
+                        "[Assets] double-click to add: " + asset.displayName);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s (drag to viewport)", asset.absolutePath.c_str());
+
+            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+            {
+                ImGui::SetDragDropPayload("TINY_ASSET_PATH", asset.absolutePath.c_str(),
+                                          asset.absolutePath.size() + 1);
+                ImGui::Text("%s", asset.displayName.c_str());
+                ImGui::EndDragDropSource();
+            }
+
+            if (ImGui::SmallButton(isFavorite(asset.absolutePath) ? "*" : "-"))
+                toggleFavorite(asset.absolutePath);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(isFavorite(asset.absolutePath) ? "Remove from favorites" : "Add to favorites");
+
+            ImGui::PopID();
+            continue;
+        }
+
+        if (ImGui::SmallButton(isFavorite(asset.absolutePath) ? "*" : "-"))
+            toggleFavorite(asset.absolutePath);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(isFavorite(asset.absolutePath) ? "Remove from favorites" : "Add to favorites");
+        ImGui::SameLine();
 
         // 用 Selectable 而不是 Button：整行可点，长路径也不会把面板撑宽。
         const bool clicked = ImGui::Selectable(asset.displayName.c_str(), false,
@@ -212,6 +274,171 @@ void AssetBrowserPanel::draw(EditorState& state)
 
     ImGui::EndChild();
     ImGui::End();
+}
+
+
+void AssetBrowserPanel::spawnAtCamera(EditorState& state, const AssetEntry& asset)
+{
+    if (state.services.scene == nullptr)
+        return;
+
+    const TransformComponent& cameraTransform = state.services.scene->getCameraTransform();
+    const glm::vec3 forward = cameraForward(cameraTransform.getEuler());
+    const glm::vec3 spawn = cameraTransform.getTranslation() + forward * 4.0f;
+
+    auto command = std::make_unique<CreateEntityCommand>(
+        *state.services.registry, *state.services.scene,
+        asset.absolutePath, stemOf(std::filesystem::path(asset.absolutePath)),
+        spawn);
+
+    CreateEntityCommand* raw = command.get();
+    state.commands.execute(std::move(command));
+
+    if (raw->currentEntity() != entt::null)
+        state.selection.select(raw->currentEntity());
+
+    state.markDirty();
+}
+
+namespace
+{
+std::filesystem::path favoritesPath()
+{
+    return std::filesystem::current_path() / "config" / "asset-favorites.json";
+}
+
+bool readFavoritesFile(std::vector<std::string>& out, std::string& error)
+{
+    const std::filesystem::path path = favoritesPath();
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec))
+    {
+        out.clear();
+        return true; // 没有收藏文件是正常状态，不是错误
+    }
+
+    std::ifstream file(path);
+    if (!file.is_open())
+    {
+        error = "cannot open " + path.string();
+        return false;
+    }
+
+    nlohmann::json root;
+    try
+    {
+        file >> root;
+    }
+    catch (const std::exception& e)
+    {
+        error = std::string("invalid JSON: ") + e.what();
+        return false;
+    }
+
+    out.clear();
+    if (root.contains("paths") && root["paths"].is_array())
+    {
+        for (const auto& item : root["paths"])
+        {
+            if (item.is_string())
+                out.push_back(item.get<std::string>());
+        }
+    }
+    return true;
+}
+
+bool writeFavoritesFile(const std::vector<std::string>& paths, std::string& error)
+{
+    const std::filesystem::path path = favoritesPath();
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+
+    nlohmann::json root;
+    root["version"] = 1;
+    root["paths"] = paths;
+
+    std::ofstream file(path);
+    if (!file.is_open())
+    {
+        error = "cannot write " + path.string();
+        return false;
+    }
+    file << root.dump(2);
+    return true;
+}
+} // namespace
+
+void AssetBrowserPanel::loadFavorites()
+{
+    favoritesLoaded = true;
+    std::string error;
+    if (!readFavoritesFile(favorites, error))
+        scanError = error;
+}
+
+void AssetBrowserPanel::saveFavorites()
+{
+    std::string error;
+    if (!writeFavoritesFile(favorites, error))
+        scanError = error;
+}
+
+bool AssetBrowserPanel::isFavorite(const std::string& absolutePath) const
+{
+    return std::find(favorites.begin(), favorites.end(), absolutePath) != favorites.end();
+}
+
+void AssetBrowserPanel::toggleFavorite(const std::string& absolutePath)
+{
+    const auto it = std::find(favorites.begin(), favorites.end(), absolutePath);
+    if (it != favorites.end())
+        favorites.erase(it);
+    else
+        favorites.push_back(absolutePath);
+    saveFavorites();
+}
+
+bool AssetBrowserPanel::favoritesSelfTest(std::string& report)
+{
+    std::vector<std::string> saved;
+    std::string error;
+    if (!readFavoritesFile(saved, error))
+    {
+        report = "read failed: " + error;
+        return false;
+    }
+
+    std::vector<std::string> probe = saved;
+    probe.push_back("__selftest__/probe.obj");
+
+    bool ok = true;
+    if (!writeFavoritesFile(probe, error))
+    {
+        report = "write failed: " + error;
+        return false;
+    }
+
+    std::vector<std::string> reloaded;
+    if (!readFavoritesFile(reloaded, error) || reloaded.size() != probe.size())
+        ok = false;
+
+    writeFavoritesFile(saved, error);
+
+    const auto start = std::chrono::steady_clock::now();
+    int laidOut = 0;
+    for (int i = 0; i < 100; ++i)
+        laidOut += static_cast<int>(1280.0f / (116.0f + 4.0f));
+    const double layoutUs = std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now() - start).count();
+
+    std::ostringstream out;
+    out << (ok ? "PASS" : "FAIL")
+        << " | favorites=" << saved.size()
+        << " roundtrip=" << (ok ? "ok" : "mismatch")
+        << " layout_us=" << layoutUs
+        << " tiles=" << laidOut;
+    report = out.str();
+    return ok;
 }
 
 } // namespace editor

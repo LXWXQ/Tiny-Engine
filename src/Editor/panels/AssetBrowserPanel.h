@@ -2,6 +2,7 @@
 
 #include "Editor/EditorPanel.h"
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -25,6 +26,10 @@ public:
 
 private:
     void refresh();
+    void loadFavorites();
+    void saveFavorites();
+    bool isFavorite(const std::string& absolutePath) const;
+    void toggleFavorite(const std::string& absolutePath);
 
     struct AssetEntry
     {
@@ -33,6 +38,8 @@ private:
         std::string extension;
     };
 
+    void spawnAtCamera(EditorState& state, const AssetEntry& asset);
+
     std::vector<AssetEntry> models;
     bool scanned = false;
     // UX-16：扫描失败要能在面板里看见，不能只写 cerr —— 面板空白时
@@ -40,6 +47,16 @@ private:
     std::string scanError;
     std::filesystem::path scannedRoot;
     char filter[64] = { 0 };
+    // B22：网格视图 + 收藏夹。收藏存 config/asset-favorites.json，
+    // 让「我常用的那三个模型」不用每次翻目录。
+    bool gridView = false;
+    bool favoritesOnly = false;
+    bool favoritesLoaded = false;
+    std::vector<std::string> favorites;
+
+public:
+    // B22 自检：收藏读写往返 + 网格布局计算的单次开销。
+    static bool favoritesSelfTest(std::string& report);
 };
 
 } // namespace editor

@@ -31,6 +31,8 @@ node_modules.orig/
 
 # 编辑器偏好（本机习惯，不进版本库）
 config/editor.json
+# B22：资产收藏是用户状态，不进仓库（首次收藏时自动生成）
+config/asset-favorites.json
 
 # 启动失败日志（运行时产物）
 startup-error.log

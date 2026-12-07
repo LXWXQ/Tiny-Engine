@@ -633,7 +633,7 @@ updated: 2026-12-07
 | B19 | W0 | ✅ | 决策 172 | `EffectPanelBase.h` |
 | B20 | W0 | ✅ | 决策 172 | `EffectRegistry` + `-AutoEffectCases` |
 | B23 | W0 | ✅ | 决策 173 | `StatsPanel` + `<Pass>.cpuMs` |
-| B21 | W0 | 待开工 | — | — |
+| B21 | W0 | ✅ | 决策 175 | `config/presets/` + `PresetPanel`（`--dump-presets-selftest`） |
 | A17 | W1 | 待开工 | — | — |
 | A18 | W1 | 待开工 | — | — |
 | A19 | W1 | 待开工 | — | — |
@@ -662,7 +662,7 @@ updated: 2026-12-07
 | B6 | W4 | 待开工 | — | — |
 | B8 | W4 | 待开工 | — | — |
 | B7 | W4 | 待开工 | — | — |
-| B22 | W4 | 待开工 | — | — |
+| B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |
 | B24 | W4 | 待开工 | — | — |
 | G1 | W5 | 待开工 | — | — |
 | G2 | W5 | 待开工 | — | — |

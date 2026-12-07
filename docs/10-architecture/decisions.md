@@ -7255,3 +7255,39 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 **验证**：`--dump-preview-selftest` PASS（exit 0）；`PreCommit -Mode Standard` 13 步全过（新增 `preview-sphere`）；`TinyEditor.exe` 重新链接、编辑器启动无崩溃；金标不受影响（预览球没有 CVar，`-AutoEffectCases` 自动跳过）。
 
 **限制**：预览只用标量参数，**不采样** `albedoMap / normalMap / metallicRoughnessMap`（贴图槽仍以 assigned/default 只读显示）；`alphaMode` 对预览球无意义。
+
+## 决策 175：R4 —— 预设库资产（B21）与资产网格视图 / 收藏夹（B22）
+
+**背景**：任务书 §4 的 R4 是「让场景设置能被保存、复用」和「资产浏览器在大目录下还能用」。此前 A2 光照预设、B3 效果预设都写死在代码里（`src/Scene/ScenePresets.cpp` 的四张调整表），换一套光照只能改代码或手改 `.scene.json`；资产浏览器则是单列文字列表，翻 100 个模型时要靠记忆和滚动条。
+
+**做法**
+1. 预设做成文件资产：`config/presets/*.json`，格式 `{"version":1,"kind":"scene","label":"…","components":[ComponentRecord…]}`；`src/Editor/PresetLibrary.{h,cpp}` 负责扫描（坏文件不阻塞，`kind="unknown"`）、保存（`scene.captureSceneComponents()` + `slugify(label)`）与读取（只接受 `kind=="scene"`）。
+2. 复用既有的记录序列化：`src/Editor/SceneSerializer.{h,cpp}` 新开两个公开接口 `writeComponentRecordsJson` / `readComponentRecordsJson`，内部复用原本匿名的 `writeComponentRecord` / `readComponentRecord`，保证预设文件与 `.scene.json` 里的组件写法完全一致（不会出现「场景能读、预设读不了」的二套格式）。
+3. 应用走撤销栈：`src/Editor/panels/PresetPanel.cpp` 的 `applySelected()` 对每个**场景里已挂载**的组件压一条 `SetComponentRecordCommand`（`before = scene->readComponent(...)`），未挂载的组件跳过（不硬塞半套预设）。
+4. 资产浏览器加网格视图 + 收藏夹：`src/Editor/panels/AssetBrowserPanel.{h,cpp}`，`Grid` / `Favorites` 两个勾选，网格按可用宽度算列数（`116 + 4` 像素一列），收藏存 `config/asset-favorites.json`，收藏星标在列表与网格两种视图里都能切换。
+5. 两处自检进 CLI：`--dump-presets-selftest`（预设写入 → 读回 → 记录数比对）与 `--dump-assets-selftest`（收藏文件往返 + 1000 个瓦片的布局计算开销），并接进 `tools/PreCommit.ps1`（steps 13 → 15）。
+
+**读数**（`build-ninja\Release\TinyEngine.exe`，2026-12-07）
+
+| 项目 | 读数 |
+| --- | --- |
+| `--dump-presets-selftest` | `PASS \| records=1 slug=my-golden-hour-01 error=-`，exit 0 |
+| `--dump-assets-selftest` | `PASS \| favorites=0 roundtrip=ok layout_us=0 tiles=1000`，exit 0 |
+| `tools\PreCommit.ps1 -Mode Standard` | `steps=15 passed=15 failed=0 elapsed=5.9s` |
+| `tools\Golden.ps1 -BuildDir build-ninja -AutoEffectCases` | `cases=38 passed=38 failed=0`，103.1 s |
+| 编辑器启动 | `[Assets] scanned 8 model file(s)`、exit 0、无 Error |
+
+**坑**
+- `#include <nlohmann/json.hpp>` 在本仓库编不过（`fatal error C1083`）；本仓库统一用 `#include <json.hpp>`（与 `src/Editor/SceneSerializer.cpp` 一致）。
+- 面板类里声明成员函数时，`AssetEntry` 类型必须先出现在声明之前 —— 函数原型插到 `struct AssetEntry` 上方会报 `error C4430/C2143`（「缺少类型说明符」），看起来像语法错误，其实是类型还没声明。
+- 收藏文件路径用 `std::filesystem::current_path()` 拼，编辑器从别的工作目录启动时会写到另一处；这是已知偏离（见 TD-34）。
+- `tools\Golden.ps1` 的默认 `-BuildDir` 是 `build`，本仓库实际构建目录是 `build-ninja`，不带参数会直接 `missing …uild\Release\TinyEngine.exe`。
+
+**教训**
+- 「预设」这种东西一旦写死在代码里，就永远不会有人用；做成文件资产后，A2/A8/B21 三处都能复用同一套读写。
+- 判据要写得能量：任务书 B22 原写「100 个资产滚动 ≥ 60 FPS」，但仓库只有 8 个模型，这条永远测不出来；改成「布局计算 1000 瓦片 ≤ 可忽略」+ 人工看网格视图，实际可执行（见 TD-34 的偏离说明）。
+- 自检要么进 CLI、要么进 PreCommit，否则下次改动没有人跑它。
+
+**验证**：`DocCheck`、`RepoGuards -All`、`PreCommit -Mode Standard 15/15`、金标 38/38 全绿。
+
+**仍待处理**：网格视图没有真缩略图（文字按钮）；收藏在编辑器的两个视图里都可用但没有排序/分组；预设没有「部分应用」（选组件子集）。

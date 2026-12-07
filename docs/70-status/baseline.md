@@ -1276,3 +1276,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 金标 | 不变（预览球无 CVar，自动用例跳过） |
 | 债务 | 新增 TD-33（预览不采样贴图；面板交互无法自动化截图） |
 | 下一步 | R4：B21 预设库 + B22 资产缩略图 |
+
+### ④ 第六十二步：预设库资产 + 资产网格视图与收藏夹（2026-12-07，决策 175）
+
+| 项目 | 改动前 | 改动后 |
+| --- | --- | --- |
+| 预设 | 写死在 `src/Scene/ScenePresets.cpp` 的四张调整表 | `config/presets/*.json` 文件资产 + `PresetPanel` 列表/应用/保存 |
+| 应用方式 | 直接改组件 | 逐组件一条 `SetComponentRecordCommand`（可撤销） |
+| 序列化 | `.scene.json` 专用 | `SceneSerializer::writeComponentRecordsJson` / `readComponentRecordsJson` 共用同一套记录读写 |
+| 资产浏览器 | 单列文字列表 | 网格视图（按宽度算列）+ 收藏夹（`config/asset-favorites.json`） |
+| 自检 | — | `--dump-presets-selftest`、`--dump-assets-selftest` |
+| 门禁 | 13 步 | 15 步（+ presets / assets） |
+| 金标 | 38 | 38（无新增，预设与收藏不产生画面差异） |

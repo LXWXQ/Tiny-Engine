@@ -3,6 +3,8 @@
 
 #include "Render/EffectRegistry.h"
 #include "Render/PreviewSphere.h"
+#include "Editor/PresetLibrary.h"
+#include "Editor/panels/AssetBrowserPanel.h"
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
 #include "Core/CVarConsole.h"
@@ -329,6 +331,20 @@ if (arg == "--viewext-selftest")
             return ok ? 0 : 1;
         }
 
+        if (arg == "--dump-assets-selftest")
+        {
+            std::string report;
+            const bool ok = editor::AssetBrowserPanel::favoritesSelfTest(report);
+            std::cout << "[assets] " << report << std::endl;
+            return ok ? 0 : 1;
+        }
+        if (arg == "--dump-presets-selftest")
+        {
+            std::string report;
+            const bool ok = editor::PresetLibrary::selfTest(report);
+            std::cout << "[presets] " << report << std::endl;
+            return ok ? 0 : 1;
+        }
         if (arg == "--dump-preview-selftest")
         {
             std::string report;

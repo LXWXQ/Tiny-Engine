@@ -15,6 +15,7 @@
 #include "Editor/panels/RenderSettingsPanel.h"
 #include "Editor/panels/StatsPanel.h"
 #include "Editor/panels/CliReferencePanel.h"
+#include "Editor/panels/PresetPanel.h"
 #include "Editor/panels/LightingPanel.h"
 #include "Editor/panels/MaterialPanel.h"
 #include "Editor/EditorSceneQuery.h"
@@ -100,7 +101,7 @@ void EditorLayer::createDefaultPanels()
     // E5-b：渲染设置。浮动工具窗（不参与固定布局），默认可见。
     registerPanel<RenderSettingsPanel>();
     // 帮助 -> 命令行选项：查阅型浮动窗，默认隐藏（构造里把 visible 置 false）。
-    registerPanel<CliReferencePanel>();
+    registerPanel<CliReferencePanel>();    registerPanel<PresetPanel>();
     registerPanel<StatsPanel>();
     // M1-B2 / M1-B9：光照与材质面板。默认隐藏（View 菜单里打开），
     // 避免和 Inspector 抢默认布局。

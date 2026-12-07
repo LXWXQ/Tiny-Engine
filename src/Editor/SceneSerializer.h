@@ -10,9 +10,11 @@
 // 不需要创建 Vulkan 设备。
 // ===========================================================================
 
+#include "Scene/ComponentTypes.h"
 #include "Scene/SceneDescription.h"
 
 #include <string>
+#include <vector>
 
 namespace editor
 {
@@ -39,6 +41,14 @@ public:
 
     // B4：地形雕刻差分的 JSON 往返自检（不需要 Vulkan / 文件系统）。
     static bool terrainSculptJsonSelfTest();
+
+    // B21：组件记录数组 <-> JSON 文本。预设库用它把"当前场景设置"存成文件。
+    static bool writeComponentRecordsJson(const std::vector<scene::ComponentRecord>& records,
+                                          std::string& outJson,
+                                          std::string& errorMessage);
+    static bool readComponentRecordsJson(const std::string& text,
+                                         std::vector<scene::ComponentRecord>& outRecords,
+                                         std::string& errorMessage);
 };
 
 } // namespace editor
