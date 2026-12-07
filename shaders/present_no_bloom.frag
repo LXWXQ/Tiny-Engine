@@ -29,6 +29,15 @@ layout(push_constant) uniform Push {
     float motionBlurMaxRadius;
     float motionBlurFrame;
     float motionBlurMatrix; // > 0.5 = 退回全屏相机速度（--motion-blur-matrix）
+
+    float tonemapMode;      // 0=ACES 1=AgX 2=Reinhard 3=Linear（A3 色彩分级）
+    float saturation;       // 1.0 = 原样
+    float contrast;         // 1.0 = 原样（围绕 0.18 中灰）
+    float gamma;            // 2.2 = 与改动前一致
+    float whiteBalance;     // > 0.5 = 启用白平衡
+    float whiteTemp;        // 色温 K，6500 = 中性
+    float whiteTint;        // -1..1，正值偏品红
+    float debugView;        // 0=Lit 1=深度 2=不做色调映射（B1 显示模式）
 } pc;
 
 const int MOTION_BLUR_SAMPLES = 32;
@@ -76,6 +85,73 @@ vec3 ACESFilm(vec3 x)
     const float d = 0.59;
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+// ===========================================================================
+// A3 色彩分级 + B1 显示模式（present.frag / present_no_bloom.frag 共用同一段）
+// 参数走 push constant，C++ 侧 PresentPass::record 从 CVar 读：
+//   r.grade.tonemap / r.grade.saturation / r.grade.contrast / r.grade.gamma
+//   r.grade.whiteBalance / r.grade.temp / r.grade.tint / r.debug.view
+// ===========================================================================
+vec3 AgXFilm(vec3 x)
+{
+    // AgX 风格拟合：对数编码 -> 归一化 -> smoothstep sigmoid -> 解码，
+    // 高光轻微去饱和。与 UE 的 AgX 不是逐位一致，属于可调的近似实现。
+    vec3 v = max(x, vec3(0.0));
+    v = log2(v + 1e-6);
+    v = clamp((v + 12.47393) / (12.47393 + 4.026069), 0.0, 1.0);
+    v = v * v * (3.0 - 2.0 * v);
+    v = pow(v, vec3(2.2));
+    float luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(luma), v, 0.92);
+}
+
+vec3 ReinhardFilm(vec3 x)
+{
+    return x / (vec3(1.0) + x);
+}
+
+vec3 ApplyWhiteBalance(vec3 color)
+{
+    if (pc.whiteBalance < 0.5)
+        return color;
+    // 色温归一化到 0..1（2000K 冷端 -> 12000K 暖端），暖/冷增益线性插值。
+    float t = clamp((pc.whiteTemp - 2000.0) / 10000.0, 0.0, 1.0);
+    vec3 coolGain = vec3(0.82, 1.00, 1.22);
+    vec3 warmGain = vec3(1.22, 1.00, 0.80);
+    vec3 gain = mix(coolGain, warmGain, t);
+    gain.g *= 1.0 + 0.20 * pc.whiteTint;
+    gain.r *= 1.0 + 0.10 * pc.whiteTint;
+    return color * gain;
+}
+
+vec3 GradeHdr(vec3 hdrColor, vec2 uv)
+{
+    // B1：深度可视化（G-Buffer 世界位置到相机距离，0..200 米映射成白到黑）。
+    if (pc.debugView > 0.5 && pc.debugView < 1.5)
+    {
+        vec3 worldPos = texture(worldPosTex, uv).xyz;
+        float d = clamp(length(worldPos - ubo.cameraPos.xyz) / 200.0, 0.0, 1.0);
+        return vec3(pow(1.0 - d, 1.7));
+    }
+    // B1：不做色调映射（直接看 HDR 裁切，排查过曝用）。
+    if (pc.debugView > 1.5)
+        return pow(clamp(hdrColor, 0.0, 1.0), vec3(1.0 / pc.gamma));
+
+    vec3 color = ApplyWhiteBalance(hdrColor);
+    if (pc.tonemapMode < 0.5)
+        color = ACESFilm(color);
+    else if (pc.tonemapMode < 1.5)
+        color = AgXFilm(color);
+    else if (pc.tonemapMode < 2.5)
+        color = ReinhardFilm(color);
+    else
+        color = clamp(color, 0.0, 1.0);
+
+    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    color = mix(vec3(luma), color, pc.saturation);
+    color = clamp((color - 0.18) * pc.contrast + 0.18, 0.0, 1.0);
+    return pow(color, vec3(1.0 / pc.gamma));
 }
 
 void main()
@@ -129,7 +205,7 @@ void main()
         hdr = SampleScene(inUV);
     }
 
-    vec3 color = ACESFilm(hdr * pc.exposure);
-    color = pow(color, vec3(1.0 / 2.2));
+    // A3：白平衡 -> 色调映射（ACES/AgX/Reinhard/Linear）-> 饱和度/对比度 -> gamma。
+    vec3 color = GradeHdr(hdr * pc.exposure, inUV);
     outColor = vec4(color, 1.0);
 }

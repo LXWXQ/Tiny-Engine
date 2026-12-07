@@ -63,6 +63,7 @@ updated: 2026-12-01
 | 速度附件里的未定义内容（真因未定位） | **已撤回（决策 139）**：只在旧环境下复现；资产重建 + `--scene` 硬失败后不复现。决策 137 的「五条 pass 缺 `location = 4`」与 `positionTex.a` 覆盖实验都不成立 | —— |
 | `skybox: true` 实体不写 G-Buffer | **已撤回（决策 139）**：`m136-d-skybox` 在真实载入（日志出现 `[Scene] 已载入场景文件 …（N 个实体）`）后读 `0.000 px`，说明 `skybox_mrt.frag` 的 5 附件写入正常；旧读数 30.7~34.2 px 来自场景回退 | —— |
 | P8 工具与工程化 | **P8-1 两步 + P8-2 两步 + P8-3 两步 + P8-4 两步做完（决策 129/130/145/146/147/148/149/150/151/152）**：CVar 注册表 + `LegacyFlags` 别名表；`StatRegistry` + HUD + 导出；`ViewExtension` + `FilmGrainExtension`（0.0655 ms）；`CVarConsole` 命令源 + ini（`--exec`/`--cvar-load`/`--cvar-save`，25 条自检）；`Golden.ps1` 分阶段金标（11 用例、37 s、负测试可证伪）；`PreCommit.ps1` 三档门禁（Fast 1.5 s / Standard 8 步）+ `RepoGuards.ps1` 三道静态守卫 + `.githooks` + CI 静态工作流 | 剩：P8-1 已无剩余（决策 152 把 14 个渲染开关迁完、命令行解析搬进 `CliParser`；诊断类 `--no-*` 有意留在表里）；金标与引擎自检仍只在本地（CI 无 GPU）；P8-2 未做「运行时热载 ini」（改文件后重读需要重启或手动 `load`） | 2026-12-04 |
+| M1 场景表达与编辑器工具 | **七项落地（决策 166）**：`light.point` 组件 + `LightingPanel`（实测 `[Lights] scene \| applied=5`）、showcase 场景（14 实体 / 12 场景组件）、四套光照预设（`r.scene.lightPreset`，缺省 -1）、预设下拉 + A/B 快照、视口四档（Unlit 未做）、色彩分级（`PresentPush` 32 → 64 B，AgX/Reinhard/ACES + 白平衡 + 饱和度/对比度/gamma）、`MaterialPanel`；金标 18 条 14 PASS（4 条 p7 既有 `CAPTURE-FAIL`，TD-26） | ①四套预设各补金标 ②Unlit / Normals 接通 ③A5 高度雾 ④Spot/Directional 参与着色（详见决策 166 末节与 [scene-fx-editor-plan](../80-roadmap/scene-fx-editor-plan.md)） |
 
 **已知阻塞**
 

@@ -50,8 +50,17 @@ private:
         float motionBlurMaxRadius;
         float motionBlurFrame;
         float motionBlurMatrix; // P5-4 回退：> 0.5 时退回全屏相机速度
+        // A3：画面分级（色调映射 / 白平衡 / 饱和度 / 对比度 / gamma）。
+        float tonemapMode;  // 0=ACES 1=AgX 2=Reinhard 3=Linear
+        float saturation;
+        float contrast;
+        float gamma;
+        float whiteBalance; // > 0.5 时按白平衡色温/色调偏色
+        float whiteTemp;    // 色温（开尔文）
+        float whiteTint;    // 绿-洋红偏色
+        float debugView;    // B1：> 0.5 时改成输出调试通道（1=深度）
     };
-    static_assert(sizeof(PresentPush) == 32,
+    static_assert(sizeof(PresentPush) == 64,
         "PresentPush must match present.frag/present_no_bloom.frag");
 
     void createDescriptorLayout();

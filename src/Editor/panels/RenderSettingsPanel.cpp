@@ -1,3 +1,5 @@
+#include "Core/CVar.h"
+#include "Scene/ScenePresets.h"
 #include "Editor/panels/RenderSettingsPanel.h"
 #include "Editor/EditorState.h"
 #include "Editor/Commands.h"
@@ -144,6 +146,10 @@ void RenderSettingsPanel::draw(EditorState& state)
             search_[0] = '\0';
     }
 
+    ImGui::Separator();
+    drawPresets(state, *scene);
+    ImGui::Separator();
+    drawViewModes();
     ImGui::Separator();
     drawCatalog(state, *scene);
     ImGui::Spacing();
@@ -580,6 +586,121 @@ void RenderSettingsPanel::drawWizard(EditorState& state, Scene& scene)
         ImGui::CloseCurrentPopup();
 
     ImGui::EndPopup();
+}
+
+void RenderSettingsPanel::drawPresets(EditorState& state, Scene& scene)
+{
+    tiny::cvar::Registry& registry = tiny::cvar::Registry::instance();
+
+    // ---- A2：光照预设 ----
+    ImGui::TextDisabled("A2 光照预设（改 sun / environment / shadows / fog / clouds 五个组件）");
+    int preset = registry.getInt("r.scene.lightPreset");
+    if (preset < -1 || preset >= kLightPresetCount)
+        preset = -1;
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::BeginCombo("##light_preset", lightPresetLabel(preset)))
+    {
+        for (int i = -1; i < kLightPresetCount; ++i)
+        {
+            const bool selected = (i == preset);
+            if (ImGui::Selectable(lightPresetLabel(i), selected))
+            {
+                std::string error;
+                if (i < 0)
+                {
+                    registry.set("r.scene.lightPreset", "-1", error);
+                    state.notifySuccess("光照预设：不再覆盖场景值");
+                }
+                else if (applyLightPreset(scene, i, error))
+                {
+                    registry.set("r.scene.lightPreset", std::to_string(i), error);
+                    state.notifySuccess(std::string("光照预设：") + lightPresetLabel(i));
+                }
+                else
+                {
+                    state.notify(editor::LogEntry::Level::Error, std::string("光照预设失败：") + error);
+                }
+            }
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+
+    // ---- B3：A/B 对比 ----
+    // 语义：按下「记录 A」抓快照，然后随便调参数看 B；按「切回 A」整批还原。
+    // 只碰场景单例组件（光照/雾/云/阴影），不碰实体 —— 这样 A/B 永远可逆。
+    if (!abShowingSnapshot_)
+    {
+        if (ImGui::Button("记录 A（当前光照参数）"))
+        {
+            std::string error;
+            if (captureSceneComponentSnapshot(scene, abSnapshot_, error))
+            {
+                abShowingSnapshot_ = true;
+                state.notifySuccess(std::string("已记录 A（") + std::to_string(abSnapshot_.size()) + " 个组件）");
+            }
+            else
+            {
+                state.notify(editor::LogEntry::Level::Error, std::string("记录 A 失败：") + error);
+            }
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("然后改参数，随时切回 A 对比");
+    }
+    else
+    {
+        if (ImGui::Button("切回 A"))
+        {
+            std::string error;
+            if (applySceneComponentSnapshot(scene, abSnapshot_, error))
+                state.notifySuccess("已还原到 A");
+            else
+                state.notify(editor::LogEntry::Level::Error, std::string("还原失败：") + error);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("丢弃快照"))
+        {
+            abSnapshot_.clear();
+            abShowingSnapshot_ = false;
+        }
+    }
+}
+
+void RenderSettingsPanel::drawViewModes()
+{
+    // B1：视口显示模式。0=Lit 1=Wireframe 2=WireframeNoFill 3=Depth 4=Normals(未接)。
+    // Lit/Wireframe/Depth 三条都是既有渲染路径，这里只是把开关集中到一处；
+    // Normals 需要 G-Buffer 法线通道的读回，先记债（见 tech-debt）。
+    tiny::cvar::Registry& registry = tiny::cvar::Registry::instance();
+    static const char* kViewModes[] = { "Lit", "Wireframe", "Wireframe (no fill)", "Depth", "Normals (未接)" };
+
+    ImGui::TextDisabled("B1 视口显示模式");
+    int mode = registry.getInt("r.debug.view");
+    if (mode < 0 || mode > 4)
+        mode = 0;
+    ImGui::SetNextItemWidth(240.0f);
+    if (ImGui::BeginCombo("##view_mode", kViewModes[mode]))
+    {
+        for (int i = 0; i < 5; ++i)
+        {
+            const bool selected = (i == mode);
+            if (ImGui::Selectable(kViewModes[i], selected))
+            {
+                std::string error;
+                registry.set("r.debug.view", std::to_string(i), error);
+                // 线框是两个正交开关，切模式时一起改，避免残留。
+                registry.set("r.render.wireframe", i == 1 ? "1" : "0", error);
+                registry.set("r.render.wireframeNoFill", i == 2 ? "1" : "0", error);
+            }
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("命令行等价"))
+        ImGui::SetClipboardText("--set r.debug.view=3");
 }
 
 void RenderSettingsPanel::drawAdvanced(EngineSettings& settings)

@@ -491,6 +491,18 @@ registry.registerFloat("r.p7.volumeFollowForward", 0.5f, 0.0f, 1.0f, "P7 探针�
     // A1（scene-fx-editor-plan）：场景灯（LightComponent）开关。
     registry.registerBool("r.light.local", true,
                           "场景灯：把带 LightComponent 的实体每帧转成点光源（A1）");
+    // scene-fx-editor-plan：A2 光照预设 / B1 视口显示模式 / A3 画面分级。
+    registry.registerInt("r.scene.lightPreset", -1, -1, 3, "A2 光照预设（-1=不应用 0=正午 1=黄金时刻 2=阴天 3=夜晚）；默认 -1 以免覆盖场景自带光照");
+    registry.registerInt("r.debug.view", 0, 0, 4, "B1 视口显示模式（0=Lit 1=Wireframe 2=WireframeNoFill 3=Depth 4=Normals 未接）");
+    registry.registerBool("r.render.wireframeView", false, "B1 线框填充渲染（显示模式用）");
+    registry.registerBool("r.render.wireframeNoFill", false, "B1 线框不填充渲染（只画边）");
+    registry.registerInt("r.grade.tonemap", 0, 0, 3, "A3 色调映射（0=ACES 1=AgX 2=Reinhard 3=Linear）");
+    registry.registerFloat("r.grade.saturation", 1.0f, 0.0f, 2.0f, "A3 饱和度");
+    registry.registerFloat("r.grade.contrast", 1.0f, 0.5f, 2.0f, "A3 对比度");
+    registry.registerFloat("r.grade.gamma", 2.2f, 1.0f, 3.0f, "A3 输出 gamma");
+    registry.registerBool("r.grade.whiteBalance", false, "A3 白平衡开关");
+    registry.registerFloat("r.grade.temp", 6500.0f, 2000.0f, 12000.0f, "A3 色温（开尔文）");
+    registry.registerFloat("r.grade.tint", 0.0f, -1.0f, 1.0f, "A3 色调（绿-洋红）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
     registry.registerBool("r.meshlet.perCluster", false,
                           "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");

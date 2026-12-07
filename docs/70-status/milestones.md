@@ -1314,3 +1314,10 @@ P7-2 前四步的可见度体积一直来自人工装配体（8x8 地面 + 2x2 �
 
 这一步还暴露出一类更危险的问题：`p7-volume-follow` 金标 15/15 PASS，看起来把「体积在 z=8 重新居中」锁住了，但打开 `r.p7.volumeFollow=true` 的日志会发现启动帧 `cameraPosition` 还是 `(0,0,0)`，探几何失败后 `desired` 直接取 `volumeCenter`，于是 `drifted` 永远为假、`--selftest 120` 一次都不打印 `volume recentered`——两次烘焙都来自装配体，金标锁的其实是另一条分支。**金标 PASS 只说明画面没变，不说明它覆盖了你以为的那条路径**；以后加金标要连分支一起验。
 
+决策 166 把「场景表达」这一层真正补上了。A1 让灯变成可以摆的实体：`scene::LightComponent` 注册进组件表后，编辑器里点一下就能加一盏点光，渲染侧每帧把它转成 `lightSources` 里的一个 32 字节点光，`[Lights] scene | applied=5` 成为这件事的日志证据。这一步最贵的坑不是渲染，而是类型：`getInt` 读 Bool 类型的 CVar 会静默返回 0，灯一开始「加了但不亮」，改 `getBool` 立刻通了；另一处是 `SceneSelfTest.cpp` 里写死的 `componentCount != 34`，多一个组件启动就 `Scene ECS/spatial selfTest failed`。
+
+A13 展示场景之前一直摆不成，根因有两个都不在渲染：`sphere.obj` 的半径是 1000 单位（`scale 3` 的球半径 3000，相机等于在球内部），以及 `main.scene.json` 里叫「Skybox」的实体其实是一个半径 100 的球，从内侧看到的是默认棋盘材质。定位清之后，用「地形 + 相机 + 头盔 + 六球 + 五灯」的 14 实体场景，配 `--camera "0,3.6,-14,0,0"` 就能稳定出一张像样的图。
+
+A3 色彩分级把 present 阶段从「ACES 硬编码」变成「三档 tonemap + 白平衡 + 饱和度/对比度/gamma」，代价是 push constant 从 32 字节涨到 64 字节，以及必须同步 `static_assert`、`present.frag`、`present_no_bloom.frag` 三处。读数上它几乎免费：showcase 60 帧三跑中位数，分级关 106.5 FPS、开 111.3 FPS，差异落在 ±10% 的帧间噪声里 —— 这也是一个教训：present 阶段的十几条 ALU 在 9 ms 的帧里根本测不出来，报告要写中位数和跑数，不能拿单次读数说话。
+
+本轮最值得记的教训是「新开关的缺省值就是金标的兼容性契约」。A2 预设最初缺省为 0（正午），启动即覆盖场景自带光照，p5/p8 金标当场从 0 差跳到 `mean 51.44 > 1.0`；把缺省改成 -1（不覆盖）并让下拉多一项 `None (keep scene values)` 之后，p5/p6/p8 全部回到 `mean=0.0000`。另外 4 条 p7 `CAPTURE-FAIL` 花了一些时间才证伪：把整个 `src/` 回退到上一提交仍然复现、崩溃点在 `[PipelineCache] 已保存` 之后、退出码 `0xC0000005`，说明是可见度切片资源在设备销毁前没有释放（TD-26），不是本轮引入。

@@ -1177,3 +1177,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 开关 | `r.p7.volumeBuild`(1) / `r.p7.volumeBuildCompare`(0，离线对账用) |
 | 日志 | `path=` 四态（`gpu/gpu` 等）+ `gpuBake=` / `cpuBuild=` 两个分项 |
 | 待修 | `r.p7.volumeFollow` 在启动帧 `cameraPosition=(0,0,0)` 时探不到几何 → `desired=volumeCenter` → 永不重烘，`p7-volume-follow` 金标因此是空洞的 |
+
+### ④ 第五十三步：M1 场景表达与编辑器工具（2026-12-07，决策 166）
+
+| 项 | 读数 |
+| 灯光实体化 | `scene::LightComponent` + `light.point` 注册；`[Lights] scene \| applied=5`、`lightBuffer applied=5 requested=5 capacity=1024`；门控 `r.light.local`(1) |
+| 展示场景 | `tools/scenes/showcase/showcase.scene.json`（14 实体 / 12 场景组件）；`lights8.scene.json` 灯光探针 |
+| 光照预设 | 四套（正午 / 黄金时刻 / 阴天 / 夜晚）× 9 个属性；`r.scene.lightPreset` 缺省 -1（不覆盖场景） |
+| 编辑器 | 新面板 `Lighting`（B2）与 `Material`（B9，缺省隐藏）；`Render` 面板加预设下拉 + A/B 快照 + 视口五档 |
+| 色彩分级 | `PresentPush` 32 → 64 字节；AgX / Reinhard / ACES 三选 + 饱和度 / 对比度 / gamma / 白平衡（temp 2000~12000、tint）；11 条 `r.grade.*` |
+| 整帧成本 | showcase 60 帧三跑中位数：分级关 106.5 FPS（9.39 ms）/ 开 111.3 FPS（8.99 ms），差异在噪声内 |
+| 金标 | 18 条：14 PASS + 4 条 p7 既有 `CAPTURE-FAIL`；新增 `p9-showcase`(0 diff) / `p9-lights-off`(0 diff) / `p9-grade`(mean 0.0109) |
+| 顺手修 | `src/Core/Application.cpp` 不再用 engine.json 默认值覆盖场景文件作者化的场景组件 |
+| 待定 | Unlit 模式、Normals 接通、A5 高度雾、四套预设金标、Spot/Directional 着色（见决策 166 末节） |

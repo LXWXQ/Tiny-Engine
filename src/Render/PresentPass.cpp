@@ -1,3 +1,4 @@
+#include "Core/CVar.h"
 #include "RHI/RenderGraphBlackboard.h"
 #include "Render/FramePayloads.h"
 #include "PresentPass.h"
@@ -269,6 +270,19 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     push.motionBlurMaxRadius = frameInfo.settings.motionBlurMaxRadius;
     push.motionBlurFrame = static_cast<float>(frameInfo.frameNumber % 4096u);
     push.motionBlurMatrix = motionBlurMatrix ? 1.0f : 0.0f;
+
+    // A3：每帧从 CVar 读分级参数，改了立刻生效、不需要重编管线。
+    const tiny::cvar::Registry& gradeRegistry = tiny::cvar::Registry::instance();
+    push.tonemapMode = static_cast<float>(gradeRegistry.getInt("r.grade.tonemap"));
+    push.saturation = gradeRegistry.getFloat("r.grade.saturation");
+    push.contrast = gradeRegistry.getFloat("r.grade.contrast");
+    push.gamma = gradeRegistry.getFloat("r.grade.gamma");
+    push.whiteBalance = gradeRegistry.getBool("r.grade.whiteBalance") ? 1.0f : 0.0f;
+    push.whiteTemp = gradeRegistry.getFloat("r.grade.temp");
+    push.whiteTint = gradeRegistry.getFloat("r.grade.tint");
+    // B1：3 = Depth。其余模式（Lit / 线框）走各自已有的渲染路径，
+    // 不需要 present 侧介入；Normals/AO 还没接进 shader，见 tech-debt。
+    push.debugView = gradeRegistry.getInt("r.debug.view") == 3 ? 1.0f : 0.0f;
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

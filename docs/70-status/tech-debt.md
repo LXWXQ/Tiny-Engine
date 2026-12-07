@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 决定下一步做什么之前
 size: ~124 行
-updated: 2026-12-04
+updated: 2026-12-07
 ---
 
 # 当前技术债
@@ -95,6 +95,9 @@ updated: 2026-12-04
 | 23 | 体素世界半径上限 12（`Scene::kMaxVoxelRadius`），没有分页/流送 | 无法做更大世界 | 体素分页（V-05） |
 | 24 | `r.p7.volumeFollow` 开启后永不重烘：启动帧 `cameraPosition` 仍是 `(0,0,0)`，`collectSceneTriangles(scene, (0,0,0), radius * 1.5, ...)` 探不到几何，随后 `else if (baked) desired = volumeCenter;` 让 `drifted` 恒为假（`--selftest 120` 一次都没打印 `volume recentered`） | 跟随体积实际钉在装配体包围盒上，相机走远后可见度与场景不匹配；连带 `p7-volume-follow` 金标是空洞的（两次烘焙都走装配体），给人「跟随已验证」的错觉 | 下一步做「体积常驻 GPU」之前必须修：首帧不烘，等第一次 `cameraPosition` 非零再建；或探不到几何时用相机位置兜底。修完补一条以 `recentered` 日志行为断言的跟随金标（决策 165 补记） |
 | 25 | [UE 借鉴改造总纲](../80-roadmap/ue-borrowing-plan.md) 的三处账面漂移：(a) §0.4 开头的一句话仍是「P3 只有命令表骨架与状态缓存……P7/P8 未开工」，而同文件表格已写 P3 完成、P7 十步、P8 四项全完成；(b) §3 P7 小节的状态行仍是「未开工。仓库里没有 `src/Render/DistanceField.*`」，且被插在「目标」两句话中间把句子切断；(c) §5.2 验收表 P7 行实测列仍写「待 P7-1b 第二步与 P7-2」 | 只读总纲的人会得出「P7/P8 未开工」的错误结论；违反该文件 §0.4 末尾自定的「三处同时改」维护规则（P1/P4/P5 已重演过一次） | 下次动 P7 或做阶段验收时一并修；用户 2026-12-04 决定先记着，不单独开一轮（「到了非改不行的时候再说」） |
+| 26 | 可见度切片调试图开启时，进程收尾必崩（退出码 `0xC0000005`，崩溃点在 `[PipelineCache] 已保存` 之后；关掉 `r.p7.visibilitySlice` 则正常） | `tools\Golden.ps1` 的 4 条 p7 金标长期 `CAPTURE-FAIL`，18 条金标只能到 14 绿；`--selftest` 收尾弹 VulkanMemoryAllocator 断言对话框并挂住 | 任何要「金标全绿」的时刻（回退：`destroyResources()` 只在视口尺寸变化时被调用，`src/Render/Extensions/SkyOcclusionDebugExtension.cpp:538-562`，需补一条退出路径，思路见 `src/Render/Extensions/FilmGrainExtension.cpp:47-50` 的注释约束——设备销毁时扩展还在，只能在 `insertPass` 里释放） |
+| 27 | 场景 JSON 的自定义材质名与 `baseColorFactor` 不参与渲染：写 `material{name:"M_Ball_Gold", baseColorFactor:[1,0.76,0.3,1], metallicFactor:1}` 仍渲染成默认镜面/棋盘 | 展示场景的「材质球阵列」只能靠默认材质；B9 面板改的是同一个 `Material` 实例，效果与场景 JSON 一样不落地 | 下一次做「材质资产/材质实例化」时，`src/Scene/SceneDescription.cpp:300-329` 与 `src/Editor/SceneSerializer.cpp:352-364` 两处要一起看 |
+| 28 | `scene.water.enabled=false` 对水面 pass 完全无效（改前改后 PNG 字节数都是 3587384），水面只由 CVar `r.render.noWater` 控制 | 场景文件里关不掉水，展示场景必须靠 `--set r.render.noWater=true` | 做「场景组件全量门控」时统一（雾/云/太阳都走组件值，唯独水走 CVar） |
 
 > 编号 15 / 19 / 20 为空号（原条目已并入 §1），编号保持不变，因为其他文档用「tech-debt #N」引用这些行。
 

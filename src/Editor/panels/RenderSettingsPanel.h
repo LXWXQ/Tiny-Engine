@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 
 #include <string>
+#include <vector>
 
 class Scene;
 
@@ -39,6 +40,14 @@ private:
     void openWizard(EditorState& state, Scene& scene,
                     const scene::ComponentDescriptor& descriptor);
     void drawAdvanced(EngineSettings& settings);
+
+    // A2 / B3：光照预设下拉 + A/B 对比；B1：视口显示模式。
+    void drawPresets(EditorState& state, Scene& scene);
+    void drawViewModes();
+
+    // B3 的 A/B 快照：按下「记录 A」时抓走全部场景组件值，按「切回 A」时整批写回。
+    std::vector<scene::ComponentRecord> abSnapshot_;
+    bool abShowingSnapshot_ = false;
 
     // ---- 目录筛选 ----
     char search_[128] = {};

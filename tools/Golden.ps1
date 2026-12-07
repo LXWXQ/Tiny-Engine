@@ -82,6 +82,12 @@ $cases = [ordered]@{
         @{ Name = "p7-visibility-scene"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=2", "--set", "r.p7.volumeSource=1"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p7-volume-follow";   Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,8,0,210"; Extra = @("--set", "r.p7.skyOcclusion=true", "--set", "r.p7.volumeSource=1", "--set", "r.p7.volumeFollow=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
     )
+    # M1 (scene-fx-editor-plan): showcase scene + light presets + color grading + light toggle.
+    "p9" = @(
+        @{ Name = "p9-showcase";   Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-lights-off"; Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.light.local=0"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-grade";      Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.scene.lightPreset=1", "--set", "r.grade.tonemap=1", "--set", "r.grade.saturation=1.25", "--set", "r.grade.whiteBalance=true", "--set", "r.grade.temp=5200"); MaxMean = 1.0; MaxOver8 = 0.5 }
+    )
 }
 
 function Show-Cases {

@@ -1,3 +1,4 @@
+#include "Scene/ScenePresets.h"
 #include "Application.h"
 #include "CVar.h"
 
@@ -412,6 +413,21 @@ static_cast<int>(renderExtent.height));
 		{
 			particlePassPtr->setExtraInstances({});
 		}
+
+// A2：光照预设。启动按 CVar 应用一次；编辑器下拉框改 CVar 后下一帧自动重应用。
+{
+static int appliedLightPreset = -1;
+const int presetIndex = tiny::cvar::Registry::instance().getInt("r.scene.lightPreset");
+if (presetIndex >= 0 && presetIndex < kLightPresetCount && presetIndex != appliedLightPreset)
+{
+std::string presetError;
+const bool presetOk = applyLightPreset(*scene, presetIndex, presetError);
+appliedLightPreset = presetIndex;
+std::cout << "[Preset] light | index=" << presetIndex
+<< " label=" << lightPresetLabel(presetIndex)
+<< (presetOk ? "" : " failed=") << (presetOk ? "" : presetError) << std::endl;
+}
+}
 
 // A1 灯光实体化：场景里带 LightComponent 的实体每帧转成点光源。
 // 位置取 WorldTransform 的平移 —— 父节点、动画、预制体都免费跟随；

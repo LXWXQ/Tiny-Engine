@@ -238,6 +238,32 @@ A3 色彩分级 → B9 材质面板 → A5 高度雾。
 3. `DocCheck` / `RepoGuards -All` / `PreCommit -Mode Standard` 三道门禁不掉链（步骤数不变，仍是 10 步）；
 4. 每条效果都有独立 CVar 回退，关掉后与改动前逐像素 `diff_px(>2) = 0`。
 
+
+#### M1 落地记录（2026-12-07，决策 166）
+
+七项全部落地（A1 提前到 A13 之前执行），验收口径与偏差如下：
+
+| 项 | 状态 | 落点 | 备注 |
+|---|---|---|---|
+| A13 showcase 场景 | ✅ | `tools/scenes/showcase/showcase.scene.json` | 14 实体 / 12 场景组件；另留 `lights8.scene.json` 探针 |
+| A2 光照预设 | ✅ | `src/Scene/ScenePresets.{h,cpp}` + `r.scene.lightPreset` | 四套 × 9 属性；**缺省 -1 = 不覆盖场景** |
+| B3 预设下拉 + A/B | ✅ | `RenderSettingsPanel::drawPresets` | 下拉 + 记录/切回/丢弃快照 |
+| A1 灯 + B2 面板 | ✅ | `light.point` 组件 + `LightingPanel` | `r.light.local`(1)；`applied=5` 实测 |
+| B1 视口显示模式 | ⚠️ 四档接通 | `RenderSettingsPanel::drawViewModes` | Lit / Wireframe / Wireframe(no fill) / Depth 可用；**Unlit 未做、Normals 仅占位** |
+| A3 色彩分级 | ✅ | `PresentPass`(32→64 B) + 两个 present 着色器 | AgX / Reinhard / ACES + 饱和度 / 对比度 / gamma / 白平衡；11 条 `r.grade.*` |
+| B9 材质面板 | ✅ | `src/Editor/panels/MaterialPanel.{h,cpp}` | PBR 标量 + 五张贴图槽（只读）+ materialSetIndex |
+| A5 高度雾 | ❌ 不在七项内 | — | 仍留在 M1 清单里未开工 |
+
+验收对照：
+
+1. 金标：实际 18 条，**14 PASS**，4 条 p7 `CAPTURE-FAIL` 为既有缺陷（TD-26）；新增的是 `p9-showcase` / `p9-lights-off` / `p9-grade` 三条，而不是原计划的五条（四套预设 + `p8-lights-8`）。
+2. 「四套预设两两 `diff_px(>8) ≥ 20%`」未量化：预设会覆盖 `fog.density`/`clouds.coverage`，两两差异明显，但本轮没有逐对出图统计；要做的话补四条 `p9-preset-*` 金标即可。
+3. Unlit 未做 ⇒ 「Unlit 下降 ≥ 40%」无法量。
+4. 三道门禁不掉链：`DocCheck` / `RepoGuards -All` / `PreCommit -Mode Standard`（仍是 10 步）全过。
+5. 「每条效果都有独立 CVar 回退」：A1 `r.light.local`、A2 `r.scene.lightPreset`、A3 `r.grade.*`、B1 `r.render.wireframeView` / `r.render.wireframeNoFill`、B9 无 CVar（只改材质实例，回退靠撤销）。
+
+**留给用户决定**：①要不要给四套预设各补一条金标；②Unlit 要不要做（需要新增无光照通道）；③`Normals` 要不要接 G-Buffer 法线附件；④Spot/Directional 要不要真参与着色（`GpuLight` 需 32 → 64 字节）。
+
 ### M2「质感」（8 项，~22 人日）
 
 A5 之后的高度雾细节（各向异性）、A6 镜头效果、A10 PCSS、B4 变换工装、B5 组件预设、B6 相机书签、

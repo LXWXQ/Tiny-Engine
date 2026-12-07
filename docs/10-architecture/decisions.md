@@ -6966,3 +6966,50 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 4. **「金标 PASS」不等于「金标覆盖那条路径」**：`p7-volume-follow` 15/15 PASS，但两次烘焙其实都走装配体分支（见上方补记）—— 加金标时必须同时确认它走的是哪条分支。
 
 **验证**：`r.p7.volumeBuild=1`（缺省）下 `tools\Golden.ps1` 15/15 PASS、`PreCommit -Mode Standard` 10/10、`RepoGuards -All` 与 `DocCheck` 通过；`r.p7.volumeBuildCompare=1` 的逐体素读数是上面那张对账表。
+
+## 决策 166：M1「让场景能表达、能看得见」—— 七项落地（scene-fx-editor-plan M1）
+
+**背景**：决策 165 之后，引擎的账是「渲染能力过剩、场景表达稀缺」——25 个渲染 pass、44 个着色器、48 条 CVar，而默认场景只有 3 个实体；灯不可作者化（只能靠 `--light-stress` 的萤火虫采样），画面没有色彩分级，编辑器没有任何材质/灯光编辑入口。方案文档 `docs/80-roadmap/scene-fx-editor-plan.md` 据此把 M1 定为 7 项。
+
+**做法**（依赖顺序执行；把 A1 提到 A13 之前，因为展示场景需要可作者化的灯才能摆构图）：
+1. **A1 灯光实体化**：新增 `scene::LightComponent`（`src/Scene/FeatureComponents.h`，字段 `enabled / type(0=Point 1=Spot 2=Directional) / color(vec4) / intensity / radius / castShadow / spotAngleDegrees / spotSoftness`），在 `src/Scene/FeatureComponents.cpp` 注册为 `light.point`（label `灯光 (Light)`、category `光照`、`requiresTransform`、8 个属性，`type` 带 `withEnumOptions`）；`src/Core/ApplicationRender.cpp` 在萤火虫块之后每帧把带组件的实体转成点光（位置取 `WorldTransformComponent.matrix[3]`，没有就用 `TransformComponent::getTranslation()`），门控 CVar `r.light.local`（bool，缺省 1），灯数变化时打印 `[Lights] scene | applied=N`。
+2. **A13 展示场景**：`tools/scenes/showcase/showcase.scene.json`（14 实体 / 12 场景组件：地形 + 相机 + 头盔 + 6 个镜面球 + 5 盏彩灯），另留 `tools/scenes/showcase/lights8.scene.json` 作灯光探针（平坦地形 + 8 盏灯）。
+3. **A2 光照预设**：新增 `src/Scene/ScenePresets.{h,cpp}`（全局命名空间），四套（正午 / 黄金时刻 / 阴天 / 夜晚），每套 9 个属性（`environment.exposure/lightIntensity/lightColor`、`sun.intensity/color/angularRadius`、`shadows.strength`、`fog.density`、`clouds.coverage`）；按组件分组、每组件只调一次 `Scene::applyComponentRecord`（撤销栈里「一次预设 = 每组件一条」），组件缺失或值相同就跳过。CVar `r.scene.lightPreset`（int，**缺省 -1 = 不覆盖场景**）。
+4. **B3 预设下拉 + A/B**：`RenderSettingsPanel::drawPresets` —— 预设下拉（含 `None (keep scene values)`）+ 「记录 A / 切回 A / 丢弃快照」，快照是 `std::vector<scene::ComponentRecord>`。
+5. **B1 视口显示模式**：`RenderSettingsPanel::drawViewModes` 五档（Lit / Wireframe / Wireframe(no fill) / Depth / Normals），前四档已接通，靠 `r.render.wireframeView`、`r.render.wireframeNoFill`、`r.debug.view`。
+6. **A3 色彩分级**：`PresentPush` 尾部加 8 个 float（`tonemapMode / saturation / contrast / gamma / whiteBalance / whiteTemp / whiteTint / debugView`），32 → 64 字节并同步 `static_assert`；`shaders/present.frag` 与 `shaders/present_no_bloom.frag` 增加 `AgXFilm / ReinhardFilm / ApplyWhiteBalance / GradeHdr`，原 ACES 降为 tonemap mode 0；新增 11 条 `r.grade.*` CVar。
+7. **B2/B9 两个新面板**：`src/Editor/panels/LightingPanel.{h,cpp}`（灯列表、逐灯参数、新增点光、删除，缺省 `visible=false`）、`src/Editor/panels/MaterialPanel.{h,cpp}`（选中实体的 PBR 标量 + 五张贴图槽 + `materialSetIndex`），在 `src/Editor/EditorLayer.cpp` 注册。
+8. **顺手修掉的引擎缺陷**：`src/Core/Application.cpp` 不再无条件 `scene->resetSceneComponentsFromSettings()` —— 场景文件里作者化的 12 个场景组件之前会被 engine.json 默认值整批覆盖。
+
+**读数**：
+
+| 项 | 读数 |
+| 灯光接线 | `[Lights] scene \| applied=5`、`[Lights] lightBuffer \| applied=5 requested=5 capacity=1024` |
+| 整帧成本 | showcase 60 帧三跑中位数：分级关 106.5 FPS（9.39 ms）/ 分级开 111.3 FPS（8.99 ms），差异在 ±10% 帧间噪声内 |
+| 金标 | 18 条：14 PASS + 4 条 p7 `CAPTURE-FAIL`（既有缺陷，TD-26）；新增 p9 三条 |
+| `p9-showcase` / `p9-lights-off` | 与基准 0 像素差（同时是「关灯 = 无灯贡献」的 A/B 基准） |
+| `p9-grade` | `mean=0.0109`、`diff_px=2.065%`、`max=37`（云与帧相位噪声） |
+
+**坑**：
+1. **Bool 类型的 CVar 必须用 `getBool`**：`src/Core/CVar.cpp:283-293` 里 `getInt` 在类型不匹配时静默返回 0，A1 的开关因此恒假过一轮（`applied=0`、一行日志都不打印）。
+2. **组件计数是硬编码的**：新增一个组件就要把 `src/Scene/SceneSelfTest.cpp:309` 的 `componentCount != 34` 改成 35，否则启动直接 `致命错误: Scene ECS/spatial selfTest failed`。
+3. **新预设的缺省值会打穿金标**：`r.scene.lightPreset` 若缺省为 0（正午），启动即覆盖每个场景自带的光照，p5/p8 立刻 `mean 51.44 > 1.0`；必须缺省 -1。
+4. **`--camera` 的 pitch/yaw 是弧度**：`src/Core/CliParser.cpp:747-758` 原样透传、`src/Core/Application.cpp:359-368` 直接 `setEuler`；yaw=0 前向 **+Z**，yaw=π 前向 **−Z**。
+5. **`resources/Models/sphere.obj` 半径 1000**：`scale 0.004` 才是半径 4 米；`main.scene.json` 的「Skybox」实体其实是半径 100 的球（相机在球内看到的是棋盘内表面）。
+6. **`tools/Golden.ps1` 是无 BOM 的 UTF-8**：往里写中文注释会被 PowerShell 5.1 按 ANSI 解析并报 `Missing '=' operator after key in hash literal`，注释只能写 ASCII。
+7. **回退单文件不能用 PowerShell `>`**：会写成 UTF-16 并得到 `error C7594: UTF-16 代理项无效`，要用 python 读 `git show <rev>:<path>` 的字节直接写。
+
+**教训**：
+1. **新开关的缺省值就是金标的兼容性契约**：能改变画面的新特性，缺省必须「关闭」或「不覆盖」，否则等于悄悄改写了全部既有基准。
+2. **自检里写死的数量是加组件的必经一步**，它挡的是注册失败，但报错只有一行、不带组件名，找不到就先看 `SceneSelfTest.cpp`。
+3. **既有失败要先证伪再动手**：p7 四条 `CAPTURE-FAIL` 通过「把整个 `src/` 回退到上一提交仍复现」判定为存量缺陷（退出码 `0xC0000005`，崩溃在 `[PipelineCache] 已保存` 之后），避免把时间投进别人的坑。
+4. **着色器的成本要按整帧口径、多次取中位数报告**：present 阶段多十几条 ALU，在 9 ms 的帧里测不出来，单次读数会被噪声带走。
+
+**验证**：`tools\Golden.ps1` 18 条（14 PASS / 4 条既有失败）、`DocCheck`、`RepoGuards -All`、`PreCommit -Mode Standard` 全过；成本与像素读数见上表。
+
+**待用户决定（本轮刻意不做或超范围）**：
+1. `Unlit` 显示模式未做：需要在 present 之前拿到「无光照颜色」，现有管线没有独立通道，方案文档的「Unlit 下降 ≥ 40%」因此无法量。
+2. `Normals` 档只在下拉里占位（`r.debug.view` 的灰度用的是世界位置深度），要接通得先给 present 传 G-Buffer 法线附件。
+3. A5「高度雾 + 局部密度」不在这七项内，未做。
+4. A2 四套预设目前没有各自的金标（方案文档验收写的是新增 5 条：四套预设 + `p8-lights-8`），本轮加的是 `p9-showcase / p9-lights-off / p9-grade`；要不要把四套预设也锁成金标待定。
+5. Spot/Directional 只存参数、不参与着色（`shaders/lighting.frag` 仍是点光），真做需要把 `GpuLight` 扩到 64 字节并同步着色器。
