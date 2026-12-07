@@ -252,7 +252,9 @@ float terrainFbm(vec2 p)
 }
 
 // 你的偏导数法线计算魔法保留在这里！
-vec3 getNormalFromMap(uint matId) {
+// N 由调用方传进来：没有 vn 的 OBJ 顶点法线是零，这里必须用 main 里
+// 从屏幕导数重建出来的几何法线做 TBN 的 N，否则 normalize(0) 会污染整片。
+vec3 getNormalFromMap(uint matId, vec3 N) {
     vec3 tangentNormal = texture(normalMaps[nonuniformEXT(matId)], fragUV).xyz * 2.0 - 1.0;
 
     vec3 Q1  = dFdx(fragPosWorld);
@@ -260,7 +262,6 @@ vec3 getNormalFromMap(uint matId) {
     vec2 st1 = dFdx(fragUV);
     vec2 st2 = dFdy(fragUV);
 
-    vec3 N   = normalize(fragNormalWorld);
 
     // UV 接缝拦截：跨越 0/1 边界时退回几何法线。
     if (abs(st1.s) > 0.5 || abs(st1.t) > 0.5 ||
@@ -326,8 +327,9 @@ void main() {
     outPosition = vec4(fragPosWorld, 1.0);
 
     // 2. 顶点法线（世界空间）
-    // 注意：切线空间法线贴图目前是「有意关闭」的 —— getNormalFromMap() 保留待用，
-    // 等材质系统完善、模型能提供可靠切线之后再启用。
+    // 切线空间法线贴图按材质开关（shaderFlags bit1 = 2）：没有贴图的材质采样
+    // 1x1 的 flatNormal(128,128,255)，解出来正好是 (0,0,1)，等于不改变法线，
+    // 所以全局打开也不会改变旧资产的画面。
     //
     // 没有法线的模型（debug_cube.obj 这类 OBJ）顶点法线是零。
     // 直接 normalize(0) 会得到 NaN，进而污染整个 G-Buffer；这里用世界位置的
@@ -344,6 +346,10 @@ void main() {
     {
         worldNormal *= inversesqrt(worldNormal2);
     }
+    // 材质槽位在 push.material.x，这里比 matId 早出现，所以直接取 push 的值。
+    const float normalMapFlags = materialFactors.factors[push.material.x * 2u + 1u].z;
+    if (mod(floor(normalMapFlags / 2.0), 2.0) > 0.5)
+        worldNormal = getNormalFromMap(push.material.x, worldNormal);
     outNormal = vec4(worldNormal, 1.0);
 
 
@@ -504,7 +510,10 @@ void main() {
     const vec4 baseColorFactor = materialFactors.factors[matId * 2u];
     // F3-f：体素图集 —— 顶点 uv.x = tile * 64 + 面内跨度，uv.y = 面内跨度；
     // 材质的 metalRough.z == 1.0 表示要走这层解码。
-    const bool voxelAtlas = materialFactors.factors[matId * 2u + 1u].z > 0.5;
+    // shaderFlags：bit0 = 体素图集，bit1 = 有切线空间法线贴图。
+    const float materialFlags = materialFactors.factors[matId * 2u + 1u].z;
+    const bool voxelAtlas = mod(materialFlags, 2.0) > 0.5;
+    const bool normalMapped = mod(floor(materialFlags / 2.0), 2.0) > 0.5;
     vec2 albedoUV = fragUV;
     // 体素图集：fract() 在每格边界产生导数尖峰，隐式 LOD 会被推到最粗 mip，
     // 采样到邻格/整张图集的平均值 → 方块边缘浅色线。

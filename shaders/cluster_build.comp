@@ -18,6 +18,8 @@ struct PointLight
 {
     vec4 positionRadius;   // xyz = 世界坐标, w = 照亮半径
     vec4 colorIntensity;   // rgb = 颜色, a = 强度
+    vec4 direction;        // xyz = 传播方向, w = 类型（0 点光 / 1 聚光 / 2 方向光）
+    vec4 coneParams;       // x = cos(外锥半角), y = cos(内锥半角)
 };
 
 layout(set = 0, binding = 15) readonly buffer ClusterParamsBlock

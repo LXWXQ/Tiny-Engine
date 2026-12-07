@@ -1202,3 +1202,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 预设光方向 | 四套预设补 `scene.environment.lightDirection`；两两 `mean 2.37~9.30`、`over8 4.67~51.28%` |
 | 金标 | 26 条：22 PASS + 4 条 p7 `CAPTURE-FAIL`（TD-26）；p6 五条与 p9 三条重基线，p5/p8 已回滚（仅 PNG 重编码噪声，像素 `max = 1`） |
 | 遗留 | 线框不覆盖 `MeshletRenderPath` 手写管线与 CloudPass；p6 金标因材质变平面化而接缝检出能力下降；Spot/Directional 仍未着色 |
+
+
+### ④ 第五十五步：64 字节灯结构 + 聚光/方向光着色 + 法线贴图按材质启用（2026-12-07，决策 168）
+
+| 项 | 读数 |
+|---|---|
+| 灯结构 | `GpuPointLight` 32 → 64 字节（`positionRadius / colorIntensity / direction / coneParams`，`direction.w` 存类型、`coneParams.xy` 存内外锥角余弦）；`static_assert(sizeof == 64)`；`DescriptorManager` 缓冲步长两处 `* 2u` → `* 4u`；`lighting.frag` 与 `cluster_build.comp` 的结构体同宽 |
+| 聚光着色 | 两盏聚光（35° / 20°）暖色像素 129456 vs 103937（锥角越小光斑越小，方向正确）；`[Lights] scene \| applied=2 (point=0 spot=2) directional=0` |
+| 方向光着色 | 不进灯表，写 `ubo.lightDirection = vec4(-axis, 0)` 走既有方向光通道与 CSM/VSM 阴影；整帧均值 (93.9, 117.3, 88.0) → (105.5, 126.4, 96.1)，`applied=0 (point=0 spot=0) directional=1` |
+| 法线贴图 | `shaderFlags` bit1 作为「有法线贴图」开关，`mrt.frag` 判定后调 `getNormalFromMap(matId, N)`（签名补几何法线，修掉零顶点法线导致的 NaN）；p6 只加 normalMap 时 `mean=10.908 / over8=68.89%` |
+| p6 资产 | `tools/GenerateLargeScene.py` 每顶点写 `vt`（平铺 8×8）+ 四段式面 + `normalMap` + `albedoMap`；资产用 `PrepareGoldenAssets.ps1 -Force` 重建（≈160 MB） |
+| 金标 | 26 条 `passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL）；p5/p6/p8/p9 因法线贴图全局生效而重基线，p7 用 `git checkout --` 保住 |
+| 编辑器 | `TinyEditor.exe` 重建（5212672 字节 / 14:46:50），白屏消失；截图确认完整 UI（菜单、工具条、Create、Assets 8 个模型、视口、Inspector+Render、Console、命令栏），状态栏 `377 FPS · 2.65 ms`，自检全 PASS |

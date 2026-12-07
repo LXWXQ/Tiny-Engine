@@ -4,7 +4,7 @@ title: 当前技术债
 type: status
 scope: 空
 read-when: 决定下一步做什么之前
-size: ~124 行
+size: ~130 行
 updated: 2026-12-07
 ---
 
@@ -99,7 +99,8 @@ updated: 2026-12-07
 | 26 | 可见度切片调试图开启时，进程收尾必崩（退出码 `0xC0000005`，崩溃点在 `[PipelineCache] 已保存` 之后；关掉 `r.p7.visibilitySlice` 则正常） | `tools\Golden.ps1` 的 4 条 p7 金标长期 `CAPTURE-FAIL`，18 条金标只能到 14 绿；`--selftest` 收尾弹 VulkanMemoryAllocator 断言对话框并挂住 | 任何要「金标全绿」的时刻（回退：`destroyResources()` 只在视口尺寸变化时被调用，`src/Render/Extensions/SkyOcclusionDebugExtension.cpp:538-562`，需补一条退出路径，思路见 `src/Render/Extensions/FilmGrainExtension.cpp:47-50` 的注释约束——设备销毁时扩展还在，只能在 `insertPass` 里释放） |
 | 28 | `scene.water.enabled=false` 对水面 pass 完全无效（改前改后 PNG 字节数都是 3587384），水面只由 CVar `r.render.noWater` 控制 | 场景文件里关不掉水，展示场景必须靠 `--set r.render.noWater=true` | 做「场景组件全量门控」时统一（雾/云/太阳都走组件值，唯独水走 CVar） |
 | 29 | 线框档只覆盖 `GeometrySystem` 的 5 条管线：`MeshletRenderPath` 的手写管线仍是 `VK_POLYGON_MODE_FILL`，`CloudPass` 也不在 eligible 里（云仍是实体），面板也没有「重建管线」入口（切档要重启进程） | 打开线框后画面是「场景几何线框 + 实体云」，容易被误判成没生效；切档依赖重启，交互体验差 | 下次动渲染管线缓存或做「按需重建管线」时一并解决（判据：线框档下云的像素也变成线） |
-| 30 | p6 五条 meshlet 金标因材质修复而变平：`build-ninja\golden-assets\p6-2m.scene.json` 自己写的 `baseColorFactor [0.62,0.64,0.68,1] / roughness 0.92` 现在真的生效了（以前被 hero 头盔材质覆盖），画面从贴图细节变成平坦灰面 | 平坦材质减弱了这几条金标对 meshlet 接缝 / LOD 跳变（`hole_like` 判据）的检出能力 | 给该 golden 场景补法线贴图或更细的材质参数时一并处理（决策 167 已重基线，判据不变） |
+| 30 | p6 五条 meshlet 金标因材质修复而变平：`build-ninja\golden-assets\p6-2m.scene.json` 自己写的 `baseColorFactor [0.62,0.64,0.68,1] / roughness 0.92` 现在真的生效了（以前被 hero 头盔材质覆盖），画面从贴图细节变成平坦灰面 | 平坦材质减弱了这几条金标对 meshlet 接缝 / LOD 跳变（`hole_like` 判据）的检出能力 | 给该 golden 场景补法线贴图或更细的材质参数时一并处理（决策 167 已重基线，判据不变；**#30 已于 2026-12-07 关闭**：决策 168 已给该场景补 UV + `normalMap` + `albedoMap`，PNG 体积 641 KB → 2.3 MB，接缝与纹理细节恢复） |
+| 31 | `resources/Texture/normal.jpg` 几乎是纯平面法线（三通道均值 (127.9, 127.8, 255.5)、std≈1.2），加上它几乎看不出表面起伏；p6 的接缝细节实际主要靠 `albedo.jpg`（std≈11~23）补足 | 法线贴图链路虽然已接通（决策 168），但素材本身提供不了高频法线细节，接缝/LOD 跳变类判据仍偏弱 | 需要真实法线细节时换素材或用脚本程序化生成法线图（同时要评估对 p5/p8/p9 金标的影响） |
 
 > 编号 15 / 19 / 20 / 27 为空号（原条目已并入 §1；#27 于 2026-12-07 关闭，见 TD-32），编号保持不变，因为其他文档用「tech-debt #N」引用这些行。
 

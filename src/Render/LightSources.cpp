@@ -10,6 +10,32 @@ void LightSources::addPointLight(const glm::vec3& position, float radius,
     GpuPointLight light{};
     light.positionRadius = glm::vec4(position, radius > 0.01f ? radius : 0.01f);
     light.colorIntensity = glm::vec4(color, intensity);
+    light.direction = glm::vec4(0.f, 0.f, -1.f, static_cast<float>(kLightTypePoint));
+    light.coneParams = glm::vec4(0.f, 1.f, 1.f, 0.f);
+    lights_.push_back(light);
+}
+
+void LightSources::addSpotLight(const glm::vec3& position, float radius,
+    const glm::vec3& color, float intensity, const glm::vec3& direction,
+    float coneAngleDegrees, float softness)
+{
+    const float lengthSquared = glm::dot(direction, direction);
+    // 方向退化（实体没旋转/零向量）时给一个朝下偏前的事业线，
+    // 而不是把 NaN 塞进 GPU 缓冲 —— 后面所有 dot() 都会变成 NaN 像素。
+    glm::vec3 axis = lengthSquared > 1e-8f ? direction / std::sqrt(lengthSquared)
+                                           : glm::vec3(0.f, -1.f, 0.f);
+
+    const float outerDegrees = std::clamp(coneAngleDegrees, 1.0f, 89.0f);
+    const float outerRadians = outerDegrees * 3.14159265358979323846f / 180.0f;
+    const float innerRadians = outerRadians * (1.0f - std::clamp(softness, 0.0f, 1.0f));
+    const float cosOuter = std::cos(outerRadians);
+    const float cosInner = std::cos(innerRadians);
+
+    GpuPointLight light{};
+    light.positionRadius = glm::vec4(position, radius > 0.01f ? radius : 0.01f);
+    light.colorIntensity = glm::vec4(color, intensity);
+    light.direction = glm::vec4(axis, static_cast<float>(kLightTypeSpot));
+    light.coneParams = glm::vec4(cosOuter, cosInner, 1.f, 0.f);
     lights_.push_back(light);
 }
 

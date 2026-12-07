@@ -1329,3 +1329,10 @@ A3 色彩分级把 present 阶段从「ACES 硬编码」变成「三档 tonemap 
 材质那条更曲折：一路假设「描述符槽位错」「`materialFactors` 没上传」「shader 只读贴图」，最后用一次性 dump 打出真相——`[MaterialDump] RedProbe slot=2 name=DamagedHelmet`，场景写的 `M_RedProbe` 根本没进渲染。根因在 `FirstApp::initMaterials()`：它无条件把所有没有子网格材质槽位的实体（也就是全部 OBJ 模型）换成 hero 头盔材质，把 `SceneDescription` 刚按 JSON 建好的材质和槽位一起丢掉。加一行「已有非占位材质就跳过」之后，探针红像素从 0 变成 2709，showcase 的六个球终于看得出铬/金/粉陶/白/蓝/铜。代价是旧金标 `p9-showcase` 立刻差 15.76%——它锁的一直是「材质全错」的画面，这条又一次证明：金标只证明「和上次一样」。
 
 顺带把 B1 补到五档：Unlit 走 `GlobalUbo.debugFlags.x`（一个 UBO 位），Normals 走 present pass 新增的一个 binding（`gbNormal`），两者共用一次 `present.frag` 改动。这里踩到一个只有出图才能发现的坑——`push.debugView` 早就被写成 `getInt("r.debug.view) == 2 ? 1.0f : 0.0f` 的布尔值，于是法线档的 `> 2.5` 分支永远不可达；把值原样传下去才看得见彩色世界法线。
+
+**2026-12-07（决策 168）：灯结构扩到 64 字节，聚光与方向光真正着色**。`GpuPointLight` 从两个 `vec4` 扩成四个（`positionRadius / colorIntensity / direction / coneParams`），`direction.w` 存类型、`coneParams.xy` 存内外锥角余弦，`static_assert` 把「结构体宽度 = 缓冲步长 = 着色器结构体」这条跨语言契约钉死；上传步长、`lighting.frag` 与 `cluster_build.comp` 三处必须同一次改动里一起改——漏掉簇着色这条隐式依赖，簇内灯索引就会错位成乱光。场景灯由此分成三条路径：Point 进灯表、Spot 带锥角进灯表（朝向取世界矩阵第三列）、Directional **不进灯表**而是写回 `ubo.lightDirection/lightColor` 复用既有方向光通道与 CSM/VSM 阴影。实测两盏聚光（35° / 20°）的暖色像素 129456 vs 103937，方向光让整帧均值从 (93.9, 117.3, 88.0) 抬到 (105.5, 126.4, 96.1)。
+
+**同日：法线贴图从「有意关闭」改成按材质 opt-in**。`shaderFlags` 的 bit1 表示该材质带法线贴图，`mrt.frag` 判定后调用一直存在却从未被调用过的 `getNormalFromMap`；顺手修掉它用零顶点法线算切线基导致整片 NaN 的老 bug（签名改成 `getNormalFromMap(matId, N)`，几何法线由屏幕导数重建后传入；调用点必须用 `push.material.x`，因为 `outNormal` 写在 `matId` 定义之前）。p6 的资产因此补上 UV 与 `normalMap`/`albedoMap`：只加法线时 `mean=10.908 / over8=68.89%`，但画面偏平坦，补上 albedo 后出现锈斑与纹理，PNG 体积从 641 KB 涨到 2.3~2.4 MB——体积本身就是「细节回来了」的信号。代价是法线贴图对所有带 normalMap 的材质生效（含 DamagedHelmet），p5/p8/p9 全部需要重基线；金标 26 条 `passed=22 failed=4`（4 条仍是 TD-26 的 p7 CAPTURE-FAIL）。
+
+**同日：`TinyEditor.exe` 重建**。用户报的白屏根因是二进制停留在 12/4、与 12/7 的着色器对不上；重建 `TinyEditor` 目标（5212672 字节，14:46:50）后截图确认完整 UI 与自检全 PASS，状态栏 `377 FPS · 2.65 ms`。教训是「旧二进制配新着色器」这类白屏先看产物时间戳，别先怀疑渲染管线。
+

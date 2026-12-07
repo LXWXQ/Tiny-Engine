@@ -75,7 +75,7 @@ void LightingPanel::draw(EditorState& state)
 
         ImGui::Checkbox("Enabled", &light.enabled);
 
-        static const char* kTypes[] = { "Point", "Spot (not lit yet)", "Directional (not lit yet)" };
+        static const char* kTypes[] = { "Point", "Spot", "Directional" };
         int typeIndex = light.type < 0 || light.type > 2 ? 0 : light.type;
         ImGui::SetNextItemWidth(180.0f);
         if (ImGui::Combo("Type", &typeIndex, kTypes, 3))
@@ -88,14 +88,15 @@ void LightingPanel::draw(EditorState& state)
         ImGui::SliderFloat("Radius", &light.radius, 0.25f, 200.0f, "%.2f");
         ImGui::Checkbox("Cast shadow (reserved)", &light.castShadow);
 
-        // Spot/Directional 的参数先存着：等 GpuPointLight 扩到 64 字节再接。
+        // 三种类型都已进着色（GpuPointLight 64 字节）：聚光用下面的角度/柔化，
+        // 方向光只用颜色和强度，方向和 CSM/VSM 阴影都跟着它走。
         if (light.type != 0)
         {
             ImGui::SetNextItemWidth(180.0f);
             ImGui::SliderFloat("Spot angle", &light.spotAngleDegrees, 1.0f, 89.0f, "%.1f deg");
             ImGui::SetNextItemWidth(180.0f);
             ImGui::SliderFloat("Spot softness", &light.spotSoftness, 0.0f, 1.0f, "%.2f");
-            ImGui::TextDisabled("Spot/Directional shading is not wired into lighting.frag yet.");
+            ImGui::TextDisabled("Direction is the entity's local +Z (rotation is in radians in .scene.json).");
         }
 
         if (ImGui::SmallButton("Remove light"))

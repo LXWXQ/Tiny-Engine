@@ -291,6 +291,15 @@ A4 后处理体积、A7 贴花、A9 接触阴影、A16 GTAO、B7 性能折线图
 
 验收：单条效果都有「开 / 关」金标对（同一镜头两次截图，`diff_px(>2)` 落在预期区域 bbox 内）。
 
+### M1 补充记录（2026-12-07，决策 168）
+
+| 项 | 结果 |
+|---|---|
+| A1 灯光三类型 | `GpuPointLight` 扩到 64 字节（`direction.w` 存类型、`coneParams.xy` 存余弦锥角），Point/Spot 进灯表、Directional 写回 `ubo.lightDirection/lightColor` 复用方向光通道；LightingPanel 的 Type 下拉至此三档都真生效 |
+| p6 接缝检出 | 走「补法线贴图」路线：生成器补 UV（平铺 8×8）+ `normalMap` + `albedoMap`；法线贴图开关是 `Material::shaderFlags` bit1（按材质 opt-in）；p6 五条金标已重基线，TD-30 关闭 |
+| 编辑器可用性 | 重新编译 `TinyEditor.exe`（旧二进制与着色器不匹配导致白屏），并纳入「改着色器后要重建两个目标」的习惯 |
+| 遗留 | `Texture/normal.jpg` 近似平面（std≈1.2），法线细节主要靠 albedo（TD-31）；`MeshletRenderPath` 线框仍不生效（TD-29）；Directional 只取第一盏（面板未提示） |
+
 ## 6. 单项实施模板
 
 任何一项开工前先把这 8 步写进当轮计划，缺一步就不开工（这是本清单的准入条件）：

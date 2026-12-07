@@ -428,40 +428,90 @@ std::cout << "[Preset] light | index=" << presetIndex
 << (presetOk ? "" : " failed=") << (presetOk ? "" : presetError) << std::endl;
 }
 }
+		// A1（决策 168）：把带 LightComponent 的实体每帧转成点光 / 聚光，
+		// 方向光复用引擎既有的方向光通道（CSM/VSM 阴影都是按它算的）。
+		// 位置取世界矩阵的平移 —— 父节点、动画、预制体都免费跟随；
+		// 还没有世界矩阵（刚加的实体）就退回本地平移，保证 Inspector 里加完就亮。
+		if (tiny::cvar::Registry::instance().getBool("r.light.local"))
+		{
+			entt::registry& lightRegistry = scene->getRegistry();
+			uint32_t sceneLightCount = 0;
+			uint32_t spotLightCount = 0;
+			uint32_t directionalCount = 0;
+			glm::vec3 directionalAxis(0.0f, -1.0f, 0.0f);
+			glm::vec4 directionalColor(1.0f);
+			for (auto [entity, light] : lightRegistry.view<scene::LightComponent>().each())
+			{
+				// GpuPointLight 是 64 字节后三种类型都能进灯表；方向光没有位置语义，
+				// 只取第一盏启用中的方向光，多出来的在日志里报数量。
+				if (!light.enabled || light.intensity <= 0.0f)
+					continue;
 
-// A1 灯光实体化：场景里带 LightComponent 的实体每帧转成点光源。
-// 位置取 WorldTransform 的平移 —— 父节点、动画、预制体都免费跟随；
-// 还没有世界矩阵（刚加的实体）就退回本地平移，保证 Inspector 里加完就亮。
-if (tiny::cvar::Registry::instance().getBool("r.light.local"))
-{
-entt::registry& lightRegistry = scene->getRegistry();
-uint32_t sceneLightCount = 0;
-for (auto [entity, light] : lightRegistry.view<scene::LightComponent>().each())
-{
-// type 只支持 Point：Spot/Directional 的锥体要 GpuPointLight 扩到 64 字节，
-// 在那之前按 Point 处理会把一盏聚光灯变成整圈漫射，反而更误导。
-if (!light.enabled || light.type != 0 || light.intensity <= 0.0f)
-continue;
+				// 朝向取世界矩阵的第三列（局部 +Z）—— 与相机 yaw=0 朝 +Z 的口径一致；
+				// 没有世界矩阵就用欧拉角算，保证 Inspector 里加完就亮。
+				glm::vec3 position(0.0f);
+				glm::vec3 axis(0.0f, -1.0f, 0.0f);
+				if (lightRegistry.all_of<WorldTransformComponent>(entity))
+				{
+					const glm::mat4& world = lightRegistry.get<WorldTransformComponent>(entity).matrix;
+					position = glm::vec3(world[3]);
+					axis = glm::vec3(world[2]);
+				}
+				else if (lightRegistry.all_of<TransformComponent>(entity))
+				{
+					const TransformComponent& transform = lightRegistry.get<TransformComponent>(entity);
+					position = transform.getTranslation();
+					// 层级是 T*Ry*Rx*Rz*S，所以局部 +Z 经 Ry*Rx 后是
+					// (sin(yaw)cos(pitch), -sin(pitch), cos(yaw)cos(pitch))；
+					// 只取 yaw 会让一盏朝下的聚光灯变成朝前的圆斑。
+					const glm::vec3 euler = transform.getEuler();
+					axis = glm::vec3(std::sin(euler.y) * std::cos(euler.x), -std::sin(euler.x),
+						std::cos(euler.y) * std::cos(euler.x));
+				}
+				if (glm::dot(axis, axis) < 1e-6f)
+					axis = glm::vec3(0.0f, -1.0f, 0.0f);
+				axis = glm::normalize(axis);
 
-glm::vec3 position(0.0f);
-if (lightRegistry.all_of<WorldTransformComponent>(entity))
-position = glm::vec3(
-lightRegistry.get<WorldTransformComponent>(entity).matrix[3]);
-else if (lightRegistry.all_of<TransformComponent>(entity))
-position = lightRegistry.get<TransformComponent>(entity).getTranslation();
+				if (light.type == kLightTypeSpot)
+				{
+					lightSources.addSpotLight(position, light.radius, glm::vec3(light.color),
+						light.intensity, axis, light.spotAngleDegrees, light.spotSoftness);
+					++sceneLightCount;
+					++spotLightCount;
+				}
+				else if (light.type == kLightTypeDirectional)
+				{
+					if (directionalCount == 0)
+					{
+						directionalAxis = axis;
+						directionalColor = glm::vec4(glm::vec3(light.color), light.intensity);
+					}
+					++directionalCount;
+				}
+				else
+				{
+					lightSources.addPointLight(position, light.radius, glm::vec3(light.color),
+						light.intensity);
+					++sceneLightCount;
+				}
+			}
 
-lightSources.addPointLight(position, light.radius, glm::vec3(light.color),
-light.intensity);
-++sceneLightCount;
-}
+			if (directionalCount > 0)
+			{
+				// ubo.lightDirection 的口径是"从表面指向灯"，而组件的 axis 是光传播方向，取负。
+				ubo.lightDirection = glm::vec4(-directionalAxis, 0.0f);
+				ubo.lightColor = directionalColor;
+			}
 
-if (sceneLightCount != loggedSceneLights)
-{
-loggedSceneLights = sceneLightCount;
-std::cout << "[Lights] scene | applied=" << sceneLightCount << std::endl;
-}
-}
-
+			if (sceneLightCount != loggedSceneLights || directionalCount != loggedDirectionalLights)
+			{
+				loggedSceneLights = sceneLightCount;
+				loggedDirectionalLights = directionalCount;
+				std::cout << "[Lights] scene | applied=" << sceneLightCount
+					<< " (point=" << (sceneLightCount - spotLightCount) << " spot=" << spotLightCount << ")"
+					<< " directional=" << directionalCount << std::endl;
+			}
+		}
 
 if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 		{

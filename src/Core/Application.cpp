@@ -2043,6 +2043,9 @@ matSys.loadTexture(basePath + "Models/DamagedHelmet/Default_metalRoughness.jpg",
 heroMat = matSys.getOrCreateMaterial("DamagedHelmet");
 heroMat->albedoMap = matSys.getTexture(basePath + "Models/DamagedHelmet/Default_albedo.jpg");
 heroMat->normalMap = matSys.getTexture(basePath + "Models/DamagedHelmet/Default_normal.jpg");
+// shaderFlags bit1 = 有法线贴图（mrt.frag 的切线空间开关）—— 见决策 168。
+if (heroMat->normalMap)
+heroMat->shaderFlags += 2.0f;
 heroMat->metallicRoughnessMap = matSys.getTexture(basePath + "Models/DamagedHelmet/Default_metalRoughness.jpg");
 matSys.buildMaterialDescriptor(heroMat, *descriptorManager);
 }

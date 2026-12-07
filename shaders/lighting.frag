@@ -3,10 +3,12 @@
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor; 
 
-struct PointLight 
+struct PointLight
 {
-    vec4 position;
-    vec4 color;
+    vec4 position;      // xyz = 世界坐标, w = 照亮半径
+    vec4 color;         // rgb = 颜色, a = 强度
+    vec4 direction;     // xyz = 光传播方向, w = 类型（0 点光 / 1 聚光 / 2 方向光）
+    vec4 coneParams;    // x = cos(外锥半角), y = cos(内锥半角), zw 保留
 };
 
 layout(set = 0, binding = 0) uniform GlobalUbo {
@@ -389,14 +391,34 @@ vec3 CalcPointLight(PointLight light, vec3 N, vec3 fragPos, vec3 V, vec3 albedo,
     float lightRadius = light.position.w > 0.0 ? light.position.w : 30.0;
     vec3 lightColor = light.color.xyz;
     float lightIntensity = light.color.w;
-    vec3 L = lightPos - fragPos;
-    float distance = length(L);
-    if (distance >= lightRadius) return vec3(0.0);
-    L = normalize(L);
-    float distSquared = distance * distance;
-    float radiusSquared = lightRadius * lightRadius;
-    float attenuation = pow(clamp(1.0 - pow(distSquared / radiusSquared, 2.0), 0.0, 1.0), 2.0);
-    attenuation /= (distSquared + 1.0); 
+    float lightType = light.direction.w;
+
+    // A1：点光 / 聚光 / 方向光共用一条路径 —— 两条路径就是两次不一致的机会。
+    vec3 L;
+    float attenuation;
+    if (lightType > 1.5) {
+        // 方向光：没有位置衰减，L 取传播方向的反向。
+        L = normalize(-light.direction.xyz);
+        attenuation = 1.0;
+    } else {
+        vec3 toLight = lightPos - fragPos;
+        float distance = length(toLight);
+        if (distance >= lightRadius) return vec3(0.0);
+        L = toLight / distance;
+        float distSquared = distance * distance;
+        float radiusSquared = lightRadius * lightRadius;
+        attenuation = pow(clamp(1.0 - pow(distSquared / radiusSquared, 2.0), 0.0, 1.0), 2.0);
+        attenuation /= (distSquared + 1.0);
+        if (lightType > 0.5) {
+            // 聚光：光轴是传播方向，-L 是"从灯指向片元"，点积即轴向余弦。
+            float coneCos = dot(-L, normalize(light.direction.xyz));
+            float cosOuter = light.coneParams.x;
+            float cosInner = max(light.coneParams.y, cosOuter + 1e-4);
+            float cone = clamp((coneCos - cosOuter) / (cosInner - cosOuter), 0.0, 1.0);
+            attenuation *= cone * cone;
+        }
+    }
+
     vec3 radiance = lightColor * lightIntensity * attenuation;
     return CalcLightBRDF(L, V, N, albedo, roughness, metallic, F0, radiance);
 }

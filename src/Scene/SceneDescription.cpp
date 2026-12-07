@@ -322,6 +322,10 @@ bool Scene::applyMeshAndMaterialFromDescription(const scene::EntityDescription& 
             materialComp.material->albedoMap = loadIfAny(e.material.albedoMap, true);
         if (!e.material.normalMap.empty())
             materialComp.material->normalMap = loadIfAny(e.material.normalMap, false);
+            // shaderFlags bit1 = 有法线贴图：mrt.frag 只有在置位时才做切线空间变换，
+            // 没贴图的材质继续走几何法线（flatNormal 纹理解出来就是 (0,0,1)）。
+            if (materialComp.material->normalMap)
+                materialComp.material->shaderFlags += 2.0f;
         if (!e.material.metallicRoughnessMap.empty())
             materialComp.material->metallicRoughnessMap = loadIfAny(e.material.metallicRoughnessMap, false);
 

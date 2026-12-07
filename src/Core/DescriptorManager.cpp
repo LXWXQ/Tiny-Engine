@@ -151,7 +151,7 @@ void DescriptorManager::init(Device& dev, uint32_t maxMaterials)
 	{
 		VkBufferCreateInfo lightInfo{};
 		lightInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		lightInfo.size = static_cast<VkDeviceSize>(kMaxPointLights) * sizeof(glm::vec4) * 2u;
+		lightInfo.size = static_cast<VkDeviceSize>(kMaxPointLights) * sizeof(glm::vec4) * 4u;  // A1：GpuPointLight 64 字节
 		lightInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 
 		VmaAllocationCreateInfo lightAlloc{};
@@ -723,7 +723,7 @@ void DescriptorManager::uploadLights(uint32_t frameInFlightIndex, const void* li
 	if (frameInFlightIndex >= lightBuffers.size() || lightBuffers[frameInFlightIndex] == VK_NULL_HANDLE)
 		return;
 
-	const VkDeviceSize capacity = static_cast<VkDeviceSize>(kMaxPointLights) * sizeof(glm::vec4) * 2u;
+	const VkDeviceSize capacity = static_cast<VkDeviceSize>(kMaxPointLights) * sizeof(glm::vec4) * 4u;  // A1：GpuPointLight 64 字节
 	if (bytes > capacity)
 		bytes = capacity;
 

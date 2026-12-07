@@ -50,6 +50,7 @@ def main():
     obj_path = os.path.join(args.out_dir, args.name + ".obj")
     scene_path = os.path.join(args.out_dir, args.name + ".scene.json")
 
+    tiles = 8.0
     xs = [-half + i * step for i in range(n + 1)]
     with open(obj_path, "w", encoding="ascii", newline="\n") as f:
         f.write("# %s: %dx%d quads = %d tris, %.1f x %.1f world units\n" % (args.name, n, n, tris, args.size, args.size))
@@ -58,11 +59,22 @@ def main():
             for j in range(n + 1):
                 z = xs[j]
                 f.write("v %.3f %.3f %.3f\n" % (x, height(x, z), z))
+        # A2（决策 168）：每顶点一条 vt —— 没有 UV 时贴图采样会退化成单个纹素，
+        # 法线贴图/粗糙度贴图等于没贴。UV 按 8 次平铺，2 米的网格上能看出细节。
+        for i in range(n + 1):
+            u = tiles * i / float(n)
+            for j in range(n + 1):
+                v = tiles * j / float(n)
+                f.write("vt %.4f %.4f\n" % (u, v))
         for i in range(n):
             row = i * (n + 1) + 1
             nxt = row + (n + 1)
             for j in range(n):
-                f.write("f %d %d %d %d\n" % (row + j, row + j + 1, nxt + j + 1, nxt + j))
+                a = row + j
+                b = row + j + 1
+                c = nxt + j + 1
+                d = nxt + j
+                f.write("f %d/%d %d/%d %d/%d %d/%d\n" % (a, a, b, b, c, c, d, d))
 
     entity = {
         "name": "P6Large",
@@ -71,11 +83,19 @@ def main():
         "translation": [0.0, 0.0, 0.0],
         "rotation": [0.0, 0.0, 0.0],
         "scale": [1.0, 1.0, 1.0],
+        # 只加法线贴图（配合上面的 vt）：平坦灰面会让 p6 金标看不出 meshlet
+        # 接缝，贴了法线才有可比较的高频细节。粗糙度贴图不加 —— 灰度图会
+        # 把 roughness 从 0.92 拉到 0.5 一带，画面变成高光过曝，判据反而变糊。
         "material": {
             "name": "__EngineDefault",
             "baseColorFactor": [0.62, 0.64, 0.68, 1.0],
             "metallicFactor": 0.0,
             "roughnessFactor": 0.92,
+            "normalMap": "Texture/normal.jpg",
+            # normal.jpg 本身几乎是平的（三通道均值 128/128/255、std≈1.2），
+            # 光靠它看不出接缝；albedo.jpg 有真实高频纹理（std≈11~23），
+            # 8x 平铺后能直接暴露 meshlet 接缝与 LOD 跳变。
+            "albedoMap": "Texture/albedo.jpg",
         },
     }
     with open(scene_path, "w", encoding="ascii", newline="\n") as f:

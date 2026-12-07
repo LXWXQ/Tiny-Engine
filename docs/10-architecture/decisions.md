@@ -7053,4 +7053,44 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 
 **验证**：`tools\Golden.ps1` diff 模式 `cases=26 passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL）；p5 两条 `max=1 / diff_px 37`、p8 三条 `max=1 / diff_px ≤ 77`、p6 五条与 p9 三条（showcase / lights-off）0 差、`p9-grade` `max 27 / over8 0.001%`。三道门禁见提交记录。
 
-**仍待处理**：①Spot/Directional 仍未参与着色（`GpuLight` 需 32 → 64 字节）；②线框档不覆盖 `MeshletRenderPath` 的手写管线与 CloudPass（云仍是实体）；③p6 五条金标因材质变平（`p6-2m.scene.json` 自己写的灰面材质现在生效了）接缝检出能力下降，需要给该场景补法线贴图或更细材质（已记 tech-debt）。
+**仍待处理**：①Spot/Directional 仍未参与着色（`GpuLight` 需 32 → 64 字节）；②线框档不覆盖 `MeshletRenderPath` 的手写管线与 CloudPass（云仍是实体）；③p6 五条金标因材质变平（`p6-2m.scene.json` 自己写的灰面材质现在生效了）接缝检出能力下降，需要给该场景补法线贴图或更细材质（已记 tech-debt）
+
+## 决策 168：64 字节灯结构 + 聚光/方向光真正着色，法线贴图按材质启用
+
+**背景**：决策 167 收尾时明确留了两件需要用户点头的事：Spot/Directional 仍未参与着色（`GpuPointLight` 只有 32 字节，没有方向与锥角字段），以及 p6 五条金标因为材质变平导致 meshlet 接缝检出能力下降。用户 2026-12-07 拍板：灯结构「改成 64 字节」，p6「补法线贴图」，并附带一个现场问题——`build-ninja\Release\TinyEditor.exe` 打开是白屏，因为它还是 12/4 的旧二进制，与 12/7 的着色器对不上，要求重编一个最新的。
+
+**做法**
+1. 灯结构 32 → 64 字节：`src/Render/LightSources.h` 的 `GpuPointLight` 变成 `positionRadius / colorIntensity / direction / coneParams` 四个 `vec4`，`direction.w` 存类型（0=Point 1=Spot 2=Directional），`coneParams.xy` 存内外锥角的余弦；加 `static_assert(sizeof(GpuPointLight) == 64, "GpuPointLight must stay in sync with lighting.frag / cluster_build.comp");`，并新增 `LightSources::addSpotLight(position, radius, color, intensity, direction, coneAngleDegrees, softness)`。
+2. 同步三处消费方：`src/Core/DescriptorManager.cpp` 的灯缓冲步长 `sizeof(glm::vec4) * 2u` → `* 4u`（两处：第 154 行与第 726 行）；`shaders/lighting.frag` 的 `struct PointLight` 扩成四个 `vec4`，`CalcPointLight` 按 `light.direction.w` 分支——方向光 `L = normalize(-light.direction.xyz)` 且 `attenuation = 1.0`，聚光再乘 `cone = clamp((coneCos - cosOuter) / (max(cosInner, cosOuter + 1e-4) - cosOuter), 0, 1)` 的平方；`shaders/cluster_build.comp` 的结构体必须一起改宽（否则簇内灯索引全部错位）。
+3. 场景灯分派（`src/Core/ApplicationRender.cpp`）：Spot 走 `addSpotLight`（朝向取世界矩阵第三列即局部 +Z）；Directional **不进灯表**，取第一盏启用方向光的参数写 `ubo.lightDirection = glm::vec4(-axis, 0.0f)` 与 `ubo.lightColor`，复用引擎既有的方向光通道与 CSM/VSM 阴影（`ubo.lightDirection` 的口径是「表面指向灯」，所以要取负）；日志改成 `[Lights] scene | applied=N (point=P spot=S) directional=D`。
+4. 法线贴图从「有意关闭」改成按材质 opt-in：`Material::shaderFlags` 的 bit1 表示「有法线贴图」（bit0 仍是体素图集），`shaders/mrt.frag` 用 `mod(floor(materialFlags / 2.0), 2.0) > 0.5` 判定后调 `getNormalFromMap(...)`；置位点两处（`src/Scene/SceneDescription.cpp` 按场景 JSON 的 `normalMap`、`src/Core/Application.cpp` 的 hero 材质）。同时修了 `getNormalFromMap` 用**零顶点法线**算切线基导致 NaN 的老 bug —— 签名改成 `vec3 getNormalFromMap(uint matId, vec3 N)`，几何法线由调用方用屏幕导数重建后传入；调用点必须用 `push.material.x`（`matId` 在 `outNormal` 之后才定义）。
+5. p6 资产补 UV + 贴图：`tools/GenerateLargeScene.py` 每顶点写 `vt`（平铺 8×8）与四段式面 `f v/vt`，材质加 `normalMap: Texture/normal.jpg` 与 `albedoMap: Texture/albedo.jpg`（**不加** metallicRoughnessMap：`roughness.jpg` 会让 roughness 从 0.92 掉到 0.5 一带导致高光过曝）。资产用 `tools\PrepareGoldenAssets.ps1 -Force` 重建。
+6. 重建 `TinyEditor` 目标（Release），验证白屏消失。
+
+| 项 | 读数 |
+|---|---|
+| 灯结构 | `GpuPointLight` 32 → 64 字节；`static_assert` 锁死；缓冲步长两处同步 |
+| 聚光着色 | 两盏聚光（35°/20°）暖色像素 129456 vs 103937，方向正确（锥角越小光斑越小）；`[Lights] scene \| applied=2 (point=0 spot=2) directional=0` |
+| 方向光 | `applied=0 (point=0 spot=0) directional=1`，整帧均值 (93.9, 117.3, 88.0) → (105.5, 126.4, 96.1)（走既有方向光通道与阴影） |
+| 法线贴图 | 只加 normalMap 时 p6 前后 `mean=10.908 / over8=68.89%`（1,428,596 px）→ 说明生效；只加法线时画面偏平坦，再补 albedoMap 后出现锈斑纹理（地面 std ≈ 12.7~14.3） |
+| 金标 | 26 条 `passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL）；p5/p6/p8/p9 因法线贴图全局生效而重基线，p7 保持原样 |
+| 编辑器 | `TinyEditor.exe` 5212672 字节 / 2026-12-07 14:46:50；截图确认完整 UI（菜单/工具条/Create/Assets 8 个模型/视口/Inspector+Render/Console/命令栏），状态栏 `377 FPS · 2.65 ms`，自检全 PASS |
+
+**坑**
+1. `.scene.json` 里的实体 `rotation` 是**弧度**不是角度：写 `[55,0,0]` 会被当真 55 rad，灯方向变成 `(0, 0.9998, 0.0221)`；朝下要写 `[0.96,0,0]`（≈55°）。
+2. 只按 yaw 推灯轴是错的：层级是 `T*Ry*Rx*Rz*S`，局部 +Z 经 `Ry*Rx` 后是 `(sin(yaw)cos(pitch), -sin(pitch), cos(yaw)cos(pitch))`；忽略 pitch 会让朝下的聚光灯变成朝前的圆斑。
+3. 实体里写 `"mesh": null` 会让整个场景解析失败（`invalid JSON: type must be string, but is null`）——灯实体不要写 `mesh` 键。
+4. `getNormalFromMap` 原实现用顶点法线做 TBN，没有 `vn` 的生成网格会得到 NaN 并污染整片画面，必须由调用方传入几何法线。
+5. `MatId` 的作用域陷阱：`outNormal` 写入点在 `matId` 定义之前，所以法线开关只能读 `push.material.x`。
+6. 组件结构体在全局命名空间：写 `scene::TransformComponent` 会报 `error C2039: "TransformComponent": 不是 "scene" 的成员`。
+7. 改法线贴图会影响**所有**带 normalMap 的材质（含 DamagedHelmet），因此 p5/p8/p9 全都要重基线，一次性 `git checkout -- tools/golden/p7` 保住不稳定项。
+
+**教训**
+1. 结构体宽度是一份跨语言的契约：`GpuPointLight` 一改，`lighting.frag`、`cluster_build.comp`、上传步长三处必须同一提交里一起改，漏掉簇着色这条「隐式依赖」会得到索引错位的乱光。
+2. 「贴图没效果」先分清是资产问题还是开关问题：法线贴图这条链上先发现「函数存在但从未被调用」，才轮到素材质量。
+3. 重基线要看得出**实质变化**：p6 从平坦灰面变成带锈斑与法线细节，PNG 体积从 641 KB 涨到 2.3~2.4 MB，这类体积变化本身就是「细节回来了」的信号。
+4. 旧二进制配新着色器这类白屏，先看产物时间戳，别先怀疑渲染管线。
+
+**验证**：`tools\Golden.ps1` diff 模式 `cases=26 passed=22 failed=4`（4 条为 TD-26）；p6 六条与 `p9-view-wireframe`/`p9-view-depth`/`p9-view-unlit` 0 差；聚光/方向光/编辑器三项均有实拍截图。三道静态门禁见提交记录。
+
+**仍待处理**：①`resources/Texture/normal.jpg` 近似平面法线（三通道 std≈1.2），p6 的法线细节实际靠 albedo 贴图补足，要更细的接缝检出仍需换素材（已记 tech-debt）；②`MeshletRenderPath` 的手写管线仍固定 `VK_POLYGON_MODE_FILL`，线框档不覆盖它；③Directional 只取「第一盏启用的方向光」，多盏方向光的行为需要在面板上说明或加警告。。
