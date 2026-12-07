@@ -7131,3 +7131,31 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 **验证**：`tools\Golden.ps1` diff `cases=26 passed=22 failed=4`；`showcase` 三种状态读数见上表；`--set r.render.noWater=true` 这条旧开关仍然有效（保留向后兼容）。
 
 **仍待处理**：`r.render.noWater` / `--no-water` 现在与组件开关并存，语义重复，建议后续统一成「组件权威、CVar 只做覆盖」并在 CLI 文档里写明优先级。
+
+## 决策 171：TD-26 收尾 —— 可见度体积对象不能在设备之后析构
+
+**背景**：`tools\Golden.ps1` 的 4 条 p7 金标长期 `CAPTURE-FAIL`，其余 22 条正常。手工复跑发现截图与自检都成功、画面也正常，唯一异常是**进程退出码 `3221225477`（`0xC0000005`）**——`Screenshot.ps1` 把非 0 退出码视为失败，于是「拍到了图也报 CAPTURE-FAIL」，一度被误判成环境不稳定（TD-26 原来的记录就写成「崩溃点在 `[PipelineCache] 已保存` 之后，属环境问题」）。
+
+**定位**（4 次二分）：`--selftest 5` 单独 exit 0；`--scene` + `--selftest` exit 0；再加 `--screenshot` exit 0；一旦加 `--set r.p7.visibilitySlice=1` 立刻 `0xC0000005` —— 与截图无关，只与「有没有烘过可见度体积」有关。
+
+**根因**：`src/Render/Extensions/SkyOcclusionDebugExtension.cpp` 的析构只释放了 `pipeline` 与 `gpuIntegrator`，漏了决策 165 新增的 `std::unique_ptr<DistanceFieldGpu> gpuField`。这个扩展按既有约定「比设备活得久，析构里不碰 Vulkan」，成员析构发生在 `Device`/VMA allocator 销毁之后，于是 `DistanceFieldGpu` 析构里的 `vmaDestroyBuffer` 打到已释内存。
+
+**做法**：析构里补 `(void)gpuField.release();`（与相邻两行同一套「不碰 Vulkan、故意泄漏」的约定），并在注释里写明「漏掉这一个就是 TD-26 的根因」。
+
+**读数**
+
+| 触发条件 | 修前退出码 | 修后 |
+|---|---|---|
+| `--set r.p7.visibilitySlice=1` | 3221225477 | 0 |
+| `--set r.p7.skyOcclusion=true` | 3221225477 | 0 |
+| `visibilitySlice=2` + `volumeSource=1` | 3221225477 | 0 |
+| `skyOcclusion` + `volumeSource` + `volumeFollow` | 3221225477 | 0 |
+
+**金标**：采集恢复后 p7 四条像素真实差异为 `p7-visibility-x 8.6431`、`p7-sky-occlusion 55.3588`、`p7-visibility-scene 3.5984`、`p7-volume-follow 51.0201`（阈值 1.0），属决策 170 让 `m141` 的「云关」生效后画面变了，于是 4 条重基线；随后全量 diff **`cases=26 passed=26 failed=0 elapsed=73.7s RESULT: PASS`**（项目首次全绿）。
+
+**坑**：
+- `Screenshot.ps1` 只看退出码，**截图成功也可能判失败**；以后遇到 `CAPTURE-FAIL` 先手工跑一遍拿退出码，别先怀疑画面或环境。
+- 「比设备活得久」的类（`IViewExtension` 的实现、`Pipeline` 缓存）里**每一个持有 Vulkan 资源的成员**都要在析构里 `release()`，加成员时必须同步改析构，否则只在特定开关下崩。
+- 崩溃点在 `[PipelineCache] 已保存` 之后，看起来像收尾清理问题，实际是成员析构顺序，`--selftest` 里弹 VMA 断言对话框是同一批症状的伴生现象。
+
+**教训**：把「退出码非 0」当成第一现场证据；`CAPTURE-FAIL` 与「像素不一致（`[diff] FAIL`）」是两种完全不同的失败，前者要查进程、后者才查画面。

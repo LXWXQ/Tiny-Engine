@@ -1339,3 +1339,7 @@ A3 色彩分级把 present 阶段从「ACES 硬编码」变成「三档 tonemap 
 ## 第五十七步：场景组件成为权威（决策 170）
 
 「场景文件改了画面不变」被彻底关掉：`buildFromDescription()` 写好的组件虽然正确，但 `Application.cpp` 随后用 `getSettings() = loadedSettings` 把设置覆盖回 `engine.json`，同时 `syncSceneSettings()` 只在 `enabled == true` 时改设置 —— 两层叠加让「关掉水/云/雾」永远无效。补上「文件写过组件时按组件重推一次设置」与 11 条显式关闭分支后，展示场景不再打印 `[Cloud] first draw`/`[Water] first draw`，PNG 体积从 3.24 MB 降到 1.54 MB。代价是 13 条金标要重基线：它们锁的本来就是「忽略文件、用配置默认」的错误画面。TD-28 随之关闭。
+
+## 第五十八步：金标全绿（决策 171）
+
+p7 那 4 条「稳定失败」其实不是拍不到图，而是拍到了图、进程却以 `0xC0000005` 退出——`Screenshot.ps1` 只看退出码，于是截图成功也判失败。二分到「只要烘过可见度体积就崩」之后，根因是 `SkyOcclusionDebugExtension` 的析构漏释放了决策 165 新增的 `DistanceFieldGpu`：这个扩展按约定比设备活得久，成员析构发生在 VMA allocator 销毁之后，`vmaDestroyBuffer` 直接打空。补一行 `(void)gpuField.release();` 之后，四种触发条件全部 exit 0，p7 四条金标重基线后全量 `cases=26 passed=26 failed=0`——项目第一次金标全绿。

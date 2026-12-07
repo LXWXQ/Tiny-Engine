@@ -1226,3 +1226,15 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 向后兼容 | `--set r.render.noWater=true` 仍然有效（旧 CVar 保留），只是不再是唯一途径 |
 | 金标 | 重基线 13 条（p9 七 + p5 两 + p8 三 + p6 一），因为这些场景文件本来就写着「云关 / 雾关」；重基线后 `cases=26 passed=22 failed=4`（4 条为 TD-26 的 p7 CAPTURE-FAIL） |
 | 债务 | 关闭 TD-28（`scene.water.enabled=false` 无效） |
+
+### ④ 第五十八步：p7 金标转正（2026-12-07，决策 171）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 4 条 p7 金标长期 `CAPTURE-FAIL`，其余 22 条绿；截图与自检其实都成功，异常只在退出码 `0xC0000005` |
+| 二分 | `--selftest 5` / `+--scene` / `+--screenshot` 全 exit 0；加 `--set r.p7.visibilitySlice=1` 立刻崩 |
+| 根因 | `SkyOcclusionDebugExtension` 析构漏 `gpuField.release()`，`DistanceFieldGpu` 在设备销毁后析构 → `vmaDestroyBuffer` 打空 |
+| 修法 | 析构补 `(void)gpuField.release();`（同一套「比设备活得久、不碰 Vulkan」约定） |
+| 证据 | 四种触发条件全部 exit 0 |
+| 金标 | p7 四条重基线（决策 170 的云关生效导致画面变化）；全量 `cases=26 passed=26 failed=0` |
+| 债务 | 关闭 TD-26 |

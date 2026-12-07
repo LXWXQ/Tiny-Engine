@@ -116,6 +116,11 @@ SkyOcclusionDebugExtension::~SkyOcclusionDebugExtension()
     // 与 P8-3 的两处教训一致：这个对象比设备活得久，析构里不碰 Vulkan。
     (void)pipeline.release();
     (void)gpuIntegrator.release();
+    // 决策 170 补：漏掉这一个就是 TD-26 的根因 —— DistanceFieldGpu 的析构会
+    // vmaDestroyBuffer，而那时 allocator 已经随 Device 销毁，于是进程在退出时
+    // 抛 ACCESS_VIOLATION（0xC0000005），截图与自检都正常、只有退出码非 0，
+    // 表现成 Golden.ps1 报 CAPTURE-FAIL。
+    (void)gpuField.release();
 }
 
 void SkyOcclusionDebugExtension::init(ExtensionRegistry& registry)
