@@ -1,6 +1,7 @@
 #include "Render/GodRayPass.h"
 
 #include "AssetPaths.h"
+#include "Scene/SceneComponents.h"
 
 #include "Core/CVar.h"
 
@@ -151,7 +152,21 @@ void GodRayPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         return;
     }
 
+    // 决策 177：场景文件 authored 时 syncSceneSettings 不跑（决策 170 的 else 分支），
+    // settings.directionalLightDir 会停在 engine.json 默认值 —— 所以这里优先读组件。
     glm::vec3 lightDirection = glm::vec3(s.directionalLightDir);
+    {
+        const auto view = frameInfo.registry.view<const scene::SceneEnvironmentComponent>();
+        for (const entt::entity entity : view)
+        {
+            const auto& environment = view.get<const scene::SceneEnvironmentComponent>(entity);
+            if (environment.enabled && glm::length(environment.lightDirection) > 1e-4f)
+            {
+                lightDirection = environment.lightDirection;
+                break;
+            }
+        }
+    }
     if (glm::length(lightDirection) < 1e-4f)
         lightDirection = glm::vec3(0.0f, -1.0f, 0.0f);
     lightDirection = glm::normalize(lightDirection);
