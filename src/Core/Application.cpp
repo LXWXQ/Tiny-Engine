@@ -63,6 +63,7 @@
 #include "Scene/SceneComponents.h"
 #include "Render/TAAPass.h"
 #include "Render/SunFlarePass.h"
+#include "Render/GodRayPass.h"
 #include "Render/ShadowPass.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/Components.h"
@@ -1100,6 +1101,9 @@ streamingConfig.skirtsEnabled = false;
 		descriptorManager->getGlobalSetLayout(), descriptorManager.get());
 	// F6-06：太阳盘 + 镜头光晕。放在 TAA 之后（不参与重投影，快速摇镜时
 	// 日盘不会拖出历史鬼影），Bloom 之前（辉光要吃到日盘的高光）。
+	// A18：体积光（神光）。深度驱动的屏幕空间径向采样，放在 TAA 之后、太阳盘之前。
+	auto godRayPass = std::make_unique<GodRayPass>(*vulkanDevice, *renderGraph, *renderResources,
+		descriptorManager->getGlobalSetLayout(), descriptorManager.get());
 	auto sunFlarePass = std::make_unique<SunFlarePass>(*vulkanDevice, *renderGraph, *renderResources,
 		descriptorManager->getGlobalSetLayout(), descriptorManager.get());
 	// F6-02：自动曝光。统计与适应分开：GPU 每帧只算平均对数亮度，
@@ -1158,6 +1162,7 @@ streamingConfig.skirtsEnabled = false;
 	renderPipeline.addPass(std::move(particlePass));
 renderPipeline.addPass(std::move(viewModelPass));
 	renderPipeline.addPass(std::move(taaPass));
+	renderPipeline.addPass(std::move(godRayPass));
 	renderPipeline.addPass(std::move(sunFlarePass));
 	renderPipeline.addPass(std::move(bloomPass));
 	// 它只读 HDR 写自己的统计缓冲，放在 Present 之前即可；

@@ -18,6 +18,7 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "water",      "Water",        "scene.water",     "r.render.noWater",  "false", "true",  "Water",      0.90f, true },
     { "fog",        "Fog volume",   "scene.fog",       "",                  "",      "",      "FogVolume",  1.10f, true },
     { "clouds",     "Clouds",       "scene.clouds",    "",                  "",      "",      "Cloud",      2.50f, true },
+    { "godrays", "God Rays", "", "r.render.noGodRays", "false", "true", "GodRay", 0.80f, false },
     { "sun",        "Sun flare",    "scene.sun",       "",                  "",      "",      "SunFlare",   0.12f, true },
     // 运动模糊没有独立 CVar（只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关），
     // 所以这条没有 on/off 值：自动生成用例会跳过它（decision 172 的 effect-golden 步骤也会跳过）。

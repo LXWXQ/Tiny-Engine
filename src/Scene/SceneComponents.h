@@ -130,6 +130,23 @@ struct SceneSunComponent
     glm::vec4 color{ 1.0f, 0.96f, 0.88f, 1.0f };
 };
 
+// A18：体积光 / 神光。屏幕空间径向采样（GodRayPass），只看 G-Buffer 深度，
+// 因此与场景复杂度无关；cloudAttenuation 目前只记录、未参与计算（见 tech-debt）。
+struct SceneGodRaysComponent
+{
+    // 默认关闭：开启后整帧会被加亮，改变既有场景的画面。
+    bool enabled = false;
+    float intensity = 0.55f;
+    float density = 0.90f;
+    float decay = 0.92f;
+    float weight = 0.06f;
+    float threshold = 1.20f;
+    float maxDistance = 400.0f;
+    int samples = 24;
+    float cloudAttenuation = 1.0f;
+    glm::vec4 color{ 1.0f, 0.95f, 0.85f, 1.0f };
+};
+
 // F6-07：地形植被。程序化草簇 + 低模树，由 VegetationPass 写入 G-Buffer；
 // 不依赖外部模型/贴图。草密度按平方米草簇数，树密度按每 1000 平方米树数。
 struct SceneVegetationComponent
