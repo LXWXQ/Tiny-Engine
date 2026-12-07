@@ -1,4 +1,5 @@
 #include "GpuProfiler.h"
+#include "RHI/StatRegistry.h"
 #include "RHI/ResourceStats.h"
 #include "RHI/RenderTargetPool.h"
 #include "RHI/RenderGraph.h"
@@ -576,6 +577,9 @@ void RenderGraph::endFrame()
         Pass& pass = *prepared.pass;
         const VkCommandBuffer passCmd = prepared.cmd;
 
+        // R2 B23：本 pass 的 CPU 记录耗时（毫秒），统计面板与效果预算表读它。
+        const auto passCpuStart = std::chrono::steady_clock::now();
+
         // P8-3：Pass 观察者（扩展点）。只读钩子，见 setPassObserver 的注释。
         if (passObserver)
             passObserver(pass.name.c_str(), true);
@@ -634,6 +638,11 @@ void RenderGraph::endFrame()
 
         if (passObserver)
             passObserver(pass.name.c_str(), false);
+
+        const std::string passStatName = pass.name + ".cpuMs";
+        tiny::stats::Registry::instance().observe(passStatName.c_str(), "Pass", "ms",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passCpuStart).count(),
+            tiny::stats::Kind::Gauge);
 
         // ---- 5) 记录本 Pass 造成的最终状态，供下一个 Pass 推导屏障 ----
         const int32_t passIndex = prepared.passIndex;

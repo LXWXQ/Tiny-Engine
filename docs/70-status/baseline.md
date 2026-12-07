@@ -1250,3 +1250,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 金标 | 26 → **38** 条（p9 新增 12 条 on/off，全部由注册表生成；运动模糊无 CVar 故不生成） |
 | 门禁 | `PreCommit -Mode Standard` steps 10 → 12 |
 | 下一步 | R2：B23 统计与预算面板（读同一份注册表的 `budgetMs`） |
+
+### ④ 第六十步：场景统计与效果预算面板（2026-12-07，决策 173）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | R2：B23 —— 一屏看清帧/绘制/逐效果 ms 与预算超限 |
+| 新增 | `src/Editor/panels/StatsPanel.{h,cpp}`；逐 Pass 计时发布在 `src/RHI/RenderGraph.cpp` |
+| 数据 | 只读 `tiny::stats::Registry` + `tiny::EffectRegistry`；刷新 ≤ 4 Hz |
+| 读数 | `statreg` 16 → 31 条（+15 条 `<Pass>.cpuMs`）；面板 `Frame: 60.0 FPS | 16.667 ms | draws 0 | triangles 0` |
+| 效果表 | ssao `0.007 / 0.044 ms`（预算 0.25）、sun `0.002 / 0.005`（预算 0.12）、clouds/water/fog `n/a` |
+| 金标 | p9 23 条 0 差（计时不影响像素） |
+| 债务 | 新增 TD-32（`--update-profile` 无消费点；面板与状态栏读数不同源） |
+| 下一步 | R3：B16 材质预览球（`MaterialPreviewPass` + 面板复用预览纹理） |

@@ -7192,3 +7192,41 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 **验证**：`--dump-effects-selftest` exit 0；`tools\Golden.ps1 -AutoEffectCases -ListCases` 列出 38 条；全量 diff `cases=38 passed=38 failed=0 elapsed=102.8s RESULT: PASS`；`tools\CheckEffectGoldens.ps1` 输出 `PASS | effects=10 cases=12 missing=0`；`PreCommit -Mode Standard` 12 步全过。
 
 **限制（明确不做）**：A/B 快照不进撤销栈；预设库（B21）尚未接入，预设下拉目前只有 Default 一档。
+
+## 决策 173：R2 —— 场景统计与效果预算面板（B23）
+
+**背景**：B20 把每个效果的 1080p 预算写进了注册表，但预算只能被工具链读到，人还得开命令行看 `--stats-registry`。任务书 §3 B23 要求「一屏看清对象数/三角形/逐效果 ms 与预算超限」。另外仓库里其实**没有任何逐 Pass 的 CPU 耗时**统计：`statreg` 只有帧/绘制/剔除/渲染图四组，且默认关闭（由 `r.stats.registry` 控制）。
+
+**做法**：
+- `src/RHI/RenderGraph.cpp`：串行录制循环里每个 Pass 前后各取一次 `std::chrono::steady_clock`，发布 `<PassName>.cpuMs`（组 `Pass`、单位 `ms`、`Kind::Gauge`）。15 条 Pass 全部自动获得读数，新增 Pass 不需要改统计代码。
+- `src/Editor/panels/StatsPanel.{h,cpp}`：`name()=="Stats"`，刷新上限 4 Hz（`ImGui::GetTime()` 判 0.25 s），数据只来自 `tiny::stats::Registry` 与 `tiny::EffectRegistry`，面板自己不算任何数字。
+  - 顶部：`Frame: FPS | ms | draws | triangles`；
+  - 效果表：id / Pass / avg ms / peak ms / budget，超预算 120% 标红、超预算标黄、红黄之间正常绿、没有计时器显示 `n/a`；
+  - 展开区「All statistics」：注册表整表（分组 + 值 + 均值 + 峰值 + 帧数）。
+- 打开面板时顺手把 `r.stats.registry` 置 true（否则一屏 0 最糟）；面板里也有 `Collect statistics` 勾选框，改完立刻 `lastRefreshTime = -1` 强制刷新。
+- `src/Editor/EditorLayer.cpp`：`registerPanel<StatsPanel>()`；默认可见性跟 `r.ui.statPanel` 走，`View` 菜单可切换（编辑器偏好会记住）。
+- `EffectPanelBase` 在没有注册表条目时不再打印「No effect bound to this panel.」（Material 面板回归时发现的噪声行）。
+
+**读数**：
+
+| 项 | 值 |
+|---|---|
+| 逐 Pass 统计 | `[statreg]` 里 15 条 `*.cpuMs`（Shadow 0.021 / Geometry 0.021 / Present 0.303 ms 等） |
+| 面板首行 | `Frame: 60.0 FPS | 16.667 ms | draws 0 | triangles 0`（空场景） |
+| 效果表 | ssao `0.007 / 0.044 ms`（预算 0.25，绿）、sun `0.002 / 0.005`（预算 0.12）、clouds/water/fog `n/a`（场景未开） |
+| 刷新上限 | ≤ 4 Hz（实测 240 帧/16 ms 一档，截图取第 220 帧） |
+
+**坑**：
+- 统计注册表默认**关着**（`r.stats.registry`，`applyEngineCVars()` 每次都会重新同步），只调用 `Registry::setEnabled(true)` 会被下一帧同步回去 —— 必须改 CVar。
+- `ImGui::GetTime()` 在 `--selftest` 下推得很快（240 帧 ≈ 0.3 s），刷新频率若按帧算，截图会拍到「第一帧的空快照」；按时间判 0.25 s 就稳定。
+- `tiny::stats::Registry::observe` 的第一个参数是 `const char*`，不能直接传临时 `std::string`（`error C2664`），要先落一个局部 `std::string` 再 `.c_str()`。
+- `StatsPanel.h` 里存 `std::vector<tiny::stats::Entry>` 必须包含 `RHI/StatRegistry.h`，只在 .cpp 里包含会在头文件炸出 `tiny::stats` 未声明。
+- 编辑器面板按名字恢复可见性（`config/imgui.ini` + `EditorPreferences`），验证截图时删掉 `config/imgui.ini` 才能拿到干净布局；它是 `.gitignore` 里的文件，删了不影响仓库。
+
+**教训**：预算与实际耗时必须在**同一屏**里并排，否则「这个效果贵不贵」永远只能靠记忆；把逐 Pass 计时做成注册表统计而不是面板私有数据，后续 HUD / `--stats-registry` / 金标都能直接复用。
+
+**验证**：`[statreg] entries` 从 16 → 31（+15 条 Pass）；编辑器截图佐证（`.tmp/r2_stats6.png` 等价于复现步骤）；`PreCommit -Mode Standard` 12 步全过；p9 金标 23 条 0 差（逐 Pass 计时不影响像素）。
+
+**限制（明确不做）**：
+- 任务书原判据「与 `--update-profile` 输出一致（同帧差 ≤ 0.2 ms）」目前**无法执行**：`--update-profile` 在 `src/Core/CliParser.cpp` 里只被解析进 `diag::Options::updateProfile`，全仓没有任何消费点，跑 `--update-profile --selftest 30` 一行都不打印。
+- 面板的 `frame.fps/frame.cpuMs` 取统计注册表的最近一帧，与编辑器状态栏（自身计时）**不同源**，空场景下曾同时读到 60.0 FPS / 751 FPS。两条读数各自自洽，但需要对账口径 —— 记为 tech-debt #32。

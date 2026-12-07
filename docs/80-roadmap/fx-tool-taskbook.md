@@ -632,7 +632,7 @@ updated: 2026-12-07
 |---|---|---|---|---|
 | B19 | W0 | ✅ | 决策 172 | `EffectPanelBase.h` |
 | B20 | W0 | ✅ | 决策 172 | `EffectRegistry` + `-AutoEffectCases` |
-| B23 | W0 | 待开工 | — | — |
+| B23 | W0 | ✅ | 决策 173 | `StatsPanel` + `<Pass>.cpuMs` |
 | B21 | W0 | 待开工 | — | — |
 | A17 | W1 | 待开工 | — | — |
 | A18 | W1 | 待开工 | — | — |

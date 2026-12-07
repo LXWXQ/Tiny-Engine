@@ -71,7 +71,8 @@ private:
         const tiny::EffectDescriptor* fx = descriptor();
         if (fx == nullptr)
         {
-            ImGui::TextDisabled("No effect bound to this panel.");
+            // 没有绑定注册表条目的面板（例如 MaterialPanel）自己画正文，
+            // 这里不打印占位提示，否则会变成「No effect bound to this panel.」噪声。
             return;
         }
 
