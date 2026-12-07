@@ -57,6 +57,7 @@ $fastSteps = @(
 $engineSteps = @(
     (New-Step -Name "cvar" -File $exe -Arguments @("--cvar-selftest") -Description "CVar registry + legacy flag alias table"),
     (New-Step -Name "effects" -File $exe -Arguments @("--dump-effects-selftest") -Description "effect registry (R1 B20)"),
+    (New-Step -Name "preview-sphere" -File $exe -Arguments @("--dump-preview-selftest") -Description "material preview sphere shading (R3 B16)"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
     (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),
     (New-Step -Name "distfield" -File $exe -Arguments @("--distance-field-selftest") -Description "distance-field bake + sample (decision 156)"),

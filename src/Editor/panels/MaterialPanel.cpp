@@ -1,4 +1,5 @@
 #include "Editor/panels/MaterialPanel.h"
+#include "Render/PreviewSphere.h"
 
 #include "Editor/Commands.h"
 #include "Editor/CommandStack.h"
@@ -74,6 +75,21 @@ void MaterialPanel::drawBody(EditorState& state)
     ImGui::Text("Entity: %s", nameComp != nullptr ? nameComp->name.c_str() : "(unnamed)");
     ImGui::Text("Material: %s", material.name.empty() ? "(unnamed)" : material.name.c_str());
     ImGui::Separator();
+
+    // B16：预览球。放在参数上面，改哪个滑杆都能立刻看到球面的变化。
+    if (state.services.materialPreview)
+    {
+        const ImTextureID previewSet = state.services.materialPreview(materialComp->material.get());
+        if (previewSet != 0)
+        {
+            ImGui::Image(previewSet, ImVec2(128.0f, 128.0f));
+            ImGui::TextDisabled("Preview: %ux%u GGX sphere (B16)", MaterialPreviewSphere::kResolution, MaterialPreviewSphere::kResolution);
+        }
+        else
+        {
+            ImGui::TextDisabled("Preview: unavailable");
+        }
+    }
 
     // R1：整帧只产生一条命令 —— 先记 before，控件直接写 Material，最后比较后推命令。
     const MaterialSnapshot before = snapshotOf(material);

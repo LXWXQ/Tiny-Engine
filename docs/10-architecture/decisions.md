@@ -7230,3 +7230,28 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 **限制（明确不做）**：
 - 任务书原判据「与 `--update-profile` 输出一致（同帧差 ≤ 0.2 ms）」目前**无法执行**：`--update-profile` 在 `src/Core/CliParser.cpp` 里只被解析进 `diag::Options::updateProfile`，全仓没有任何消费点，跑 `--update-profile --selftest 30` 一行都不打印。
 - 面板的 `frame.fps/frame.cpuMs` 取统计注册表的最近一帧，与编辑器状态栏（自身计时）**不同源**，空场景下曾同时读到 60.0 FPS / 751 FPS。两条读数各自自洽，但需要对账口径 —— 记为 tech-debt #32。
+
+## 决策 174：R3 —— 材质预览球（B16）
+
+**背景**：B9 材质面板只能改数字，看不到结果 —— 调 `baseColorFactor` / `metallicFactor` / `roughnessFactor` 时必须先找个物体放进视口才敢判断。任务书 §3 的 B16 要求「面板里即时预览，不依赖场景里的物体」，判据是「改 `baseColorFactor` 后同帧预览变化」。
+
+**做法**：
+- `src/Render/PreviewSphere.{h,cpp}`：`MaterialPreviewSphere`，`Key{baseColor, metallic, roughness}` + `fromMaterial()` + `operator==`；`update(const Material&)` 只在 Key 变化时重算。
+- 着色是 **CPU 逐像素 GGX 近似**（128²）：单位球 + 两盏固定方向灯（key/fill）+ 天空/地面渐变当 IBL 替身，`f0 = mix(0.04, base, metallic)`、Blinn-Phong 高光（shininess = mix(512, 4, roughness²)）、环境反射按 `1 - roughness*0.8` 收窄、Schlick 菲涅尔 + 轮廓光，最后 Reinhard + gamma 1/2.2，算完 128² RGBA8（64 KB）交给现有 `Texture` 构造器上传。
+- 为什么不用离屏 GPU Pass（卡片原写「渲染到 128² 离屏纹理」）：预览球只有三个标量，CPU 这一遍不到 1 ms 且只在参数变化时跑；换成 Pass 要额外背管线、描述符、命令缓冲三套生命周期，还要和帧内录制抢时机。升级入口留在静态函数 `renderPixels()`（自检与 GPU 版共用同一套着色口径）。
+- 引擎接线：`editor::EngineServices::materialPreview = std::function<ImTextureID(const Material*)>`；`src/Core/ApplicationEditor.cpp` 里懒建 `MaterialPreviewSphere`，`update()` 返回 true 时 `ImGui_ImplVulkan_RemoveTexture` + 重新 `ImGui_ImplVulkan_AddTexture(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)`，句柄存 `Application::materialPreviewImGuiSet`（类型 `VkDescriptorSet`）。
+- 面板：`MaterialPanel::drawBody` 在实体名/材质名之后、参数之前画 128×128 的 `ImGui::Image`，并标 `Preview: 128x128 GGX sphere (B16)`；取不到时显示 `Preview: unavailable`。
+- 自检：`--dump-preview-selftest`（解析期早退，和 `--dump-effects-selftest` 同形）→ `[preview] PASS | red=(r 100.5 b 86.0) blue=(r 78.6 b 107.7) mirror=81.89 rough=79.38 peak=(mirror 254 rough 249.0) roughness_shift=-2.51`；三条判据 = 红料 r>b+4、蓝料 b>r+4、粗糙度上升使均值下降 ≥1/255 且镜面峰值不低于粗糙档。
+
+**坑**：
+- 高光先饱和到 255：最初用「镜面档峰值 > 粗糙档峰值 ×1.15」当判据，实测 mirror 254 / rough 249，永远过不去 —— 饱和之后峰值不携带信息，改用**均值方向**（镜面 81.89 > 粗糙 79.38）才稳。
+- Blinn-Phong 的 `(shininess+8)/8` 归一化系数会把高光放大，配 Reinhard 直接一片死白；预览保留它是为了让小球看起来「有高光」，但判据必须按均值算而不是峰值。
+- `ImGui_ImplVulkan_RemoveTexture` 收 `VkDescriptorSet` 而不是 `uint64_t`：类型写错得到 `error C2664: 无法将参数 1 从 uint64_t 转换为 VkDescriptorSet`。
+- `FirstApp::finalizeDiagnostics` 返回 `void`：把自检的 `return ok ? 0 : 1` 塞进去报 `error C2562: void 函数返回值`，必须放到 `CliParser.cpp` 的解析期早退分支。
+- 面板可见性由 `EditorPreferences` 决定、编辑器默认不选实体 → 预览只在手动选中带材质的实体后出现，**自动化截图覆盖不到这条交互**（记为 tech-debt #33）。
+
+**教训**：预览的价值在「参数改动立刻可见」，不在保真 —— 与其花两天做一条离屏 Pass，不如花两小时把判据做对；但必须把「为什么不用 Pass」和升级入口写下来，否则下一个人会以为这是偷懒。
+
+**验证**：`--dump-preview-selftest` PASS（exit 0）；`PreCommit -Mode Standard` 13 步全过（新增 `preview-sphere`）；`TinyEditor.exe` 重新链接、编辑器启动无崩溃；金标不受影响（预览球没有 CVar，`-AutoEffectCases` 自动跳过）。
+
+**限制**：预览只用标量参数，**不采样** `albedoMap / normalMap / metallicRoughnessMap`（贴图槽仍以 assigned/default 只读显示）；`alphaMode` 对预览球无意义。

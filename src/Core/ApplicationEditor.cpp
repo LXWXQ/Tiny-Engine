@@ -285,6 +285,42 @@ void FirstApp::initEditor()
             return (ImTextureID)0;
         return (ImTextureID)(uintptr_t)editorViewportImGuiSets[frameSlot];
     };
+	// B16：材质预览球。面板每帧传一次当前材质；只有 baseColor/metallic/roughness
+	// 变化时才重算 128² 预览并重新注册 ImGui 纹理句柄。
+	services.materialPreview = [this](const Material* material) -> ImTextureID
+	{
+		if (material == nullptr)
+		{
+			return (ImTextureID)0;
+		}
+
+		if (materialPreviewSphere == nullptr)
+		{
+			materialPreviewSphere = std::make_unique<MaterialPreviewSphere>(*vulkanDevice, renderer->getCommandPool());
+		}
+
+		if (!materialPreviewSphere->update(*material))
+		{
+			return (ImTextureID)(uintptr_t)materialPreviewImGuiSet;
+		}
+
+		if (materialPreviewImGuiSet != VK_NULL_HANDLE)
+		{
+			ImGui_ImplVulkan_RemoveTexture(materialPreviewImGuiSet);
+			materialPreviewImGuiSet = VK_NULL_HANDLE;
+		}
+
+		Texture* previewTexture = materialPreviewSphere->texture();
+		if (previewTexture == nullptr)
+		{
+			return (ImTextureID)0;
+		}
+
+		materialPreviewImGuiSet = ImGui_ImplVulkan_AddTexture(previewTexture->getSampler(),
+			previewTexture->getView(),
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		return (ImTextureID)(uintptr_t)materialPreviewImGuiSet;
+	};
 
     editorLayer = std::make_unique<editor::EditorLayer>();
     editorLayer->initialize(services, std::string(TINY_RESOURCE_DIR) + "Scenes/main.scene.json");

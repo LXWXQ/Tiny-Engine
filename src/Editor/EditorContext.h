@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Core/Material.h"
+
 #include "Scene/EntityHandle.h"
 
 // ===========================================================================
@@ -175,6 +177,9 @@ struct EngineServices
     // 取视口纹理的 ImGui 句柄。按 frame slot 区分：
     // 两帧在飞时第 N+1 帧写视口会覆盖 GPU 仍在采样的第 N 帧内容。
     std::function<ImTextureID(uint32_t frameSlot)> getViewportTextureId;
+
+    // B16：材质预览球。返回可直接交给 ImGui::Image 的纹理句柄，0 表示还没有可用预览。
+    std::function<ImTextureID(const Material* material)> materialPreview;
 
     // 窗口标题。编辑器要把"文档名 + 未保存标记"显示出来，但它不拥有 GLFW 窗口，
     // 所以只能请引擎代劳。

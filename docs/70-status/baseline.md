@@ -1263,3 +1263,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 金标 | p9 23 条 0 差（计时不影响像素） |
 | 债务 | 新增 TD-32（`--update-profile` 无消费点；面板与状态栏读数不同源） |
 | 下一步 | R3：B16 材质预览球（`MaterialPreviewPass` + 面板复用预览纹理） |
+
+### ④ 第六十一步：材质预览球（2026-12-07，决策 174）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | R3：B16 —— 材质面板里即时预览球 |
+| 新增 | `src/Render/PreviewSphere.{h,cpp}`；`EngineServices::materialPreview`；`--dump-preview-selftest` |
+| 做法 | CPU 逐像素 GGX（128²，仅参数变化时重算）+ 现有 `Texture` 上传 + `ImGui_ImplVulkan_AddTexture` |
+| 读数 | `[preview] PASS | red=(r 100.5 b 86.0) blue=(r 78.6 b 107.7) mirror=81.89 rough=79.38 peak=(mirror 254 rough 249.0) roughness_shift=-2.51` |
+| 门禁 | `PreCommit -Mode Standard` 13 步全过（新增 `preview-sphere`） |
+| 金标 | 不变（预览球无 CVar，自动用例跳过） |
+| 债务 | 新增 TD-33（预览不采样贴图；面板交互无法自动化截图） |
+| 下一步 | R4：B21 预设库 + B22 资产缩略图 |
