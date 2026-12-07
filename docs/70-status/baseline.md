@@ -1288,3 +1288,17 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 自检 | — | `--dump-presets-selftest`、`--dump-assets-selftest` |
 | 门禁 | 13 步 | 15 步（+ presets / assets） |
 | 金标 | 38 | 38（无新增，预设与收藏不产生画面差异） |
+
+### ④ 第六十三步：A18 体积光真正出画面（2026-12-07，决策 176/177）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | R5 / A18 —— 屏幕空间神光从「通道在、画面没有」变成可见且可回归 |
+| 根因 | `shaders/godray.frag` 的 `layout(binding = 0) uniform sampler2D depthTex;` 缺 `set = 1`，采到全局 set 的 binding 0（UBO），深度恒 0，`accum` 恒 0；`shaders/sunflare.frag:20` 写的是 `layout(set = 1, binding = 0) ...` |
+| 修复 | 补 `set = 1`；`r.godray.intensity` 默认 0.0 → 0.6；注册表 `EffectDescriptor` 加可选 `camera` 字段（godrays 钉 `0,3.6,-14,-0.35,2.36`），`enabledByDefault` false → true |
+| 新增参数 | `r.godray.falloff` 默认 4.0，aspect 校正的屏幕距离高斯衰减，复用 `params1.w` |
+| 守卫 | 太阳在相机背后（原有）或 `sunUV ∉ [0,1]`，整条 Pass 不注册 |
+| 读数 | 开/关 1080p：mean=13.395、`diff_px(>8)`=66.38%、max=29（判据 ≥ 6%） |
+| 金标 | 40 条；`p9-effect-godrays-on/off` 重基线；p9 26/26 绿，7 条 probe 金标 0 漂移 |
+| 债务 | 新增 TD-35（云不写深度，神光不受云遮挡，「云后 ≥ 30%」未做到） |
+| 下一步 | A27 云影，顺带给 CloudPass 输出云覆盖率纹理，TD-35 一起解决 |

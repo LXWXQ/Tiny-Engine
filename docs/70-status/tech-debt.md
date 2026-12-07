@@ -104,6 +104,7 @@ updated: 2026-12-07
 | 32 | 统计面板的 `frame.fps` / `frame.cpuMs` 取自统计注册表的最近一帧，编辑器状态栏用自身计时，两者不同源（空场景实测同时是 60.0 FPS 与 751 FPS）；任务书 B23 的判据要求的 `--update-profile` 在 `src/Core/CliParser.cpp` 里只被解析、全仓无消费点，跑 `--update-profile --selftest 30` 无任何输出 | 面板读数与 HUD 可能对不上，验收判据暂时只能人工比对 | 下次动 HUD 或统计面板时统一到同一条时间源，并给 `--update-profile` 补输出（或从 CLI 表里删掉） |
 | 33 | 材质预览球（B16）只用 baseColor / metallic / roughness 三个标量，不采样 albedoMap / normalMap / metallicRoughnessMap；且预览由 MaterialPanel 在选中实体后触发，--screenshot 自动化路径无法选中实体，界面里的预览图只能人工确认 | 贴图类改动在预览里看不出来；面板集成只有编译与启动级验证 | 下次动材质或把编辑器交互自动化时：给预览补贴图采样（renderPixels 已是纯函数，加贴图参数即可），并给编辑器补一条脚本选中实体 + 截图的通道 |
 | 34 | 任务书 B22 写的是「缩略图离屏渲染缓存到 `.cache/thumbs`」，实际实现是**文字按钮网格**（无缩略图）；收藏文件路径用 `std::filesystem::current_path()` 拼 `config/asset-favorites.json`，编辑器从别的工作目录启动会写到另一处；判据从「100 个资产滚动 ≥ 60 FPS」改成「1000 瓦片布局计算可忽略」 | 资产浏览器能按网格浏览与收藏，但看不出模型长什么样；收藏可能「看起来丢了」；原判据在 8 个模型的仓库里无法执行 | 做真缩略图需要一个离屏渲染 + 磁盘缓存（`PreviewSphere` 已有离屏纹理通路可复用）；等 B16 的离屏管线抽成通用工具后一起做（决策 175 记） |
+| 35 | 屏幕空间神光（A18）不吃云遮挡：`shaders/godray.frag` 只读 G-Buffer 深度判断「采样点是不是天空」，而云层是不写深度的全屏 raymarch（`shaders/cloud.frag`），所以太阳钻进云里时光路不会自动变弱，任务书 A18 判据「太阳在云后亮度下降 ≥ 30%」**未做到**（另一条判据「开/关 ≥ 6%」实测 66.4%）。同一原因下日盘的 5 点深度遮挡（`shaders/sunflare.frag`）也挡不住云 | 云的可见度无从判断，「云后更暗」只能靠美术手调 `r.godray.intensity`，换个场景就得重调；云景（A27/A20）一上就会露馅 | 做 A27 云影或 A20 天气时一并解决：让 CloudPass 顺带输出一张半分辨率「天空云覆盖率/云深度」纹理，godray 与 sunflare 都乘上去 |
 
 > 编号 15 / 19 / 20 / 27 为空号（原条目已并入 §1；#27 于 2026-12-07 关闭，见 TD-32），编号保持不变，因为其他文档用「tech-debt #N」引用这些行。
 

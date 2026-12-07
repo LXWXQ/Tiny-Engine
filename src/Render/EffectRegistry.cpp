@@ -18,7 +18,7 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "water",      "Water",        "scene.water",     "r.render.noWater",  "false", "true",  "Water",      0.90f, true },
     { "fog",        "Fog volume",   "scene.fog",       "",                  "",      "",      "FogVolume",  1.10f, true },
     { "clouds",     "Clouds",       "scene.clouds",    "",                  "",      "",      "Cloud",      2.50f, true },
-    { "godrays", "God Rays", "", "r.render.noGodRays", "false", "true", "GodRay", 0.80f, false },
+    { "godrays", "God Rays", "", "r.render.noGodRays", "false", "true", "GodRay", 0.80f, true, "0,3.6,-14,-0.35,2.36" },
     { "sun",        "Sun flare",    "scene.sun",       "",                  "",      "",      "SunFlare",   0.12f, true },
     // 运动模糊没有独立 CVar（只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关），
     // 所以这条没有 on/off 值：自动生成用例会跳过它（decision 172 的 effect-golden 步骤也会跳过）。
@@ -66,7 +66,7 @@ void EffectRegistry::dump() const
     std::printf("[effects] count=%zu\n", effects.size());
     for (const EffectDescriptor& descriptor : effects)
     {
-        std::printf("[effects] id=%s label=%s component=%s cvar=%s on=%s off=%s pass=%s budget=%.2f enabled=%d golden=p9-effect-%s\n",
+        std::printf("[effects] id=%s label=%s component=%s cvar=%s on=%s off=%s pass=%s budget=%.2f enabled=%d golden=p9-effect-%s camera=%s\n",
             descriptor.id.c_str(),
             descriptor.label.c_str(),
             descriptor.componentType.empty() ? "-" : descriptor.componentType.c_str(),
@@ -76,7 +76,8 @@ void EffectRegistry::dump() const
             descriptor.passName.empty() ? "-" : descriptor.passName.c_str(),
             static_cast<double>(descriptor.budgetMs),
             descriptor.enabledByDefault ? 1 : 0,
-            descriptor.id.c_str());
+            descriptor.id.c_str(),
+            descriptor.camera.empty() ? "-" : descriptor.camera.c_str());
     }
 }
 

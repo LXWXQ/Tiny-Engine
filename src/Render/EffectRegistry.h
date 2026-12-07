@@ -32,6 +32,9 @@ struct EffectDescriptor
     std::string passName;       // RenderGraph 里的 Pass 名（便于对账）
     float budgetMs = 0.5f;      // 1080p 目标耗时
     bool enabledByDefault = true;
+    // 可选：金标用例专用机位（空 = 用 Golden.ps1 的默认 p9 机位）。
+    // 屏幕空间效果的开关金标必须「效果真的可见」，否则 on/off 两图相同、这条金标什么也测不到。
+    std::string camera;
 };
 
 class EffectRegistry

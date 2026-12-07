@@ -117,6 +117,7 @@ function Merge-AutoEffectCases {
         $cvar = if ($line -match 'cvar=(\S+)') { $Matches[1] } else { "-" }
         $on = if ($line -match ' on=(\S+)') { $Matches[1] } else { "" }
         $off = if ($line -match ' off=(\S+)') { $Matches[1] } else { "" }
+        $cam = if ($line -match ' camera=(\S+)') { $Matches[1] } else { "-" }
         if ([string]::IsNullOrWhiteSpace($id) -or $cvar -eq "-" -or $cvar -eq "") { continue }
         $base = @("--set", "r.render.noWater=true")
         if ($cvar -eq "r.render.noWater") { $base = @() }
@@ -126,7 +127,7 @@ function Merge-AutoEffectCases {
             $cases["p9"] = @($cases["p9"]) + @(@{
                 Name = ("p9-effect-" + $id + "-" + $pair[0])
                 Scene = "tools\scenes\showcase\showcase.scene.json"
-                Camera = "0,3.6,-14,0,0"
+                Camera = if ($cam -eq "-" -or [string]::IsNullOrWhiteSpace($cam)) { "0,3.6,-14,0,0" } else { $cam }
                 Extra = $extra
                 MaxMean = 1.0
                 MaxOver8 = 0.5

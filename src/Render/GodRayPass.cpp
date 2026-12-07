@@ -195,6 +195,14 @@ void GodRayPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         return;
     }
 
+    // 太阳明显在画面外也不做：屏幕空间的径向 march 只在太阳落在画面内才有意义，
+    // 否则 clamp 到边界的采样会把光糊在屏幕边缘（也顺手把这类帧的既有金标隔离在外）。
+    if (sunU < 0.0f || sunU > 1.0f || sunV < 0.0f || sunV > 1.0f)
+    {
+        active = false;
+        return;
+    }
+
     const float aspect = std::abs(frameInfo.projectionMatrix[0][0]) > 1e-6f
         ? std::abs(frameInfo.projectionMatrix[1][1] / frameInfo.projectionMatrix[0][0])
         : 1.7777778f;
@@ -210,7 +218,8 @@ void GodRayPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     push.params0 = glm::vec4(intensity, cvars.getFloat("r.godray.density"),
                              cvars.getFloat("r.godray.decay"), cvars.getFloat("r.godray.weight"));
     push.params1 = glm::vec4(cvars.getFloat("r.godray.threshold"),
-                             float(cvars.getInt("r.godray.samples")), 400.0f, 0.0f);
+                             float(cvars.getInt("r.godray.samples")), 400.0f,
+                             cvars.getFloat("r.godray.falloff"));
     push.color = glm::vec4(1.0f, 0.95f, 0.85f, 1.0f);
 
     const VkDescriptorSet globalSet = descriptorManager->getGlobalSet(frame);

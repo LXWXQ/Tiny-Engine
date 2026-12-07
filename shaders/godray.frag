@@ -14,13 +14,13 @@
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
 
-layout(binding = 0) uniform sampler2D depthTex;
+layout(set = 1, binding = 0) uniform sampler2D depthTex;
 
 layout(push_constant) uniform PushConstants
 {
     vec4 sunUVParams; // xy=太阳屏幕 UV z=aspect w=inFront
     vec4 params0;     // x=intensity y=density z=decay w=weight
-    vec4 params1;     // x=threshold y=sampleCount z=maxDistance w=unused
+    vec4 params1;     // x=threshold y=sampleCount z=maxDistance w=falloff
     vec4 color;       // rgb=tint
 } pc;
 
@@ -51,6 +51,12 @@ void main()
         }
         accum *= pc.params0.x * pc.params0.y;
         accum = max(accum - vec3(pc.params1.x), vec3(0.0));
+
+        // 径向衰减（屏幕空间近似的 Mie 前向散射）。纯「天空掩码累加」在无遮挡的
+        // 天空上给出的累计值几乎处处相等 —— 整屏被均匀提亮一层灰，而不是光柱。
+        // 用「像素到太阳」的 aspect 校正距离做高斯衰减，光才聚在太阳周围。
+        const vec2 rela = (inUV - sunUV) * vec2(pc.sunUVParams.z, 1.0);
+        accum *= exp(-dot(rela, rela) * pc.params1.w);
     }
 
     outColor = vec4(accum * pc.color.rgb, 1.0);

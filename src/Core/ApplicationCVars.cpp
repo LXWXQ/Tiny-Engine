@@ -489,11 +489,13 @@ registry.registerFloat("r.p7.volumeFollowForward", 0.5f, 0.0f, 1.0f, "P7 探针�
     registry.registerBool("r.ui.panels", true,
                           "内置 ImGui 面板；关掉后可采到无 UI 的纯 3D 窗口截图（决策 134）");
     // A1（scene-fx-editor-plan）：场景灯（LightComponent）开关。
-    registry.registerFloat("r.godray.intensity", 0.0, 0.0f, 4.0f, "A18 体积光强度（0=关闭）");
+    registry.registerFloat("r.godray.intensity", 0.6, 0.0f, 4.0f, "A18 体积光强度（0=关闭）");
     registry.registerFloat("r.godray.density", 1.1, 0.0f, 2.0f, "A18 体积光每步权重倍率");
     registry.registerFloat("r.godray.decay", 0.94, 0.5f, 1.0f, "A18 体积光每步能量衰减");
     registry.registerFloat("r.godray.weight", 0.12, 0.0f, 0.5f, "A18 体积光天空采样权重");
     registry.registerFloat("r.godray.threshold", 1.0, 0.0f, 4.0f, "A18 体积光累计阈值");
+    registry.registerFloat("r.godray.falloff", 4.0, 0.0f, 12.0f,
+                           "A18 体积光径向衰减（像素到太阳的屏幕距离平方衰减，0=均匀铺满整屏）");
     registry.registerInt("r.godray.samples", 24, 4, 32, "A18 体积光每像素径向步数");
     registry.registerBool("r.render.noGodRays", false,
         "A18 体积光：关闭屏幕空间神光（0=按 scene.godrays 组件生效，1=强制关闭）");

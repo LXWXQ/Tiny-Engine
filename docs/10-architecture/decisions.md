@@ -7291,3 +7291,37 @@ plan 里 P8-2 还有两件事没做：**控制台命令源**（`CVar` 能被控�
 **验证**：`DocCheck`、`RepoGuards -All`、`PreCommit -Mode Standard 15/15`、金标 38/38 全绿。
 
 **仍待处理**：网格视图没有真缩略图（文字按钮）；收藏在编辑器的两个视图里都可用但没有排序/分组；预设没有「部分应用」（选组件子集）。
+
+## 决策 176：A18 体积光「通道在、画面没有」——根因是 shader 少了 `set = 1`
+
+**背景**：A18 的通道（`src/Render/GodRayPass.{h,cpp}`、`shaders/godray.frag`、`r.render.noGodRays` + 一组 `r.godray.*` CVar、注册表条目、on/off 金标文件）在 b2cd013 已全部入库，任务书判据「开/关 `diff_px(>8)` ≥ 6%」看起来也有金标守着。实际是**开与关逐字节相同**（`mean=0.0000 diff_px=0`）：Pass 注册了、执行了、写了图，写进去的值恒为 0。
+
+**根因**：`shaders/godray.frag` 里写的是
+```glsl
+layout(binding = 0) uniform sampler2D depthTex;   // ← 没有 set
+```
+GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 set 的 binding 0**（相机 UBO），深度读出来恒为 0 → `sky = depth >= 0.99999 ? 1 : 0` 恒 0 → `accum` 恒 0。对照 `shaders/sunflare.frag:20` 写的是 `layout(set = 1, binding = 0) uniform sampler2D uDepth;`，所以日盘一直是对的。
+
+**诊断法**（值得复用的三段）：① 在 execute lambda 里打一行日志，确认 Pass 真的执行（是）；② 临时 `outColor = vec4(1,0,1,1)`，整屏洋红（写入链路与附件都对）；③ 临时输出原始深度，截图与「关闭神光」的截图**哈希完全相同**（说明读到的就是 0）。三步之后范围只剩「采样器绑错」。
+
+**做法**：
+- 补 `set = 1`；`r.godray.intensity` 默认值 0.0 → **0.6**（默认开着才谈得上「效果存在」，也让 on/off 金标有意义）。
+- 注册表 `EffectDescriptor` 加可选 `camera` 字段（`dump()` 末尾加 `camera=<v|->`）：godrays 条目钉在 `0,3.6,-14,-0.35,2.36`（看得见太阳的机位）。p9 默认机位是 `0,3.6,-14,0,0`（朝 +Z、太阳在背后 35°），原来那对 on/off 金标只差 TAA 噪声 —— 「有金标」不等于「金标在测东西」。
+- `enabledByDefault` 从 `false` 改 `true`：它现在真的默认开。
+
+**明确没做**：云覆盖率相乘（TD-35，云不写深度）、降采样 + 高斯模糊、时域抖动。全分辨率 24 步在 1080p 上是可接受的单 Pass 开销。
+
+**读数**：开/关 `mean=13.395`、`over8=66.38%`、`max=29`（判据 ≥ 6%）；p9 全套金标 26/26 绿。
+
+## 决策 177：太阳必须在画面内才算「有光路」+ 径向衰减
+
+**背景**：把 `r.godray.intensity` 默认开到 0.6 之后，7 条既有金标集体漂移：`p5-helmet-still` mean=11.1075、`p5-helmet-pan1` 10.8375、`p8-film-grain-off` 11.1075、`p8-film-grain` 2.3465、`p8-velocity-diff` 5.2884、`p7-sky-occlusion` 11.1252、`p7-volume-follow` 11.2928 —— 它们的机位都是 `probe/m141-temporal-accum.scene.json` 的 `0,1,4.2,0,210` / `0,1,8,0,210`，**太阳正好在画面上方刚出画**。屏幕空间的径向 march 从像素往太阳（屏幕外）走，`clamp(uv,0,1)` 会把越界的采样点全压到上边界，于是整屏被均匀提亮 —— 既难看，又污染了 7 条与体积光无关的金标。
+
+**做法**：
+- 两道守卫：太阳在相机背后（`inFront < 0.5`，原有）**或** `sunUV ∉ [0,1]` → 整条 Pass 不注册（不是画一张黑图，是根本不进 RenderGraph）。
+- 径向衰减：`accum *= exp(-dot(rela,rela) * falloff)`，`rela = (inUV - sunUV) * vec2(aspect, 1.0)`，新 CVar `r.godray.falloff` 默认 4.0。原因见「放弃了什么」。
+
+**放弃了什么**：物理上更对的「按天空亮度加权」。现在的 `accum` 只数「这条屏幕射线有多少比例是天空」，无遮挡的天空上处处相等，所以不加衰减时画面就是「整屏均匀提亮一层灰」（intensity=2 实测 `mean=248.42 / over8=99.82%`，纯灰雾）。按亮度加权需要再读一张天空/场景颜色纹理（与当前 `taaOutput` 同 Pass 读写冲突），退而用屏幕距离的高斯衰减：等效于 Mie 前向散射的廉价近似，光聚在太阳周围而不是铺满全屏。
+- 也放弃了「太阳刚出画仍留一点辉光」：`clamp` 采样的边界糊边比这点辉光难看得多。副作用正好是所有「太阳在视野外」的既有金标 0 漂移（26/26 复绿）。
+
+**顺带**：`GodRayPass` 读光照方向时**优先场景组件** `scene.environment.lightDirection`，因为场景文件 authored 时 `syncSceneSettings` 不跑（决策 170 的 else 分支），`settings.directionalLightDir` 会停在 `config/engine.json` 的默认值上 —— 用默认值算出来的太阳位置与画面里的日盘不是一个。
