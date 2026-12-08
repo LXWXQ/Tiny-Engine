@@ -113,6 +113,29 @@ updated: 2026-12-08
 - **弹窗失败时**：没有交互桌面（服务/自动化环境）时 `MessageBoxW` 会返回 0，stderr 会打印
   `[Startup] MessageBoxW failed (GetLastError=...)`；错误仍完整写在日志里。
 
+### 4.4b 金标 21/26 全红——先看它跑的是哪个 exe
+
+- **症状**：`tools\Golden.ps1 -Diff` 突然 21 个用例 FAIL（`[diff] FAIL mean 6.46 > 1.0`），而改动本身只是加了几个 CVar。
+- **原因**：`Golden.ps1` 默认 `-Config Release -BuildDir build`，本仓库用 `build-ninja`，于是回落到
+  `build-ninja\Release\TinyEngine.exe` —— 那个 exe 可能是**前一天**的。日志第一行就写着
+  `[screenshot] ... not found, using ...\build-ninja\Release\TinyEngine.exe`。
+- **修法**：跑金标前先
+  `cmd /c "call vcvars64.bat && cmake --build build-ninja --config Release -- -j 12"`，
+  确认 `build-ninja\Release\TinyEngine.exe` 的时间戳是刚才。重建后同一套用例 26/26 PASS。
+- **别用**后台 `Start-Process -RedirectStandardOutput` 去重建：参数里的引号会被吞，构建根本没跑，
+  exe 时间戳不变，很容易被当成「已经重建」。（本次就这么白跑了一轮。）
+
+### 4.4a 截图量化「改了没效果」——先确认截图里有没有 ImGui 面板
+
+- **症状**：改曝光/分级/CVar 后，截图 `mean`、`mean|d|` 几乎不动（0.0x 灰阶），于是误判「改动无效」。
+- **原因**：`TinyEditor.exe` 的截图是**整个编辑器窗口**——画面只占视口一块，其余是 ImGui 面板，
+  整帧统计被面板摊薄。本次 A25 排查就因此绕过一大圈。
+- **修法**：量化截图一律用 `TinyEngine.exe` + `--set r.ui.panels=false`
+  （面板开关见 `src/Core/ApplicationCVars.cpp` 的 `r.ui.panels`、`src/Core/ImGuiSystem.cpp`）。
+  自检办法：把 `present.frag` 的 `outColor` 临时写成 `vec3(inUV, 0.5)`，四角应该是
+  (0,0,·)/(1,0,·)/(0,1,·)/(1,1,·) 的渐变；四角同色说明画面外侧还有别的图层。
+- **顺带**：`--set` 写错名字不会报错也不生效，量化前先确认 CVar 真的存在。
+
 ### 4.4 窗口比屏幕大，状态栏/关闭按钮够不着
 
 

@@ -103,6 +103,10 @@ bool audioSpatialTest = false;
     std::string meshletRenderAssetPath;
     bool meshletRender = false;
     float cameraPanPixels = 0.0f;   // 决策 142：--camera-pan，每帧 N 个屏幕像素的匀速摇镜
+
+    // A25 验收（决策 181）：`--cvar-at-frame <帧>:<名字>=<值>`，到帧就把 CVar 改成新值。
+    // 金标只拍单帧，测不到「运行时切预设」的跳变；这个开关负责在同一个进程里复现它。
+    std::vector<std::string> cvarAtFrame;
     // P6 成本模型探针：每条 meshlet 命令的 instanceCount（默认 1；>1 时画面重复，只用于计时）。
     // 决策 111 探针：默认走全索引单命令臂，--meshlet-per-cluster 切回 P6-3 的逐簇命令做对照。
     // 决策 130：per-cluster / full-index / replace / lodBase / cheapFrag / lodDebug / instances

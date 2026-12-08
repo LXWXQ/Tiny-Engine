@@ -85,6 +85,8 @@ public:
 
     // 决策 142：判据机位。每帧绕 Y 轴匀速摇 N 个屏幕像素（旋转的屏幕位移与深度无关）。
     void setCameraPan(float pixelsPerFrame);
+    // A25（决策 181）：`--cvar-at-frame` 的解析结果，render() 每帧检查一次。
+    void setCvarTimeline(std::vector<std::string> entries);
     void setMeshletFullIndex(bool on);
     // 决策 116：meshlet 替换绘制（场景里同名模型退出合并批次，由 meshlet 用它的世界矩阵画）。
     void setMeshletReplace(bool on);
@@ -143,6 +145,12 @@ void setCsmEnabled(bool enabled);
 uint32_t meshletDebugInstancesRequested = 1u;
     bool meshletPerClusterRequested = false;
     float cameraPanPixelsRequested = 0.0f;
+    std::vector<std::string> cvarTimelineRequested;
+    // A25：曝光平滑器的状态（seeded=false 时下一帧直接落到目标，启动不爬坡）。
+    float smoothedExposure = 1.0f;
+    bool exposureSeeded = false;
+    // `--cvar-at-frame` 每条规则是否已执行（按 entries 下标对齐）。
+    std::vector<bool> cvarTimelineApplied;
     bool meshletFullIndexRequested = false;
     bool meshletLodDebugRequested = false;
     float meshletLodBasePixelsRequested = 0.0f;

@@ -206,13 +206,14 @@ updated: 2026-12-08
 | 字段 | 内容 |
 |---|---|
 | 目标 | 切预设/改曝光时整帧亮度不跳变 |
-| 落点 | `src/Render/AutoExposurePass.cpp`、`src/Scene/ScenePresets.cpp` |
-| 数据通路 | autoExposure 目标值由预设写死；`exposure` 组件作为偏移 |
-| 验收判据 | 四套预设切换后整帧均值波动 ≤ 10% |
+| 落点 | `src/Core/ApplicationRender.cpp`（曝光链 + 预设同步）、`src/Render/AutoExposurePass.cpp`（斜坡）、`src/Core/ApplicationCVars.cpp`（三个 CVar） |
+| 数据通路 | `settings.exposure × autoExposure × r.exposure.bias` → `AutoExposurePass::adaptExposure` 时间斜坡 → `PresentPass` push；预设块 `syncSceneSettings()` 把组件写回 EngineSettings；`--cvar-at-frame` 提供运行时切换入口 |
+| 验收判据 | 四套预设切换后整帧均值波动 ≤ 10%（开自动曝光）；切换当帧 delta ≤ 2 灰阶 |
 | 金标用例 | A2/A3 |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 验收读数 | 四套预设（`--auto-exposure`）均值 106.72/112.21/110.96/114.64，极差 7.4%；切预设当帧 delta 9.18 → 1.28 灰阶；稳态终态平滑开关一致（vs 基线 5.97/5.94） |
+| 状态 | ✅ 决策 181 |
 
 ### W2
 
@@ -643,7 +644,7 @@ updated: 2026-12-08
 | A22 | W1 | ✅ | 决策 180 | `PresentPass` + `present(_no_bloom).frag`（`r.water.*`） |
 | A27 | W1 | ✅ | 决策 178 | `CloudShadowPass`（src/Render/CloudPass.h:119）+ `shaders/cloudshadow.frag`（`r.cloud.shadow.*`） |
 | A24 | W1 | 待开工 | — | — |
-| A25 | W1 | 待开工 | — | — |
+| A25 | W1 | ✅ | 决策 181 | 曝光链 + `--cvar-at-frame`（`src/Core/ApplicationRender.cpp`、`AutoExposurePass::adaptExposure`） |
 | A4 | W2 | 待开工 | — | — |
 | B10 | W2 | 待开工 | — | — |
 | B16 | W2 | 待开工 | — | — |

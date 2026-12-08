@@ -7396,3 +7396,29 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - 焦散不是光子模拟：程序化正弦网只保证「看起来像」，不随物体遮挡与水面波高变化。
 - 吸收放在色调映射之后，物理上应该在光照里做（水面以下物体的 `Lo` 就被介质衰减），但那要改 `Lighting` 的 push 与所有几何着色器。
 - 没做水下体积雾 / 水下声音。
+
+## 决策 181：A25 曝光一致性——曝光链统一成「目标值 × 时间斜坡」，并修掉预设只写组件的 bug
+
+**背景**：A25 的目标是「切预设/改曝光时整帧亮度不跳变」。动手前先确认通路，结果发现真正的问题不是「跳变」，而是**切预设画面根本不动**：`applyLightPreset`（`src/Scene/ScenePresets.cpp:133`）只写组件（`scene.environment.exposure` 等），而渲染侧读的是 `Scene::getSettings()` 返回的 `engineSettings` 成员（`src/Scene/Scene.h:139`），两者只在 `Scene::syncSceneSettings()`（`src/Scene/Scene.cpp:103`）时才同步。预设块没有调用它，于是「切预设 = 改没人读的组件」。
+
+**做法**：
+- 修根因：`src/Core/ApplicationRender.cpp` 的预设块在 `applyLightPreset(*scene, presetIndex, presetError)` 成功后调用 `scene->syncSceneSettings()`（编辑器 Inspector 走的也是这条反向同步）。改完 `settings.exposure` 才会真的从 0.95 变到 1.35。
+- 曝光链统一成一条：`targetExposure = settings.exposure × autoExposure(开则用其值) × r.exposure.bias`，再用 `AutoExposurePass::adaptExposure(smoothedExposure, targetExposure, dt, speed)` 做指数斜坡；首帧（`!exposureSeeded`）与 `r.exposure.smooth=false` 时直接落到目标 —— **首帧直落**是金标能保持逐像素不变的关键。
+- 新 CVar：`r.exposure.smooth`（bool，默认 true）、`r.exposure.speed`（float，默认 4.0，0.1..60，单位 1/s）、`r.exposure.bias`（float，默认 1.0，0.05..20）。速度是**时间常数**不是帧数：帧率变了手感不变。
+- 新命令行：`--cvar-at-frame <帧>:<名字>=<值>`（可重复）→ `FirstApp::setCvarTimeline()`，主循环里按 `renderer->getFrameNumber()` 依次应用。这是「运行时改设置」的可复现入口，A25 的 A/B 全靠它。
+- 自检：`AutoExposurePass::selfTest()` 加第 6 组断言（`jumpThrottled` / `rampConverges` / `seededAtOnce`）。
+
+**读数**（showcase，`--camera 0,3.6,-14,0,0`，`--set r.ui.panels=false`，Debug 构建）：
+- 四套预设稳态整帧均值：开 `--auto-exposure` 时 `106.72 / 112.21 / 110.96 / 114.64`，极差 **7.92 灰阶 = 7.4%**（判据 ≤ 10%）；不开自动曝光是 `67.26 / 74.44 / 72.91 / 77.99`（16.0%）—— 那是预设本身的艺术亮度差，不是抖动。
+- 切换不跳变（`--cvar-at-frame 10:r.scene.lightPreset=3`，第 10 帧对第 9 帧）：平滑开 **1.28** 灰阶，平滑关 **9.18** 灰阶（−86%）。
+- 收敛性：第 100 / 300 帧时「平滑开」与「平滑关」终态同量级（对基线的 mean|d| = 5.97 / 5.94），斜坡只改路径不改终态。
+- 启动自检 `[Exposure] selfTest PASS | 收敛 + 单调 + 不漂 + 夹取 + 坏输入 + 切预设不跳变`。
+- 全量金标 `tools\Golden.ps1 -Diff -Config Release`：`cases=26 passed=26 failed=0`（重建 Release 之后）。
+- 提交门禁 `tools\PreCommit.ps1`：`steps=15 passed=15 failed=0`。
+
+**放弃了什么**：
+- 没做测光/直方图自动曝光，仍用既有的平均亮度目标。
+- 斜坡是指数逼近，帧级加速度不连续（速度 60 时近似瞬时到位）。没按帧数固定步长 —— 金标可复现靠首帧直落目标，不靠定步。
+- 没动 `PresentPass` 的 `ExposureOverride` 黑板契约：Present 仍优先吃黑板值，只是黑板值现在来自平滑后的曝光。
+
+**坑（写下来省下一次踩）**：用 `TinyEditor.exe` 截图做量化时，画面只是窗口里的视口一块，其余全是 ImGui 面板，任何画质改动的整帧 delta 会被摊薄到接近 0 —— 本次就因为这一点，一度得出「曝光完全没用」的错误结论。量化截图必须用 `TinyEngine.exe` + `--set r.ui.panels=false`（`src/Core/ApplicationCVars.cpp:513`、`src/Core/ImGuiSystem.cpp:159`）。

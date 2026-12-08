@@ -40,6 +40,7 @@ updated: 2026-10-30
 | 验证层落盘 | `--validation-jsonl <path>` | JSONL（每行 `{severity,id,msg}`） |
 | 每 pass GPU 计时 | `--gpu-timing [--gpu-timing-csv P]` | CSV（`frame,pass,gpu_ms`） |
 | 无头截图 | `--screenshot P [--screenshot-frame N]` | PNG |
+| 运行时改 CVar | `--cvar-at-frame <F>:<name>=<value>`（可重复） | 第 F 帧应用，打 `[cvar-at-frame]`；配合截图做 A/B |
 | 诊断自检 | `--diagnostics-test [P]` | 计数 + JSONL，不依赖 Vulkan |
 | 设备故障 | `--device-fault-test` | `[DeviceFault]` 能力就绪 |
 

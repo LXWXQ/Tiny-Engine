@@ -275,6 +275,12 @@ void FirstApp::setCameraPan(float pixelsPerFrame)
         vulkanSwapchain ? static_cast<int>(vulkanSwapchain->getSwapChainExtent().height) : 0);
 }
 
+void FirstApp::setCvarTimeline(std::vector<std::string> entries)
+{
+    // 只存下来：帧号要到 render() 里才知道，执行也放在那里。
+    cvarTimelineRequested = std::move(entries);
+}
+
 void FirstApp::setMeshletFullIndex(bool on)
 {
     meshletFullIndexRequested = on;
@@ -559,6 +565,14 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
                           "T-04b：关掉「同帧目标合成一张」，跨帧目标重叠两个帧槽");
     registry.registerBool("r.render.noBloom", false, "旧 --no-bloom：只给主视图关 Bloom（决策 152 迁移）");
     registry.registerBool("r.render.bloom", false, "旧 --bloom：强制打开 Bloom（场景里没有 Bloom 组件时也开）");
+    // A25（决策 181）：曝光一致性。默认开，但首帧直接落到目标值，所以静帧金标不受影响；
+    // 只有「运行时改 exposure」才会走斜坡 —— 这正是任务卡要的「切预设不跳变」。
+    registry.registerBool("r.exposure.smooth", true,
+                          "A25：曝光在帧间平滑（关掉＝每帧直接用目标值，等价旧行为）");
+    registry.registerFloat("r.exposure.speed", 4.0, 0.1, 60.0,
+                           "A25：曝光平滑速度（1/s），越大越快追上目标；60 时基本等于瞬间到位");
+    registry.registerFloat("r.exposure.bias", 1.0, 0.05, 20.0,
+                           "曝光手动偏置：乘在预设曝光与自动曝光之上（A25 调色/验收用）");
     registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
     registry.registerBool("r.render.noTaa", false, "旧 --no-taa（决策 152 迁移）");
     registry.registerBool("r.render.noWater", false, "旧 --no-water（决策 152 迁移）");

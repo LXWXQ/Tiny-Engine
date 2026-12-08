@@ -44,6 +44,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <cstdlib>
 #include "Render/GeometryPass.h"
 #include "Render/LightingPass.h"
 #include "Render/CloudPass.h"
@@ -305,6 +306,39 @@ if (cameraPanPixelsRequested != 0.0f)
 scene->getCameraController().setPanPixelsPerFrame(cameraPanPixelsRequested, unjitteredProjection,
 static_cast<int>(renderExtent.height));
 }
+// A25（决策 181）：`--cvar-at-frame <帧>:<名字>=<值>` —— 到帧就把 CVar 改成新值，
+// 用来复现「运行时切预设」这类只在交互里发生的变化（金标只拍单帧，拍不到跳变）。
+if (!cvarTimelineRequested.empty())
+{
+    if (cvarTimelineApplied.size() != cvarTimelineRequested.size())
+        cvarTimelineApplied.assign(cvarTimelineRequested.size(), false);
+    const uint32_t timelineFrame = renderer->getFrameNumber();
+    for (size_t entry = 0; entry < cvarTimelineRequested.size(); ++entry)
+    {
+        if (cvarTimelineApplied[entry])
+            continue;
+        const std::string& spec = cvarTimelineRequested[entry];
+        const size_t colon = spec.find(':');
+        const size_t equals = colon == std::string::npos ? std::string::npos : spec.find('=', colon + 1);
+        if (colon == std::string::npos || equals == std::string::npos)
+        {
+            std::cerr << "[cvar-at-frame] 格式应为 <帧>:<名字>=<值>，收到: " << spec << std::endl;
+            cvarTimelineApplied[entry] = true;
+            continue;
+        }
+        const uint32_t atFrame = static_cast<uint32_t>(std::strtoul(spec.substr(0, colon).c_str(), nullptr, 10));
+        if (timelineFrame < atFrame)
+            continue;
+        const std::string name = spec.substr(colon + 1, equals - colon - 1);
+        const std::string value = spec.substr(equals + 1);
+        cvarTimelineApplied[entry] = true;
+        std::string timelineError;
+        if (tiny::cvar::Registry::instance().set(name, value, timelineError))
+            std::cout << "[cvar-at-frame] frame=" << timelineFrame << " " << name << "=" << value << std::endl;
+        else
+            std::cerr << "[cvar-at-frame] 失败 " << name << "=" << value << " : " << timelineError << std::endl;
+    }
+}
 		if (temporalUpscaler != nullptr)
 		{
 			const glm::vec2 jitter = temporalUpscaler->prepareFrame(renderer->getFrameNumber(),
@@ -423,6 +457,12 @@ if (presetIndex >= 0 && presetIndex < kLightPresetCount && presetIndex != applie
 std::string presetError;
 const bool presetOk = applyLightPreset(*scene, presetIndex, presetError);
 appliedLightPreset = presetIndex;
+// A25（决策 181）：预设写的是**组件**（scene.environment 等），而渲染侧读的是
+// EngineSettings（PresentPass 的曝光、光向/光色都从这里来）。不同步的话，
+// 切换预设只改了组件、画面一动不动 —— 这正是「曝光不一致」的根因。
+// syncSceneSettings 是既有的反向同步（编辑器改完 Inspector 走的也是它）。
+if (presetOk)
+    scene->syncSceneSettings();
 std::cout << "[Preset] light | index=" << presetIndex
 << " label=" << lightPresetLabel(presetIndex)
 << (presetOk ? "" : " failed=") << (presetOk ? "" : presetError) << std::endl;
@@ -754,9 +794,33 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 // F6-02：读回两帧前的亮度统计并推进曝光。必须在 endFrame 之前 ——
 // Present 用的是本帧算出来的这个值。
 // T-06：这些交接值不再挂到 FrameInfo 上，直接进图级黑板交给消费方。
-float exposureOverride = 0.0f;
-if (autoExposurePassPtr != nullptr && diagnosticsOptions.autoExposure)
-exposureOverride = autoExposurePassPtr->update(frameInFlight, dt);
+//
+// A25（决策 181）：曝光统一走「目标值 → 对数域平滑」两级。
+//   auto 打开：目标 = 自动曝光值 × 场景 exposure（exposure 组件从此是偏移，不是覆盖）；
+//   auto 关掉：目标 = 场景 exposure。
+// 平滑器每帧只走掉一部分差距，所以运行时切预设不再一秒内跳两次；
+// 首帧（未 seed）直接落到目标 —— 启动那一帧不从 1.0 爬升，金标逐像素不变。
+const float autoExposureValue =
+    (autoExposurePassPtr != nullptr && diagnosticsOptions.autoExposure)
+        ? autoExposurePassPtr->update(frameInFlight, dt)
+        : 1.0f;
+float targetExposure =
+    settings.exposure * autoExposureValue * tiny::cvar::Registry::instance().getFloat("r.exposure.bias");
+if (!(targetExposure > 0.0f))
+    targetExposure = 1.0f;
+const bool exposureSmooth = tiny::cvar::Registry::instance().getBool("r.exposure.smooth");
+if (!exposureSeeded || !exposureSmooth)
+{
+    smoothedExposure = targetExposure;
+    exposureSeeded = true;
+}
+else
+{
+    smoothedExposure = AutoExposurePass::adaptExposure(
+        smoothedExposure, targetExposure, dt,
+        static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.exposure.speed")));
+}
+float exposureOverride = smoothedExposure;
 
 // C1c：模拟插值权重由编辑器按播放态写入 Scene，这里每帧搬进帧数据。
 const float renderAlpha = scene->renderInterpolationAlpha();

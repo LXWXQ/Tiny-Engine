@@ -502,6 +502,8 @@ int main(int argc, char** argv)
 
         // 决策 142：判据机位的匀速摇镜（0 = 不作动，缺省行为完全不变）。
         if (cameraPanPixels != 0.0f) app.setCameraPan(cameraPanPixels);
+        // A25（决策 181）：在第 N 帧改 CVar，用来复现「运行时切预设」。
+        if (!cli.cvarAtFrame.empty()) app.setCvarTimeline(cli.cvarAtFrame);
 
         if (editorMode) app.setEditorEnabled(true);
         if (noBloom) app.setBloomEnabled(false);

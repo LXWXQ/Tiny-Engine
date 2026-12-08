@@ -213,6 +213,7 @@ int parse(int argc, char** argv, Options& out)
     auto& meshletRenderAssetPath = out.meshletRenderAssetPath;
     auto& meshletRender = out.meshletRender;
     auto& cameraPanPixels = out.cameraPanPixels;
+    auto& cvarAtFrame = out.cvarAtFrame;
 
     // 决策 152：解析表自检（纯逻辑，不建设备）。放在循环前 —— 表本身是静态数据，
     // 不需要走一遍参数循环。
@@ -271,6 +272,12 @@ int parse(int argc, char** argv, Options& out)
         if (arg == "--camera-pan" && i + 1 < argc)
         {
             cameraPanPixels = static_cast<float>(std::atof(argv[++i]));
+            continue;
+        }
+        // A25（决策 181）：同样走早退块 —— 那条 else-if 链已经顶到 C1061 的上限。
+        if (arg == "--cvar-at-frame" && i + 1 < argc)
+        {
+            cvarAtFrame.push_back(argv[++i]);
             continue;
         }
         // P4-6：同样走早退块 —— 那条 else-if 链再加两个分支就又是 C1061。

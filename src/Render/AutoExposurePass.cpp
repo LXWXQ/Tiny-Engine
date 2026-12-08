@@ -29,6 +29,10 @@ namespace
     constexpr float kKeyLuminance = 0.18f;
     constexpr float kAdaptSpeed = 1.5f;
 
+    // A25（决策 181）：`r.exposure.speed` 的默认值（1/s）。selfTest 用它验证
+    // 「切预设时目标阶跃、单帧只走一小段」——即任务卡要求的「不跳变」。
+    constexpr float kPresetSwitchSpeed = 4.0f;
+
     constexpr float kMinExposure = 0.05f;
     constexpr float kMaxExposure = 20.0f;
 
@@ -309,8 +313,24 @@ bool AutoExposurePass::selfTest()
     const float bad = adaptExposure(0.0f, -1.0f, -1.0f, kAdaptSpeed);
     const bool robust = bad >= kMinExposure && bad <= kMaxExposure;
 
-    const bool ok = converged && monotonic && stable && clamped && robust;
+    // 6. A25（决策 181）：切换预设时目标会阶跃（0.95 → 1.35，+42%），
+    //    单帧只能走掉一小段差距 —— 这就是「不跳变」的可测定义。
+    //    60 fps、默认速度 4/s：rate = 1 - exp(-4/60) = 0.0645，
+    //    0.95 × (1.35/0.95)^0.0645 = 0.9721，只走 5.5% 的差距。
+    //    2 秒后剩余差距 exp(-8) = 3.3e-4，必须已经追上（10% 以内）。
+    const float jumpFrame = adaptExposure(0.95f, 1.35f, 1.0f / 60.0f, kPresetSwitchSpeed);
+    const bool jumpThrottled = jumpFrame > 0.95f
+                            && (jumpFrame - 0.95f) / (1.35f - 0.95f) < 0.10f;
+    float ramp = 0.95f;
+    for (int i = 0; i < 120; ++i)
+        ramp = adaptExposure(ramp, 1.35f, 1.0f / 60.0f, kPresetSwitchSpeed);
+    const bool rampConverges = std::abs(ramp - 1.35f) <= 1.35f * 0.10f;
+    // 未 seed 的一帧（previous 不是正数）必须直接落到目标 —— 启动那帧不爬坡。
+    const bool seededAtOnce = std::abs(adaptExposure(0.0f, 1.35f, 1.0f / 60.0f, kPresetSwitchSpeed) - 1.35f) < 1e-3f;
+    const bool presetSwitch = jumpThrottled && rampConverges && seededAtOnce;
+
+    const bool ok = converged && monotonic && stable && clamped && robust && presetSwitch;
     if (ok)
-        std::printf("[Exposure] selfTest PASS | 收敛 + 单调 + 不漂 + 夹取 + 坏输入\n");
+        std::printf("[Exposure] selfTest PASS | 收敛 + 单调 + 不漂 + 夹取 + 坏输入 + 切预设不跳变\n");
     return ok;
 }
