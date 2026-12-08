@@ -156,10 +156,11 @@ updated: 2026-12-08
 | 落点 | 新 `src/Render/DistortionPass.{h,cpp}`、`shaders/distortion.frag` |
 | 数据通路 | Pass 在 Present 之前采样偏移；参数 `center/radius/strength/falloff` |
 | 验收判据 | 扭曲中心位移 ≥ 3 px、半径外为 0（像素级读数） |
+| 验收读数 | 中心 60 px 处 patch 匹配偏移 dy=20 px（理论 21.6）；半径外 A/B 差与重跑噪声底同量级（24,084 vs 24,758 px>1 灰阶）✅ |
 | 金标用例 | B19 |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 决策 182 |
 
 #### A22 水下与焦散
 
@@ -640,7 +641,7 @@ updated: 2026-12-08
 | B21 | W0 | ✅ | 决策 175 | `config/presets/` + `PresetPanel`（`--dump-presets-selftest`） |
 | A17 | W1 | 待开工 | — | — |
 | A18 | W1 | ✅ | 决策 176/177 | `GodRayPass` + `shaders/godray.frag`（`r.godray.*`） |
-| A19 | W1 | 待开工 | — | — |
+| A19 | W1 | ✅ | 决策 182 | 整帧径向扭曲在 Present（`PresentPush` 88→116 B、`r.distort.*`、`shaders/present*.frag` 的 `DistortUV`） |
 | A22 | W1 | ✅ | 决策 180 | `PresentPass` + `present(_no_bloom).frag`（`r.water.*`） |
 | A27 | W1 | ✅ | 决策 178 | `CloudShadowPass`（src/Render/CloudPass.h:119）+ `shaders/cloudshadow.frag`（`r.cloud.shadow.*`） |
 | A24 | W1 | 待开工 | — | — |

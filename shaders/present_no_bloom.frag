@@ -50,9 +50,35 @@ layout(push_constant) uniform Push {
     float waterCaustic;    // 焦散强度
     float waterTime;       // 秒，驱动波纹/焦散流动
     float waterCausticScale; // 焦散条纹密度
+    // A19：屏幕扭曲（热浪 / 冲击波 / 水下折射）。整帧径向偏移，参数每帧从 CVar 来。
+    float distortEnabled;   // > 0.5 时启用
+    float distortCenterX;   // 归一化 uv 的圆心
+    float distortCenterY;
+    float distortRadius;    // 归一化半径（按较短边；shader 里用 aspect 校正成正圆）
+    float distortStrength;  // 最大屏幕位移（uv 单位，0.01 ≈ 中心环 10 px@1080p）
+    float distortFalloff;   // 边缘软化 0..0.99
+    float distortAspect;    // 宽/高，用来把圆心校正成正圆
 } pc;
 
 const int MOTION_BLUR_SAMPLES = 32;
+
+// A19：以 center 为圆心、radius 为半径做径向位移，半径外恒等（偏移严格为 0）。
+// falloff 只软化边缘；strength 是「峰值位移」（uv 单位）。
+vec2 DistortUV(vec2 uv)
+{
+    if (pc.distortEnabled < 0.5)
+        return uv;
+    vec2 delta = vec2((uv.x - pc.distortCenterX) * pc.distortAspect, uv.y - pc.distortCenterY);
+    float dist = length(delta);
+    float inner = pc.distortRadius * (1.0 - clamp(pc.distortFalloff, 0.0, 0.99));
+    float w = 1.0 - smoothstep(inner, pc.distortRadius, dist);
+    if (w <= 0.0 || dist < 1e-5)
+        return uv;
+    vec2 dir = delta / dist;
+    // 位移方向回到 uv 空间（x 除以 aspect 抵消上面的校正）。
+    vec2 offset = vec2(dir.x / pc.distortAspect, dir.y) * (pc.distortStrength * w);
+    return clamp(uv + offset, vec2(0.0), vec2(1.0));
+}
 
 vec3 SampleScene(vec2 uv)
 {
@@ -226,6 +252,8 @@ vec3 ApplyUnderwater(vec3 color, vec2 uv)
 
 void main()
 {
+    // A19：先用扭曲后的 uv 采样场景，后续分级/曝光都基于同一张图。
+    const vec2 sceneUV = DistortUV(inUV);
     vec3 hdr;
     if (pc.motionBlurEnabled > 0.5)
     {
@@ -240,7 +268,7 @@ void main()
             // jitter, a large velocity shows the discrete taps as ghost bands.
             const float frameSeed = pc.motionBlurFrame;
             const vec2 texel = 1.0 / vec2(textureSize(hdrScene, 0));
-            hdr = SampleScene(inUV) * 2.0;
+            hdr = SampleScene(sceneUV) * 2.0;
             float totalWeight = 2.0;
 
             for (int i = 0; i < MOTION_BLUR_SAMPLES; ++i)
@@ -267,12 +295,12 @@ void main()
         }
         else
         {
-            hdr = SampleScene(inUV);
+            hdr = SampleScene(sceneUV);
         }
     }
     else
     {
-        hdr = SampleScene(inUV);
+        hdr = SampleScene(sceneUV);
     }
 
     // A3：白平衡 -> 色调映射（ACES/AgX/Reinhard/Linear）-> 饱和度/对比度 -> gamma。

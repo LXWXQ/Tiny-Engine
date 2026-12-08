@@ -38,6 +38,8 @@ public:
     void setRenderImGui(bool value) { renderImGui = value; }
     // P5-4 的回退开关：强制用「上一帧矩阵」重投影，忽略速度图（A/B 与回退）。
     void setMotionBlurMatrix(bool enable) { motionBlurMatrix = enable; }
+    // A19：画面宽高比（resize 时更新），用来把扭曲圆心校正成正圆。
+    float aspectRatio = 16.0f / 9.0f;
 
 private:
     struct PresentPush
@@ -66,8 +68,16 @@ private:
         float waterCaustic;    // 焦散强度（0 = 关）
         float waterTime;       // 秒；只用来让焦散条纹流动
         float waterCausticScale; // 焦散条纹密度（纹素/世界单映射后的屏幕尺度）
+        // A19：屏幕扭曲（热浪 / 冲击波 / 水下折射）。整帧径向偏移，参数每帧从 CVar 来。
+        float distortEnabled;   // > 0.5 时启用
+        float distortCenterX;   // 归一化 uv 的圆心
+        float distortCenterY;
+        float distortRadius;    // 归一化半径（按较短边；shader 里用 aspect 校正成正圆）
+        float distortStrength;  // 峰值屏幕位移（uv 单位）
+        float distortFalloff;   // 边缘软化 0..0.99
+        float distortAspect;    // 宽/高，用来把圆心校正成正圆
     };
-    static_assert(sizeof(PresentPush) == 88,
+    static_assert(sizeof(PresentPush) == 116,
         "PresentPush must match present.frag/present_no_bloom.frag");
 
     void createDescriptorLayout();

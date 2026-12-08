@@ -537,6 +537,13 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerBool("r.grade.whiteBalance", false, "A3 白平衡开关");
     registry.registerFloat("r.grade.temp", 6500.0f, 2000.0f, 12000.0f, "A3 色温（开尔文）");
     registry.registerFloat("r.grade.tint", 0.0f, -1.0f, 1.0f, "A3 色调（绿-洋红）");
+    // A19 屏幕扭曲：热浪 / 冲击波 / 水下折射。中心是归一化 uv，半径按较短边。
+    registry.registerBool("r.distort.enabled", false, "A19 屏幕扭曲开关");
+    registry.registerFloat("r.distort.centerX", 0.5f, 0.0f, 1.0f, "A19 扭曲中心 X（归一化 uv）");
+    registry.registerFloat("r.distort.centerY", 0.5f, 0.0f, 1.0f, "A19 扭曲中心 Y（归一化 uv）");
+    registry.registerFloat("r.distort.radius", 0.25f, 0.0f, 2.0f, "A19 扭曲半径（归一化，1=半屏高）");
+    registry.registerFloat("r.distort.strength", 0.0f, 0.0f, 0.2f, "A19 峰值位移（uv 单位，0.01≈10px@1080p）");
+    registry.registerFloat("r.distort.falloff", 0.6f, 0.0f, 0.99f, "A19 边缘软化（0=硬边）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
     registry.registerBool("r.meshlet.perCluster", false,
                           "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");

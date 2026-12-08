@@ -202,8 +202,12 @@ void PresentPass::createPipeline()
     pipelineSwapchainFormat = swapchain.getSwapChainImageFormat();
 }
 
-void PresentPass::resize(VkExtent2D /*extent*/)
+void PresentPass::resize(VkExtent2D extent)
 {
+    // A19：扭曲是圆形的，圆心要按宽高比校正，所以这里记住当前画面比例。
+    aspectRatio = extent.height > 0
+        ? static_cast<float>(extent.width) / static_cast<float>(extent.height)
+        : 16.0f / 9.0f;
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
     {
         updateBloomDescriptor(frame);
@@ -322,6 +326,18 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     waterTime += 0.05f;
     push.waterTime = waterTime;
     push.waterCausticScale = 5.0f;
+
+    // A19：屏幕扭曲。每帧从 CVar 读，改了立刻生效（不用重编管线）。
+    // 粒子驱动：运行时改 r.distort.centerX/centerY/strength 即可，写入频率=每帧一次。
+    push.distortEnabled = gradeRegistry.getBool("r.distort.enabled") ? 1.0f : 0.0f;
+    push.distortCenterX = gradeRegistry.getFloat("r.distort.centerX");
+    push.distortCenterY = gradeRegistry.getFloat("r.distort.centerY");
+    const float distortRadiusCvar = static_cast<float>(gradeRegistry.getFloat("r.distort.radius"));
+    const float distortFalloffCvar = static_cast<float>(gradeRegistry.getFloat("r.distort.falloff"));
+    push.distortRadius = distortRadiusCvar > 0.001f ? distortRadiusCvar : 0.001f;
+    push.distortStrength = gradeRegistry.getFloat("r.distort.strength");
+    push.distortFalloff = distortFalloffCvar < 0.0f ? 0.0f : (distortFalloffCvar > 0.99f ? 0.99f : distortFalloffCvar);
+    push.distortAspect = aspectRatio > 0.01f ? aspectRatio : 1.0f;
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

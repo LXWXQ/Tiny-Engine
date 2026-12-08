@@ -7422,3 +7422,24 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - 没动 `PresentPass` 的 `ExposureOverride` 黑板契约：Present 仍优先吃黑板值，只是黑板值现在来自平滑后的曝光。
 
 **坑（写下来省下一次踩）**：用 `TinyEditor.exe` 截图做量化时，画面只是窗口里的视口一块，其余全是 ImGui 面板，任何画质改动的整帧 delta 会被摊薄到接近 0 —— 本次就因为这一点，一度得出「曝光完全没用」的错误结论。量化截图必须用 `TinyEngine.exe` + `--set r.ui.panels=false`（`src/Core/ApplicationCVars.cpp:513`、`src/Core/ImGuiSystem.cpp:159`）。
+
+## 182. A19 屏幕扭曲：整帧径向位移放在 Present，参数走 CVar
+
+**结论**：A19「热浪 / 冲击波 / 水下折射」不新建 `DistortionPass` + ping-pong 纹理，改为在 `present.frag` / `present_no_bloom.frag` 采样前做整帧径向位移；参数经 `PresentPush`（88 → 116 B）每帧从 CVar 读，可被粒子系统逐帧写入。
+
+**为什么放弃卡片原定的 `src/Render/DistortionPass.{h,cpp}` + `shaders/distortion.frag`**：多一张 ping-pong 纹理就要重写 Present 的 set=1 描述符（5 个绑定全动）并牵扯 26 个金标用例的绑定路径；而位移本质是「按 uv 采样偏移」的纯全屏操作，和 A22 水下折射落在同一处，放 Present 零新资源、零新分配。
+
+**实现**
+- `src/Render/PresentPass.h`：`PresentPush` 追加 7 个 float（`distortEnabled/centerX/centerY/radius/strength/falloff/aspect`），`static_assert(sizeof(PresentPush) == 116, "PresentPush must match present.frag/present_no_bloom.frag")`；新增成员 `float aspectRatio = 16.0f / 9.0f;`，由 `PresentPass::resize(VkExtent2D extent)` 更新（原来忽略 extent）。
+- `src/Render/PresentPass.cpp`：record 里每帧读 `r.distort.*`。注意 `Registry::getFloat` 返回 double，直接喂 `std::max/std::clamp` 会报 C2672「未找到匹配的重载函数」，必须 `static_cast<float>` 接住。
+- `shaders/present.frag`、`shaders/present_no_bloom.frag`：新增 `vec2 DistortUV(vec2 uv)`——`delta = ((uv.x-cx)*aspect, uv.y-cy)`，`w = 1 - smoothstep(radius*(1-falloff), radius, |delta|)`，位移方向回到 uv 空间（`dir.x/aspect, dir.y`）乘 `strength*w`，最后 `clamp` 到 [0,1]；`main()` 开头 `const vec2 sceneUV = DistortUV(inUV);`，三处 `SampleScene(inUV)` 全改 `sceneUV`。
+- CVar：`r.distort.enabled / centerX / centerY / radius / strength / falloff`（`src/Core/ApplicationCVars.cpp`，注册在 `r.grade.tint` 之后）。
+
+**验收读数**（showcase，`--camera 0,3.6,-14,0,0`，`--selftest 22 --screenshot-frame 20`，`--set r.ui.panels=false`；扭曲参数 `strength=0.02 radius=0.30 falloff=0.3 center=(0.5,0.5)`）
+- **中心位移 ≥ 3 px**：在中心正上方 60 px 取 41×41 patch 在开图里做模板匹配，最佳偏移 **dy = 20 px**（理论峰值 `0.02 × 1080 = 21.6`）；距中心 120 px 处匹配残差 0.00。
+- **半径外为 0**：`dn > 0.31` 区域里 A/B 差 `>1` 灰阶 24,084 px、`>8` 灰阶 16 px；而同配置**重跑两次**的噪声底是 24,758 px / 22 px —— 半径外差值与重跑噪声同量级，没有系统性位移。半径内平均差 11.48 灰阶（噪声底 0.02）。
+- `r.distort.enabled=false` 时 push 全 0，26 个金标用例不受影响。
+
+**顺带记下一条判据校准**：本引擎两次运行并非逐像素确定（同一命令行重跑两次，`>8` 灰阶差仍有 132 px）。凡是「像素级为 0」的验收判据，都要先测一遍重跑噪声底再下结论，否则会把噪声当 bug。
+
+**遗留**：粒子系统直连尚未接——目前靠每帧写 `r.distort.centerX/centerY/strength` 驱动；等 `ParticlePass` 需要「按粒子位置扭曲」时，再在 Pass 里追加一层写入，接口不变。
