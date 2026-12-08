@@ -641,7 +641,7 @@ updated: 2026-12-08
 | A18 | W1 | ✅ | 决策 176/177 | `GodRayPass` + `shaders/godray.frag`（`r.godray.*`） |
 | A19 | W1 | 待开工 | — | — |
 | A22 | W1 | ✅ | 决策 180 | `PresentPass` + `present(_no_bloom).frag`（`r.water.*`） |
-| A27 | W1 | 待开工 | — | — |
+| A27 | W1 | ✅ | 决策 178 | `CloudShadowPass`（src/Render/CloudPass.h:119）+ `shaders/cloudshadow.frag`（`r.cloud.shadow.*`） |
 | A24 | W1 | 待开工 | — | — |
 | A25 | W1 | 待开工 | — | — |
 | A4 | W2 | 待开工 | — | — |
