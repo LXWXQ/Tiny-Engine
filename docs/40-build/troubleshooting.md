@@ -160,6 +160,15 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 - **着色器编译失败仍留下旧 `.spv`**：`cmake --build` 打 `FAILED: shaders/present.frag.spv` 时，上一版 spv 原地不动。只 grep `error` 不看 `FAILED`，就会拿旧着色器截图，得出「改动没效果」的结论（本轮踩了两次）。另外 `present*.frag` 里**没有** `saturate()`（HLSL/Unity 习惯），要用 `clamp(x, 0.0, 1.0)`。
 - **裸 PowerShell 里 `cmake --build` 报 `C1083 无法打开 stddef.h`**：`INCLUDE` 等 MSVC 环境变量没设。用 `cmd /c ""%VS%\VC\Auxiliary\Build\vcvars64.bat" && cmake --build build-ninja --config Debug"`。
 
+### 4.10 调试图整帧单色（depth / normals / AO 都一样）——先确认几何进了 G-Buffer
+
+`r.debug.view=2/3/5` 读的是 `PresentPass` 的 `worldPosTex` / `normalTex` / `aoTex`。整帧单色而且**画面里还正常画着云**，通常不是绑定坏了，而是这一帧确实没有几何写进 G-Buffer：云是全屏 raymarch、不走 G-Buffer，所以还在。
+
+判据与查法：
+- 把 `tools\scenes\probe\m136-b-sphere1000.scene.json` 之类探针的网格 `scale` 改回 1、相机放到 `(0,0,6)` 再拍一次 —— 法线视图立刻有几千种颜色，说明引擎与绑定都没问题，是场景拍不到东西（该探针只有一个 `scale=1000` 的球，相机在球内）。
+- 想区分「没画东西」和「法线丢了」：把 `shaders/lighting.frag` 早退分支临时改成洋红（`outColor = vec4(1,0,1,1)`）。天空像素本来就该走这条路（`p9-showcase` 上占 46.2%，与法线视图全黑占比 46.21% 相等），只有**几何像素**变洋红才是真的丢法线。
+- 见 tech-debt #37（已撤销的误诊记录）。
+
 ## 5. 排查顺序（推荐）
 
 1. `--build-info` 确认二进制里到底编译进了什么；
