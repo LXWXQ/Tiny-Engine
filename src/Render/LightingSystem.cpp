@@ -28,17 +28,18 @@ void LightingSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout,
     VkPushConstantRange skyPush{};
     skyPush.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     skyPush.offset = 0;
-    skyPush.size = 32;
+    // A27：32 -> 64。前两个 vec4 是天空可见度，后两个是云影（center/size/strength + 层高）。
+    skyPush.size = 64;
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipelineLayoutInfo.setLayoutCount = static_cast<uint32_t>(descriptorSetLayouts.size());
     pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts.data();
-    if (skySetLayoutIn != VK_NULL_HANDLE)
-    {
-        pipelineLayoutInfo.pushConstantRangeCount = 1;
-        pipelineLayoutInfo.pPushConstantRanges = &skyPush;
-    }
+    // 无论有没有 set1 都声明 push 范围：平面反射那条路径只建了 set0，但它用的是同一个
+    // lighting.frag，着色器里的 push 块照样会被读。不声明的话读到的就是未定义值
+    // （云影强度可能是任意 float，画面会闪）。
+    pipelineLayoutInfo.pushConstantRangeCount = 1;
+    pipelineLayoutInfo.pPushConstantRanges = &skyPush;
 
     if (vkCreatePipelineLayout(vulkanDevice.getDevice(), &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingSystem: pipeline layout failed!");

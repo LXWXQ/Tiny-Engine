@@ -1,5 +1,7 @@
 #include "LightingPass.h"
 #include "Core/DescriptorManager.h"
+#include "Render/CloudPass.h"
+#include "Core/CVar.h"   // A27：共享 ShadowActive 谓词（云影开没开，两边必须同一个判断）
 #include <stdexcept>
 #include <array>
 
@@ -24,6 +26,11 @@ LightingPass::~LightingPass()
     {
         vkDestroyDescriptorSetLayout(vulkanDevice.getDevice(), skySetLayout, nullptr);
         skySetLayout = VK_NULL_HANDLE;
+    }
+    if (cloudShadowSampler != VK_NULL_HANDLE)
+    {
+        vkDestroySampler(vulkanDevice.getDevice(), cloudShadowSampler, nullptr);
+        cloudShadowSampler = VK_NULL_HANDLE;
     }
 }
 
@@ -67,23 +74,31 @@ void LightingPass::init()
     // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1，单个 storage buffer）。
     // 单独开一个集合的原因：全局集合被二十多个 shader 共用，往里加 binding 等于给
     // 所有 Pass 增加回归面；而这一步只需要「光照能采到体积」。
-    VkDescriptorSetLayoutBinding skyBinding{};
-    skyBinding.binding = 0;
-    skyBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    skyBinding.descriptorCount = 1;
-    skyBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutBinding skyBindings[2]{};
+    skyBindings[0].binding = 0;
+    skyBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    skyBindings[0].descriptorCount = 1;
+    skyBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // A27：binding 1 = 云影覆盖度图。放在这个「照明专用」集合里而不是全局集合，
+    // 理由和 P7-2 一样：全局集合二十多个 shader 共用，加一个 binding 就是一轮全量回归。
+    skyBindings[1].binding = 1;
+    skyBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    skyBindings[1].descriptorCount = 1;
+    skyBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo skyLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    skyLayoutInfo.bindingCount = 1;
-    skyLayoutInfo.pBindings = &skyBinding;
+    skyLayoutInfo.bindingCount = 2;
+    skyLayoutInfo.pBindings = skyBindings;
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &skyLayoutInfo, nullptr, &skySetLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility set layout failed!");
 
-    VkDescriptorPoolSize skyPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
+    VkDescriptorPoolSize skyPoolSizes[2]{};
+    skyPoolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
+    skyPoolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     VkDescriptorPoolCreateInfo skyPoolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     skyPoolInfo.maxSets = kFramesInFlight;
-    skyPoolInfo.poolSizeCount = 1;
-    skyPoolInfo.pPoolSizes = &skyPoolSize;
+    skyPoolInfo.poolSizeCount = 2;
+    skyPoolInfo.pPoolSizes = skyPoolSizes;
     if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &skyPoolInfo, nullptr, &skyPool) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility pool failed!");
 
@@ -95,6 +110,30 @@ void LightingPass::init()
     skyAllocate.pSetLayouts = skyLayouts.data();
     if (vkAllocateDescriptorSets(vulkanDevice.getDevice(), &skyAllocate, skySets.data()) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility sets failed!");
+
+    // A27：云影覆盖度图。在这里创建而不是在 CloudPass 里，是因为 LightingPass::init 是
+    // 全工程最早被调用的几个 init 之一（上面 49 行的注释已经说明了这个职责），
+    // 云影图必须在两个 pass 各自 addToGraph 之前就有确定的句柄。
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        RenderGraph::TextureDesc desc;
+        desc.name = "CloudShadow.Frame" + std::to_string(frame);
+        desc.format = VK_FORMAT_R8_UNORM;
+        desc.extent = VkExtent2D{ kCloudShadowResolution, kCloudShadowResolution };
+        desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        resources.cloudShadow[frame] = renderGraph.createTexture(desc);
+    }
+
+    VkSamplerCreateInfo samplerInfo{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.maxAnisotropy = 1.0f;
+    if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &cloudShadowSampler) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: 云影采样器创建失败");
 
     lightingSystem = std::make_unique<LightingSystem>(vulkanDevice, globalSetLayout, skySetLayout);
 }
@@ -149,11 +188,17 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     pass.read(resources.prefiltered);
     pass.read(resources.brdfLut);
 
+    // A27：只有云影真的会画出来时才声明读，否则渲染图会报「读了没人写」。
+    const bool cloudShadowOn = CloudPass::ShadowActive(frameInfo.settings);
+    if (cloudShadowOn)
+        pass.read(resources.cloudShadow[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
     // D-2：写 HDR 中间目标。这一句就是"把后效链接进去"的全部代价 ——
     // 交换链不再出现在这里，谁最终写交换链由 PresentPass 决定。
     pass.writeColor(resources.hdrScene[frame], VK_ATTACHMENT_LOAD_OP_CLEAR, clear);
 
-    pass.execute([this, &frameInfo, frame](VkCommandBuffer cmd)
+    pass.execute([this, &frameInfo, frame, cloudShadowOn](VkCommandBuffer cmd)
     {
         VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -164,29 +209,67 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         const bool skyValid = resources.skyVisibilityBuffer != VK_NULL_HANDLE &&
                               resources.skyVisibilityResolution >= 2 &&
                               skySets[frame] != VK_NULL_HANDLE;
-        if (skyValid)
+        const VkDescriptorSet skySet = skySets[frame];
+        if (skySet != VK_NULL_HANDLE)
         {
+            // set 1 一次写两个 binding：0 是体积可见度（可能没有），1 是云影图（可能不画）。
+            // 两个都必须写 —— 描述符集里任何被着色器静态使用的 binding 没写过，
+            // 在开启验证层时会在 draw 上报「descriptor not updated」。
             VkDescriptorBufferInfo skyInfo{ resources.skyVisibilityBuffer, 0, VK_WHOLE_SIZE };
-            VkWriteDescriptorSet skyWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-            skyWrite.dstSet = skySets[frame];
-            skyWrite.dstBinding = 0;
-            skyWrite.descriptorCount = 1;
-            skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            skyWrite.pBufferInfo = &skyInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 1, &skyWrite, 0, nullptr);
+            VkDescriptorImageInfo cloudShadowInfo{ cloudShadowSampler,
+                renderGraph.getView(resources.cloudShadow[frame]),
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+
+            VkWriteDescriptorSet writes[2]{};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet = skySet;
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[0].pBufferInfo = &skyInfo;
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet = skySet;
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[1].pImageInfo = &cloudShadowInfo;
+            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 2, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                lightingSystem->getPipelineLayout(), 1, 1, &skySets[frame], 0, nullptr);
+                lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }
 
         struct SkyOcclusionPush
         {
             glm::vec4 originAndVoxelSize{ 0.0f };
             glm::vec4 params{ 0.0f, 0.0f, 1.0f, 0.0f };
+            glm::vec4 cloudShadowMap{ 0.0f, 0.0f, 1.0f, 0.0f };
+            glm::vec4 cloudShadowLayer{ 0.0f };
         } skyPush;
         skyPush.originAndVoxelSize = resources.skyVisibilityOriginAndVoxelSize;
         skyPush.params = glm::vec4(static_cast<float>(resources.skyVisibilityResolution),
                                    (skyValid && resources.skyVisibilityEnabled) ? 1.0f : 0.0f,
                                    resources.skyVisibilityStrength, 0.0f);
+
+        // A27：云影参数。center 必须和 CloudShadowPass 里那份「吸到整数纹素」的算法一致，
+        // 否则影子整体会平移半格（相机一动就看得出来）。
+        if (cloudShadowOn)
+        {
+            const EngineSettings& s = frameInfo.settings;
+            const float worldSize = glm::max(s.cloudShadowWorldSize,
+                                             static_cast<float>(kCloudShadowResolution));
+            const float texelWorld = worldSize / static_cast<float>(kCloudShadowResolution);
+            const glm::vec3 cameraPos = glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
+            const bool snap = CloudPass::ShadowSnap();
+            skyPush.cloudShadowMap = glm::vec4(snap ? glm::floor(cameraPos.x / texelWorld) * texelWorld
+                                                    : cameraPos.x,
+                                               snap ? glm::floor(cameraPos.z / texelWorld) * texelWorld
+                                                    : cameraPos.z,
+                                               worldSize,
+                                               CloudPass::ShadowStrength(s));
+            skyPush.cloudShadowLayer.x = s.cloudBaseHeight + s.cloudThickness * 0.5f;
+        }
+        // A27 调试：把覆盖度图原样输出，用来判断「没效果」是采样为空还是投影错。
+        skyPush.cloudShadowLayer.y = tiny::cvar::Registry::instance().getBool("r.cloud.shadow.debug") ? 1.0f : 0.0f;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(skyPush), &skyPush);
 

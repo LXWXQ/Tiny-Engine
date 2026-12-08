@@ -43,5 +43,10 @@ private:
     VkDescriptorPool skyPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kFramesInFlight> skySets{};
 
+    // A27：云影覆盖度图的采样器。图本身由 CloudShadowPass 写，这里只负责「谁来采」——
+    // 线性过滤 + clamp，云影边缘本来就要柔，nearest 会在移动时一格一格跳。
+    VkSampler cloudShadowSampler = VK_NULL_HANDLE;
+
+
     std::unique_ptr<LightingSystem> lightingSystem;
 };

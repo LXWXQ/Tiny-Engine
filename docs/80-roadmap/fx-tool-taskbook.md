@@ -179,14 +179,14 @@ updated: 2026-12-07
 | 字段 | 内容 |
 |---|---|
 | 目标 | 云层在地面投下移动阴影 |
-| 落点 | `shaders/cloud.frag` 生成阴影图、`ShadowPass` 采样 |
-| 数据通路 | 云覆盖率写进 512² 阴影图，随 `clouds.speed` 移动 |
+| 落点 | `shaders/cloudshadow.frag` + `CloudShadowPass` 生成覆盖度图（1024²），`LightingPass` / `shaders/lighting.frag` 采样（**不是** `ShadowPass`：云不写深度，见决策 178） |
+| 数据通路 | 沿太阳方向正交投影云层 slab → 覆盖度图（1 = 太阳照得到）→ 直射 `Lo` 与 0.55×天光；`r.cloud.shadow.*` 控制，默认开 |
 | 验收判据 | 云影移动可见；关掉后 `diff_px(>8)` ≥ 5% |
 | 金标用例 | B19 |
 | 依赖 | 无 |
 | 预估 | 3 人日（+0.5 人日：顺手做 TD-36 与 TD-35） |
 | 并入 | **TD-35**（CloudPass 输出半分辨率云覆盖率纹理，godray / sunflare 都乘上去）+ **TD-36**（`kSkyDepth` 0.9999 → 1.0-1e-6，改完重基线 p7-sky-occlusion / p7-volume-follow / p8 那批金标）—— 2026-12-08 定 |
-| 状态 | 待开工 |
+| 状态 | ✅ 2026-12-08 完成（决策 178）。读数：`diff_px(>8)` 7.2%（判据 ≥5%），全量金标 26/26。未登记 p9 effect 金标：showcase 无 `scene.clouds` 组件，见决策 178 的「放弃了什么」 |
 
 #### A24 后处理质量档
 

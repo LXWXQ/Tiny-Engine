@@ -30,6 +30,10 @@ inline void mirrorFrameSlots(std::array<RenderGraph::TextureHandle, kFramesInFli
 // 但 16F 的精度足够做多级降采样而不会在粗级积累出明显的阶梯。
 inline constexpr VkFormat kHdrSceneFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
+// A27：云影覆盖度图的边长。512^2 覆盖默认 4096 m，一格 8 m —— 云的尺度是几百米，
+// 再细没有意义，再粗影子边缘会碎。
+inline constexpr uint32_t kCloudShadowResolution = 512;
+
 // 帧内渲染资源的集中登记处。
 //
 // 各 Pass 通过它交换产物：几何通道写 G-Buffer、SSAO 采样 G-Buffer、
@@ -51,6 +55,10 @@ struct RenderResources
 
     std::array<RenderGraph::TextureHandle, kFramesInFlight> ssaoRaw;
     std::array<RenderGraph::TextureHandle, kFramesInFlight> ssao;
+
+    // A27 云影：俯视云覆盖度图（512^2 R8，存「透射率」，1 = 太阳照得到）。
+    // 由 CloudShadowPass 每帧画，lighting.frag 沿太阳方向投影采样。
+    std::array<RenderGraph::TextureHandle, kFramesInFlight> cloudShadow;
 
     // 光照终点：每帧一份线性 HDR 中间目标。
     std::array<RenderGraph::TextureHandle, kFramesInFlight> hdrScene;

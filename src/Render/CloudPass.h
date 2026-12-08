@@ -52,6 +52,32 @@ public:
         glm::vec4 color;     // rgb=云/环境散射色调 a=unused
     };
 
+    // A27：云影覆盖度图的 push 常量，必须与 shaders/cloudshadow.frag 逐字节对应。
+    // 与云本体的 PushConstants 分开，因为两个 pass 的语义完全不同（一个是屏幕空间步进，
+    // 一个是俯视积分），共用一个结构只会让两边都不敢改。
+    struct ShadowPushConstants
+    {
+        glm::vec4 params0;   // x=coverage y=density z=baseHeight w=thickness
+        glm::vec4 params1;   // x=windSpeed y=extinction z=steps w=worldSize
+        glm::vec4 params2;   // x=timeSeconds y=centerX z=centerZ w=snap（保留）
+    };
+
+    // 云影只有在「云开着 + 云影开着 + 强度非零 + 层厚/密度有效」时才有意义。
+    // LightingPass 用它决定要不要 read 这张图 —— 两边必须是同一个谓词，
+    // 否则渲染图会报「读了没人写」或者白读一张过期图。
+    static bool ShadowActive(const struct EngineSettings& settings);
+
+    // A27：强度/消光/吸附的 CVar 覆盖（-1 = 用场景或配置文件里的值）。
+    // 三个都放在这里而不是各 Pass 自己读，是因为 Lighting 和云影 Pass 必须拿到同一个数，
+    // 否则两边对不上时阴影会整体错位或整片消失。
+    static float ShadowStrength(const struct EngineSettings& settings);
+    static float ShadowExtinction(const struct EngineSettings& settings);
+    static bool  ShadowSnap();
+
+    // A27: 把「写云影覆盖度图」注册进渲染图。由 CloudShadowPass 调用 —— 它注册在
+    // Lighting 之前，而云本体的合成留在 Lighting 之后（见 CloudShadowPass 的注释）。
+    void addShadowToGraph(RenderGraph& graph, FrameInfo& frameInfo);
+
     bool isActive() const { return active; }
 
 private:
@@ -59,6 +85,7 @@ private:
     void createDescriptorLayout();
     void createSampler();
     void createPipeline();
+    void createShadowPipeline();
     void updateDescriptor(uint32_t frame);
 
     Device& device;
@@ -73,10 +100,37 @@ private:
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> pipeline;
+    // A27：云影覆盖度图的管线。与云本体共用 pipelineLayout（同 set0/set1），只是换了片元着色器。
+    std::unique_ptr<Pipeline> shadowPipeline;
     std::array<VkDescriptorSet, kFramesInFlight> sets{};
 
     float timeSeconds = 0.0f;
     bool active = false;
     bool loggedDisabled = false;
     bool loggedFirstDraw = false;
+};
+
+// A27：云影覆盖度图的独立 Pass。
+// 渲染图是**严格线性顺序**（docs/10-architecture/rendergraph.md 第 1 节：Pass 按 addGraphicsPass
+// 的调用次序执行，不重排、不自动剔除），所以「写云影图」必须注册在 Lighting 之前；而云的合成写的
+// 是最终颜色，必须留在 Lighting 之后 —— 顺序颠倒，Lighting 会把云整个覆盖掉（A27 第一版如此）。
+// 一件事拆成两个 Pass 对象，共享 CloudPass 的管线与 set1 描述符集：CloudPass 由 Application 用
+// unique_ptr 持有，地址在运行期不变，所以这里存裸引用是安全的。
+class CloudShadowPass : public IRenderPass
+{
+public:
+    explicit CloudShadowPass(CloudPass& owner)
+        : owner(owner)
+    {
+    }
+
+    void init() override {}
+    void addToGraph(RenderGraph& graph, FrameInfo& frameInfo) override
+    {
+        owner.addShadowToGraph(graph, frameInfo);
+    }
+    std::string getName() const override { return "CloudShadow"; }
+
+private:
+    CloudPass& owner;
 };

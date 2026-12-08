@@ -80,22 +80,27 @@ layout(set = 0, binding = 9) uniform sampler2D   brdfLut;         // split-sum �
 layout(set = 1, binding = 0) readonly buffer SkyVisibilityVolume { float skyVisibilityValues[]; };
 
 // origin.xyz + voxelSize；params = (分辨率, 启用位, 强度, 保留)
-layout(push_constant) uniform SkyOcclusionPush
+layout(push_constant) uniform LightingExtrasPush
 {
     vec4 skyVisibilityOriginAndVoxelSize;
-    vec4 skyVisibilityParams;
-} skyOcclusion;
+    vec4 skyVisibilityParams;   // x=res y=enable z=strength
+    vec4 cloudShadowMap;        // x=centerX y=centerZ z=worldSize w=strength（A27）
+    vec4 cloudShadowLayer;      // x=云层中线高度，yzw 保留
+} extras;
+
+// A27：云影覆盖度图（俯视，512^2，R8 存透射率）。由 CloudShadowPass 每帧画一次。
+layout(set = 1, binding = 1) uniform sampler2D cloudShadowTex;
 
 // 与 distance_field_sky_occlusion.comp / sky_visibility_slice.frag 同一套三线性插值，
 // 索引顺序都是 (z * res + y) * res + x。
 float sampleSkyVisibility(vec3 worldPosition)
 {
-    const int res = int(skyOcclusion.skyVisibilityParams.x + 0.5);
+    const int res = int(extras.skyVisibilityParams.x + 0.5);
     if (res < 2)
         return 1.0;
 
-    const float voxel = max(skyOcclusion.skyVisibilityOriginAndVoxelSize.w, 1e-6);
-    const vec3 local = (worldPosition - skyOcclusion.skyVisibilityOriginAndVoxelSize.xyz) / voxel;
+    const float voxel = max(extras.skyVisibilityOriginAndVoxelSize.w, 1e-6);
+    const vec3 local = (worldPosition - extras.skyVisibilityOriginAndVoxelSize.xyz) / voxel;
     const vec3 clamped = clamp(local, vec3(0.0), vec3(float(res - 1)));
     const ivec3 c0 = ivec3(floor(clamped));
     const ivec3 c1 = min(c0 + ivec3(1), ivec3(res - 1));
@@ -367,6 +372,43 @@ float SampleVirtualShadow(vec3 fragPosWorld, vec3 N, float NdotL) {
     return lit / 9.0;
 }
 
+// A27 云影：沿太阳方向把片元投到云层中线，在俯视覆盖度图上采一次透射率。
+// 太阳贴地 / 片元在云层之上 / 落在图外都返回 1（不压暗），三条都是为了避免
+// 「阴影被一条直线切断」这种一眼假的边界。
+float gCloudShadowRaw = 1.0;   // A27 debug：未经 strength 混合的原始透射率
+float SampleCloudShadow(vec3 fragPosWorld)
+{
+    const float strength = clamp(extras.cloudShadowMap.w, 0.0, 1.0);
+    if (strength < 1.0e-4)
+        return 1.0;
+
+    const vec3 sunDir = normalize(-ubo.lightDirection.xyz);   // 指向太阳
+    if (sunDir.y < 0.02)
+        return 1.0;
+
+    const float layerY = extras.cloudShadowLayer.x;
+    const float t = (layerY - fragPosWorld.y) / sunDir.y;
+    if (t <= 0.0)
+        return 1.0;
+
+    const vec2 worldXZ = fragPosWorld.xz + sunDir.xz * t;
+    const vec2 uv = (worldXZ - extras.cloudShadowMap.xy) / max(extras.cloudShadowMap.z, 1.0) + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+        return 1.0;
+
+    // 边缘 5% 淡出，相机走到图边界时不会突然多出/少掉一片阴影。
+    const vec2 edge = min(uv, 1.0 - uv) * 20.0;
+    const float fade = clamp(min(edge.x, edge.y), 0.0, 1.0);
+
+    gCloudShadowRaw = clamp(texture(cloudShadowTex, uv).r, 0.0, 1.0);
+    return mix(1.0, gCloudShadowRaw, strength * fade);
+}
+
+// A27: cloud transmittance for the current fragment, filled once in main() so the
+// directional term and the ambient term read the same value (two texture fetches
+// for one shadow is pure waste).
+float gCloudShadow = 1.0;
+
 vec3 CalcDirectionalLight(vec3 N, vec3 V, vec3 albedo, float roughness, float metallic, vec3 F0,
                           vec3 fragPosWorld, float viewDepth) {
     vec3 L = normalize(-ubo.lightDirection.xyz);
@@ -381,7 +423,7 @@ vec3 CalcDirectionalLight(vec3 N, vec3 V, vec3 albedo, float roughness, float me
     if (vsm >= 0.0)
         shadow = vsm;
     // 强度做 mix 而不是乘法：0 强度等于完全不加暗，而不是把方向光一起关掉。
-    return direct * mix(1.0, shadow, clamp(ubo.shadowParams.y, 0.0, 1.0));
+    return direct * mix(1.0, shadow, clamp(ubo.shadowParams.y, 0.0, 1.0)) * gCloudShadow;
 }
 
 vec3 CalcPointLight(PointLight light, vec3 N, vec3 fragPos, vec3 V, vec3 albedo, float roughness, float metallic, vec3 F0) {
@@ -458,6 +500,15 @@ void main() {
     float roughness = pbr.g;
     roughness = max(roughness, 0.04);
     
+    // A27 调试视图：直接输出云影覆盖度图（1 = 太阳照得到，0 = 全遮）。
+    // 放在 G-buffer 空法线提前返回之前：它只读覆盖度图 + 屏幕坐标，和法线无关。
+    if (extras.cloudShadowLayer.y > 0.5)
+    {
+        outColor = vec4(vec3(texture(cloudShadowTex,
+            gl_FragCoord.xy / vec2(textureSize(cloudShadowTex, 0))).r), 1.0);
+        return;
+    }
+
     if (length(N) < 0.1) {
         outColor = vec4(albedo, 1.0);
         return;
@@ -466,6 +517,11 @@ void main() {
     vec3 V = normalize(ubo.cameraPos.xyz - fragPosWorld);
     vec3 F0 = vec3(0.04); 
     F0 = mix(F0, albedo, metallic);
+
+    // A27: directional light is occluded fully, the sky/IBL ambient only to 55%:
+    // a cloud edge is semi-transparent, so cutting the whole ambient leaves a hard
+    // black rim under every shadow, while ignoring it makes the shadow look flat.
+    gCloudShadow = SampleCloudShadow(fragPosWorld);
 
     vec3 Lo = vec3(0.0);
     // 用视空间深度选级：世界距离在透视下和屏幕上的密度对不上。
@@ -524,11 +580,14 @@ void main() {
     // P7-2：远距离天光遮蔽。SSAO 只覆盖屏幕空间能看见的那一小圈，这里补的是
     // 「这个点朝上是开阔天空还是被楼板/山体挡住」。体积来自 CPU 积分（决策 160），
     // 这里只做三线性采样；未启用时 push 里的 enable 位是 0，逐像素代价是一次分支。
-    if (skyOcclusion.skyVisibilityParams.y > 0.5)
+    if (extras.skyVisibilityParams.y > 0.5)
     {
         const float visibility = sampleSkyVisibility(fragPosWorld);
-        ambient *= mix(1.0, visibility, clamp(skyOcclusion.skyVisibilityParams.z, 0.0, 1.0));
+        ambient *= mix(1.0, visibility, clamp(extras.skyVisibilityParams.z, 0.0, 1.0));
     }
+
+    // A27: cloud shadow also dims the sky term (soft occluder, not a black card).
+    ambient *= mix(1.0, gCloudShadow, 0.55);
 
     vec3 color = ambient + Lo;
 
@@ -557,3 +616,5 @@ void main() {
     else
         outColor = vec4(color, 1.0);
 }
+
+

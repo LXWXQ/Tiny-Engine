@@ -148,6 +148,13 @@ namespace
 		clouds["absorption"] = s.cloudAbsorption;
 		clouds["ambient"] = s.cloudAmbient;
 		clouds["steps"] = s.cloudSteps;
+		// A27 cloud shadows: own sub-block. Older configs lack these keys and simply
+		// keep the defaults (enabled=false), so old scenes are byte-identical.
+		clouds["shadowEnabled"] = s.cloudShadowEnabled;
+		clouds["shadowStrength"] = s.cloudShadowStrength;
+		clouds["shadowWorldSize"] = s.cloudShadowWorldSize;
+		clouds["shadowSteps"] = s.cloudShadowSteps;
+		clouds["shadowExtinction"] = s.cloudShadowExtinction;
 		writeVec(clouds, "color", s.cloudColor);
 		j["clouds"] = std::move(clouds);
 
@@ -268,6 +275,11 @@ namespace
 			out.cloudAbsorption = read(n, "absorption", out.cloudAbsorption, warnings);
 			out.cloudAmbient = read(n, "ambient", out.cloudAmbient, warnings);
 			out.cloudSteps = read(n, "steps", out.cloudSteps, warnings);
+			out.cloudShadowEnabled = read(n, "shadowEnabled", out.cloudShadowEnabled, warnings);
+			out.cloudShadowStrength = read(n, "shadowStrength", out.cloudShadowStrength, warnings);
+			out.cloudShadowWorldSize = read(n, "shadowWorldSize", out.cloudShadowWorldSize, warnings);
+			out.cloudShadowSteps = read(n, "shadowSteps", out.cloudShadowSteps, warnings);
+			out.cloudShadowExtinction = read(n, "shadowExtinction", out.cloudShadowExtinction, warnings);
 			out.cloudColor = readVec(n, "color", out.cloudColor);
 		}
 

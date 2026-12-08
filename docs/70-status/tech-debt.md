@@ -4,8 +4,8 @@ title: 当前技术债
 type: status
 scope: 空
 read-when: 决定下一步做什么之前
-size: ~132 行
-updated: 2026-12-07
+size: ~150 行
+updated: 2026-12-08
 ---
 
 # 当前技术债
@@ -106,6 +106,8 @@ updated: 2026-12-07
 | 34 | 任务书 B22 写的是「缩略图离屏渲染缓存到 `.cache/thumbs`」，实际实现是**文字按钮网格**（无缩略图）；收藏文件路径用 `std::filesystem::current_path()` 拼 `config/asset-favorites.json`，编辑器从别的工作目录启动会写到另一处；判据从「100 个资产滚动 ≥ 60 FPS」改成「1000 瓦片布局计算可忽略」 | 资产浏览器能按网格浏览与收藏，但看不出模型长什么样；收藏可能「看起来丢了」；原判据在 8 个模型的仓库里无法执行 | 做真缩略图需要一个离屏渲染 + 磁盘缓存（`PreviewSphere` 已有离屏纹理通路可复用）；等 B16 的离屏管线抽成通用工具后一起做（决策 175 记） |
 | 35 | 屏幕空间神光（A18）不吃云遮挡：`shaders/godray.frag` 只读 G-Buffer 深度判断「采样点是不是天空」，而云层是不写深度的全屏 raymarch（`shaders/cloud.frag`），所以太阳钻进云里时光路不会自动变弱，任务书 A18 判据「太阳在云后亮度下降 ≥ 30%」**未做到**（另一条判据「开/关 ≥ 6%」实测 66.4%）。同一原因下日盘的 5 点深度遮挡（`shaders/sunflare.frag`）也挡不住云 | 云的可见度无从判断，「云后更暗」只能靠美术手调 `r.godray.intensity`，换个场景就得重调；云景（A27/A20）一上就会露馅 | 做 A27 云影或 A20 天气时一并解决：让 CloudPass 顺带输出一张半分辨率「天空云覆盖率/云深度」纹理，godray 与 sunflare 都乘上去 |
 | 36 | 「天空」判定用固定常数 `kSkyDepth = 0.9999`（`shaders/godray.frag:28`、`shaders/sunflare.frag:31`），而工程是标准正向深度（near→0 / far→1，`src/Scene/Camera.cpp:5-15`）且远平面 5000 m（`src/Scene/Scene.cpp:544`），解 `z_ndc = 0.9999` 得 z ≈ **833 m** —— 超过 833 m 的地形、远山、远景建筑全被当成天空 | 神光与日盘会「越过」远处几何照亮它后面的东西（showcase 开阔地形上表现为光压在地面），远处物体也拿得到太阳衍射；场景越大越严重 | 改 `kSkyDepth = 1.0 - 1e-6`（24 位深度在 1.0 处 ulp ≈ 1.2e-7，等价于「这个像素从没被几何写过」）。**留到 A27 云影那轮一起做**，因为 `sunflare.frag` 改完要重基线 p7-sky-occlusion、p7-volume-follow、p8 那批金标（2026-12-08 决定） |
+
+| 37 | headless 截图里 `--scene` 探针场景（`p6-2m`、`m136-b-sphere1000`）的 G-buffer 法线恒为 0：几何确实画了（探针可让它整屏变红），但 `shaders/lighting.frag` 的 `if (length(N) < 0.1) { outColor = vec4(albedo, 1.0); return; }` 因此吃掉全部几何像素，**Lit 主路径在这些截图上从未执行** | 所有「只在 Lit 分支里」的效果（云影 A27、雾、天光遮蔽、直射光调参）在这些场景的金标 / A-B 上都是空转，差异恒为 0，既会让人误判「改动没生效」，也会掩盖真实回归；`r.debug.view=3` 同样只看得到黑屏 | 需要在 `--scene` 探针场景上验证 Lit 效果时先查 normals 视图；根因疑与 `--scene` 加载路径下的 G-Buffer MRT 写入/导入纹理有关，需单独立项排查（本轮只确认到「既有的、与 A27 无关」） |
 
 > 编号 15 / 19 / 20 / 27 为空号（原条目已并入 §1；#27 于 2026-12-07 关闭，见 TD-32），编号保持不变，因为其他文档用「tech-debt #N」引用这些行。
 

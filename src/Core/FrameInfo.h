@@ -358,6 +358,14 @@ struct EngineSettings
 	float cloudAbsorption = 0.9f;
 	float cloudAmbient = 0.35f;
 	int   cloudSteps = 48;
+
+	// A27 云影投射：把云层积分成俯视覆盖度图（CloudShadowPass），lighting.frag 沿太阳方向
+	// 投影采样它来压暗直射日光。worldSize 是图覆盖的世界边长（米），strength=0 等于关掉。
+	bool  cloudShadowEnabled = true;
+	float cloudShadowStrength = 0.75f;
+	float cloudShadowWorldSize = 1024.0f;
+	int   cloudShadowSteps = 12;
+	float cloudShadowExtinction = 0.030f;
 	glm::vec4 cloudColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 
 	// F6-06：太阳盘与镜头光晕。默认关闭，避免改变现有场景的曝光/对比。

@@ -1055,6 +1055,10 @@ streamingConfig.skirtsEnabled = false;
 	auto cloudPass = std::make_unique<CloudPass>(*vulkanDevice, *renderGraph, *renderResources,
 		descriptorManager->getGlobalSetLayout(), descriptorManager.get(),
 		renderer->getCommandPool());
+	// A27：云影覆盖度图的 Pass。它必须在 Lighting 之前（渲染图严格线性顺序，见
+	// docs/10-architecture/rendergraph.md 第 1 节），而云本体的合成必须留在 Lighting 之后，
+	// 所以同一份云数据拆成两个 Pass 对象；这里只借用 cloudPass 的管线与描述符集。
+	auto cloudShadowPass = std::make_unique<CloudShadowPass>(*cloudPass);
 	// F6-08：局部体积雾。排在 Cloud 之后 —— 近处雾要盖住远景云；排在
 	// Reflection/SSR/Glass/Water 之前 —— 水面/玻璃要看到雾中的 HDR。
 	auto fogVolumePass = std::make_unique<FogVolumePass>(*vulkanDevice, *renderGraph, *renderResources,
@@ -1152,6 +1156,7 @@ streamingConfig.skirtsEnabled = false;
 	// TM-13 第二步：在图形流里先把簇表算出来，Lighting 才有表可读。
 	// 它不进 addComputePass —— 异步 compute 队列读不到渲染图没登记过的暂存缓冲。
 	renderPipeline.addPass(std::move(clusterBuildPass));
+	renderPipeline.addPass(std::move(cloudShadowPass));
 	renderPipeline.addPass(std::move(lightPass));
 	renderPipeline.addPass(std::move(cloudPass));
 	renderPipeline.addPass(std::move(fogVolumePass));

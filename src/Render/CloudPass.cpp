@@ -1,5 +1,6 @@
 #include "CloudPass.h"
 #include "AssetPaths.h"
+#include "Core/CVar.h"
 
 #include <algorithm>
 #include <cmath>
@@ -346,6 +347,63 @@ void CloudPass::createPipeline()
     pipeline = std::make_unique<Pipeline>(device,
         TINY_SHADER_DIR "fullscreen.vert.spv",
         TINY_SHADER_DIR "cloud.frag.spv", config);
+
+    createShadowPipeline();
+}
+
+// A27：云影覆盖度图管线。与云本体共用 pipelineLayout —— 两边都只用 set0（全局）和
+// set1（位置图 / 3D 噪声），云影只读 set1 binding 1 的 uNoise，没用到位置图也无所谓：
+// 描述符集布局只要一致就能绑，未用到的 binding 不会被读。
+void CloudPass::createShadowPipeline()
+{
+    PipelineConfigInfo config{};
+    Pipeline::defaultPipelineConfigInfo(config, kCloudShadowResolution, kCloudShadowResolution);
+    config.pipelineLayout = pipelineLayout;
+    config.colorAttachmentFormats = { VK_FORMAT_R8_UNORM };
+    config.bindingDescriptions.clear();
+    config.attributeDescriptions.clear();
+    config.depthStencilInfo.depthTestEnable = VK_FALSE;
+    config.depthStencilInfo.depthWriteEnable = VK_FALSE;
+
+    // 输出是「透射率」，一个通道，不混合：整张图每帧被完整覆盖，DONT_CARE 即可。
+    config.colorBlendInfo.attachmentCount = 1;
+    config.colorBlendInfo.pAttachments = config.colorBlendAttachments.data();
+    config.colorBlendAttachments[0].blendEnable = VK_FALSE;
+    config.colorBlendAttachments[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+
+    shadowPipeline = std::make_unique<Pipeline>(device,
+        TINY_SHADER_DIR "fullscreen.vert.spv",
+        TINY_SHADER_DIR "cloudshadow.frag.spv", config);
+}
+
+// 与 addToGraph 里云本体的早退条件保持一致：云没画出来，云影就没有意义。
+float CloudPass::ShadowStrength(const EngineSettings& s)
+{
+    const double override_value = tiny::cvar::Registry::instance().getFloat("r.cloud.shadow.strength");
+    const float v = override_value < 0.0 ? s.cloudShadowStrength : static_cast<float>(override_value);
+    return std::clamp(v, 0.0f, 1.0f);
+}
+
+float CloudPass::ShadowExtinction(const EngineSettings& s)
+{
+    const double override_value = tiny::cvar::Registry::instance().getFloat("r.cloud.shadow.extinction");
+    const float v = override_value < 0.0 ? s.cloudShadowExtinction : static_cast<float>(override_value);
+    return std::max(v, 0.0f);
+}
+
+bool CloudPass::ShadowSnap()
+{
+    return tiny::cvar::Registry::instance().getBool("r.cloud.shadow.snap");
+}
+bool CloudPass::ShadowActive(const EngineSettings& s)
+{
+    // A27 global toggle: ANDed with the per-scene component field so goldens
+    // can switch shadows off with --set r.cloud.shadow=false.
+    if (!tiny::cvar::Registry::instance().getBool("r.cloud.shadow"))
+        return false;
+    return s.cloudEnabled && s.cloudShadowEnabled &&
+           ShadowStrength(s) > 1.0e-4f &&
+           s.cloudSteps > 0 && s.cloudDensity > 0.0f && s.cloudThickness > 0.0f;
 }
 
 void CloudPass::resize(VkExtent2D /*extent*/)
@@ -372,7 +430,8 @@ void CloudPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     }
 
     active = true;
-    timeSeconds += std::max(0.0f, frameInfo.frameTime);
+    // 时间推进已经挪到 addShadowToGraph（每帧最早执行的云相关 Pass），
+    // 两个 Pass 各自 += 会让云和云影差一帧。
 
     auto& pass = graph.addGraphicsPass("Cloud");
     pass.read(resources.gbPosition[frame]);
@@ -407,4 +466,55 @@ void CloudPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     });
+}
+
+// A27：云影覆盖度图的 Pass（由 CloudShadowPass 注册，位置在 Lighting 之前）。
+// 它和 Combine 用的不是同一个 Pass 对象 —— 渲染图是线性顺序，见 CloudPass.h 末尾的说明。
+void CloudPass::addShadowToGraph(RenderGraph& graph, FrameInfo& frameInfo)
+{
+    const EngineSettings& s = frameInfo.settings;
+    const uint32_t frame = frameInfo.frameInFlightIndex;
+
+    // 早退条件与云本体一致：云没画出来，云影就没有意义。
+    if (!s.cloudEnabled || s.cloudSteps <= 0 || s.cloudDensity <= 0.0f || s.cloudThickness <= 0.0f)
+        return;
+
+    // 时间推进放在每帧最早执行的云相关 Pass 里，合成 Pass 复用同一个值。
+    timeSeconds += std::max(0.0f, frameInfo.frameTime);
+
+    // A27：云影覆盖度图。放在云本体之前、且必须在 Lighting 之前执行 —— 顺序由渲染图
+    // 按「CloudShadow 写 / Lighting 读」的依赖自动排，不靠 addToGraph 的调用先后。
+    if (!ShadowActive(s) || !resources.cloudShadow[frame].valid())
+        return;
+
+    {
+        auto& shadowPass = graph.addGraphicsPass("CloudShadow");
+        shadowPass.writeColor(resources.cloudShadow[frame], VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+
+        const float worldSize = glm::max(s.cloudShadowWorldSize, static_cast<float>(kCloudShadowResolution));
+        const float texelWorld = worldSize / static_cast<float>(kCloudShadowResolution);
+        // 中心吸到整数纹素：不吸的话相机每动一点整张图都会重采样，云影会「滑」得像贴图在抖。
+        const glm::vec3 cameraPos = glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
+        const float centerX = glm::floor(cameraPos.x / texelWorld) * texelWorld;
+        const float centerZ = glm::floor(cameraPos.z / texelWorld) * texelWorld;
+
+        CloudPass::ShadowPushConstants shadowPush{};
+        shadowPush.params0 = glm::vec4(s.cloudCoverage, s.cloudDensity, s.cloudBaseHeight, s.cloudThickness);
+        shadowPush.params1 = glm::vec4(s.cloudSpeed, ShadowExtinction(s),
+                                       static_cast<float>(s.cloudShadowSteps), worldSize);
+        shadowPush.params2 = glm::vec4(timeSeconds, centerX, centerZ, 0.0f);
+
+        const VkDescriptorSet shadowGlobalSet = descriptorManager->getGlobalSet(frame);
+        const VkDescriptorSet shadowLocalSet = sets[frame];
+        shadowPass.execute([this, shadowPush, shadowGlobalSet, shadowLocalSet](VkCommandBuffer cmd)
+        {
+            shadowPipeline->bind(cmd);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                0, 1, &shadowGlobalSet, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                1, 1, &shadowLocalSet, 0, nullptr);
+            vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(shadowPush), &shadowPush);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        });
+    }
 }

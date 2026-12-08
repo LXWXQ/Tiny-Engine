@@ -481,6 +481,17 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         VkDescriptorSet set = reflectionSets[frame];
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 lightingSystem->getPipelineLayout(), 0, 1, &set, 0, nullptr);
+        // A27：这条路径只建了 set0（没有天空可见度、没有云影图），但用的是同一个 lighting.frag，
+        // push 块照样会被读。全推 0：天空可见度 enable=0、云影 strength=0，两条分支都不进。
+        struct ReflectionLightingPush
+        {
+            glm::vec4 originAndVoxelSize{ 0.0f };
+            glm::vec4 params{ 0.0f, 0.0f, 1.0f, 0.0f };
+            glm::vec4 cloudShadowMap{ 0.0f, 0.0f, 1.0f, 0.0f };
+            glm::vec4 cloudShadowLayer{ 0.0f };
+        } reflectionPush;
+        vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(reflectionPush), &reflectionPush);
         lightingSystem->render(cmd, frameInfo);
     });
 

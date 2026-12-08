@@ -7325,3 +7325,28 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - 也放弃了「太阳刚出画仍留一点辉光」：`clamp` 采样的边界糊边比这点辉光难看得多。副作用正好是所有「太阳在视野外」的既有金标 0 漂移（26/26 复绿）。
 
 **顺带**：`GodRayPass` 读光照方向时**优先场景组件** `scene.environment.lightDirection`，因为场景文件 authored 时 `syncSceneSettings` 不跑（决策 170 的 else 分支），`settings.directionalLightDir` 会停在 `config/engine.json` 的默认值上 —— 用默认值算出来的太阳位置与画面里的日盘不是一个。
+
+## 决策 178：A27 云影——云覆盖率正交投影成覆盖度图，由 Lighting 采样（不是改 ShadowPass）
+
+**背景**：体积云（`scene.clouds`）是全屏 raymarch，**不写深度**，所以 CSM 阴影贴图里根本没有云；决策 176 的神光是「二值天空掩码」，同样吃不到云（tech-debt #35）。任务书 A27 原写的落点是「`shaders/cloud.frag` 生成阴影图、`ShadowPass` 采样」——落点错了：`ShadowPass` 走几何深度，云没有几何。
+
+**做法**：
+- 新 shader `shaders/cloudshadow.frag` + `CloudShadowPass`（`src/Render/CloudPass.h:119`，包一层 `CloudPass` 复用云参数与资源）：正交相机沿太阳方向把云层 slab 投到世界空间方形区域，输出 1024²（`kCloudShadowResolution`）覆盖度图（1 = 太阳照得到）。Pass 名 `CloudShadow`，`writeColor` 用 `DONT_CARE`，注册在 `src/Core/Application.cpp:1159`——**在 `LightingPass`（:1160）之前**，渲染图按「CloudShadow 写 / Lighting 读」自动排序；云本体的合成 `CloudPass`（:1161）仍留在光照之后。
+  - 顺序是踩出来的：先把 `CloudPass` 整体挪到光照前，p6 金标的云带立刻整条消失（光照会覆盖 `hdrScene`，合成被吃掉）。正确做法是**只把阴影那一个 Pass 提前**，合成原地不动。
+- `LightingPass`：sky set（set=1）加 binding 1（`sampler2D cloudShadowTex`）+ binding 2（UBO `CloudShadowParams`：center/size/strength/extinction），逐帧写描述符；push constant 从 32 字节扩到 64，末字段 `cloudShadowLayer`（含 debug 位），`LightingSystem` 的 push range 同步声明 64。
+- `shaders/lighting.frag`：`gCloudShadow = 采样 × 边缘 falloff`；`Lo *= mix(1.0, gCloudShadow, strength)`，天光 `ambient *= mix(1.0, gCloudShadow, 0.55)`（云是柔和遮挡，不是黑板）。
+- 守卫 `ShadowActive()`：要求云开启 + `r.cloud.shadow` + 场景组件字段 + `resources.cloudShadow[frame].valid()`；不满足时整条 Pass 不注册，光照侧等价于 `strength=0`（不是画一张全白图）。
+- CVar（`src/Core/ApplicationCVars.cpp:478-486`）：`r.cloud.shadow`(默认 true)、`r.cloud.shadow.debug`(false，直接输出覆盖度图)、`r.cloud.shadow.strength`(-1 = 跟场景)、`r.cloud.shadow.extinction`(-1 = 跟场景)、`r.cloud.shadow.snap`(true，网格对齐防抖)。
+
+**读数**：
+- 覆盖度图（`--cloud-demo` + `--set r.cloud.shadow.debug=true`）：`mean 225.66 / min 109 / max 236 / std 14.68`，肉眼是清晰云团 → 生成、绑定、参数都对；最暗透射约 0.43（最深处挡掉约 57% 直射）。
+- 开关对照（showcase + `--cloud-demo`，同机位同帧）：画面 `mean 52.64 → 54.03`，`diff_px(>8)` = **7.2%**（判据 ≥ 5%），`max 32`，差异集中在受光地面。
+- 全量金标 `tools\Golden.ps1`：`cases=26 passed=26 failed=0`（mode=diff，73.9s）——既有金标在 showcase/p6 都不开云，所以云影不动它们的画面。
+
+**放弃了什么**：
+- 没走 `ShadowPass`：CSM 由几何深度驱动，云没有几何，塞进去等于给 CSM 造假几何。
+- 没做多层云 / 时域重投影 / 云影随高度衰减：单层 + 网格对齐已够消抖；多层要同时改 raymarch 与噪声资产。
+- 没让云影进入平面反射与 SSR：`PlanarReflection` 内部是第二套 Lighting，要再传一遍覆盖度图与参数，收益低。
+- 没登记 p9 effect 金标：showcase 场景没有 `scene.clouds` 组件（`--cloud-demo` 是 CLI 演示开关，不写进场景），on/off 会渲成两张一模一样的图——正是决策 176 批评过的「有金标不等于金标在测东西」。等有开云的场景再补一对。
+
+**验证边界（本轮最大教训）**：headless 截图里 `--scene` 探针场景（`p6-2m` / `m136-b-sphere1000`）的 G-buffer 法线恒为 0，`lighting.frag` 的 `if (length(N) < 0.1) { outColor = vec4(albedo, 1.0); return; }` 把几何像素全部吃掉，**Lit 主路径一个像素都没跑过**（探针：把该判断改 `if (false)` 并把末行改红色常量，红色覆盖率与绿色提前返回的覆盖率完全相等，都是 0.383）。在这类场景上测 A27 永远得到 0 差异——本轮一度据此误判「云影没生效」，后来换到 showcase（法线正常）才看到真实读数。已记 tech-debt #37：**在 Lit 分支里的任何效果，先在 normals 视图确认法线非空再谈 A/B**。

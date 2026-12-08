@@ -475,6 +475,15 @@ void FirstApp::registerEngineCVars()
                            "胶片颗粒强度（0..0.5，扩展内部再夹一次）");
     registry.registerInt("r.p7.visibilitySlice", 0, 0, 3,
         "P7-2 调试图：把可见度体积的一张切片画到屏幕上（0=关，1=X，2=Y，3=Z）");
+	registry.registerBool("r.cloud.shadow", true, "A27: volumetric cloud shadow on terrain (ANDed with the cloud component field)");
+	registry.registerBool("r.cloud.shadow.debug", false,
+		"A27: 直接输出云影覆盖度图（调试用，排采样是否为空）");
+	registry.registerFloat("r.cloud.shadow.strength", -1.0, -1.0, 1.0,
+		"A27: 云影强度覆盖，-1 = 用场景/配置里的值");
+	registry.registerFloat("r.cloud.shadow.extinction", -1.0, -1.0, 4.0,
+		"A27: 云影消光系数覆盖（每米），-1 = 用场景/配置里的值");
+	registry.registerBool("r.cloud.shadow.snap", true,
+		"A27: 云影中心吸附到整数纹素（关掉可以看到云影随相机滑动）");
     registry.registerBool("r.p7.skyOcclusion", false, "P7-2 探针：光照采样天光可见度体积（缺省关，与旧版逐像素一致）");
     registry.registerFloat("r.p7.skyOcclusionStrength", 1.0f, 0.0f, 1.0f, "P7-2 探针：可见度对环境的压制强度");
     // 决策 163：可见度体积的输入源。0 = 内置装配体（缺省，金标稳定），1 = 从场景收集三角形。
