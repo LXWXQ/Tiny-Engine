@@ -1,11 +1,13 @@
 #include "SunFlarePass.h"
 #include "AssetPaths.h"
+#include "Render/CloudPass.h"
+#include "Core/CVar.h"
 
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 
-static_assert(sizeof(SunFlarePass::PushConstants) == 128,
+static_assert(sizeof(SunFlarePass::PushConstants) == 160,
               "SunFlarePass::PushConstants 必须与 sunflare.frag 的 push_constant 等大");
 
 SunFlarePass::SunFlarePass(Device& device, RenderGraph& graph, RenderResources& resources,
@@ -20,6 +22,7 @@ SunFlarePass::~SunFlarePass()
     if (pipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device.getDevice(), pipelineLayout, nullptr);
     if (setLayout != VK_NULL_HANDLE)      vkDestroyDescriptorSetLayout(device.getDevice(), setLayout, nullptr);
     if (depthSampler != VK_NULL_HANDLE)   vkDestroySampler(device.getDevice(), depthSampler, nullptr);
+    if (cloudShadowSampler != VK_NULL_HANDLE) vkDestroySampler(device.getDevice(), cloudShadowSampler, nullptr);
 }
 
 void SunFlarePass::init()
@@ -37,15 +40,20 @@ void SunFlarePass::init()
 
 void SunFlarePass::createDescriptorLayout()
 {
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // binding 0 = G-Buffer 深度（山/建筑挡太阳），binding 1 = 云影图（TD-35 云挡太阳）。
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo info{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    info.bindingCount = 1;
-    info.pBindings = &binding;
+    info.bindingCount = 2;
+    info.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &info, nullptr, &setLayout) != VK_SUCCESS)
         throw std::runtime_error("SunFlarePass: 描述符集布局创建失败");
 }
@@ -64,21 +72,39 @@ void SunFlarePass::createSampler()
     info.maxAnisotropy = 1.0f;
     if (vkCreateSampler(device.getDevice(), &info, nullptr, &depthSampler) != VK_SUCCESS)
         throw std::runtime_error("SunFlarePass: 深度采样器创建失败");
+
+    // 云影图相反：连续覆盖率必须线性过滤，最近邻会让云边在日盘上留下硬台阶。
+    info.magFilter = VK_FILTER_LINEAR;
+    info.minFilter = VK_FILTER_LINEAR;
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    if (vkCreateSampler(device.getDevice(), &info, nullptr, &cloudShadowSampler) != VK_SUCCESS)
+        throw std::runtime_error("SunFlarePass: 云影采样器创建失败");
 }
 
 void SunFlarePass::updateDescriptor(uint32_t frame)
 {
     VkDescriptorImageInfo depthInfo{ depthSampler, renderGraph.getView(resources.gbDepth[frame]),
                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo cloudInfo{ cloudShadowSampler,
+                                     cloudShadowFallbackView != VK_NULL_HANDLE
+                                         ? cloudShadowFallbackView
+                                         : renderGraph.getView(resources.cloudShadow[frame]),
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = sets[frame];
-    write.dstBinding = 0;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.descriptorCount = 1;
-    write.pImageInfo = &depthInfo;
-    vkUpdateDescriptorSets(device.getDevice(), 1, &write, 0, nullptr);
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = sets[frame];
+    writes[0].dstBinding = 0;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].descriptorCount = 1;
+    writes[0].pImageInfo = &depthInfo;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = sets[frame];
+    writes[1].dstBinding = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[1].descriptorCount = 1;
+    writes[1].pImageInfo = &cloudInfo;
+    vkUpdateDescriptorSets(device.getDevice(), 2, writes, 0, nullptr);
 }
 
 void SunFlarePass::createPipeline()
@@ -178,6 +204,21 @@ void SunFlarePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
     auto& pass = graph.addGraphicsPass("SunFlare");
     pass.read(resources.gbDepth[frame]);
+    // TD-35：云影真的会画时才声明读（与 Lighting/GodRay 同一条规矩）。
+    const CloudPass::ShadowMapping cloudMapping =
+        CloudPass::ShadowMappingOf(s, frameInfo.viewMatrix);
+    // TD-35: r.cloud.shadow.occlusion only gates whether god rays / sun disk consume
+    // the cloud shadow map. It must not zero the map strength, or terrain cloud shadows
+    // (A27) would die with it.
+    const bool occlusionOn = tiny::cvar::Registry::instance().getBool("r.cloud.shadow.occlusion");
+    const bool cloudOcclusion = occlusionOn && cloudMapping.strength > 1.0e-4f && CloudPass::ShadowActive(s);
+    // TD-35：不画云影时 binding 1 改绑 gbDepth（本 Pass 本来就读它，布局一定是对的）。
+    cloudShadowFallbackView = cloudOcclusion ? VK_NULL_HANDLE : renderGraph.getView(resources.gbDepth[frame]);
+    // 同 GodRayPass：按本帧结果重写一次描述符（prepareFrame 那次写的是云影图）。
+    updateDescriptor(frame);
+    if (cloudOcclusion)
+        pass.read(resources.cloudShadow[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     pass.writeColor(resources.taaOutput[frame], VK_ATTACHMENT_LOAD_OP_LOAD);
 
     PushConstants push{};
@@ -187,6 +228,9 @@ void SunFlarePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                              s.sunOcclusion ? 1.0f : 0.0f);
     push.params1 = glm::vec4(float(s.sunFlareGhosts), aspect, sunU, sunV);
     push.color = glm::vec4(glm::vec3(s.sunColor), inFront);
+    push.cloudShadowMap = glm::vec4(cloudMapping.center.x, cloudMapping.center.y, cloudMapping.worldSize,
+                                    cloudOcclusion ? cloudMapping.strength : 0.0f);
+    push.cloudShadowLayer = glm::vec4(cloudMapping.layerY, 0.0f, 0.0f, 0.0f);
 
     const VkDescriptorSet globalSet = descriptorManager->getGlobalSet(frame);
     const VkDescriptorSet localSet = sets[frame];

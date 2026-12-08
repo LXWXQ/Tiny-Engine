@@ -32,6 +32,16 @@ LightingPass::~LightingPass()
         vkDestroySampler(vulkanDevice.getDevice(), cloudShadowSampler, nullptr);
         cloudShadowSampler = VK_NULL_HANDLE;
     }
+    if (skyDummyStorage != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(vulkanDevice.getDevice(), skyDummyStorage, nullptr);
+        skyDummyStorage = VK_NULL_HANDLE;
+    }
+    if (skyDummyMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(vulkanDevice.getDevice(), skyDummyMemory, nullptr);
+        skyDummyMemory = VK_NULL_HANDLE;
+    }
 }
 
 void LightingPass::init()
@@ -135,6 +145,24 @@ void LightingPass::init()
     if (vkCreateSampler(vulkanDevice.getDevice(), &samplerInfo, nullptr, &cloudShadowSampler) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: 云影采样器创建失败");
 
+    // A27：占位 SSBO，见头文件里的说明。
+    VkBufferCreateInfo dummyInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    dummyInfo.size = 16u;
+    dummyInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    dummyInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(vulkanDevice.getDevice(), &dummyInfo, nullptr, &skyDummyStorage) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: sky dummy buffer creation failed");
+    VkMemoryRequirements dummyRequirements{};
+    vkGetBufferMemoryRequirements(vulkanDevice.getDevice(), skyDummyStorage, &dummyRequirements);
+    VkMemoryAllocateInfo dummyAllocate{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    dummyAllocate.allocationSize = dummyRequirements.size;
+    dummyAllocate.memoryTypeIndex = vulkanDevice.findMemoryType(dummyRequirements.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(vulkanDevice.getDevice(), &dummyAllocate, nullptr, &skyDummyMemory) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: sky dummy memory allocation failed");
+    if (vkBindBufferMemory(vulkanDevice.getDevice(), skyDummyStorage, skyDummyMemory, 0) != VK_SUCCESS)
+        throw std::runtime_error("LightingPass: sky dummy buffer bind failed");
+
     lightingSystem = std::make_unique<LightingSystem>(vulkanDevice, globalSetLayout, skySetLayout);
 }
 
@@ -215,9 +243,15 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             // set 1 一次写两个 binding：0 是体积可见度（可能没有），1 是云影图（可能不画）。
             // 两个都必须写 —— 描述符集里任何被着色器静态使用的 binding 没写过，
             // 在开启验证层时会在 draw 上报「descriptor not updated」。
-            VkDescriptorBufferInfo skyInfo{ resources.skyVisibilityBuffer, 0, VK_WHOLE_SIZE };
+            const VkBuffer skyBuffer = resources.skyVisibilityBuffer != VK_NULL_HANDLE
+                ? resources.skyVisibilityBuffer : skyDummyStorage;
+            VkDescriptorBufferInfo skyInfo{ skyBuffer, 0, VK_WHOLE_SIZE };
+            // 云影不画时，这个 binding 指向一张「永远在 SHADER_READ_ONLY」的图（brdf LUT），
+            // 而不是云影图本身 —— 云影图这一帧没被任何 Pass 声明过，渲染图不会给它做
+            // 布局转换，直接采样会报 InvalidImageLayout。strength=0 时着色器不会真读它。
             VkDescriptorImageInfo cloudShadowInfo{ cloudShadowSampler,
-                renderGraph.getView(resources.cloudShadow[frame]),
+                cloudShadowOn ? renderGraph.getView(resources.cloudShadow[frame])
+                              : renderGraph.getView(resources.brdfLut),
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
             VkWriteDescriptorSet writes[2]{};
@@ -254,19 +288,13 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         // 否则影子整体会平移半格（相机一动就看得出来）。
         if (cloudShadowOn)
         {
-            const EngineSettings& s = frameInfo.settings;
-            const float worldSize = glm::max(s.cloudShadowWorldSize,
-                                             static_cast<float>(kCloudShadowResolution));
-            const float texelWorld = worldSize / static_cast<float>(kCloudShadowResolution);
-            const glm::vec3 cameraPos = glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
-            const bool snap = CloudPass::ShadowSnap();
-            skyPush.cloudShadowMap = glm::vec4(snap ? glm::floor(cameraPos.x / texelWorld) * texelWorld
-                                                    : cameraPos.x,
-                                               snap ? glm::floor(cameraPos.z / texelWorld) * texelWorld
-                                                    : cameraPos.z,
-                                               worldSize,
-                                               CloudPass::ShadowStrength(s));
-            skyPush.cloudShadowLayer.x = s.cloudBaseHeight + s.cloudThickness * 0.5f;
+            // 与 CloudShadowPass 共用同一份映射（CloudPass::ShadowMappingOf），
+            // 不要再在这里重算 center —— A27 第一版就是重算时漏了纹素吸附。
+            const CloudPass::ShadowMapping mapping =
+                CloudPass::ShadowMappingOf(frameInfo.settings, frameInfo.viewMatrix);
+            skyPush.cloudShadowMap = glm::vec4(mapping.center.x, mapping.center.y,
+                                               mapping.worldSize, mapping.strength);
+            skyPush.cloudShadowLayer.x = mapping.layerY;
         }
         // A27 调试：把覆盖度图原样输出，用来判断「没效果」是采样为空还是投影错。
         skyPush.cloudShadowLayer.y = tiny::cvar::Registry::instance().getBool("r.cloud.shadow.debug") ? 1.0f : 0.0f;

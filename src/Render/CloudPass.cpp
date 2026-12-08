@@ -406,6 +406,27 @@ bool CloudPass::ShadowActive(const EngineSettings& s)
            s.cloudSteps > 0 && s.cloudDensity > 0.0f && s.cloudThickness > 0.0f;
 }
 
+// A27/TD-35：云影映射的唯一实现。凡是「把世界点投到云影图」的地方都该调它：
+// 写图的 CloudShadowPass、采样的 lighting.frag、做云遮挡的 godray/sunflare。
+CloudPass::ShadowMapping CloudPass::ShadowMappingOf(const EngineSettings& s, const glm::mat4& viewMatrix)
+{
+    ShadowMapping mapping{};
+    mapping.worldSize = glm::max(s.cloudShadowWorldSize, static_cast<float>(kCloudShadowResolution));
+    mapping.layerY = s.cloudBaseHeight + s.cloudThickness * 0.5f;
+
+    const float texelWorld = mapping.worldSize / static_cast<float>(kCloudShadowResolution);
+    const glm::vec3 cameraPos = glm::vec3(glm::inverse(viewMatrix)[3]);
+    // 中心吸到整数纹素：不吸的话相机每动一点整张图都会重采样，云影会「滑」得像贴图在抖。
+    const bool snap = ShadowSnap();
+    mapping.center.x = snap ? glm::floor(cameraPos.x / texelWorld) * texelWorld : cameraPos.x;
+    mapping.center.y = snap ? glm::floor(cameraPos.z / texelWorld) * texelWorld : cameraPos.z;
+
+    // TD-35：r.cloud.shadow.occlusion 是神光/日盘的独立开关 —— 云影本身关掉时
+    // 神光也就不该吃云遮挡（没有图可读），所以两边共用同一个强度。
+    mapping.strength = ShadowStrength(s);
+    return mapping;
+}
+
 void CloudPass::resize(VkExtent2D /*extent*/)
 {
     // 云自身不持有 resize 相关目标；只要把 set1 的 gbPosition 重新指向新 view。
@@ -491,18 +512,13 @@ void CloudPass::addShadowToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         auto& shadowPass = graph.addGraphicsPass("CloudShadow");
         shadowPass.writeColor(resources.cloudShadow[frame], VK_ATTACHMENT_LOAD_OP_DONT_CARE);
 
-        const float worldSize = glm::max(s.cloudShadowWorldSize, static_cast<float>(kCloudShadowResolution));
-        const float texelWorld = worldSize / static_cast<float>(kCloudShadowResolution);
-        // 中心吸到整数纹素：不吸的话相机每动一点整张图都会重采样，云影会「滑」得像贴图在抖。
-        const glm::vec3 cameraPos = glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
-        const float centerX = glm::floor(cameraPos.x / texelWorld) * texelWorld;
-        const float centerZ = glm::floor(cameraPos.z / texelWorld) * texelWorld;
+        const ShadowMapping mapping = ShadowMappingOf(s, frameInfo.viewMatrix);
 
         CloudPass::ShadowPushConstants shadowPush{};
         shadowPush.params0 = glm::vec4(s.cloudCoverage, s.cloudDensity, s.cloudBaseHeight, s.cloudThickness);
         shadowPush.params1 = glm::vec4(s.cloudSpeed, ShadowExtinction(s),
-                                       static_cast<float>(s.cloudShadowSteps), worldSize);
-        shadowPush.params2 = glm::vec4(timeSeconds, centerX, centerZ, 0.0f);
+                                       static_cast<float>(s.cloudShadowSteps), mapping.worldSize);
+        shadowPush.params2 = glm::vec4(timeSeconds, mapping.center.x, mapping.center.y, 0.0f);
 
         const VkDescriptorSet shadowGlobalSet = descriptorManager->getGlobalSet(frame);
         const VkDescriptorSet shadowLocalSet = sets[frame];

@@ -74,6 +74,19 @@ public:
     static float ShadowExtinction(const struct EngineSettings& settings);
     static bool  ShadowSnap();
 
+    // A27/TD-35：云影图的世界空间映射。CloudShadowPass 写图、lighting.frag 采样、
+    // godray/sunflare 做云遮挡都要用同一份 center/worldSize/layerY —— 三处各算一遍，
+    // 任何一处改了吸附或世界尺寸，云影就会整体错位（A27 第一版就是这样：Lighting 漏了
+    // 纹素吸附，相机一动影子就滑了半格）。
+    struct ShadowMapping
+    {
+        glm::vec2 center{ 0.0f, 0.0f }; // 世界 XZ，已按 ShadowSnap() 吸到整数纹素
+        float worldSize = 0.0f;         // 覆盖的正方形边长（米）
+        float layerY = 0.0f;            // 云层中线高度（米），沿太阳方向投影用
+        float strength = 0.0f;          // 已乘上 r.cloud.shadow.occlusion 的最终强度
+    };
+    static ShadowMapping ShadowMappingOf(const struct EngineSettings& settings, const glm::mat4& viewMatrix);
+
     // A27: 把「写云影覆盖度图」注册进渲染图。由 CloudShadowPass 调用 —— 它注册在
     // Lighting 之前，而云本体的合成留在 Lighting 之后（见 CloudShadowPass 的注释）。
     void addShadowToGraph(RenderGraph& graph, FrameInfo& frameInfo);

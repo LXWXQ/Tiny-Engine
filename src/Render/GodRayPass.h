@@ -40,6 +40,13 @@ public:
         glm::vec4 params0;     // x=intensity y=density z=decay w=weight
         glm::vec4 params1;     // x=threshold y=sampleCount z=maxDistance w=unused
         glm::vec4 color;       // rgb=色调 a=unused
+
+        // TD-35：云遮挡。像素反投影成世界射线，与云层中线平面求交，再按云影图取透射率。
+        // 为什么由神光自己算而不是读 G-Buffer：云不写深度，屏幕上「云后面」的像素
+        // 深度还是天空，深度里根本没有云这个信息（这正是 TD-35 的成因）。
+        glm::mat4 inverseProjectionView;
+        glm::vec4 cloudShadowMap;   // xy=centerXZ z=worldSize w=strength（0=关）
+        glm::vec4 cloudShadowLayer; // x=云层中线高度 yzw 保留
     };
 
     bool isActive() const { return active; }
@@ -50,6 +57,11 @@ private:
     void createPipeline();
     void updateDescriptor(uint32_t frame);
 
+    // TD-35：云影本帧不画时，set 1 binding 1 指向一张「本 Pass 已经声明读过」的图
+    // （gbDepth），而不是云影图本身 —— 云影图没被任何 Pass 声明，布局还是 UNDEFINED，
+    // 在描述符里声明成 SHADER_READ_ONLY 会被验证层抓到（InvalidImageLayout）。
+    VkImageView cloudShadowFallbackView = VK_NULL_HANDLE;
+
     Device& device;
     RenderGraph& renderGraph;
     RenderResources& resources;
@@ -57,6 +69,8 @@ private:
     DescriptorManager* descriptorManager = nullptr;
 
     VkSampler depthSampler = VK_NULL_HANDLE;
+    // TD-35：云影图是「覆盖率」而不是二值掩码，必须线性过滤，否则云边会一格一格地跳。
+    VkSampler cloudShadowSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> pipeline;

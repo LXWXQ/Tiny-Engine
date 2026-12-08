@@ -49,6 +49,10 @@ public:
         glm::vec4 params0;            // x=intensity y=glow z=flareIntensity w=occlusion(0/1)
         glm::vec4 params1;            // x=ghostCount y=aspect z=sunUV.x w=sunUV.y
         glm::vec4 color;              // rgb=色调 a=太阳是否在相机前方(0/1)
+
+        // TD-35：日盘/光晕的云遮挡，读 A27 的云影覆盖度图（世界空间俯视透射率）。
+        glm::vec4 cloudShadowMap;     // xy=centerXZ z=worldSize w=strength（0=关）
+        glm::vec4 cloudShadowLayer;   // x=云层中线高度
     };
 
     bool isActive() const { return active; }
@@ -59,6 +63,11 @@ private:
     void createPipeline();
     void updateDescriptor(uint32_t frame);
 
+    // TD-35：云影本帧不画时，set 1 binding 1 指向一张「本 Pass 已经声明读过」的图
+    // （gbDepth），而不是云影图本身 —— 云影图没被任何 Pass 声明，布局还是 UNDEFINED，
+    // 在描述符里声明成 SHADER_READ_ONLY 会被验证层抓到（InvalidImageLayout）。
+    VkImageView cloudShadowFallbackView = VK_NULL_HANDLE;
+
     Device& device;
     RenderGraph& renderGraph;
     RenderResources& resources;
@@ -66,6 +75,8 @@ private:
     DescriptorManager* descriptorManager = nullptr;
 
     VkSampler depthSampler = VK_NULL_HANDLE;
+    // TD-35：云影图是连续覆盖率，线性过滤，否则日盘被云吃掉的过程会一格一格跳。
+    VkSampler cloudShadowSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> pipeline;

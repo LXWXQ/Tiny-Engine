@@ -484,6 +484,8 @@ void FirstApp::registerEngineCVars()
 		"A27: 云影消光系数覆盖（每米），-1 = 用场景/配置里的值");
 	registry.registerBool("r.cloud.shadow.snap", true,
 		"A27: 云影中心吸附到整数纹素（关掉可以看到云影随相机滑动）");
+	registry.registerBool("r.cloud.shadow.occlusion", true,
+		"TD-35: 神光/日盘吃云遮挡（读同一张云影图；关掉 = A18 原始行为，用来 A/B）");
     registry.registerBool("r.p7.skyOcclusion", false, "P7-2 探针：光照采样天光可见度体积（缺省关，与旧版逐像素一致）");
     registry.registerFloat("r.p7.skyOcclusionStrength", 1.0f, 0.0f, 1.0f, "P7-2 探针：可见度对环境的压制强度");
     // 决策 163：可见度体积的输入源。0 = 内置装配体（缺省，金标稳定），1 = 从场景收集三角形。

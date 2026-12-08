@@ -46,6 +46,28 @@ ReflectionPass::~ReflectionPass()
         vkDestroySampler(device.getDevice(), colorSampler, nullptr);
     if (gbufferSampler != VK_NULL_HANDLE)
         vkDestroySampler(device.getDevice(), gbufferSampler, nullptr);
+
+    // TD-35：set 1 的占位资源（见 createLightingSkyDescriptors）。
+    if (lightingSkyPool != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorPool(device.getDevice(), lightingSkyPool, nullptr);
+        lightingSkyPool = VK_NULL_HANDLE;
+    }
+    if (lightingSkySetLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorSetLayout(device.getDevice(), lightingSkySetLayout, nullptr);
+        lightingSkySetLayout = VK_NULL_HANDLE;
+    }
+    if (lightingSkyDummyStorage != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device.getDevice(), lightingSkyDummyStorage, nullptr);
+        lightingSkyDummyStorage = VK_NULL_HANDLE;
+    }
+    if (lightingSkyDummyMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device.getDevice(), lightingSkyDummyMemory, nullptr);
+        lightingSkyDummyMemory = VK_NULL_HANDLE;
+    }
 }
 
 void ReflectionPass::init()
@@ -78,11 +100,70 @@ void ReflectionPass::init()
     if (vkCreateSampler(device.getDevice(), &samplerInfo, nullptr, &gbufferSampler) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: gbuffer sampler creation failed");
 
-    lightingSystem = std::make_unique<LightingSystem>(device, globalSetLayout);
+    createLightingSkyDescriptors();
+    lightingSystem = std::make_unique<LightingSystem>(device, globalSetLayout, lightingSkySetLayout);
 
     std::cout << "[Reflection] planar reflection initialized | extent="
               << currentExtent.width << "x" << currentExtent.height << "\n";
     loggedInit = true;
+}
+
+void ReflectionPass::createLightingSkyDescriptors()
+{
+    // 16 字节的占位 SSBO：set 1 binding 0 必须在任何时刻都是有效缓冲，
+    // 否则 vkUpdateDescriptorSets 会报 VUID-VkDescriptorBufferInfo-buffer-02998。
+    VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bufferInfo.size = 16u;
+    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device.getDevice(), &bufferInfo, nullptr, &lightingSkyDummyStorage) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: sky dummy buffer creation failed");
+
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device.getDevice(), lightingSkyDummyStorage, &requirements);
+    VkMemoryAllocateInfo allocInfo{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    allocInfo.allocationSize = requirements.size;
+    allocInfo.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(device.getDevice(), &allocInfo, nullptr, &lightingSkyDummyMemory) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: sky dummy memory allocation failed");
+    if (vkBindBufferMemory(device.getDevice(), lightingSkyDummyStorage, lightingSkyDummyMemory, 0) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: sky dummy buffer bind failed");
+
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    layoutInfo.bindingCount = 2;
+    layoutInfo.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(device.getDevice(), &layoutInfo, nullptr, &lightingSkySetLayout) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: lighting sky set layout failed");
+
+    VkDescriptorPoolSize poolSizes[2]{};
+    poolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
+    poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
+    VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    poolInfo.maxSets = kFramesInFlight;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = poolSizes;
+    if (vkCreateDescriptorPool(device.getDevice(), &poolInfo, nullptr, &lightingSkyPool) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: lighting sky pool failed");
+
+    std::array<VkDescriptorSetLayout, kFramesInFlight> layouts{};
+    layouts.fill(lightingSkySetLayout);
+    VkDescriptorSetAllocateInfo allocate{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    allocate.descriptorPool = lightingSkyPool;
+    allocate.descriptorSetCount = kFramesInFlight;
+    allocate.pSetLayouts = layouts.data();
+    if (vkAllocateDescriptorSets(device.getDevice(), &allocate, lightingSkySets.data()) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: lighting sky sets failed");
 }
 
 void ReflectionPass::createTextures(VkExtent2D extent)
@@ -492,6 +573,35 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         } reflectionPush;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(reflectionPush), &reflectionPush);
+
+        // TD-35：把 set 1 补齐并绑定。内容是占位值（上面 push 已把两条分支关掉），
+        // 目的只是让管线布局与 lighting.frag 的静态声明一致。
+        VkDescriptorSet skySet = lightingSkySets[frame];
+        if (skySet != VK_NULL_HANDLE)
+        {
+            VkDescriptorBufferInfo bufferInfo{ lightingSkyDummyStorage, 0, VK_WHOLE_SIZE };
+            VkDescriptorImageInfo imageInfo{ gbufferSampler,
+                renderGraph.getView(resources.cloudShadow[frame]),
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+
+            VkWriteDescriptorSet writes[2]{};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet = skySet;
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[0].pBufferInfo = &bufferInfo;
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet = skySet;
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[1].pImageInfo = &imageInfo;
+            vkUpdateDescriptorSets(device.getDevice(), 2, writes, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
+        }
+
         lightingSystem->render(cmd, frameInfo);
     });
 

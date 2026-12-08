@@ -47,6 +47,12 @@ private:
     // 线性过滤 + clamp，云影边缘本来就要柔，nearest 会在移动时一格一格跳。
     VkSampler cloudShadowSampler = VK_NULL_HANDLE;
 
+    // A27：体积缺席时给 set 1 binding 0 一个合法句柄（16 字节占位 SSBO）。
+    // 直接写 VK_NULL_HANDLE 会让 vkUpdateDescriptorSets 触发
+    // VUID-VkDescriptorBufferInfo-buffer-02998。
+    VkBuffer skyDummyStorage = VK_NULL_HANDLE;
+    VkDeviceMemory skyDummyMemory = VK_NULL_HANDLE;
+
 
     std::unique_ptr<LightingSystem> lightingSystem;
 };

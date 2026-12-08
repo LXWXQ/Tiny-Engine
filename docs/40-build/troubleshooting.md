@@ -4,8 +4,8 @@ title: 构建与运行故障排查
 type: build
 scope: 空（症状 -> 原因 -> 修法）
 read-when: 构建失败、启动失败、或回归莫名失败时
-size: ~200 行
-updated: 2026-11-13
+size: ~164 行
+updated: 2026-12-08
 ---
 
 # 故障排查
@@ -142,6 +142,17 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 ```
 
 `Validate.ps1` 自己也会改写它们，所以提交前务必确认这两个文件不在 `git status` 里。
+
+
+### 4.6 加了 `--cloud-demo` 的截图「改了 `--camera` 却没变化」
+
+先看日志里有没有 `[Cloud] demo scene ready`：`--cloud-demo` 会自己设相机（`src/Core/Application.cpp:1412-1442`，`(0,35,80)` / yaw 180），而这段跑在 `--camera` 覆盖（`src/Core/Application.cpp:378-383`）**之后**，所以两个开关同时给时 `--camera` 完全不生效。实测两组机位 `mean|d|=0.007`（等于没改），不带 `--cloud-demo` 时 yaw 0 vs 180 差 31.955。
+- 要固定机位又要有云：`--sun-demo --cloud-demo` 后不要再指望 `--camera`，改用「同一组开关连续跑两次、只翻一个 CVar」的对照法。
+
+### 4.7 神光/日盘「开着但画面没有任何变化」——先确认太阳在画内
+
+`GodRayPass::addToGraph` 有三道早退（`src/Render/GodRayPass.cpp:169-232`）：`r.render.noGodRays` 或 intensity ≤ 0、`inFront < 0.5`（太阳在相机背后）、**`sunUV ∉ [0,1]`（太阳出画）**。太阳出画时连 `[GodRay] first draw | ... sunUV=(..) inFront=1` 这行日志都不打，很容易被误判成「着色器没生效」。用 `--sun-demo` 起一个保证太阳入画的场景再调；`r.godray.intensity` 合法范围 [0,4]，超范围会被顶掉并退出码 2。
+
 
 ## 5. 排查顺序（推荐）
 

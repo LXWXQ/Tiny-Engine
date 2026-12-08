@@ -4,8 +4,8 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~3775 行
-updated: 2026-12-01
+size: ~7373 行
+updated: 2026-12-08
 ---
 
 # 关键设计决策
@@ -7350,3 +7350,23 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - 没登记 p9 effect 金标：showcase 场景没有 `scene.clouds` 组件（`--cloud-demo` 是 CLI 演示开关，不写进场景），on/off 会渲成两张一模一样的图——正是决策 176 批评过的「有金标不等于金标在测东西」。等有开云的场景再补一对。
 
 **验证边界（本轮最大教训）**：headless 截图里 `--scene` 探针场景（`p6-2m` / `m136-b-sphere1000`）的 G-buffer 法线恒为 0，`lighting.frag` 的 `if (length(N) < 0.1) { outColor = vec4(albedo, 1.0); return; }` 把几何像素全部吃掉，**Lit 主路径一个像素都没跑过**（探针：把该判断改 `if (false)` 并把末行改红色常量，红色覆盖率与绿色提前返回的覆盖率完全相等，都是 0.383）。在这类场景上测 A27 永远得到 0 差异——本轮一度据此误判「云影没生效」，后来换到 showcase（法线正常）才看到真实读数。已记 tech-debt #37：**在 Lit 分支里的任何效果，先在 normals 视图确认法线非空再谈 A/B**。
+
+## 决策 179：TD-35 收尾——云遮挡下沉到「谁吃云影」的消费方，而不是改云影强度
+
+**背景**：决策 178 的云影只作用于 `LightingPass` 的直射与天光；A18 的神光仍是二值天空掩码，太阳钻进云里不会变弱（TD-35）。A27 那轮已把覆盖度图与参数写进 `CloudPass::ShadowMappingOf()`，本轮只差接上消费者。
+
+**做法**：
+- 先纠正语义。`CloudPass::ShadowMappingOf()` 原本写 `mapping.strength = occlusion ? ShadowStrength(s) : 0.0f`，于是 `r.cloud.shadow.occlusion=false` 会**连带清零地面云影（A27）**——一个调试开关悄悄关掉另一个特性。改成无条件给 `mapping.strength`，「吃不吃云遮挡」下沉到消费方：`GodRayPass` 里 `cloudShadowOn = occlusionOn && mapping.strength > 1e-4 && CloudPass::ShadowActive(s)`，push 时取 `cloudShadowOn ? mapping.strength : 0.0f`；`SunFlarePass` 同法（`cloudOcclusion`）。
+- `shaders/godray.frag` / `shaders/sunflare.frag`：set=1 加 `cloudShadowTex`（binding 3）与 `CloudShadowUbo`（binding 4），按世界坐标换算采样，乘到 `accum` 与日盘/光晕项上。
+- 失效路径要显式给哑元：Pass 不注册时 `GodRayPass` / `SunFlarePass` 把**深度图**当 `cloudShadowFallbackView` 绑上去，且必须在 `addToGraph` 里先按「本帧有没有云影」定好 fallback 再调 `updateDescriptor(frame)`——否则 `prepareFrame` 那一遍写进去的是还没过渡到 `SHADER_READ_ONLY_OPTIMAL` 的云影图（修前 showcase 每帧 62 条 `UNASSIGNED-CoreValidation-DrawState-InvalidImageLayout`）。
+- 另外两处 VUID 是一路逼出来的：`ReflectionPass` 里那套第二份 `LightingSystem` 必须跟着走 set=1 的两绑定布局（`VUID-VkGraphicsPipelineCreateInfo-layout-07988`）；`LightingPass` 在可见度体积为空时也要写 16 字节哑元 SSBO，不能给 `VK_NULL_HANDLE`（`VUID-VkDescriptorBufferInfo-buffer-02998`）。
+
+**读数**：
+- 因果（最要紧的一条）：`--sun-demo --cloud-demo`、`r.cloud.shadow.strength=1.0` 固定，`extinction=0.0` 时 occlusion 开关 `mean|d|=0.008`（等于没有效果）；`extinction=4.0` 时 `mean|d|=0.452`、`max=60.3`、`px>2=2.68%`、`px>8=1.42%`，暗化集中在第 115-263 行（天空/光柱带 `+3.28`）。效果确实由云影图密度驱动，不是换个开关画面就变。
+- 语义分离：`A_occOff` vs `C_shadowOff`（`--set r.cloud.shadow=false`）`mean|d|=4.294`、`px>8=9.41%`，行剖面 `+25.8` 全落在第 900-1080 行（地面）→ A27 不受 occlusion 影响；纯 occlusion 影响 `mean|d|=0.102`、`px>8=0.35%`。
+- 金标：`p9-showcase` PASS（`mean_diff=1.41`、`over8=0.007%`）、`p6-2m-plain` PASS（0 像素漂移）。全量仍 22/26，4 个 p7 是 `CAPTURE-FAIL`（VMA「Some allocations were not freed」断言，`git stash` 掉本轮改动后单跑 `p7-visibility-x` 同样失败 → 既有问题）。
+- 验证层：上面每一次跑法 `[Validation] errors=0 warnings=0`。
+
+**没做到（已写进 known-limits）**：A18 判据「太阳在云后亮度下降 ≥ 30%」在这套 demo 场景里演示不出来——`--sun-demo` 的视线恰好落在 0.55 云量的晴空缺口，太阳心 0-200px 环带开关前后完全一致（`+0.00%`），只有 200-900px 的环带变化（`+1.29%` / `+0.52%`）。要真演示得有个「云在日盘正前方」的场景，或给 `scene.clouds` 加一个「确定性厚云洞」的测试补贴。
+
+**顺带记下的两个坑**（写进 troubleshooting）：`--cloud-demo` 会在 `--camera` 之后覆盖相机（`src/Core/Application.cpp:1412-1442` 对比 `:378-383`），带它做机位对照等于没改机位（实测两组机位 `mean|d|=0.007`）；`GodRayPass::addToGraph` 的「太阳出画」早退（`src/Render/GodRayPass.cpp:169-232`）**不打任何日志**，很容易被当成「着色器没生效」。

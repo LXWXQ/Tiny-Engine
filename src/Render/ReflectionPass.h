@@ -64,6 +64,10 @@ private:
     void createTextures(VkExtent2D extent);
     void createUniformBuffers();
     void destroyUniformBuffers();
+    // TD-35：平面反射的第二遍 Lighting 与主通道共用同一份 lighting.frag，
+    // 而该 shader 静态声明了 set 1（天光可见度 + 云影图）。只建 set 0 会在
+    // 管线创建时触发 VUID-VkGraphicsPipelineCreateInfo-layout-07988。
+    void createLightingSkyDescriptors();
 
     Device& device;
     RenderGraph& renderGraph;
@@ -84,6 +88,15 @@ private:
     std::array<void*, kFramesInFlight> uboMapped{};
 
     std::array<VkDescriptorSet, kFramesInFlight> reflectionSets{};
+
+    // TD-35：set 1 的两个 binding 只为让管线布局与 shader 对齐（见上面的说明）。
+    // 反射通道永远推 skyEnable=0 / cloudStrength=0，两条分支都不进，
+    // 所以这里绑的是占位数据，不是反射相机视角下的真实可见度。
+    VkDescriptorSetLayout lightingSkySetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool lightingSkyPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFramesInFlight> lightingSkySets{};
+    VkBuffer lightingSkyDummyStorage = VK_NULL_HANDLE;
+    VkDeviceMemory lightingSkyDummyMemory = VK_NULL_HANDLE;
     VkSampler colorSampler = VK_NULL_HANDLE;
     VkSampler gbufferSampler = VK_NULL_HANDLE;
 
