@@ -59,8 +59,15 @@ private:
         float whiteTemp;    // 色温（开尔文）
         float whiteTint;    // 绿-洋红偏色
         float debugView;    // B1：> 0.5 时改成输出调试通道（1=深度）
+        // A22：水下与焦散。全部在这里算，不动 Lighting 的 push（那边正好 64 B）。
+        float underwater;      // > 0.5 时做整帧水下偏青 + 折射扰动 + 焦散
+        float waterLevel;      // 世界 y 的水面高度
+        float waterBendScale;  // 屏幕扰动幅度（0 = 不扰动）
+        float waterCaustic;    // 焦散强度（0 = 关）
+        float waterTime;       // 秒；只用来让焦散条纹流动
+        float waterCausticScale; // 焦散条纹密度（纹素/世界单映射后的屏幕尺度）
     };
-    static_assert(sizeof(PresentPush) == 64,
+    static_assert(sizeof(PresentPush) == 88,
         "PresentPush must match present.frag/present_no_bloom.frag");
 
     void createDescriptorLayout();
@@ -93,6 +100,9 @@ private:
     // 编辑器模式下 ImGui 由 UiCompositePass 绘制。
     bool renderImGui = true;
     bool motionBlurMatrix = false;
+    // A22：焦散条纹的相位。按帧累加固定步长而不是读时钟，
+    // 这样同一份场景在 --selftest 下截出来的图是确定的。
+    float waterTime = 0.0f;
 
     // 每个 frame slot 上一次写进描述符的颜色视图；置换开关切换时靠它决定要不要重写。
     std::array<VkImageView, kFramesInFlight> boundColorViews{};

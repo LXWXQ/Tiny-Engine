@@ -4,7 +4,7 @@ title: 关键设计决策与取舍
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~7373 行
+size: ~7398 行
 updated: 2026-12-08
 ---
 
@@ -7370,3 +7370,29 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 **没做到（已写进 known-limits）**：A18 判据「太阳在云后亮度下降 ≥ 30%」在这套 demo 场景里演示不出来——`--sun-demo` 的视线恰好落在 0.55 云量的晴空缺口，太阳心 0-200px 环带开关前后完全一致（`+0.00%`），只有 200-900px 的环带变化（`+1.29%` / `+0.52%`）。要真演示得有个「云在日盘正前方」的场景，或给 `scene.clouds` 加一个「确定性厚云洞」的测试补贴。
 
 **顺带记下的两个坑**（写进 troubleshooting）：`--cloud-demo` 会在 `--camera` 之后覆盖相机（`src/Core/Application.cpp:1412-1442` 对比 `:378-383`），带它做机位对照等于没改机位（实测两组机位 `mean|d|=0.007`）；`GodRayPass::addToGraph` 的「太阳出画」早退（`src/Render/GodRayPass.cpp:169-232`）**不打任何日志**，很容易被当成「着色器没生效」。
+
+## 决策 180：A22 水下与焦散——放在 Present 后处理里，而不是改水面 shader
+
+**背景**：A22 的任务卡原先把落点写在 `shaders/water.frag` + `src/Render/WaterPass.cpp`。但 `water.frag` 只画水面这一片，输出只覆盖水面自己的像素；「水下相机整帧偏青」要改写的是水面**以下**的所有像素（地形、物体、雾），在 `water.frag` 里做不到，除非把水下几何再画一遍。
+
+**做法**：
+- 数据通路：`scene.water` 扩 `underwater`（默认 `true` = 按相机高度自动）/`bendScale`/`causticStrength` → `EngineSettings.waterUnderwaterMode`（`-1` 自动 / `0` 强制关 / `1` 强制开）/`waterBendScale`/`waterCausticStrength` → `EngineConfig` 存 `underwaterMode`/`bendScale`/`causticStrength` → `scene.water` 面板三条属性。
+- 落点改成 `shaders/present.frag` + `shaders/present_no_bloom.frag` + `src/Render/PresentPass.cpp`：`PresentPush` 从 64 字节扩到 88（`static_assert` 同步改），加 `underwater`/`waterLevel`/`waterBendScale`/`waterCaustic`/`waterTime`/`waterCausticScale`。选 Present 的理由：它是唯一能「整帧改写」的 Pass，而且已经绑了 `worldPosTex` / `normalTex`，够算吸收与焦散；`Lighting` 的 push 正好 64 字节，动它要连带改 sky / reflection / pathtrace 四条管线。
+- 三段效果：① 折射扰动 = 两个错相正弦波纹推屏幕 UV（幅度 `bendScale × 0.0016`）；② 分通道吸收 = `exp(-depthBelow × vec3(0.36, 0.115, 0.062))`，`depthBelow` 由 `worldPos.y` 与 `waterLevel` 算；③ 焦散 = 世界 xz 上两层错相正弦网 `pow(…, 5)`，只打朝上表面（`normal.y > 0.45`），乘深度衰减与距离淡出。
+- 远处焦散必须抗锯齿：`fwidth(causticUV)` 超过一个像素就淡出。第一版没有它，4km 外的地面被 10609 个高频亮斑糊满。
+- 自动判定的守卫要和 `WaterPass::addToGraph` 一致：`waterEnabled` + 场景有地形/体素 + 相机低于水面 2 cm。第一版漏了地形守卫，p5/p8 的 helmet 机位（y=1、场景里根本没有水面）被整帧染成水下，两条金标 mean 3.2 → 补守卫后逐像素 0 漂移。
+- CVar：`r.water.underwater`（-1/0/1）、`r.water.bend`、`r.water.caustic`，-1 = 跟场景，用来 A/B。
+- 相位用固定步长累加（每帧 +0.05 s）而不是读墙钟：`--selftest` 截图必须可复现。
+
+**读数**：
+- 水下开/关（showcase，`--camera 0,1.2,-14,0,0`，`--set r.water.underwater=0/1`）：整帧 `mean 62.71`、`mean|d| 18.28`、`max 248`；蓝青偏移（B-R）`>8` 的像素 **51.9%**（判据 ≥ 15%）；焦散亮点 10627 像素，近处地面可数条纹远多于 8 条。
+- 自动模式（不传 CVar，同机位 y=1.2 < 2 m）：与强制开 `mean|d|=0.029` —— 自动判定确实生效。
+- 水上（`--camera 0,8,-14,0,0`）：自动 vs 强制关 `mean|d|=0.0127`（0.06% 像素 >2，与引擎既有噪声底同量级）。
+- 验证层：以上每次 `[Validation] errors=0 warnings=0`。
+- 全量金标 `tools\Golden.ps1 -Diff`：`cases=26 passed=22 failed=4 goldens=40 elapsed=1161.3s`；4 个失败全是 p7 的 `CAPTURE-FAIL exit=1`（VMA「Some allocations were not freed」断言，`docs/70-status/known-limits.md` 既有问题），与 A22 之前逐例一致；p9 组与 A22 前同量级（`p9-showcase` mean 0.0381 → 0.0382）。
+
+**放弃了什么**：
+- 没做真实折射几何（水的边界不弯折物体）。真折射要把水下场景渲到独立目标再做投影采样，等于重做一套水下渲染，已登记 tech-debt #38。
+- 焦散不是光子模拟：程序化正弦网只保证「看起来像」，不随物体遮挡与水面波高变化。
+- 吸收放在色调映射之后，物理上应该在光照里做（水面以下物体的 `Lo` 就被介质衰减），但那要改 `Lighting` 的 push 与所有几何着色器。
+- 没做水下体积雾 / 水下声音。

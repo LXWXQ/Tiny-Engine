@@ -229,6 +229,12 @@ void registerSceneComponents(ComponentRegistry& registry)
                                                0.0f, 2.0f, 0.01f, "波浪动画速度"),
             boolProperty<SceneWaterComponent>("planarReflection", "平面反射", &SceneWaterComponent::planarReflection,
                                               "半分辨率镜像反射，远水能映出对岸；关闭后只用环境贴图"),
+            boolProperty<SceneWaterComponent>("underwater", "水下效果", &SceneWaterComponent::underwater,
+                                              "相机低于水平面时整帧偏青 + 折射扰动；关掉只是不做水下后处理"),
+            floatProperty<SceneWaterComponent>("bendScale", "折射扰动", &SceneWaterComponent::bendScale,
+                                               0.0f, 3.0f, 0.05f, "水下时的屏幕扰动幅度；0 = 不扰动"),
+            floatProperty<SceneWaterComponent>("causticStrength", "焦散强度", &SceneWaterComponent::causticStrength,
+                                               0.0f, 2.0f, 0.05f, "水下物体上的焦散条纹；0 = 关"),
         },
         sceneOptions));
 
@@ -422,6 +428,9 @@ void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity set
     water.waveStrength = settings.waterWaveStrength;
     water.waveSpeed = settings.waterWaveSpeed;
     water.planarReflection = settings.waterPlanarReflection;
+    water.underwater = settings.waterUnderwaterMode != 0;
+    water.bendScale = settings.waterBendScale;
+    water.causticStrength = settings.waterCausticStrength;
     registry.emplace<SceneWaterComponent>(settingsEntity, water);
 
     SceneFogComponent fog;
@@ -516,6 +525,9 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
     settings.waterWaveStrength = defaults.waterWaveStrength;
     settings.waterWaveSpeed = defaults.waterWaveSpeed;
     settings.waterPlanarReflection = defaults.waterPlanarReflection;
+    settings.waterUnderwaterMode = -1;
+    settings.waterBendScale = defaults.waterBendScale;
+    settings.waterCausticStrength = defaults.waterCausticStrength;
 
     settings.fogEnabled = false;
     settings.fogStart = defaults.fogStart;
@@ -629,6 +641,9 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.waterWaveStrength = water->waveStrength;
         settings.waterWaveSpeed = water->waveSpeed;
         settings.waterPlanarReflection = water->planarReflection;
+    settings.waterUnderwaterMode = water->underwater ? -1 : 0;
+    settings.waterBendScale = water->bendScale;
+    settings.waterCausticStrength = water->causticStrength;
     }
 
     if (const auto* fog = registry.try_get<SceneFogComponent>(settingsEntity);

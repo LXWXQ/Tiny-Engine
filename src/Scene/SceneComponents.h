@@ -90,6 +90,11 @@ struct SceneWaterComponent
     float waveStrength = 1.0f;
     float waveSpeed = 1.0f;
     bool planarReflection = true;
+    // A22：水下与焦散。underwater 留 true 表示"按相机高度自动判定"，
+    // 只有强制开/关时才需要改；bendScale/causticStrength 为 0 等于关掉该效果。
+    bool underwater = true;
+    float bendScale = 1.0f;
+    float causticStrength = 0.6f;
 };
 
 struct SceneFogComponent

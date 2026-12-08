@@ -338,6 +338,11 @@ struct EngineSettings
 	// C1：半分辨率平面反射。关闭后水面回退到仅环境贴图反射，
 	// 方便 A/B 和低配机器省掉第二遍几何+光照。
 	bool  waterPlanarReflection = true;
+	// A22：水下与焦散。-1 = 按相机高度自动判定（cameraPos.y < waterLevel 就算水下），
+	// 0/1 是强制关/开，用来做 A/B 与金标。
+	int   waterUnderwaterMode = -1;
+	float waterBendScale = 1.0f;
+	float waterCausticStrength = 0.6f;
 
 	// B：全场景距离雾（空气透视）。远处地形/水面/玻璃一起淡出到环境图
 	// 的地平线颜色，解决 4km 水面只剩一块硬切镜面、远山边界过锐的问题。

@@ -1,8 +1,10 @@
 #include "Core/CVar.h"
 #include "RHI/RenderGraphBlackboard.h"
 #include "Render/FramePayloads.h"
+#include "Scene/SceneComponents.h"
 #include "PresentPass.h"
 #include "AssetPaths.h"
+#include <algorithm>
 #include <stdexcept>
 
 PresentPass::PresentPass(Device& device, Swapchain& swapchain, RenderGraph& graph,
@@ -294,6 +296,32 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     // 不需要 present 侧介入；Normals/AO 还没接进 shader，见 tech-debt。
     // B1：整数值直接传给着色器，1=Depth 2=Depth(旧口径) 3=Normals
     push.debugView = static_cast<float>(gradeRegistry.getInt("r.debug.view"));
+
+    // A22：水下与焦散。三个 CVar 取 -1 时跟场景（settings），0/正数是强制值，
+    // 这样 --set r.water.* 能做 A/B 而不必改场景文件。
+    // 水下判定用相机世界高度：低于水面 2 cm 才算水下，避免贴着水面抖。
+    const int underwaterCvar = gradeRegistry.getInt("r.water.underwater");
+    const float bendCvar = gradeRegistry.getFloat("r.water.bend");
+    const float causticCvar = gradeRegistry.getFloat("r.water.caustic");
+    glm::vec3 waterCameraPos = glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
+    if (frameInfo.cameraTransform != nullptr)
+        waterCameraPos = frameInfo.cameraTransform->getTranslation();
+    // 自动判定要「真的画了水面」才有意义：WaterPass 的守卫是 waterEnabled + 有地形/体素，
+    // 没有它，任何相机低于 2m 的探针场景（p5/p8 的 helmet 机位 y=1）都会被整帧染成水下。
+    const bool hasTerrain =
+        frameInfo.registry.view<TerrainComponent>().size() > 0 ||
+        frameInfo.registry.view<VoxelChunkComponent>().size() > 0;
+    const bool waterPresent = frameInfo.settings.waterEnabled && hasTerrain;
+    const bool autoUnderwater =
+        waterPresent && waterCameraPos.y < frameInfo.settings.waterLevel - 0.02f;
+    push.underwater = (underwaterCvar > 0 || (underwaterCvar < 0 && autoUnderwater)) ? 1.0f : 0.0f;
+    push.waterLevel = frameInfo.settings.waterLevel;
+    push.waterBendScale = std::max(bendCvar < 0.0f ? frameInfo.settings.waterBendScale : bendCvar, 0.0f);
+    push.waterCaustic = std::max(causticCvar < 0.0f ? frameInfo.settings.waterCausticStrength : causticCvar, 0.0f);
+    // 固定步长推进相位：不读墙钟，--selftest 截图才可复现。
+    waterTime += 0.05f;
+    push.waterTime = waterTime;
+    push.waterCausticScale = 5.0f;
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

@@ -166,13 +166,13 @@ updated: 2026-12-08
 | 字段 | 内容 |
 |---|---|
 | 目标 | 水下相机色偏 + 水面焦散条纹 + 折射 |
-| 落点 | `shaders/water.frag`、`src/Render/WaterPass.cpp`、`scene.water` 扩 3 字段 |
-| 数据通路 | water 组件新增 `underwater/bendScale/causticStrength` |
+| 落点 | `shaders/present.frag` + `shaders/present_no_bloom.frag` + `src/Render/PresentPass.cpp`（**不是** `shaders/water.frag`：水面那片管不到水下的整帧，见决策 180） |
+| 数据通路 | `scene.water` 扩 `underwater/bendScale/causticStrength` → `EngineSettings.waterUnderwaterMode/waterBendScale/waterCausticStrength` → `PresentPush`（64 → 88 B）；`r.water.underwater/bend/caustic` 三个 CVar（-1 = 跟场景） |
 | 验收判据 | 水下相机整帧偏青 ≥ 15%；焦散条纹可数（≥ 8 条） |
 | 金标用例 | B19 |
 | 依赖 | 无 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 2026-12-08 完成（决策 180）。读数：整帧蓝青偏移 `>8` 的像素 **51.9%**（判据 ≥15%）、焦散亮点 10627 像素（近处条纹数远多于 8 条）；自动判定只在水面真的被画出来时生效（`waterEnabled` + 有地形/体素 + 相机低于水面 2 cm）。全量金标 `cases=26 passed=22 failed=4`（4 个失败是既有 p7 `CAPTURE-FAIL`；`p9-showcase` mean 0.0381 → 0.0382） |
 
 #### A27 云影投射
 
@@ -640,7 +640,7 @@ updated: 2026-12-08
 | A17 | W1 | 待开工 | — | — |
 | A18 | W1 | ✅ | 决策 176/177 | `GodRayPass` + `shaders/godray.frag`（`r.godray.*`） |
 | A19 | W1 | 待开工 | — | — |
-| A22 | W1 | 待开工 | — | — |
+| A22 | W1 | ✅ | 决策 180 | `PresentPass` + `present(_no_bloom).frag`（`r.water.*`） |
 | A27 | W1 | 待开工 | — | — |
 | A24 | W1 | 待开工 | — | — |
 | A25 | W1 | 待开工 | — | — |

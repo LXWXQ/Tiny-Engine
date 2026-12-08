@@ -122,6 +122,10 @@ namespace
 		water["waveStrength"] = s.waterWaveStrength;
 		water["waveSpeed"] = s.waterWaveSpeed;
 		water["planarReflection"] = s.waterPlanarReflection;
+		// A22: underwater mode (-1 = auto by camera height), bend and caustic strength.
+		water["underwaterMode"] = s.waterUnderwaterMode;
+		water["bendScale"] = s.waterBendScale;
+		water["causticStrength"] = s.waterCausticStrength;
 		j["water"] = std::move(water);
 
 		// F6-01：SSR 从 planned 正式升级为真实功能。
@@ -253,6 +257,9 @@ namespace
 			out.waterWaveStrength = read(n, "waveStrength", out.waterWaveStrength, warnings);
 			out.waterWaveSpeed = read(n, "waveSpeed", out.waterWaveSpeed, warnings);
 			out.waterPlanarReflection = read(n, "planarReflection", out.waterPlanarReflection, warnings);
+			out.waterUnderwaterMode = read(n, "underwaterMode", out.waterUnderwaterMode, warnings);
+			out.waterBendScale = read(n, "bendScale", out.waterBendScale, warnings);
+			out.waterCausticStrength = read(n, "causticStrength", out.waterCausticStrength, warnings);
 		}
 
 		if (j.contains("fog") && j["fog"].is_object())

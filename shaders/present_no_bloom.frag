@@ -42,6 +42,14 @@ layout(push_constant) uniform Push {
     float whiteTemp;        // 色温 K，6500 = 中性
     float whiteTint;        // -1..1，正值偏品红
     float debugView;        // 0=Lit 1=深度 2=不做色调映射（B1 显示模式）
+
+    // A22：水下与焦散（全部在 present 里算，不动 Lighting 的 push）。
+    float underwater;      // > 0.5 时做整帧水下处理
+    float waterLevel;      // 水面世界 y
+    float waterBendScale;  // 折射扰动幅度
+    float waterCaustic;    // 焦散强度
+    float waterTime;       // 秒，驱动波纹/焦散流动
+    float waterCausticScale; // 焦散条纹密度
 } pc;
 
 const int MOTION_BLUR_SAMPLES = 32;
@@ -170,6 +178,52 @@ vec3 GradeHdr(vec3 hdrColor, vec2 uv)
     return pow(color, vec3(1.0 / pc.gamma));
 }
 
+// A22：水下——三段叠加：折射扰动 → 分通道吸收 → 焦散条纹。
+// 全部放在 GradeHdr 之后：水面几何已经把折射后的场景合成好了，
+// 这里只把整帧当作"穿过水介质"重新染一遍，不动光照通路（不改 Lighting 的 64 B push）。
+float CausticPattern(vec2 p, float t)
+{
+    // 两层错相的正弦网：交点收成亮线，就是经典的网状焦散。
+    float a = sin(p.x + sin(p.y * 1.7 + t * 1.1) * 1.9 + t * 0.9);
+    float b = sin(p.y * 1.13 + sin(p.x * 1.31 - t * 0.8) * 1.7 - t * 1.2);
+    return pow(max((a + b) * 0.5, 0.0), 5.0);
+}
+
+vec3 GradeSceneAt(vec2 uv)
+{
+    return GradeHdr(SampleScene(uv) * pc.exposure, uv);
+}
+
+vec3 ApplyUnderwater(vec3 color, vec2 uv)
+{
+    // 1) 折射扰动：两个频率错相的波纹，幅度按 bendScale 缩放。
+    vec2 wobble = vec2(
+        sin(uv.y * 42.0 + pc.waterTime * 1.7) + 0.5 * sin(uv.y * 91.0 - pc.waterTime * 2.3),
+        cos(uv.x * 37.0 - pc.waterTime * 1.3) + 0.5 * cos(uv.x * 83.0 + pc.waterTime * 1.9));
+    color = GradeSceneAt(clamp(uv + wobble * (0.0016 * pc.waterBendScale), vec2(0.0), vec2(1.0)));
+
+    // 2) 分通道吸收：按"水面到该像素"的垂直距离衰减，红光最快 → 整体偏青。
+    vec4 worldSample = texture(worldPosTex, uv);
+    float depthBelow = clamp(pc.waterLevel - worldSample.y, 0.0, 20.0);
+    color *= exp(-depthBelow * vec3(0.36, 0.115, 0.062));
+
+    // 3) 焦散：只打朝上的表面，越深越散、越弱。
+    // 远处条纹已经细到一个像素以下，按屏幕空间导数淡掉，否则整片地面会起摩尔纹；
+    // 再叠一个距离淡出，避免 4km 外的地面被高频条纹糊满。
+    vec3 normal = texture(normalTex, uv).xyz;
+    float facingUp = smoothstep(0.45, 0.9, normal.y);
+    float belowSurface = step(worldSample.y, pc.waterLevel);
+    vec2 causticUV = worldSample.xz * pc.waterCausticScale +
+        vec2(pc.waterTime * 0.35, pc.waterTime * -0.22);
+    float texelSpan = length(fwidth(causticUV));
+    float caustic = CausticPattern(causticUV, pc.waterTime);
+    caustic = mix(0.0, caustic, clamp(1.0 - texelSpan * 0.6, 0.0, 1.0));
+    float distanceFade = exp(-length(worldSample.xyz - ubo.cameraPos.xyz) * 0.0022);
+    color += vec3(0.55, 0.9, 1.0) * caustic * pc.waterCaustic * facingUp * belowSurface
+        * exp(-depthBelow * 0.12) * distanceFade;
+    return color;
+}
+
 void main()
 {
     vec3 hdr;
@@ -223,5 +277,9 @@ void main()
 
     // A3：白平衡 -> 色调映射（ACES/AgX/Reinhard/Linear）-> 饱和度/对比度 -> gamma。
     vec3 color = GradeHdr(hdr * pc.exposure, inUV);
+    // A22：水下与焦散。放在分级之后，颜色已经是显示空间，直接乘吸收/加焦散就够。
+    if (pc.underwater > 0.5)
+        color = ApplyUnderwater(color, inUV);
+
     outColor = vec4(color, 1.0);
 }

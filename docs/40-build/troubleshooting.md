@@ -154,6 +154,12 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 `GodRayPass::addToGraph` 有三道早退（`src/Render/GodRayPass.cpp:169-232`）：`r.render.noGodRays` 或 intensity ≤ 0、`inFront < 0.5`（太阳在相机背后）、**`sunUV ∉ [0,1]`（太阳出画）**。太阳出画时连 `[GodRay] first draw | ... sunUV=(..) inFront=1` 这行日志都不打，很容易被误判成「着色器没生效」。用 `--sun-demo` 起一个保证太阳入画的场景再调；`r.godray.intensity` 合法范围 [0,4]，超范围会被顶掉并退出码 2。
 
 
+### 4.8 「改了代码/着色器但画面完全没变」的三个常见原因
+
+- **`LNK1168: 无法打开 Debug\TinyEngine.exe 进行写入`**：上一次的引擎进程还活着（截图忘了带 `--selftest`、或手动开过一次窗口），链接器写不进 exe，跑的还是旧二进制。`Get-Process TinyEngine,TinyEditor | Stop-Process -Force` 再编。
+- **着色器编译失败仍留下旧 `.spv`**：`cmake --build` 打 `FAILED: shaders/present.frag.spv` 时，上一版 spv 原地不动。只 grep `error` 不看 `FAILED`，就会拿旧着色器截图，得出「改动没效果」的结论（本轮踩了两次）。另外 `present*.frag` 里**没有** `saturate()`（HLSL/Unity 习惯），要用 `clamp(x, 0.0, 1.0)`。
+- **裸 PowerShell 里 `cmake --build` 报 `C1083 无法打开 stddef.h`**：`INCLUDE` 等 MSVC 环境变量没设。用 `cmd /c ""%VS%\VC\Auxiliary\Build\vcvars64.bat" && cmake --build build-ninja --config Debug"`。
+
 ## 5. 排查顺序（推荐）
 
 1. `--build-info` 确认二进制里到底编译进了什么；
