@@ -18,6 +18,7 @@ updated: 2026-12-01
 | [doc-template](doc-template.md) | 新文档长什么样 | 新建文档时直接复制 |
 | [doc-map](doc-map.md) | 某个源文件对应哪几篇文档 | **改代码前必查** |
 | [reading-paths](reading-paths.md) | 本次任务最小阅读集 | **新会话第一步** |
+| [git-push-setup](git-push-setup.md) | push 报认证失败时怎么配 token / SSH key | 换机器或第一次推 |
 
 ## 为什么不合并成一篇
 

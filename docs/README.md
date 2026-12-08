@@ -62,7 +62,8 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── doc-rules.md               文档管理规则（详细版）
     │   ├── doc-template.md            新文档模板
     │   ├── doc-map.md                 代码 <-> 文档 反查表
-    │   └── reading-paths.md           按任务给出的最小阅读集
+    │   ├── reading-paths.md           按任务给出的最小阅读集
+│   └── git-push-setup.md          推送凭据配置（无 token / 无 SSH key）
     ├── 10-architecture/
     │   ├── README.md
     │   ├── layering.md                分层与依赖方向
@@ -224,6 +225,7 @@ updated: 2026-11-30
 | meta | [doc-template](00-meta/doc-template.md) | 新建文档时复制 |
 | meta | [doc-map](00-meta/doc-map.md) | **改代码前必查** |
 | meta | [reading-paths](00-meta/reading-paths.md) | **新会话第一步** |
+| meta | [git-push-setup](00-meta/git-push-setup.md) | push 报认证失败 / 换机器第一次推 |
 | architecture | [layering](10-architecture/layering.md) | 判断改动的归属层 |
 | architecture | [rendergraph](10-architecture/rendergraph.md) | 改 Pass 声明 / 屏障 / 子资源 |
 | architecture | [resource-lifetime](10-architecture/resource-lifetime.md) | 新增资源 / 改销毁顺序 / 帧槽位 |
