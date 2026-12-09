@@ -204,3 +204,4 @@ updated: 2026-12-09
 - 湿地只改 `lighting.frag` 里直接光的反照率与粗糙度（`albedo *= mix(1,0.68,wet)`、`roughness *= mix(1,0.35,wet)`），不改材质资产、不写环境反射探针 —— 湿的是"天光高光"，不是真实水面反射。
 - 闪电是加在 ambient 上的脉冲（`ambient += flash * vec3(0.75,0.8,1.0) * 0.18`），没有阴影、没有分叉、不照亮体积雾。
 - 帧率开销与构建配置强相关：Release `-10.2%`，Debug `-77%`（透明混合在 Debug 下未优化）。判据以 Release 为准。
+- NPR（A23）是最小侵入实现：toon 只量化 `CalcLightBRDF` 里的 `NdotL`，描边只是雾前的一次乘算。因此间接光（IBL/SSGI）不参与卡通化 —— 环境光远大于直射光的场景几乎看不出差别（默认 showcase 开/关 `mean|d|` 只有 1.41/255）；没有太阳强度 CVar，提高直射占比只能改场景的 `scene.environment.lightIntensity`；描边只看法线不连续，不看深度/物体 ID，天地交界与远近遮挡边也会被描。

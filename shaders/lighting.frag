@@ -90,6 +90,8 @@ layout(push_constant) uniform LightingExtrasPush
     vec4 weather;
     // A21：x=SSGI 强度（0 = 关闭，着色器里乘 0 等价于不染色），yzw 保留
     vec4 ssgiParams;
+    // A23：x=模式（0=PBR 1=toon） y=色阶数 z=描边强度 w=1/视口宽度
+    vec4 nprParams;
 } extras;
 
 // A27：云影覆盖度图（俯视，512^2，R8 存透射率）。由 CloudShadowPass 每帧画一次。
@@ -184,6 +186,8 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
     return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+// A23：toon 档把 NdotL 量化成硬色阶、高光二值化。只在 mode=1 时进这两行，
+// PBR 档走的是完全相同的算式（判据要求「PBR 档 0 差」）。
 vec3 CalcLightBRDF(vec3 L, vec3 V, vec3 N, vec3 albedo, float roughness, float metallic, vec3 F0, vec3 radiance) {
     vec3 H = normalize(V + L);
     float NDF = DistributionGGX(N, H, roughness);   
@@ -196,6 +200,15 @@ vec3 CalcLightBRDF(vec3 L, vec3 V, vec3 N, vec3 albedo, float roughness, float m
     vec3 kD = vec3(1.0) - kS;
     kD *= 1.0 - metallic;
     float NdotL = max(dot(N, L), 0.0);        
+    if (extras.nprParams.x > 0.5)
+    {
+        // 硬色阶：把 [0,1] 的 NdotL 吸到最近的 1/bands 台阶上。
+        const float bands = max(extras.nprParams.y, 2.0);
+        NdotL = floor(NdotL * bands + 0.5) / bands;
+        // 硬边高光：高于阈值就整块亮，低于阈值干净抹掉 —— 卡通里高光是一块形状，不是渐隐。
+        const float specLuma = dot(specular, vec3(0.2126, 0.7152, 0.0722));
+        specular = specLuma > 0.25 ? vec3(min(specLuma, 1.0)) : vec3(0.0);
+    }
     return (kD * albedo / PI + specular) * radiance * NdotL;
 }
 
@@ -618,6 +631,26 @@ void main() {
     ambient *= mix(1.0, gCloudShadow, 0.55);
 
     vec3 color = ambient + Lo;
+
+    // A23 描边：拿 G-Buffer 的法线/位置在四个方向上看邻域，法线突变就当轮廓线压暗。
+    // 只压有几何的像素，天空在上面的早退里已经出去了，所以轮廓不会糊到地平线上。
+    if (extras.nprParams.z > 0.001)
+    {
+        const vec2 texel = vec2(extras.nprParams.w, extras.nprParams.w);
+        float edge = 0.0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const vec2 dir = (i == 0) ? vec2(texel.x, 0.0)
+                           : (i == 1) ? vec2(-texel.x, 0.0)
+                           : (i == 2) ? vec2(0.0, texel.y)
+                                      : vec2(0.0, -texel.y);
+            const vec4 nSample = texture(inNormal, inUV + dir);
+            if (length(nSample.xyz) < 0.1) continue;   // 邻域是天空，不画内轮廓
+            const float facing = dot(N, normalize(nSample.xyz));
+            edge = max(edge, 1.0 - smoothstep(0.55, 0.85, facing));
+        }
+        color *= 1.0 - clamp(extras.nprParams.z, 0.0, 1.0) * edge;
+    }
 
     // B：距离雾。只作用于有几何的法线像素；天空在下面提前返回，保持原样。
     // 雾色来自同一张环境图，所以远处地形、水面、玻璃会一起淡出到地平线。

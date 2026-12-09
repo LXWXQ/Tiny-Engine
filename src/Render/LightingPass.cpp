@@ -305,6 +305,8 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             glm::vec4 cloudShadowLayer{ 0.0f };
             glm::vec4 weather{ 0.0f };   // A20：x=积水 y=闪电 z=类型 w=强度
             glm::vec4 ssgiParams{ 0.0f }; // A21：x=SSGI 强度
+
+            glm::vec4 nprParams{ 0.0f };  // A23：x=模式 y=色阶 z=描边 w=1/宽
         } skyPush;
         skyPush.originAndVoxelSize = resources.skyVisibilityOriginAndVoxelSize;
         skyPush.params = glm::vec4(static_cast<float>(resources.skyVisibilityResolution),
@@ -335,6 +337,14 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                                        static_cast<float>(frameInfo.settings.weatherType),
                                        frameInfo.settings.weatherIntensity);
         }
+        // A23：NPR 模式/色阶/描边。默认全 0 = 纯 PBR，着色器里那两条分支都不进。
+        skyPush.nprParams = glm::vec4(
+            static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.npr.mode")),
+            static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.npr.bands")),
+            static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.npr.outline")),
+            vulkanSwapchain.getSwapChainExtent().width > 0
+                ? 1.0f / static_cast<float>(vulkanSwapchain.getSwapChainExtent().width)
+                : 0.0f);
         // A21：SSGI 强度走 CVar，接不进来（没有 SSGI 图）时推 0，等价于关闭。
         skyPush.ssgiParams.x = ssgiOn
             ? static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.ssgi.strength"))

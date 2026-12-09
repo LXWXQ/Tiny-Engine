@@ -491,6 +491,12 @@ void FirstApp::registerEngineCVars()
 		"A21: SSGI 强度（0 = 不染色，等价关闭）");
 	registry.registerFloat("r.ssgi.radius", 0.6, 0.05, 4.0,
 		"A21: SSGI 采样半径（世界单位）");
+	registry.registerFloat("r.npr.mode", 0.0, 0.0, 1.0,
+		"A23: 0 = PBR（默认），1 = toon 卡通光照");
+	registry.registerFloat("r.npr.bands", 3.0, 2.0, 8.0,
+		"A23: toon 档 NdotL 的色阶数（越大越接近 PBR）");
+	registry.registerFloat("r.npr.outline", 0.0, 0.0, 1.0,
+		"A23: 法线不连续处的描边强度（0 = 不画）");
 	registry.registerFloat("r.cloud.shadow.strength", -1.0, -1.0, 1.0,
 		"A27: 云影强度覆盖，-1 = 用场景/配置里的值");
 	registry.registerFloat("r.cloud.shadow.extinction", -1.0, -1.0, 4.0,

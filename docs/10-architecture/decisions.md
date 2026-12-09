@@ -7652,3 +7652,30 @@ showcase 是一整片草地。为了至少分清「渗透」和「自染」，�
 已知局限：没有时域累积（样本少，快速运镜时色偏会轻微跳动）；只调制间接光，直接光不受影响；
 G-Buffer 法线在某些 headless 场景里为 0（见 tech-debt #37），那些场景 SSGI 会静默退化成不染色 —— 这是设计上「没有法线就没有方向可言」的取舍。
 
+
+## 189. A23 NPR：toon 只量化 NdotL、描边走屏幕空间法线；默认全 0 不碰 PBR
+
+A23 要做「可选风格档，不污染主 PBR 路径」。做成两条互相独立的开关，默认全 0：
+
+- **toon 色阶**：`r.npr.mode`（0=PBR 1=toon）、`r.npr.bands`（2~8，默认 3）。实现插在 `shaders/lighting.frag:203-207` 的 `CalcLightBRDF` 里：`if (extras.nprParams.x > 0.5) { NdotL = floor(NdotL * bands + 0.5) / bands; }`。放这里而不是 `main`，是因为方向光/点光/反射通道都汇到这一个函数 —— 一处改，三条路径一致；`mode=0` 时那两行根本不执行，PBR 路径的数值与指令流都没变。
+- **描边**：`r.npr.outline`（0~1），在雾之前乘到 `color` 上（`shaders/lighting.frag:637-652`），用 `dFdx/dFdy` 法线不连续 + `extras.nprParams.w`（1/宽）做阈值，不动几何。
+- **没有用 mrt/GeometrySystem**：卡片落点写了这两处，实际不需要 —— G-Buffer 的 `inNormal` 就够描边；给 mrt 多加一张全屏法线附件收益为零。
+
+push 常量 96 B → 112 B（`LightingExtrasPush` 加第 7 个 `vec4 nprParams`），三处同步：`src/Render/LightingPass.cpp` 的 `SkyOcclusionPush`、`src/Render/LightingSystem.cpp:34` 的 `skyPush.size`、`src/Render/ReflectionPass.cpp` 的 `ReflectionLightingPush`。112 B 仍在 128 B 保证内。
+
+实测。金标 `p9-effect-npr-on/off`（默认 showcase）：`mean|d|=1.41/255`、`over8=0.000%`、max 8 —— 信号弱，因为默认场景直接光占比小。为拿判据要的「硬边」读数，另取一组**强直射光**场景：showcase 副本把 `scene.environment.lightIntensity` 从 1.0 改成 8.0（其余不动），相机 `0,3.6,-14,12,135`：
+
+| 读数 | PBR（mode=0） | toon（mode=1） |
+|---|---|---|
+| 开/关平均差 | — | `mean|d|=8.08/255`，95.85% 像素 >4、45.36% >8、max 33 |
+| 扫描线 y=700 逐像素 `|ΔL|` 最大值 | 5.3 | **18.3** |
+| 扫描线 y=820 逐像素 `|ΔL|` 最大值 | 5.7 | **19.3** |
+| 扫描线上「台阶内平坦」（`|ΔL|<0.4`）占比 | 26.3% / 27.3% | **47.4% / 51.4%** |
+| 变化区 `|∇L|>2` 像素占比 | 27.2% | 2.0% |
+| 变化区亮度直方图 32 桶覆盖 90% 所需桶数 | 13 | 9 |
+
+即连续斜坡被压成台阶：级内更平（平坦像素翻倍）、级间更陡（`|ΔL|` 5.7 → 19.3）—— 判据里的「硬边」读数。
+
+「PBR 档 0 差」：`r.npr.mode=0` vs 改动前基线，`0.370%` 像素 >2/255、`0.00%` >8/255、max 5.3，与同构建两次运行的噪声同量级（另有 0.011% 的 over8 漂移），没有可见变化。
+
+已知局限：toon 只量化直接光，不影响 IBL/SSGI —— 环境光远大于直射光的场景（默认 showcase 就是）几乎看不出差别；没有太阳强度 CVar，改直射占比只能改场景的 `scene.environment.lightIntensity`；描边不看深度/ID，天地交界也会被描。

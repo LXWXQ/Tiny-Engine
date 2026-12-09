@@ -579,6 +579,7 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             glm::vec4 cloudShadowLayer{ 0.0f };
             glm::vec4 weather{ 0.0f };      // A20：反射里不做天气
             glm::vec4 ssgiParams{ 0.0f };   // A21：反射里不做间接光渗色
+            glm::vec4 nprParams{ 0.0f };    // A23：反射里不切 NPR 风格
         } reflectionPush;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(reflectionPush), &reflectionPush);

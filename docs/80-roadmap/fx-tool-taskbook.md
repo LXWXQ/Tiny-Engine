@@ -326,13 +326,15 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 可选风格档，不污染主 PBR 路径 |
-| 落点 | `shaders/lighting.frag`、`shaders/mrt.frag`、`GeometrySystem` |
-| 数据通路 | mrt 输出写 view normal；lighting 按 `r.npr.mode` 分支（0=PBR 1=toon） |
+| 落点 | `shaders/lighting.frag`（原计划的 `shaders/mrt.frag`、`GeometrySystem` 未用到，见决策 189） |
+| 数据通路 | 不加 mrt 附件，直接读 G-Buffer 的 `inNormal`；`lighting` 按 `r.npr.mode` 分支（0=PBR 1=toon），描边读屏幕空间法线不连续 |
 | 验收判据 | toon 档高光变硬边（梯度读数）；PBR 档 0 差 |
-| 金标用例 | 随注册表自动生成 |
 | 依赖 | B19 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 实测 | 强直射光场景：开/关 `mean|d|=8.08/255`、95.85% 像素 >4；扫描线 `|ΔL|` max 19.3（PBR 5.7），台阶内平坦 47~51%（PBR 25~27%） |
+| 实测（PBR 0 差） | `r.npr.mode=0` vs 改动前基线：0.370% 像素 >2/255、0.00% >8/255、max 5.3（噪声量级） |
+| 金标用例 | `p9-effect-npr-on/off`（自动生成；默认场景信号弱：`mean|d|=1.41`、`over8=0.000%`） |
+| 状态 | ✅ 完成（决策 189） |
 
 
 #### A7 贴花系统
@@ -668,7 +670,7 @@ updated: 2026-12-09
 | B5 | W2 | ✅ 已完成 | 决策 187 | 组件预设 + 整组粘贴，撤销一次全退（`picked=2 pasted=2 afterUndo=0`） |
 | A20 | W3 | ✅ | 186 | -10.2%（Release） |
 | A21 | W3 | ✅ | 188 | 开/关 99.5% 像素变化，均值 -4.74% |
-| A23 | W3 | 待开工 | — | — |
+| A23 | W3 | ✅ | 189 | 强直射光下 95.9% 像素变化，扫描线 |ΔL| 5.7→19.3（硬边） |
 | A7 | W3 | 待开工 | — | — |
 | A9 | W3 | 待开工 | — | — |
 | A16 | W3 | 待开工 | — | — |

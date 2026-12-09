@@ -31,7 +31,7 @@ void LightingSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout,
     // A27：32 -> 64。前两个 vec4 是天空可见度，后两个是云影（center/size/strength + 层高）。
     // A20：64 -> 80。多了一个 vec4 天气项（地面积水 + 闪电脉冲 + 降水类型/强度）。
     // A21：80 -> 96。又多了一个 vec4 SSGI 参数（强度 + 保留位）。
-    skyPush.size = 96;
+    skyPush.size = 112;   // A23：ssgiParams 后加 nprParams（6 → 7 个 vec4）
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
