@@ -63,7 +63,8 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── doc-template.md            新文档模板
     │   ├── doc-map.md                 代码 <-> 文档 反查表
     │   ├── reading-paths.md           按任务给出的最小阅读集
-│   └── git-push-setup.md          推送凭据配置（无 token / 无 SSH key）
+│   ├── git-push-setup.md          推送凭据配置（无 token / 无 SSH key）
+│   └── context-budget.md          上下文口径与压缩时机（别把修剪提示当快满了）
     ├── 10-architecture/
     │   ├── README.md
     │   ├── layering.md                分层与依赖方向
@@ -226,6 +227,7 @@ updated: 2026-11-30
 | meta | [doc-map](00-meta/doc-map.md) | **改代码前必查** |
 | meta | [reading-paths](00-meta/reading-paths.md) | **新会话第一步** |
 | meta | [git-push-setup](00-meta/git-push-setup.md) | push 报认证失败 / 换机器第一次推 |
+| meta | [context-budget](00-meta/context-budget.md) | 判断该不该压缩历史 / 被提示上下文紧张 |
 | architecture | [layering](10-architecture/layering.md) | 判断改动的归属层 |
 | architecture | [rendergraph](10-architecture/rendergraph.md) | 改 Pass 声明 / 屏障 / 子资源 |
 | architecture | [resource-lifetime](10-architecture/resource-lifetime.md) | 新增资源 / 改销毁顺序 / 帧槽位 |
