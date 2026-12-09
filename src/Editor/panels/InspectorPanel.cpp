@@ -2,6 +2,7 @@
 #include "Editor/EditorState.h"
 #include "Editor/Commands.h"
 #include "Editor/ComponentWidgets.h"
+#include "Editor/PresetLibrary.h"
 #include "Scene/Components.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/Scene.h"
@@ -130,6 +131,155 @@ bool pasteComponent(EditorState& state, entt::entity entity,
     state.markDirty();
     state.notifySuccess("已粘贴组件：" + descriptor.label);
     return true;
+}
+
+// B5：整组组件剪贴板。抓的是"这个实体上已经挂着的、当前这一屏（场景/对象）里可序列化的组件"；
+// 变换不参与（它跟着实体走），一次粘贴整体包成一条 CompositeCommand，撤销一次全部回退。
+std::vector<scene::ComponentRecord> captureComponentSet(Scene& scene, entt::entity entity,
+                                                        scene::ComponentScope scope)
+{
+    std::vector<scene::ComponentRecord> records;
+    for (const scene::ComponentDescriptor& descriptor :
+         scene.getComponentRegistry().descriptors())
+    {
+        if (!descriptor.serialized || descriptor.scope != scope)
+            continue;
+        if (descriptor.type.find("transform") != std::string::npos)
+            continue;
+        if (std::optional<scene::ComponentRecord> record =
+                scene.readComponent(entity, descriptor.type))
+            records.push_back(std::move(*record));
+    }
+    return records;
+}
+
+void copyComponentSet(EditorState& state, entt::entity entity, scene::ComponentScope scope)
+{
+    Scene* scene = state.services.scene;
+    if (scene == nullptr)
+        return;
+
+    std::vector<scene::ComponentRecord> records = captureComponentSet(*scene, entity, scope);
+    if (records.empty())
+    {
+        state.notify(LogEntry::Level::Warning, "这个实体上没有可复制的组件");
+        return;
+    }
+
+    const size_t count = records.size();
+    state.componentSetClipboard = std::move(records);
+    state.componentSetClipboardLabel = std::to_string(count) + " components";
+    state.notifySuccess("已复制 " + std::to_string(count) + " 个组件");
+}
+
+// 一条 CompositeCommand 里装所有 SetComponentRecordCommand：撤销一次全部回退。
+int applyComponentSet(EditorState& state, entt::entity entity,
+                      const std::vector<scene::ComponentRecord>& records,
+                      const char* actionLabel)
+{
+    Scene* scene = state.services.scene;
+    if (scene == nullptr || records.empty())
+        return 0;
+
+    std::vector<std::unique_ptr<Command>> children;
+    for (const scene::ComponentRecord& record : records)
+    {
+        if (scene->getComponentRegistry().find(record.type) == nullptr)
+            continue;
+
+        std::optional<scene::ComponentRecord> before = scene->readComponent(entity, record.type);
+        if (!before && !scene->canAddComponent(entity, record.type))
+            continue;
+        if (before && before->equivalentTo(record))
+            continue;
+
+        children.push_back(std::make_unique<SetComponentRecordCommand>(
+            *scene, entity, record.type, std::move(before), record, actionLabel));
+    }
+
+    if (children.empty())
+        return 0;
+
+    const int applied = static_cast<int>(children.size());
+    state.commands.execute(std::make_unique<CompositeCommand>(actionLabel, std::move(children)));
+    state.markDirty();
+    return applied;
+}
+
+bool canPasteComponentSet(const EditorState& state, Scene& scene, entt::entity entity,
+                          scene::ComponentScope scope)
+{
+    if (state.componentSetClipboard.empty())
+        return false;
+
+    for (const scene::ComponentRecord& record : state.componentSetClipboard)
+    {
+        const scene::ComponentDescriptor* descriptor =
+            scene.getComponentRegistry().find(record.type);
+        if (descriptor == nullptr || descriptor->scope != scope)
+            continue;
+
+        const std::optional<scene::ComponentRecord> before =
+            scene.readComponent(entity, record.type);
+        if (!before)
+        {
+            if (scene.canAddComponent(entity, record.type))
+                return true;
+            continue;
+        }
+        if (!before->equivalentTo(record))
+            return true;
+    }
+    return false;
+}
+
+bool pasteComponentSet(EditorState& state, entt::entity entity, scene::ComponentScope scope)
+{
+    (void)scope;
+    const int applied = applyComponentSet(state, entity, state.componentSetClipboard,
+                                          "Paste Components");
+    if (applied == 0)
+    {
+        state.notify(LogEntry::Level::Warning, "整组剪贴板里没有能应用到当前实体的组件");
+        return false;
+    }
+    state.notifySuccess("已粘贴 " + std::to_string(applied) + " 个组件");
+    return true;
+}
+
+// B21 的预设库同时管场景预设（config/presets）和组件预设（config/presets/components）。
+PresetLibrary& componentPresetLibrary()
+{
+    static PresetLibrary library(std::filesystem::current_path() / "config" / "presets");
+    static bool scanned = false;
+    if (!scanned)
+    {
+        std::string error;
+        library.rescan(error);
+        scanned = true;
+    }
+    return library;
+}
+
+void applyComponentPreset(EditorState& state, entt::entity entity, const PresetEntry& entry,
+                          scene::ComponentScope scope)
+{
+    (void)scope;
+    std::vector<scene::ComponentRecord> records;
+    std::string error;
+    if (!componentPresetLibrary().loadComponentPreset(entry, records, error))
+    {
+        state.notify(LogEntry::Level::Warning, "读取组件预设失败：" + error);
+        return;
+    }
+
+    const int applied = applyComponentSet(state, entity, records, "Paste Component Preset");
+    if (applied == 0)
+    {
+        state.notify(LogEntry::Level::Warning, "预设里的组件都不能应用到当前实体");
+        return;
+    }
+    state.notifySuccess("已套用预设 " + entry.label + "（" + std::to_string(applied) + " 个组件）");
 }
 
 bool canResetComponent(const Scene& scene, entt::entity entity,
@@ -494,6 +644,73 @@ void InspectorPanel::drawComponents(EditorState& state, entt::entity entity,
         ImGui::EndDisabled();
         if (!canPaste && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("剪贴板内容与当前值相同，或该组件不能挂到此实体");
+    }
+
+    // B5：整组组件的复制 / 粘贴 / 存成预设 / 套预设。
+    ImGui::SameLine();
+    if (ImGui::Button("Copy All"))
+        copyComponentSet(state, entity, scope);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("把当前实体这一组组件整体复制到剪贴板");
+
+    const bool canPasteSet = canPasteComponentSet(state, *scene, entity, scope);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canPasteSet);
+    if (ImGui::Button("Paste All"))
+        pasteComponentSet(state, entity, scope);
+    ImGui::EndDisabled();
+    if (!canPasteSet && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("整组剪贴板为空，或目标实体已经是这组值");
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(state.componentSetClipboard.empty());
+    if (ImGui::Button("Save Preset..."))
+        ImGui::OpenPopup("##component_preset_save");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Preset"))
+        ImGui::OpenPopup("##component_preset_apply");
+
+    if (ImGui::BeginPopup("##component_preset_save"))
+    {
+        static char presetLabel[96] = "";
+        if (ImGui::IsWindowAppearing())
+            presetLabel[0] = '\0';
+        ImGui::InputText("Name", presetLabel, sizeof(presetLabel));
+        const bool canSave = !state.componentSetClipboard.empty() && presetLabel[0] != '\0';
+        ImGui::BeginDisabled(!canSave);
+        if (ImGui::Button("Save"))
+        {
+            std::string error;
+            if (componentPresetLibrary().saveComponentPreset(state.componentSetClipboard,
+                                                             presetLabel, error))
+            {
+                state.notifySuccess(std::string("已保存组件预设：") + presetLabel);
+                ImGui::CloseCurrentPopup();
+            }
+            else
+            {
+                state.notify(LogEntry::Level::Warning, "保存组件预设失败：" + error);
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+    }
+
+    if (ImGui::BeginPopup("##component_preset_apply"))
+    {
+        bool any = false;
+        for (const PresetEntry& entry : componentPresetLibrary().entries())
+        {
+            if (entry.kind != "components")
+                continue;
+            any = true;
+            if (ImGui::MenuItem(entry.label.c_str()))
+                applyComponentPreset(state, entity, entry, scope);
+        }
+        if (!any)
+            ImGui::TextDisabled("config/presets/components 里还没有组件预设。");
+        ImGui::EndPopup();
     }
 
     if (ImGui::BeginPopup("##add_component"))

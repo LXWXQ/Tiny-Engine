@@ -64,6 +64,9 @@ struct EditorState
     // type 同时是校验：目标实体没有同名组件描述符时粘贴按钮不出现。
     std::optional<scene::ComponentRecord> componentClipboard;
     std::string componentClipboardLabel;
+    // B5：整组组件剪贴板。一次粘贴 = 一条 CompositeCommand，撤销一次全部回退。
+    std::vector<scene::ComponentRecord> componentSetClipboard;
+    std::string componentSetClipboardLabel;
 
     // ---- 日志 ----
     std::deque<LogEntry> log;

@@ -352,6 +352,13 @@ if (arg == "--viewext-selftest")
             std::cout << "[presets] " << report << std::endl;
             return ok ? 0 : 1;
         }
+        if (arg == "--dump-component-set-selftest")
+        {
+            std::string report;
+            const bool ok = editor::componentSetSelfTest(report);
+            std::cout << "[component-set] " << report << std::endl;
+            return ok ? 0 : 1;
+        }
         if (arg == "--dump-preview-selftest")
         {
             std::string report;

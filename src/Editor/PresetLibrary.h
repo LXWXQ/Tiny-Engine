@@ -38,6 +38,14 @@ public:
         std::vector<scene::ComponentRecord>& records,
         std::string& error) const;
 
+    /// B5：一组组件（跨实体粘贴用）。落在 `config/presets/components/<slug>.json`，
+    /// `kind` 为 `components`；和场景预设共用同一个库，靠 kind 区分。
+    bool saveComponentPreset(const std::vector<scene::ComponentRecord>& records,
+        const std::string& label, std::string& error);
+    bool loadComponentPreset(const PresetEntry& entry,
+        std::vector<scene::ComponentRecord>& records,
+        std::string& error) const;
+
     /// 纯内存自检：JSON 往返 + kind 校验 + slug 规则，不碰文件和 Vulkan。
     static bool selfTest(std::string& report);
 
@@ -47,5 +55,9 @@ private:
     std::filesystem::path root;
     std::vector<PresetEntry> items;
 };
+
+/// B5：整组组件自检——一组场景组件从 A 复制到 B 用一条 CompositeCommand 粘贴，
+/// 撤销一次必须全部回退。不碰 Vulkan、不碰文件。
+bool componentSetSelfTest(std::string& report);
 
 } // namespace editor

@@ -278,7 +278,10 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | B21 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 已完成（决策 187） |
+| 落地记录 | `PresetLibrary::saveComponentPreset` / `loadComponentPreset`（`config/presets/components/*.json`，`kind="components"`；`rescan()` 同时扫 `presets/` 与 `presets/components/`）；Inspector 头部一行 `Copy All` / `Paste All` / `Save Preset...` / `Preset`；整组粘贴在 `applyComponentSet()` 里包成一条 `CompositeCommand`；剪贴板是 `EditorState::componentSetClipboard`（`std::vector<scene::ComponentRecord>`） |
+| 读数 | `--dump-component-set-selftest`：`picked=2 pasted=2 afterUndo=0 preset=2`（两个组件一次粘贴、撤销一次全回退、预设文件往返）；`--dump-presets-selftest`：`records=1 set=2`；`PreCommit` 的 `component-set` 步 PASS |
+| 未覆盖 | 整组剪贴板不跨会话保留；变换不进整组（跟着实体走）；面板四个按钮只做到编译 + 自检覆盖，未拍「选中实体」的 Inspector 头部截图（headless 截图拍不到选中态，见 tech-debt #33 同类限制） |
 
 
 
@@ -656,7 +659,7 @@ updated: 2026-12-09
 | A4 | W2 | ✅ | 决策 185 | `PostProcessVolume.{h,cpp}` + 组件 `effects.fxVolume`（`r.fxvolume.*`） |
 | B10 | W2 | ✅ 已完成 | 决策 186 | 覆盖实体 0/1 的差异掩码交集 0 像素 |
 | B16 | W2 | ✅ 已完成 | 决策 174 | 预览球自检红/蓝料像素分离，面板改读有效材质 |
-| B5 | W2 | 待开工 | — | — |
+| B5 | W2 | ✅ 已完成 | 决策 187 | 组件预设 + 整组粘贴，撤销一次全退（`picked=2 pasted=2 afterUndo=0`） |
 | A20 | W3 | 待开工 | — | — |
 | A21 | W3 | 待开工 | — | — |
 | A23 | W3 | 待开工 | — | — |

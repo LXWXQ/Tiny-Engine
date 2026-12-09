@@ -7553,3 +7553,33 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 
 两块掩码**交集 0 像素**；在实体 0 的掩码内看"只覆盖实体 1"的图，差值 mean 0.07 / max 8，反之 mean 0.01 / max 4 —— 同一共享材质的另一个实体完全没动。
 自检：`[MaterialInstance] selftest | shared=... instance=... another=... isolation=ok`；金标 **26/26 PASS**。
+
+### 决策 187：组件预设复用 PresetLibrary，整组粘贴用一条 CompositeCommand
+
+背景：单组件复制/粘贴已经有了（`InspectorPanel.cpp` 的 `copyComponent` / `pasteComponent`），B5 要的是"一组"——
+一次复制实体上的一整组组件、粘到另一个实体、**撤销一次全部回退**，还要能把一组参数存成文件复用。
+
+两个方案：
+- A. 新建一个 `ComponentPresetLibrary`：文件格式、slug 规则、rescan、坏文件容忍全部重写一遍。
+- B. 往 B21 的 `PresetLibrary` 里加一个 `kind`：同一套 `{version,kind,label,components}` 格式，只有目录与 kind 不同。
+
+选 B：格式与 slug 规则本来就是一回事，多一个库等于把"坏文件不阻塞整个库"这类细节再实现一遍。
+实现：
+1. `PresetLibrary::saveComponentPreset` / `loadComponentPreset`（`src/Editor/PresetLibrary.{h,cpp}`）写 `config/presets/components/<slug>.json`，`kind="components"`；
+   `rescan()` 一次扫两处（`presets/` 与 `presets/components/`），面板靠 `entry.kind` 区分能不能套用。
+2. 整组粘贴 = 一条 `CompositeCommand`：`InspectorPanel.cpp` 的 `applyComponentSet()` 把每个组件包成 `SetComponentRecordCommand`，
+   整体塞进 `CompositeCommand("Paste Components")`。`CommandStack::execute()` 只压一条，撤销一次全退 —— 这就是验收判据。
+3. 整组剪贴板是纯数据（`EditorState::componentSetClipboard`，`std::vector<scene::ComponentRecord>`）：复制不入撤销栈，和单组件剪贴板同口径。
+4. **变换不进整组**：`captureComponentSet()` 过滤 `requiresTransform` 与类型名带 `transform` 的组件 —— 粘贴后的位置该由目标实体决定，不该被源实体拖着走。
+5. 入口在 Inspector 头部一行：`Copy All` / `Paste All` / `Save Preset...` / `Preset`（后者列出 `kind="components"` 的条目）。
+
+代价与坑：
+- 预设文件路径是 `std::filesystem::current_path() / "config" / "presets"`，和 `PresetPanel` 同口径（工作目录必须是仓库根）。
+- 自检不能写系统临时目录：这台机器的 `%TEMP%` 对引擎进程是 `ERROR_ACCESS_DENIED`（第一版 `temp_directory_path()` 直接失败，报 `cannot create ...\components: 拒绝访问`），改成仓库内 `.tmp/b5-component-set`，用完 `remove_all`。
+
+读数：
+- `--dump-component-set-selftest` → `[component-set] PASS | picked=2 pasted=2 afterUndo=0 preset=2`
+  （两个对象组件从 A 粘到 B、`undo()` 一次后 B 上两个都没了、预设文件往返读出 2 条）。
+- `--dump-presets-selftest` → `[presets] PASS | records=1 set=2 slug=my-golden-hour-01`（新增 `set=` 一项，验整组记录往返）。
+- `--cli-parser-selftest` → `PASS | checks=262 failures=0`（新旗标没破坏 CLI 表一致性）。
+- 金标 **26/26 PASS**（`tools\Golden.ps1 -Diff -Config Release`），`PreCommit` 含新 `component-set` 步。
