@@ -88,10 +88,15 @@ layout(push_constant) uniform LightingExtrasPush
     vec4 cloudShadowLayer;      // x=云层中线高度，yzw 保留
     // A20 天气：x=地面积水（湿地反射） y=闪电脉冲 z=降水类型 w=强度
     vec4 weather;
+    // A21：x=SSGI 强度（0 = 关闭，着色器里乘 0 等价于不染色），yzw 保留
+    vec4 ssgiParams;
 } extras;
 
 // A27：云影覆盖度图（俯视，512^2，R8 存透射率）。由 CloudShadowPass 每帧画一次。
 layout(set = 1, binding = 1) uniform sampler2D cloudShadowTex;
+
+// A21：半分辨率间接光颜色图（rgb = 周围环境渗出来的颜色，1.0 = 中性）。
+layout(set = 1, binding = 2) uniform sampler2D ssgiTex;
 
 // 与 distance_field_sky_occlusion.comp / sky_visibility_slice.frag 同一套三线性插值，
 // 索引顺序都是 (z * res + y) * res + x。
@@ -593,6 +598,12 @@ void main() {
     // SSAO 近似的是「间接光」的可见性，不能去压暗方向光/点光的直接照明。
     // 因此只调制环境项，并且要在色调映射之前应用。
     ambient *= ssao;
+
+    // A21：间接光渗色。SSGI 只调制「间接光」，直接光不动 —— 和 SSAO 同一个原则：
+    // 屏幕空间近似给出的是可见性/颜色渗透，不是再打一盏灯。
+    // 关闭时 SSGI 图写的是 1.0，strength 也是 0，两条路都退回原行为。
+    const vec3 ssgiTint = texture(ssgiTex, inUV).rgb;
+    ambient *= mix(vec3(1.0), ssgiTint, clamp(extras.ssgiParams.x, 0.0, 1.0) * 0.5);
 
     // P7-2：远距离天光遮蔽。SSAO 只覆盖屏幕空间能看见的那一小圈，这里补的是
     // 「这个点朝上是开阔天空还是被楼板/山体挡住」。体积来自 CPU 积分（决策 160），

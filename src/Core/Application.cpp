@@ -52,6 +52,7 @@
 #include "Render/UiCompositePass.h"
 #include "Render/EditorOverlayPass.h"
 #include "Render/SSAOPass.h"
+#include "Render/SsgiPass.h"
 #include "Render/GlassPass.h"
 #include "Render/WaterPass.h"
 #include "Render/ParticlePass.h"
@@ -1045,6 +1046,9 @@ streamingConfig.skirtsEnabled = false;
 	shadowPass->setVegetationPass(vegetationPass.get());
 	auto ssaoPass = std::make_unique<SSAOPass>(*vulkanDevice, *renderGraph, *renderResources,
 		descriptorManager->getGlobalSetLayout(), descriptorManager.get());
+	// A21：SSGI 在 SSAO 之后、Lighting 之前；只借全局集合里的 G-Buffer 与 SSAO 结果。
+	auto ssgiPass = std::make_unique<SsgiPass>(*vulkanDevice, *renderGraph, *renderResources,
+		descriptorManager->getGlobalSetLayout());
 	auto clusterBuildPass = std::make_unique<ClusterBuildPass>(
 		*vulkanDevice, descriptorManager.get(), descriptorManager->getGlobalSetLayout());
 	clusterBuildPassPtr = clusterBuildPass.get();
@@ -1142,6 +1146,8 @@ streamingConfig.skirtsEnabled = false;
 	          << " inputs=color+worldPos+history+velocity" << std::endl;
 	sunFlarePassPtr = sunFlarePass.get();
 	ssaoPassPtr = ssaoPass.get();
+	ssgiPassPtr = ssgiPass.get();
+	lightingPassPtr = lightPass.get();
 	reflectionPassPtr = reflectionPass.get();
 	ssrPassPtr = ssrPass.get();
 	geometryPassPtr = geoPass.get();
@@ -1153,6 +1159,7 @@ streamingConfig.skirtsEnabled = false;
 	renderPipeline.addPass(std::move(geoPass));
 	renderPipeline.addPass(std::move(vegetationPass));
 	renderPipeline.addPass(std::move(ssaoPass));
+	renderPipeline.addPass(std::move(ssgiPass));
 	// TM-13 第二步：在图形流里先把簇表算出来，Lighting 才有表可读。
 	// 它不进 addComputePass —— 异步 compute 队列读不到渲染图没登记过的暂存缓冲。
 	renderPipeline.addPass(std::move(clusterBuildPass));
@@ -1182,6 +1189,9 @@ renderPipeline.addPass(std::move(viewModelPass));
 	renderPipeline.addPass(std::move(computeProbePass));
 
 	renderPipeline.initAll();
+	// A21：initAll() 之后 SsgiPass 的采样器才存在，此时再接给 Lighting。
+	if (lightingPassPtr != nullptr && ssgiPassPtr != nullptr)
+		lightingPassPtr->setIndirectSampler(ssgiPassPtr->getOutputSampler());
 	// T-08：持久场景骨架默认开，`--no-gpu-scene-persist` 时整个缓冲不建（回退开关）。
 	// 必须放在 initAll 之后：SceneGpuBatch 是在 GeometryPass::init 里创建的。
 	if (geometryPassPtr != nullptr && geometryPassPtr->getSceneGpuBatch() != nullptr)

@@ -36,6 +36,8 @@ class PresentPass;
 class UiCompositePass;
 class EditorOverlayPass;
 class SSAOPass;
+class SsgiPass;
+class LightingPass;
 class ShadowPass;
 class VirtualShadowMap;
 class TAAPass;
@@ -213,6 +215,8 @@ private:
 	EditorOverlayPass* editorOverlayPassPtr = nullptr;
 	bool editorOverlayInitialized = false;
 	SSAOPass* ssaoPassPtr = nullptr;
+	SsgiPass* ssgiPassPtr = nullptr;   // A21
+	LightingPass* lightingPassPtr = nullptr;   // A21：接 SSGI 采样器用
 	// F6：级联阴影。指针不拥有对象（unique_ptr 在 init 里，随渲染管线走）。
 	ShadowPass* shadowPassPtr = nullptr;
 	// P4-2：虚拟阴影图的资源骨架。只有 --dump-vsm-resources 时才会真正建图集，

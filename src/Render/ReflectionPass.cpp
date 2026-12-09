@@ -130,7 +130,7 @@ void ReflectionPass::createLightingSkyDescriptors()
     if (vkBindBufferMemory(device.getDevice(), lightingSkyDummyStorage, lightingSkyDummyMemory, 0) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: sky dummy buffer bind failed");
 
-    VkDescriptorSetLayoutBinding bindings[2]{};
+    VkDescriptorSetLayoutBinding bindings[3]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -139,19 +139,26 @@ void ReflectionPass::createLightingSkyDescriptors()
     bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // A21：lighting.frag 现在静态声明 set 1 binding 2（SSGI 颜色图），
+    // 反射路径也要有这项，否则 vkCreateGraphicsPipelines 报 layout-07988。
+    bindings[2].binding = 2;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[2].descriptorCount = 1;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    layoutInfo.bindingCount = 2;
+    layoutInfo.bindingCount = 3;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &layoutInfo, nullptr, &lightingSkySetLayout) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky set layout failed");
 
-    VkDescriptorPoolSize poolSizes[2]{};
+    VkDescriptorPoolSize poolSizes[3]{};
     poolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
+    poolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     poolInfo.maxSets = kFramesInFlight;
-    poolInfo.poolSizeCount = 2;
+    poolInfo.poolSizeCount = 3;
     poolInfo.pPoolSizes = poolSizes;
     if (vkCreateDescriptorPool(device.getDevice(), &poolInfo, nullptr, &lightingSkyPool) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky pool failed");
@@ -570,6 +577,8 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             glm::vec4 params{ 0.0f, 0.0f, 1.0f, 0.0f };
             glm::vec4 cloudShadowMap{ 0.0f, 0.0f, 1.0f, 0.0f };
             glm::vec4 cloudShadowLayer{ 0.0f };
+            glm::vec4 weather{ 0.0f };      // A20：反射里不做天气
+            glm::vec4 ssgiParams{ 0.0f };   // A21：反射里不做间接光渗色
         } reflectionPush;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(reflectionPush), &reflectionPush);
@@ -584,7 +593,7 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                 renderGraph.getView(resources.cloudShadow[frame]),
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-            VkWriteDescriptorSet writes[2]{};
+            VkWriteDescriptorSet writes[3]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -597,7 +606,14 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[1].descriptorCount = 1;
             writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[1].pImageInfo = &imageInfo;
-            vkUpdateDescriptorSets(device.getDevice(), 2, writes, 0, nullptr);
+            // A21：binding 2 填同一个视图即可 —— 反射路径的 ssgiParams 恒为 0，采样结果不参与运算。
+            writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[2].dstSet = skySet;
+            writes[2].dstBinding = 2;
+            writes[2].descriptorCount = 1;
+            writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[2].pImageInfo = &imageInfo;
+            vkUpdateDescriptorSets(device.getDevice(), 3, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }

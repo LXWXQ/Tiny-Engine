@@ -215,3 +215,18 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 材质在 `MaterialSystem` 里按名字缓存，`MaterialComponent::material` 直接指向那个共享对象；改它的字段就是改全局。
 做法：走 `scene::ensureMaterialInstance(registry, entity, scene->getMaterialSystem(), *descriptors)` 拿到实例再改（编辑器侧的 `SetMaterialCommand` 已经这么做，见 `src/Editor/Commands.cpp`）。
 自查：`MaterialComponent::hasInstance()` 为 `false` 时，你的改动一定落在共享材质上。
+
+### 4.13 给 `lighting.frag` 的 set 1 加 binding，只在主光照路径补了
+
+现象：启动即报 `VUID-VkGraphicsPipelineCreateInfo-layout-07988`（Object 0 是 SHADER_MODULE、Object 1 是 PIPELINE_LAYOUT，
+看不出哪条管线），紧接着 `VUID-vkDestroyDevice-device-00378`「pipeline layout has not been destroyed」。
+
+原因：`lighting.frag` 的 set 1 有两个消费者 —— `LightingPass::createSkyDescriptors()` 和
+`ReflectionPass::createLightingSkyDescriptors()`（平面反射复用同一套光照着色器）。只改前者时，后者的布局少了新 binding。
+
+处理：两处都要加 binding，并把 pool 的 `poolSizeCount`、`VkWriteDescriptorSet` 数组一起扩；
+A21 那次是 2 → 3（binding 2 = SSGI 图，反射侧填占位视图，因为那边 `ssgiParams` 恒为 0）。
+
+顺带：`LightingSystem.cpp` 的 `skyPush.size` 是**唯一**的 push 常量范围声明，改 `lighting.frag` 的 push 块大小要同时改
+`LightingPass` 的 `SkyOcclusionPush`、`ReflectionPass` 的 `ReflectionLightingPush`，三处少一处就是渲染错位而不是报错。
+

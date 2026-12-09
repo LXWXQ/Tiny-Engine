@@ -484,6 +484,13 @@ void FirstApp::registerEngineCVars()
 	registry.registerBool("r.cloud.shadow", true, "A27: volumetric cloud shadow on terrain (ANDed with the cloud component field)");
 	registry.registerBool("r.cloud.shadow.debug", false,
 		"A27: 直接输出云影覆盖度图（调试用，排采样是否为空）");
+	// A21：屏幕空间间接光（SSGI）。半径是「往外渗多远」，世界单位。
+	registry.registerBool("r.ssgi.enabled", true,
+		"A21: 屏幕空间间接光渗色（半分辨率，乘到环境项）");
+	registry.registerFloat("r.ssgi.strength", 0.6, 0.0, 1.0,
+		"A21: SSGI 强度（0 = 不染色，等价关闭）");
+	registry.registerFloat("r.ssgi.radius", 0.6, 0.05, 4.0,
+		"A21: SSGI 采样半径（世界单位）");
 	registry.registerFloat("r.cloud.shadow.strength", -1.0, -1.0, 1.0,
 		"A27: 云影强度覆盖，-1 = 用场景/配置里的值");
 	registry.registerFloat("r.cloud.shadow.extinction", -1.0, -1.0, 4.0,

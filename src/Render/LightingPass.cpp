@@ -84,7 +84,7 @@ void LightingPass::init()
     // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1，单个 storage buffer）。
     // 单独开一个集合的原因：全局集合被二十多个 shader 共用，往里加 binding 等于给
     // 所有 Pass 增加回归面；而这一步只需要「光照能采到体积」。
-    VkDescriptorSetLayoutBinding skyBindings[2]{};
+    VkDescriptorSetLayoutBinding skyBindings[3]{};
     skyBindings[0].binding = 0;
     skyBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     skyBindings[0].descriptorCount = 1;
@@ -95,19 +95,25 @@ void LightingPass::init()
     skyBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     skyBindings[1].descriptorCount = 1;
     skyBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // A21：binding 2 = SSGI 间接光图。同理放进这个照明专用集合。
+    skyBindings[2].binding = 2;
+    skyBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    skyBindings[2].descriptorCount = 1;
+    skyBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo skyLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    skyLayoutInfo.bindingCount = 2;
+    skyLayoutInfo.bindingCount = 3;
     skyLayoutInfo.pBindings = skyBindings;
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &skyLayoutInfo, nullptr, &skySetLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility set layout failed!");
 
-    VkDescriptorPoolSize skyPoolSizes[2]{};
+    VkDescriptorPoolSize skyPoolSizes[3]{};
     skyPoolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     skyPoolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
+    skyPoolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     VkDescriptorPoolCreateInfo skyPoolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     skyPoolInfo.maxSets = kFramesInFlight;
-    skyPoolInfo.poolSizeCount = 2;
+    skyPoolInfo.poolSizeCount = 3;
     skyPoolInfo.pPoolSizes = skyPoolSizes;
     if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &skyPoolInfo, nullptr, &skyPool) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility pool failed!");
@@ -211,6 +217,13 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     pass.read(resources.gbAlbedo[frame]);
     pass.read(resources.gbPbr[frame]);
     pass.read(resources.ssao[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    // A21：SSGI 图由 SsgiPass 在 SSAO 之后写入。采样器缺席（还没接进来）时不声明读，
+    // 否则渲染图会报「读了没人写」—— 和云影那条一样的处理。
+    const bool ssgiOn = indirectSampler != VK_NULL_HANDLE;
+    if (ssgiOn)
+        pass.read(resources.ssgi[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     pass.read(resources.environment);
     pass.read(resources.irradiance);
     pass.read(resources.prefiltered);
@@ -226,7 +239,7 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     // 交换链不再出现在这里，谁最终写交换链由 PresentPass 决定。
     pass.writeColor(resources.hdrScene[frame], VK_ATTACHMENT_LOAD_OP_CLEAR, clear);
 
-    pass.execute([this, &frameInfo, frame, cloudShadowOn](VkCommandBuffer cmd)
+    pass.execute([this, &frameInfo, frame, cloudShadowOn, ssgiOn](VkCommandBuffer cmd)
     {
         VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -254,7 +267,7 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                               : renderGraph.getView(resources.brdfLut),
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-            VkWriteDescriptorSet writes[2]{};
+            VkWriteDescriptorSet writes[3]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -267,7 +280,19 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[1].descriptorCount = 1;
             writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[1].pImageInfo = &cloudShadowInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 2, writes, 0, nullptr);
+            // A21：SSGI 图。没接进来时退回 brdf LUT（永远在 SHADER_READ_ONLY），
+            // 强度推 0，着色器不会真读它。
+            VkDescriptorImageInfo ssgiInfo{ indirectSampler != VK_NULL_HANDLE ? indirectSampler : cloudShadowSampler,
+                ssgiOn ? renderGraph.getView(resources.ssgi[frame])
+                       : renderGraph.getView(resources.brdfLut),
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[2].dstSet = skySet;
+            writes[2].dstBinding = 2;
+            writes[2].descriptorCount = 1;
+            writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[2].pImageInfo = &ssgiInfo;
+            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 3, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }
@@ -279,6 +304,7 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             glm::vec4 cloudShadowMap{ 0.0f, 0.0f, 1.0f, 0.0f };
             glm::vec4 cloudShadowLayer{ 0.0f };
             glm::vec4 weather{ 0.0f };   // A20：x=积水 y=闪电 z=类型 w=强度
+            glm::vec4 ssgiParams{ 0.0f }; // A21：x=SSGI 强度
         } skyPush;
         skyPush.originAndVoxelSize = resources.skyVisibilityOriginAndVoxelSize;
         skyPush.params = glm::vec4(static_cast<float>(resources.skyVisibilityResolution),
@@ -309,6 +335,10 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                                        static_cast<float>(frameInfo.settings.weatherType),
                                        frameInfo.settings.weatherIntensity);
         }
+        // A21：SSGI 强度走 CVar，接不进来（没有 SSGI 图）时推 0，等价于关闭。
+        skyPush.ssgiParams.x = ssgiOn
+            ? static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.ssgi.strength"))
+            : 0.0f;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(skyPush), &skyPush);
 

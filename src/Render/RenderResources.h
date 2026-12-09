@@ -56,6 +56,9 @@ struct RenderResources
     std::array<RenderGraph::TextureHandle, kFramesInFlight> ssaoRaw;
     std::array<RenderGraph::TextureHandle, kFramesInFlight> ssao;
 
+    // A21：半分辨率间接光（SSGI）颜色图，lighting.frag 用它给环境项染色。
+    std::array<RenderGraph::TextureHandle, kFramesInFlight> ssgi;
+
     // A27 云影：俯视云覆盖度图（512^2 R8，存「透射率」，1 = 太阳照得到）。
     // 由 CloudShadowPass 每帧画，lighting.frag 沿太阳方向投影采样。
     std::array<RenderGraph::TextureHandle, kFramesInFlight> cloudShadow;

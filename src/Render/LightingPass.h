@@ -26,6 +26,9 @@ public:
     void init() override;
     void addToGraph(RenderGraph& graph, FrameInfo& frameInfo) override;
     void resize(VkExtent2D extent) override;
+
+    // A21：SSGI 的输出采样器由 Application 在开始录制前接进来（Pass 之间不直接互相持有）。
+    void setIndirectSampler(VkSampler sampler) { indirectSampler = sampler; }
     std::string getName() const override { return "Lighting"; }
 
 private:
@@ -46,6 +49,7 @@ private:
     // A27：云影覆盖度图的采样器。图本身由 CloudShadowPass 写，这里只负责「谁来采」——
     // 线性过滤 + clamp，云影边缘本来就要柔，nearest 会在移动时一格一格跳。
     VkSampler cloudShadowSampler = VK_NULL_HANDLE;
+    VkSampler indirectSampler = VK_NULL_HANDLE;   // A21：SSGI 图采样器
 
     // A27：体积缺席时给 set 1 binding 0 一个合法句柄（16 字节占位 SSBO）。
     // 直接写 VK_NULL_HANDLE 会让 vkUpdateDescriptorSets 触发

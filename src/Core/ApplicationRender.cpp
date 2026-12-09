@@ -1068,7 +1068,7 @@ frameInfo.blackboard = &blackboard;
 }
 
 imguiSystem->prepareDrawData(frameInfo);
-		renderPipeline.registerAll(*renderGraph, frameInfo, &viewExtensions);
+	renderPipeline.registerAll(*renderGraph, frameInfo, &viewExtensions);
 		// 渲染完成 -> 把这张交换链图像转入 PRESENT_SRC_KHR 供 present
 		renderGraph->presentTransition(renderResources->swapchainImages[frameInfo.swapchainImageIndex]);
 		renderGraph->endFrame();

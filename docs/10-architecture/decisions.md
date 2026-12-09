@@ -7605,3 +7605,50 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - 三对金标（`tools/golden/p9/`）：雨 `0.00 → 0.38` 均值、5730 px 变亮；雪 `0.00 → 0.50`、5949 px；闪电 `104.61 → 167.14`（+62.5，2.07M px）。
 - 金标全量 **46/46 PASS**（26 条原有 + 20 条自动生成的 effect 对），`CheckEffectGoldens` `effects=14 cases=20 missing=0`，`PreCommit 16/16`，`DocCheck 308`。
 - 湿地 A/B（`r.weather.enabled` 0/1，雨雪闪电都关）：均值 `98.78 → 104.60`（+5.8），83.7% 像素有变化。
+
+## 188. A21 SSGI：半分辨率颜色渗透，只改间接光的色相
+
+背景：AO 只压暗、不传色，白墙挨着红墙时环境项仍是灰的。A21 要做的是「邻域反照率的颜色渗到环境项上」。
+
+方案（`src/Render/SsgiPass.{h,cpp}` + `shaders/ssgi.frag`）：
+
+- **半分辨率**（960x540 跑 1920x1080）。间接光是低频信号，线性采样上采样看不出差别，成本只有四分之一。
+- **世界空间重建**：G-Buffer 的 `inPosition` 存世界坐标、`inNormal` 存世界法线，重建邻域位置后乘 `viewProjection` 投回屏幕取反照率，
+  所以采样半径是世界单位的（`r.ssgi.radius` 单位=米），不随分辨率漂移。
+- **12 个黄金角螺旋样本 + 逐像素旋转**：低样本数也不会出现点阵；样本旋转角由 `inUV` 哈希得到，不需要噪声图。
+- **权重 = `ndl * SSAO / (1 + dist^2)`**：直接用邻域自己的 AO 值当可见性，SSGI 和 SSAO 就是同一套假设，两遍不会互相打架。
+- **输出是「亮度归一化的色偏」**：`tint = gathered / luma(gathered)`，`clamp` 到 3。第一版输出 `gathered / 0.35`（期望反照率均值），
+  实测把全图压暗 29% —— 那是把场景关灯，不是间接光。归一化后只改色相，能量守恒，`ambient *= mix(1, tint, strength * 0.5)`。
+
+接线（这是本轮最容易踩的地方）：
+
+- `lighting.frag` 的 set 1 从 2 个 binding 变 3 个（binding 2 = SSGI 图）。**反射路径的 `ReflectionPass::createLightingSkyDescriptors()` 也要同步补**，
+  否则 `vkCreateGraphicsPipelines` 直接报 `VUID-VkGraphicsPipelineCreateInfo-layout-07988`，且报的是 SHADER_MODULE 对 PIPELINE_LAYOUT，看不出是谁。
+- push 常量 80 → 96 B（`skyPush.ssgiParams`，A20 加 weather 后已到 80）：`LightingSystem.cpp` 的 `skyPush.size`、`ReflectionLightingPush`、
+  `SkyOcclusionPush` 三处必须一起改，`LightingSystem` 那条是**唯一**的 push 范围声明。
+- 采样器在 `SsgiPass::init()` 里创建，所以 `setIndirectSampler()` 必须在 `renderPipeline.initAll()` **之后**调；
+  没接上时 `LightingPass` 退回 `brdfLut` 视图并推 `strength=0`，等价于关闭。
+
+实测（showcase，`--camera 0,3.6,-14,28,135`，1920x1080）：
+
+| 指标 | 值 |
+|---|---|
+| 开/关：像素变化 > 2/255 | `99.51%` |
+| 全图均值 | `94.110`（关 `98.790`），差 `-4.74%` |
+| 颜色均值差 | `(-7.23, +3.97, -10.89)` —— 非灰，说明确实在传色 |
+| 最大像素差 | `10.3/255` |
+| 验证层 | `errors=0 warnings=0` |
+
+「彩色墙渗透」这条判据本轮**没有拿到读数**：手头没有红墙挨白墙的场景（`Resources/` 下只有模型/纹理/场景，没有材质颜色定义），
+showcase 是一整片草地。为了至少分清「渗透」和「自染」，把邻域反照率临时换成中心像素反照率重跑：
+两者差 `mean 0.216/255`、`0.39%` 像素超过 2/255 —— 在这片场景上邻域颜色本来就等于自身颜色，所以两种取法看起来一样。
+要验证跨界渗透，得先有一张强色块相邻的验证场景；这条写进了 known-limits。
+
+代价：半分辨率一遍 12 样本的全屏三角。Debug 构建下同一配置重复跑 `--selftest 60`，
+开关两态分别是 `115.5/95.5` 与 `84.3/91.7 FPS` —— 两次关着的差异比开关之间的差异还大，
+所以这轮只能说「看不出可分辨的开销」，不能给百分比。要报数字得先有 Release + 固定场景的帧时基线。
+
+
+已知局限：没有时域累积（样本少，快速运镜时色偏会轻微跳动）；只调制间接光，直接光不受影响；
+G-Buffer 法线在某些 headless 场景里为 0（见 tech-debt #37），那些场景 SSGI 会静默退化成不染色 —— 这是设计上「没有法线就没有方向可言」的取舍。
+
