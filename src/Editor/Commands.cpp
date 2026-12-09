@@ -1,4 +1,6 @@
 #include "Editor/Commands.h"
+
+#include "Scene/MaterialInstance.h"
 #include "Scene/Components.h"
 #include "Scene/Scene.h"
 
@@ -199,7 +201,18 @@ void SetMaterialCommand::writeState(const MaterialSnapshot& snapshot)
     if (materialComp == nullptr || !materialComp->material)
         return;
 
-    Material& material = *materialComp->material;
+    // B10（决策 186）：撤销栈里的材质编辑是显式编辑 —— 先做 copy-on-write 实例，
+    // 否则改的是共享材质，同材质的其它实体会一起变。
+    if (scene != nullptr && materialComp->material)
+    {
+        if (DescriptorManager* descriptors = scene->getDescriptorManager())
+        {
+            scene::ensureMaterialInstance(*registry, entity, scene->getMaterialSystem(),
+                                         *descriptors);
+        }
+    }
+    Material& material =
+        materialComp->instanceOverride ? *materialComp->instanceOverride : *materialComp->material;
     material.baseColorFactor = snapshot.baseColor;
     material.metallicFactor = snapshot.metallic;
     material.roughnessFactor = snapshot.roughness;

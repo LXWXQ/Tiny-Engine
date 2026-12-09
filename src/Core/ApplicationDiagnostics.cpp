@@ -69,6 +69,7 @@
 #include "Render/ShadowPass.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/Components.h"
+#include "Scene/MaterialInstance.h"
 #include "Scene/SkyCamera.h"
 #include "Editor/SceneSerializer.h"
 #include <cmath>
@@ -125,6 +126,9 @@ int FirstApp::runHeadlessSelfTest(int frames)
 		throw std::runtime_error("JobSystem selfTest failed");
 	if (!Scene::selfTest())
 		throw std::runtime_error("Scene ECS/spatial selfTest failed");
+	// B10（决策 186）：材质实例的隔离不变量 —— 克隆后改实例，共享材质必须一点不动。
+	if (!scene::materialInstanceSelfTest())
+		throw std::runtime_error("material instance isolation selfTest failed");
 
 	// 整理+还债：RenderGraph 的跨帧 Pass 开关是纯逻辑，不依赖设备，
 	// 所以先把匹配规则本身证伪，再靠帧循环后的簿记断言确认真的生效。

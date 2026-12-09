@@ -209,3 +209,9 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 
 修法：权重用只含位移+旋转的矩阵（`PostProcessVolumeComponent::placementMatrix()`），`halfExtents` 用米。
 自查：把相机放到盒外 1 m，权重必须是 0；放到面内 0.25 m、软边 0.5 m，权重必须是 0.5。
+
+### 4.12 改了一个实体的材质，同材质的其它实体一起变
+
+材质在 `MaterialSystem` 里按名字缓存，`MaterialComponent::material` 直接指向那个共享对象；改它的字段就是改全局。
+做法：走 `scene::ensureMaterialInstance(registry, entity, scene->getMaterialSystem(), *descriptors)` 拿到实例再改（编辑器侧的 `SetMaterialCommand` 已经这么做，见 `src/Editor/Commands.cpp`）。
+自查：`MaterialComponent::hasInstance()` 为 `false` 时，你的改动一定落在共享材质上。

@@ -220,7 +220,16 @@ struct MeshComponent
 struct MaterialComponent
 {
     std::shared_ptr<Material> material;
+    // B10（决策 186）：per-entity 覆盖实例。
+    // 为空时直接用共享材质（老行为）；一旦本实体做过显式编辑，这里就是它的克隆，
+    // material 保持共享，其它同材质实体不受影响。materialSetIndex 始终是"有效槽位"：
+    // 有实例时已同步成实例的槽位，所以渲染侧不需要关心实例是否存在。
+    std::shared_ptr<Material> instanceOverride;
     uint32_t materialSetIndex = kInvalidMaterialSlot;
+
+    bool hasInstance() const { return instanceOverride != nullptr; }
+    Material& effectiveMaterial() { return instanceOverride ? *instanceOverride : *material; }
+    const Material& effectiveMaterial() const { return instanceOverride ? *instanceOverride : *material; }
 };
 
 // Terrain parameters are authoritative on the CPU. The generated mesh stays

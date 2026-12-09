@@ -70,7 +70,8 @@ void MaterialPanel::drawBody(EditorState& state)
         return;
     }
 
-    Material& material = *materialComp->material;
+    // B10（决策 186）：有实例时改的是实例；没有实例时面板的编辑会经 SetMaterialCommand 建实例。
+    Material& material = materialComp->effectiveMaterial();
     const NameComponent* nameComp = registry.try_get<NameComponent>(entity);
     ImGui::Text("Entity: %s", nameComp != nullptr ? nameComp->name.c_str() : "(unnamed)");
     ImGui::Text("Material: %s", material.name.empty() ? "(unnamed)" : material.name.c_str());

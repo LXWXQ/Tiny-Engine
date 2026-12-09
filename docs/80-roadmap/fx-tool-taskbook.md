@@ -245,7 +245,9 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | A13 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 已完成（决策 186） |
+| 落地记录 | `src/Scene/MaterialInstance.{h,cpp}`（写时复制克隆 + 自检）；`MaterialComponent::instanceOverride` / `effectiveMaterial()`；`SetMaterialCommand` 编辑即建实例；像素隔离读数见决策 186 |
+| 未覆盖 | 实例覆盖不进场景文件（见 known-limits「材质实例（B10）覆盖范围」） |
 
 
 #### B16 材质预览球
@@ -649,7 +651,7 @@ updated: 2026-12-09
 | A24 | W1 | ✅ | 决策 184 | 主档 `r.quality.post` + 四项覆盖（-1 继承）；级联数改运行期上限（`activeCascades`），bloom 层数 / SSAO 核 / 云步数按档缩放 |
 | A25 | W1 | ✅ | 决策 181 | 曝光链 + `--cvar-at-frame`（`src/Core/ApplicationRender.cpp`、`AutoExposurePass::adaptExposure`） |
 | A4 | W2 | ✅ | 决策 185 | `PostProcessVolume.{h,cpp}` + 组件 `effects.fxVolume`（`r.fxvolume.*`） |
-| B10 | W2 | 待开工 | — | — |
+| B10 | W2 | ✅ 已完成 | 决策 186 | 覆盖实体 0/1 的差异掩码交集 0 像素 |
 | B16 | W2 | 待开工 | — | — |
 | B5 | W2 | 待开工 | — | — |
 | A20 | W3 | 待开工 | — | — |

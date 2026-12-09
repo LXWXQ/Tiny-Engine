@@ -70,6 +70,7 @@
 #include "Render/ShadowPass.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/Components.h"
+#include "Scene/MaterialInstance.h"
 #include "Scene/SkyCamera.h"
 #include "Editor/SceneSerializer.h"
 #include <cmath>
@@ -816,7 +817,7 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 				}
 				const glm::mat4 world =
 					// 只用位移+旋转：权重在「米」空间算，size 缩放会把它变成归一化盒空间。
-volumeView.get<WorldTransformComponent>(entity).matrix * volume.placementMatrix();
+					volumeView.get<WorldTransformComponent>(entity).matrix * volume.placementMatrix();
 				render::PostProcessVolumeParams params;
 				params.worldToLocal = glm::inverse(world);
 				params.halfExtents = volume.size * 0.5f;

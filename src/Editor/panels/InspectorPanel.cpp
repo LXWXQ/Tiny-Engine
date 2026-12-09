@@ -1237,7 +1237,8 @@ void InspectorPanel::drawMaterial(EditorState& state, entt::entity entity)
     if (!ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen))
         return;
 
-    Material& m = *materialComp->material;
+    // B10（决策 186）：有实例时显示实例的因子，否则显示共享材质。
+    Material& m = materialComp->effectiveMaterial();
 
     ImGui::Text("Name: %s", m.name.c_str());
     ImGui::Text("Slot: %u", materialComp->materialSetIndex);

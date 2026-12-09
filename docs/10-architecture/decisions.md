@@ -7533,3 +7533,23 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 
 画面（`--screenshot-frame 20`）：盒外 mean=46.79 → 盒内 mean=75.63（×1.62），32.28% 像素变化 >8。
 `r.fxvolume.enabled=0` 时整块跳过、不打印读数，画面回到全局值。金标 **26/26 PASS**（`tools\Golden.ps1 -Diff -Config Release`）。
+
+### 决策 186：实体材质覆盖用写时复制，`materialSetIndex` 保持"有效槽位"语义
+
+背景：6 个球共用一个材质，改一个全变（材质是按名字缓存的唯一对象）。
+两个方案：
+- A. 渲染侧按实体查 UUID → 实例表：5 处 draw 前读取（`GeometrySystem.cpp:827/1162/1681`、`SceneGpuBatch.cpp:788/1088`）每帧多一次查表，且都要改。
+- B. 写时复制：编辑时克隆 Material、分配独立材质槽，把槽位写回 `MaterialComponent::materialSetIndex`。
+
+选 B：渲染侧那 5 处一行不改（"有效槽位"语义不变），克隆只发生在编辑命令里，不在帧循环里。
+实现：`src/Scene/MaterialInstance.{h,cpp}` 的 `cloneMaterial` / `ensureMaterialInstance`；`MaterialComponent` 增 `instanceOverride` + `hasInstance()` / `effectiveMaterial()`；`SetMaterialCommand::writeState` 先 `ensureMaterialInstance` 再改实例；Inspector / Material 面板读 `effectiveMaterial()`；`Scene::selfTest()` 里跑 `materialInstanceSelfTest()`。
+
+读数（Debug，`tools/scenes/probe/b10-material-instance.scene.json`：两球共用 `M_Shared_Probe`，相机 `0,1.2,6,0,0`，`--screenshot-frame 20`）：
+
+| 抓帧 | 相对无覆盖的差异像素（>32/255） | 差异包围盒 |
+|---|---|---|
+| 只覆盖实体 0 | 304,338（14.7%） | (0,295)–(1052,1079) |
+| 只覆盖实体 1 | 24,944（1.2%） | (1146,826)–(1621,1079) |
+
+两块掩码**交集 0 像素**；在实体 0 的掩码内看"只覆盖实体 1"的图，差值 mean 0.07 / max 8，反之 mean 0.01 / max 4 —— 同一共享材质的另一个实体完全没动。
+自检：`[MaterialInstance] selftest | shared=... instance=... another=... isolation=ok`；金标 **26/26 PASS**。
