@@ -170,7 +170,24 @@ struct SceneVegetationComponent
     glm::vec4 trunkColor{ 0.22f, 0.14f, 0.08f, 1.0f };
 };
 
-// 注册 12 个 Scene scope 组件。Scene 构造时调用一次。
+// A20 天气系统：雨/雪降水 + 湿地反射 + 闪电补光。一份场景只有一个天气组件，
+// 因为「同一场景同时下雨又下雪」没有意义；切换 type 就是切天气。
+struct SceneWeatherComponent
+{
+    bool enabled = true;
+    // 0 = 雨（竖直细点，落得快），1 = 雪（大一点、慢、带横向摆动）。
+    int type = 0;
+    float intensity = 1.0f;      // 降水强度：粒子数量按它缩放，0 等于不下
+    float windSpeed = 3.0f;      // 水平风速（米/秒），雨雪都会斜着飘
+    float wetness = 0.6f;        // 湿地反射：地面粗糙度压低的比例
+    float lightningRate = 0.2f;  // 每秒闪电次数（0 = 不闪）
+    float lightningStrength = 1.0f;
+    glm::vec4 rainColor{ 0.72f, 0.78f, 0.90f, 1.0f };
+    glm::vec4 snowColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+};
+
+
+// 注册 13 个 Scene scope 组件。Scene 构造时调用一次。
 void registerSceneComponents(ComponentRegistry& registry);
 
 // 把当前挂载的场景组件写回渲染器缓存的 EngineSettings。

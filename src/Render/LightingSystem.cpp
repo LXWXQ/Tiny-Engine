@@ -29,7 +29,8 @@ void LightingSystem::createPipelineLayout(VkDescriptorSetLayout globalSetLayout,
     skyPush.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     skyPush.offset = 0;
     // A27：32 -> 64。前两个 vec4 是天空可见度，后两个是云影（center/size/strength + 层高）。
-    skyPush.size = 64;
+    // A20：64 -> 80。多了一个 vec4 天气项（地面积水 + 闪电脉冲 + 降水类型/强度）。
+    skyPush.size = 80;
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;

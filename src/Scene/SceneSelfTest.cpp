@@ -306,8 +306,8 @@ bool Scene::selfTest()
         componentCount = scene.getComponentRegistry().descriptors().size();
         systemCount = scene.getSystemScheduler().systemCount();
         // C4b 之后是 32 个组件（新增 audio.source / audio.listener）与 9 个系统（新增 audio.sources）。
-        // M1-A1 新增 light.point，变成 35 个组件；A4 新增 effects.fxVolume，变成 36 个。
-        if (componentCount != 36 || systemCount != 9)
+        // M1-A1 新增 light.point，变成 35 个组件；A4 新增 effects.fxVolume，变成 36 个；A20 新增 scene.weather，变成 37 个。
+        if (componentCount != 37 || systemCount != 9)
         {
             std::cerr << "[Scene] selfTest FAIL: built-in component/system registration mismatch\n";
             ok = false;
@@ -836,7 +836,8 @@ bool Scene::selfTest()
             if (scene.hasSceneComponent(descriptor.type))
                 ++mountedSceneComponents;
         }
-        if (sceneDescriptorCount != 12 || mountedSceneComponents != 12 ||
+        // A20 新增 scene.weather，场景组件从 12 个变成 13 个。
+        if (sceneDescriptorCount != 13 || mountedSceneComponents != 13 ||
             settingsEntity == entt::null || !testRegistry.valid(settingsEntity) ||
             testRegistry.any_of<TransformComponent>(settingsEntity) ||
             testRegistry.any_of<HierarchyComponent>(settingsEntity) ||
@@ -981,7 +982,7 @@ bool Scene::selfTest()
             capturedExposure = exposure &&
                                std::abs(exposure->value.asFloat() - 1.75f) < 1e-4f;
         }
-        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 12 ||
+        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 13 ||
             !capturedExposure)
         {
             std::cerr << "[Scene] selfTest FAIL: scene component capture mismatch | authored="
@@ -1003,7 +1004,7 @@ bool Scene::selfTest()
         // 从一份真实的 engine.json 默认值恢复（clear 已把当前 settings 改成全关）。
         scene.getSettings() = EngineSettings{};
         scene.resetSceneComponentsFromSettings();
-        if (scene.captureSceneComponents().size() != 12 ||
+        if (scene.captureSceneComponents().size() != 13 ||
             !scene.getSettings().shadowEnabled || !scene.getSettings().bloomEnabled ||
             !scene.getSettings().fogEnabled)
         {

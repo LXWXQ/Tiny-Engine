@@ -551,6 +551,12 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.quality.post", 2.0f, 0.0f, 2.0f, "A24 后处理主档（0 低 / 1 中 / 2 高）；其余四项为 -1 时继承它");
     registry.registerFloat("r.fxvolume.enabled", 1.0f, 0.0f, 1.0f, "A4 后处理体积总开关（决策 185）");
     registry.registerFloat("r.fxvolume.debug", 0.0f, 0.0f, 1.0f, "A4 每帧打印体积混合权重与乘数");
+    registry.registerFloat("r.weather.enabled", 1.0f, 0.0f, 1.0f, "A20 天气总开关（0 = 关掉降水/湿地/闪电，用于 A/B）");
+    registry.registerFloat("r.weather.type", -1.0f, -1.0f, 1.0f, "A20 降水类型覆盖（-1 = 沿用组件，0 = 雨，1 = 雪）");
+    registry.registerFloat("r.weather.precip", 1.0f, 0.0f, 1.0f, "A20 降水粒子开关（0 = 只要湿地/闪电，A/B 用）");
+    registry.registerFloat("r.weather.flash", -1.0f, -1.0f, 1.0f, "A20 闪电亮度覆盖（-1 = 实时脉冲，>=0 = 固定值；金标用它拿到确定画面）");
+    registry.registerFloat("r.weather.lightning", 1.0f, 0.0f, 1.0f, "A20 闪电开关（0 = 不要脉冲，A/B 用）");
+    registry.registerFloat("r.weather.debug", 0.0f, 0.0f, 1.0f, "A20 每帧打印天气状态与闪电脉冲");
     registry.registerFloat("r.quality.bloom", -1.0f, -1.0f, 2.0f, "A24 bloom 档（降采样层数：低 2 / 中 3 / 高全链；-1 继承主档）");
     registry.registerFloat("r.quality.ssao", -1.0f, -1.0f, 2.0f, "A24 SSAO 档（核大小：低 16 / 中 32 / 高原值；-1 继承主档）");
     registry.registerFloat("r.quality.cloud", -1.0f, -1.0f, 2.0f, "A24 云档（步数：低 1/3 / 中 1/2 / 高原值；-1 继承主档）");

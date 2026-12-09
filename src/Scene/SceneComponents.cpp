@@ -312,6 +312,38 @@ void registerSceneComponents(ComponentRegistry& registry)
         },
         sceneOptions));
 
+    // A20 天气系统：一份场景一份天气。粒子走 ParticlePass 的 billboard 管线，
+    // 湿地反射与闪电补光由 lighting.frag 读 push 常量里的 weather 项。
+    registry.add(makeComponentDescriptor<SceneWeatherComponent>(
+        "scene.weather", "天气", "大气",
+        {
+            boolProperty<SceneWeatherComponent>("enabled", "启用", &SceneWeatherComponent::enabled,
+                                                "关闭后保持晴天：不降水、地面不湿润、不闪电"),
+            intProperty<SceneWeatherComponent>("type", "类型（0 雨 / 1 雪）", &SceneWeatherComponent::type,
+                                               0, 1,
+                                               "雨是落得快的细点，雪是慢一些、带摆动的大颗粒"),
+            floatProperty<SceneWeatherComponent>("intensity", "降水强度", &SceneWeatherComponent::intensity,
+                                                 0.0f, 2.0f, 0.01f,
+                                                 "粒子数量缩放。0.3 是小雨/小雪，1.0 是默认，2.0 是暴雨"),
+            floatProperty<SceneWeatherComponent>("windSpeed", "风速", &SceneWeatherComponent::windSpeed,
+                                                 0.0f, 30.0f, 0.1f,
+                                                 "水平风速（米/秒）：雨雪会沿风向斜着落"),
+            floatProperty<SceneWeatherComponent>("wetness", "地面积水", &SceneWeatherComponent::wetness,
+                                                 0.0f, 1.0f, 0.01f,
+                                                 "湿地反射强度：0 是干地，1 是完全湿透（地面粗糙度压到约 1/4）"),
+            floatProperty<SceneWeatherComponent>("lightningRate", "闪电频率", &SceneWeatherComponent::lightningRate,
+                                                 0.0f, 2.0f, 0.01f,
+                                                 "每秒闪电次数。0 表示不闪；0.2 大约每五秒一次"),
+            floatProperty<SceneWeatherComponent>("lightningStrength", "闪电强度", &SceneWeatherComponent::lightningStrength,
+                                                 0.0f, 4.0f, 0.01f,
+                                                 "闪电补光的亮度倍数，直接加到环境光项上"),
+            colorProperty<SceneWeatherComponent>("rainColor", "雨色", &SceneWeatherComponent::rainColor,
+                                                 "雨滴颗粒的颜色；偏冷白更接近真实雨幕"),
+            colorProperty<SceneWeatherComponent>("snowColor", "雪色", &SceneWeatherComponent::snowColor,
+                                                 "雪花颗粒的颜色"),
+        },
+        sceneOptions));
+
     registry.add(makeComponentDescriptor<SceneVegetationComponent>(
         "scene.vegetation", "植被", "地形",
         {
@@ -367,6 +399,7 @@ void clearSceneComponents(entt::registry& registry, entt::entity settingsEntity)
     registry.remove<SceneCloudsComponent>(settingsEntity);
     registry.remove<SceneSunComponent>(settingsEntity);
     registry.remove<SceneVegetationComponent>(settingsEntity);
+    registry.remove<SceneWeatherComponent>(settingsEntity);
 }
 
 void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity settingsEntity,
@@ -477,6 +510,18 @@ void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity set
     vegetation.treeColor = settings.vegetationTreeColor;
     vegetation.trunkColor = settings.vegetationTrunkColor;
     registry.emplace<SceneVegetationComponent>(settingsEntity, vegetation);
+    SceneWeatherComponent weather;
+    weather.enabled = settings.weatherEnabled;
+    weather.type = settings.weatherType;
+    weather.intensity = settings.weatherIntensity;
+    weather.windSpeed = settings.weatherWindSpeed;
+    weather.wetness = settings.weatherWetness;
+    weather.lightningRate = settings.weatherLightningRate;
+    weather.lightningStrength = settings.weatherLightningStrength;
+    weather.rainColor = settings.weatherRainColor;
+    weather.snowColor = settings.weatherSnowColor;
+    registry.emplace<SceneWeatherComponent>(settingsEntity, weather);
+
 }
 
 void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
@@ -565,6 +610,16 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
     settings.vegetationGrassColor = defaults.vegetationGrassColor;
     settings.vegetationTreeColor = defaults.vegetationTreeColor;
     settings.vegetationTrunkColor = defaults.vegetationTrunkColor;
+    settings.weatherEnabled = defaults.weatherEnabled;
+    settings.weatherType = defaults.weatherType;
+    settings.weatherIntensity = defaults.weatherIntensity;
+    settings.weatherWindSpeed = defaults.weatherWindSpeed;
+    settings.weatherWetness = defaults.weatherWetness;
+    settings.weatherLightningRate = defaults.weatherLightningRate;
+    settings.weatherLightningStrength = defaults.weatherLightningStrength;
+    settings.weatherRainColor = defaults.weatherRainColor;
+    settings.weatherSnowColor = defaults.weatherSnowColor;
+
 
     if (const auto* environment = registry.try_get<SceneEnvironmentComponent>(settingsEntity);
         environment != nullptr && environment->enabled)
@@ -697,6 +752,20 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.vegetationGrassColor = vegetation->grassColor;
         settings.vegetationTreeColor = vegetation->treeColor;
         settings.vegetationTrunkColor = vegetation->trunkColor;
+    if (const auto* weather = registry.try_get<SceneWeatherComponent>(settingsEntity);
+        weather != nullptr && weather->enabled && weather->intensity > 0.0f)
+    {
+        settings.weatherEnabled = true;
+        settings.weatherType = weather->type;
+        settings.weatherIntensity = weather->intensity;
+        settings.weatherWindSpeed = weather->windSpeed;
+        settings.weatherWetness = weather->wetness;
+        settings.weatherLightningRate = weather->lightningRate;
+        settings.weatherLightningStrength = weather->lightningStrength;
+        settings.weatherRainColor = weather->rainColor;
+        settings.weatherSnowColor = weather->snowColor;
+    }
+
     }
 
     // 决策 170：上面每段只在 enabled == true 时才改 settings，enabled == false 时什么都不做 ——

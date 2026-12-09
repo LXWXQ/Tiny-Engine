@@ -450,6 +450,137 @@ if (!cvarTimelineRequested.empty())
 		{
 			particlePassPtr->setExtraInstances({});
 		}
+// A20 天气：降水粒子 + 闪电脉冲。粒子不存状态 —— 位置由 (粒子序号, 累计时间)
+// 直接算出来，所以没有粒子池、没有生命周期，掉帧也不会穿帮。
+		// A20：天气值每帧从组件刷新一次。syncSceneSettings 只在「组件变化」时跑，
+		// 而天气的闪电脉冲/累计时间必须每帧更新，所以这里以组件为准重写这几个字段。
+		if (const auto* weatherComponent = scene->getRegistry().try_get<scene::SceneWeatherComponent>(
+		        scene->getSceneSettingsEntity());
+		    weatherComponent != nullptr && weatherComponent->enabled && weatherComponent->intensity > 0.0f)
+		{
+			EngineSettings& live = scene->getSettings();
+			live.weatherEnabled = true;
+			live.weatherType = weatherComponent->type;
+			live.weatherIntensity = weatherComponent->intensity;
+			live.weatherWindSpeed = weatherComponent->windSpeed;
+			live.weatherWetness = weatherComponent->wetness;
+			live.weatherLightningRate = weatherComponent->lightningRate;
+			live.weatherLightningStrength = weatherComponent->lightningStrength;
+			live.weatherRainColor = weatherComponent->rainColor;
+			live.weatherSnowColor = weatherComponent->snowColor;
+		}
+		else
+		{
+			scene->getSettings().weatherEnabled = false;
+			scene->getSettings().weatherFlash = 0.0f;
+		}
+const bool weatherOn = tiny::cvar::Registry::instance().getFloat("r.weather.enabled") > 0.5f
+&& scene->getSettings().weatherEnabled;
+
+// CVar 关掉时把光照侧的输入一起清零，否则 --set r.weather.enabled=0 的 A/B 仍会带湿地/闪电。
+if (!weatherOn)
+{
+scene->getSettings().weatherWetness = 0.0f;
+scene->getSettings().weatherFlash = 0.0f;
+}
+if (weatherOn && particlePassPtr != nullptr && scene->getSettings().weatherIntensity > 0.0f)
+{
+EngineSettings& weatherSettings = scene->getSettings();
+weatherSettings.weatherTime += dt;
+
+// 闪电：每 1/rate 秒开一个窗口，窗口内指数衰减 + 二次起伏（回击的感觉）。
+const float stormRate = weatherSettings.weatherLightningRate;
+float flash = 0.0f;
+if (stormRate > 0.0f && weatherSettings.weatherLightningStrength > 0.0f
+&& tiny::cvar::Registry::instance().getFloat("r.weather.lightning") > 0.5f)
+{
+const float period = 1.0f / std::max(stormRate, 0.0001f);
+const float phase = std::fmod(weatherSettings.weatherTime, period) / period;
+constexpr float kWindow = 0.35f;
+if (phase < kWindow)
+{
+const float k = phase / kWindow;
+flash = std::exp(-4.5f * k) * (0.70f + 0.30f * std::sin(k * 30.0f));
+}
+flash = glm::clamp(flash, 0.0f, 1.0f) * weatherSettings.weatherLightningStrength;
+}
+// 金标/A-B 需要确定画面：r.weather.flash >= 0 时直接用它，不走脉冲计时器。
+const float forcedFlash = tiny::cvar::Registry::instance().getFloat("r.weather.flash");
+if (forcedFlash >= 0.0f)
+{
+    flash = forcedFlash;
+}
+weatherSettings.weatherFlash = flash;
+
+// 金标要能单独开关「雨」和「雪」，所以类型允许被 CVar 覆盖（-1 = 沿用组件值）。
+const float typeOverride = tiny::cvar::Registry::instance().getFloat("r.weather.type");
+const int type = typeOverride >= 0.0f ? static_cast<int>(typeOverride) : weatherSettings.weatherType;
+const float intensity = glm::clamp(weatherSettings.weatherIntensity, 0.0f, 2.0f);
+const float precipOn = tiny::cvar::Registry::instance().getFloat("r.weather.precip");
+const int count = precipOn > 0.5f ? static_cast<int>((type == 0 ? 1800.0f : 1200.0f) * intensity) : 0;
+const glm::vec3 camPos = scene->getCameraTransform().getTranslation();
+const glm::vec4 color = type == 0 ? weatherSettings.weatherRainColor : weatherSettings.weatherSnowColor;
+const float size = type == 0 ? 0.045f : 0.09f;
+const float fallSpeed = type == 0 ? 16.0f : 3.2f;
+const float swayAmount = type == 0 ? 0.05f : 0.45f;
+constexpr float kSpan = 18.0f;   // 落体范围：相机上下各 9 米
+const float wind = weatherSettings.weatherWindSpeed;
+const float clock = weatherSettings.weatherTime;
+
+// 每个粒子靠序号哈希拿到固定的相位/半径，位置再叠加时间 —— 同一次运行内可复现。
+const auto hash01 = [](uint32_t seed, uint32_t salt)
+{
+uint32_t v = seed ^ (salt * 0x9E3779B9u);
+v ^= v >> 15; v *= 0x85EBCA6Bu; v ^= v >> 13;
+return static_cast<float>(v & 0xFFFFFFu) / 16777215.0f;
+};
+
+std::vector<ParticleInstance> precip;
+precip.reserve(static_cast<size_t>(count) * (type == 0 ? 3u : 1u));
+for (int index = 0; index < count; ++index)
+{
+const uint32_t seed = static_cast<uint32_t>(index);
+const float a = hash01(seed, 1u);
+const float b = hash01(seed, 2u);
+const float c = hash01(seed, 3u);
+// 环绕相机的圆柱（半径 4~14 米）：相机一动雨雪就跟着走，不会走出雨幕。
+const float radius = 4.0f + 10.0f * b;
+const float angle = 6.2831853f * a
++ clock * (0.04f + 0.08f * c) * (type == 0 ? 1.0f : 0.3f);
+const float y = camPos.y + 9.0f - std::fmod(clock * fallSpeed + kSpan * c, kSpan);
+const float px = camPos.x + std::cos(angle) * radius + wind * clock * 0.12f
++ std::sin(clock * 1.7f + c * 6.2831853f) * swayAmount;
+const float pz = camPos.z + std::sin(angle) * radius;
+// 一颗雨滴画 3 个点，沿落体方向往回拖成一小段雨丝：单点直径只有几厘米，
+// 10 米外连一个像素都占不满，看起来是白点而不是雨。
+const int segments = type == 0 ? 3 : 1;
+for (int segment = 0; segment < segments; ++segment)
+{
+ParticleInstance instance;
+instance.positionSize = glm::vec4(px,
+y + static_cast<float>(segment) * (type == 0 ? 0.11f : 0.0f),
+pz,
+size * (type == 0 ? (segment == 0 ? 1.0f : 0.8f) : 1.0f));
+// 粒子着色器会把颜色乘 1.4，这里先压下去保住颗粒感，不然雨幕会糊成白雾。
+instance.color = glm::vec4(glm::vec3(color),
+color.w * (type == 0 ? 0.30f : 0.5f));
+precip.push_back(instance);
+}
+}
+particlePassPtr->setExtraInstances(std::move(precip));
+
+if (tiny::cvar::Registry::instance().getFloat("r.weather.debug") > 0.5f)
+{
+std::cout << "[Weather] type=" << type << " intensity=" << intensity
+          << " particles=" << count << " wetness=" << weatherSettings.weatherWetness
+          << " flash=" << flash << "\n";
+}
+}
+else
+{
+// 天气关掉时把脉冲清零，否则上一帧的闪电会一直亮着。
+scene->getSettings().weatherFlash = 0.0f;
+}
 
 // A2：光照预设。启动按 CVar 应用一次；编辑器下拉框改 CVar 后下一帧自动重应用。
 {

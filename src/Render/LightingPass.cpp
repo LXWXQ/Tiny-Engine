@@ -278,6 +278,7 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             glm::vec4 params{ 0.0f, 0.0f, 1.0f, 0.0f };
             glm::vec4 cloudShadowMap{ 0.0f, 0.0f, 1.0f, 0.0f };
             glm::vec4 cloudShadowLayer{ 0.0f };
+            glm::vec4 weather{ 0.0f };   // A20：x=积水 y=闪电 z=类型 w=强度
         } skyPush;
         skyPush.originAndVoxelSize = resources.skyVisibilityOriginAndVoxelSize;
         skyPush.params = glm::vec4(static_cast<float>(resources.skyVisibilityResolution),
@@ -298,6 +299,16 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         }
         // A27 调试：把覆盖度图原样输出，用来判断「没效果」是采样为空还是投影错。
         skyPush.cloudShadowLayer.y = tiny::cvar::Registry::instance().getBool("r.cloud.shadow.debug") ? 1.0f : 0.0f;
+
+        // A20 天气：积水程度与闪电脉冲都由 Application 每帧算好放进 settings，
+        // 这里只负责搬进 push 常量（光照着色器读它压粗糙度 / 加补光）。
+        if (frameInfo.settings.weatherEnabled)
+        {
+            skyPush.weather = glm::vec4(frameInfo.settings.weatherWetness,
+                                       frameInfo.settings.weatherFlash,
+                                       static_cast<float>(frameInfo.settings.weatherType),
+                                       frameInfo.settings.weatherIntensity);
+        }
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(skyPush), &skyPush);
 

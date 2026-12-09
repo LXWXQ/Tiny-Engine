@@ -7583,3 +7583,25 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - `--dump-presets-selftest` → `[presets] PASS | records=1 set=2 slug=my-golden-hour-01`（新增 `set=` 一项，验整组记录往返）。
 - `--cli-parser-selftest` → `PASS | checks=262 failures=0`（新旗标没破坏 CLI 表一致性）。
 - 金标 **26/26 PASS**（`tools\Golden.ps1 -Diff -Config Release`），`PreCommit` 含新 `component-set` 步。
+
+## 186. A20 天气：组件驱动 + 每帧刷新，降水走粒子批、湿地/闪电走光照
+
+**问题**：场景没有任何天气表达 —— 雨雪要靠手工搭 emitter，湿地反光和闪电完全没有。
+
+**决定**：
+1. 新场景级组件 `scene.weather`（9 个属性：enabled/type/intensity/windSpeed/wetness/lightningRate/lightningStrength/rainColor/snowColor），和 `scene.vegetation` 一样挂在 settings 实体上。`EngineSettings` 同步加 `weather*` 字段，`resetSceneComponentsFromSettings` / `syncSceneSettings` / `clearSceneComponents` 三处跟着补。
+2. 天气值**每帧**从组件刷回 `EngineSettings`（放在 `ApplicationRender.cpp` 的 A20 块里）。原因：`syncSceneSettings` 只在「组件变化」时跑，而闪电脉冲和累计时间（`weatherTime`）必须每帧推进，靠同步钩子会让闪电停在第 0 帧。
+3. 降水复用现有粒子批：`ParticlePass::setExtraInstances()` 塞入绕相机 4~14 米圆柱内的球形雨滴/雪花，位置由 `hash01(序号,盐)` 定相位、再按 `weatherTime` 推进（同一次运行内可复现）。雨滴一颗画 3 个点沿落体方向拖成雨丝 —— 单点直径 4.5 厘米，10 米外连一个像素都占不满，看起来只是白点。
+4. 湿地和闪电走光照：push constant 加 `vec4 weather`（x=积水 y=闪电 z=类型 w=强度），`lighting.frag` 里按湿度**压暗反照率 + 压低粗糙度**（只压粗糙度会把整片草地被天光洗白，像褪色而不是湿），闪电加进 ambient。
+5. `r.weather.{enabled,type,precip,lightning,flash,debug}` 六个 CVar：A/B 分开测雨、雪、闪电；`r.weather.flash >= 0` 时直接用固定值（金标靠它拿到确定画面，不走脉冲计时）。
+
+**代价与坑**：
+- Debug 构建下 7800 个透明四边形是灾难：`112.9 → 26.0 FPS`（-77%）。降到 1800 滴 × 3 段后 Release 是 `322.7 → 292.9 FPS`（-10.2%，在 15% 预算内）。**帧率判据必须用 Release 量**，Debug 的数字只反映混合带宽没有被优化。
+- 金标不能在 showcase 上做：showcase 没有 `scene.weather` 组件，ON/OFF 会得到两张一模一样的图。所以在 `tools/Golden.ps1` 里把 `p9-effect-{rain,snow,lightning}-*` 重映射到 `tools/scenes/weather/{weather,snow}.scene.json`。
+- 萤火虫和天气同时开会互相覆盖（两边都调 `setExtraInstances`）—— 记进 known-limits。
+- `tools/Golden.ps1` 里的注释必须**纯 ASCII**：Windows PowerShell 5.1 把无 BOM 的 .ps1 按 ANSI 读，中文注释会让整份脚本解析失败（踩过两次）。
+
+**读数**：
+- 三对金标（`tools/golden/p9/`）：雨 `0.00 → 0.38` 均值、5730 px 变亮；雪 `0.00 → 0.50`、5949 px；闪电 `104.61 → 167.14`（+62.5，2.07M px）。
+- 金标全量 **46/46 PASS**（26 条原有 + 20 条自动生成的 effect 对），`CheckEffectGoldens` `effects=14 cases=20 missing=0`，`PreCommit 16/16`，`DocCheck 308`。
+- 湿地 A/B（`r.weather.enabled` 0/1，雨雪闪电都关）：均值 `98.78 → 104.60`（+5.8），83.7% 像素有变化。

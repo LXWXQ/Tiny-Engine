@@ -23,6 +23,9 @@ const EffectDescriptor kBuiltinEffects[] = {
     // 运动模糊没有独立 CVar（只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关），
     // 所以这条没有 on/off 值：自动生成用例会跳过它（decision 172 的 effect-golden 步骤也会跳过）。
     { "motion",     "Motion blur",  "scene.motionBlur","",                  "",      "",      "TAA",      0.30f, false },
+    { "rain",      "Rain",          "scene.weather",   "r.weather.precip",   "1", "0", "Weather", 1.20f, true, "0,3.6,-14,-8,0" },
+    { "snow",      "Snow",          "scene.weather",   "r.weather.precip",   "1", "0", "Weather", 1.20f, true, "0,3.6,-14,-8,0" },
+    { "lightning", "Lightning",     "scene.weather",   "r.weather.flash",    "1", "0", "Weather", 0.40f, true, "0,3.6,-14,10,0" },
     { "grade",      "Tonemap",      "",                "r.grade.tonemap",   "1",     "0",     "Present",    0.20f, true },
 };
 

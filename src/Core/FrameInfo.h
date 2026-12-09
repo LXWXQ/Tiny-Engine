@@ -399,6 +399,20 @@ struct EngineSettings
 	int   vegetationSeed = 1337;
 	glm::vec4 vegetationGrassColor{ 0.24f, 0.36f, 0.10f, 1.0f };
 	glm::vec4 vegetationTreeColor{ 0.12f, 0.24f, 0.08f, 1.0f };
+
+	// A20 天气系统：降水粒子 + 湿地反射 + 闪电补光。数据源是场景组件 scene.weather，
+	// 这里只是渲染器每帧读的缓存；组件缺失 = 晴天、无湿润、无闪电。
+	bool  weatherEnabled = false;
+	int   weatherType = 0;            // 0=雨 1=雪
+	float weatherIntensity = 1.0f;    // 降水强度：粒子数量缩放（0=不下）
+	float weatherWindSpeed = 3.0f;
+	float weatherWetness = 0.0f;      // 湿地反射 0..1，lighting.frag 拿它压粗糙度
+	float weatherLightningRate = 0.0f;    // 每秒闪电次数
+	float weatherLightningStrength = 0.0f;
+	float weatherTime = 0.0f;         // 天气自己的累计时间（秒），闪电窗口按它取模
+	float weatherFlash = 0.0f;        // 本帧闪电脉冲 0..1，由 Application 每帧算好
+	glm::vec4 weatherRainColor{ 0.72f, 0.78f, 0.90f, 1.0f };
+	glm::vec4 weatherSnowColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 	glm::vec4 vegetationTrunkColor{ 0.22f, 0.14f, 0.08f, 1.0f };
 };
 

@@ -140,6 +140,17 @@ function Merge-AutoEffectCases {
 
 if ($AutoEffectCases) { Merge-AutoEffectCases }
 
+# A20: rain/snow/lightning goldens must run on a scene that actually has the
+# scene.weather component (showcase has none, so ON/OFF would be identical).
+if ($cases.Contains("p9")) {
+    foreach ($case in $cases["p9"]) {
+        if ($case.Name -like "p9-effect-rain-*" -or $case.Name -like "p9-effect-snow-*" -or $case.Name -like "p9-effect-lightning-*") {
+            $case.Scene = "tools\scenes\weather\weather.scene.json"
+            if ($case.Name -like "p9-effect-snow-*") { $case.Scene = "tools\scenes\weather\snow.scene.json" }
+        }
+    }
+}
+
 function Show-Cases {
     foreach ($phase in $cases.Keys) {
         foreach ($case in $cases[$phase]) {

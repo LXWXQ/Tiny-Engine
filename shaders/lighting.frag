@@ -86,6 +86,8 @@ layout(push_constant) uniform LightingExtrasPush
     vec4 skyVisibilityParams;   // x=res y=enable z=strength
     vec4 cloudShadowMap;        // x=centerX y=centerZ z=worldSize w=strength（A27）
     vec4 cloudShadowLayer;      // x=云层中线高度，yzw 保留
+    // A20 天气：x=地面积水（湿地反射） y=闪电脉冲 z=降水类型 w=强度
+    vec4 weather;
 } extras;
 
 // A27：云影覆盖度图（俯视，512^2，R8 存透射率）。由 CloudShadowPass 每帧画一次。
@@ -504,6 +506,14 @@ void main() {
     float metallic  = pbr.r;
     float roughness = pbr.g;
     roughness = max(roughness, 0.04);
+
+    // A20 湿地反射：湿的是地面那层水膜，不是金属 —— 只压粗糙度、不动 metallic。
+    // 粗糙度一低压，环境反射（specularIBL）就会收成一个更亮的镜面条，视觉上就是「地面积水」。
+    // 湿地：先按湿度压暗反照率（湿的东西更黑），再压低粗糙度换来镜面高光 ——
+    // 只压粗糙度的话整片草地会被天光洗白，看起来像褪色而不是湿。
+    const float wetness = clamp(extras.weather.x, 0.0, 1.0);
+    albedo *= mix(1.0, 0.68, wetness);
+    roughness = mix(roughness, max(roughness * 0.35, 0.07), wetness);
     
     // A27 调试视图：直接输出云影覆盖度图（1 = 太阳照得到，0 = 全遮）。
     // 放在 G-buffer 空法线提前返回之前：它只读覆盖度图 + 屏幕坐标，和法线无关。
@@ -577,6 +587,8 @@ void main() {
     specularIBL *= grazingSpecular;
 
     vec3 ambient = kD_ambient * diffuseIBL + specularIBL;
+    // A20 闪电补光：闪电照亮的是整片天空，所以直接加在环境项上，而不是当方向光打。
+    ambient += extras.weather.y * vec3(0.75, 0.80, 1.00) * 0.18;
 
     // SSAO 近似的是「间接光」的可见性，不能去压暗方向光/点光的直接照明。
     // 因此只调制环境项，并且要在色调映射之前应用。
