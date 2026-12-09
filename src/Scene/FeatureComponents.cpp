@@ -817,6 +817,20 @@ glm::mat4 FogVolumeComponent::localMatrix() const
     return glm::scale(matrix, glm::max(size, glm::vec3(0.01f)));
 }
 
+glm::mat4 PostProcessVolumeComponent::placementMatrix() const
+{
+    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), center);
+    matrix = glm::rotate(matrix, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+    return matrix;
+}
+
+glm::mat4 PostProcessVolumeComponent::localMatrix() const
+{
+    return placementMatrix() * glm::scale(glm::mat4(1.0f), glm::max(size, glm::vec3(1e-3f)));
+}
+
 void registerFeatureComponents(ComponentRegistry& registry)
 {
     registry.add(makeComponentDescriptor<SpinComponent>(
@@ -1032,6 +1046,34 @@ void registerFeatureComponents(ComponentRegistry& registry)
     fogOptions.description =
         "可放置的局部体积雾盒：在 Inspector 里调中心、尺寸与旋转；"
         "实体 Transform 可整体移动/旋转雾盒。最多同时渲染 8 个。";
+    registry.add(makeComponentDescriptor<PostProcessVolumeComponent>(
+        "effects.fxVolume", "后处理体积 (Post FX Volume)", "效果",
+        { makeVec3Property<PostProcessVolumeComponent>(
+              "center", "Center (local)", &PostProcessVolumeComponent::center, 0.05f,
+              "盒心相对实体原点的局部偏移（米）"),
+          withRange(makeVec3Property<PostProcessVolumeComponent>(
+                        "size", "Size (m)", &PostProcessVolumeComponent::size, 0.1f,
+                        "盒体全尺寸（米）；XYZ 可分别调整"),
+                    0.05f, 2000.0f, 0.1f),
+          withRange(makeVec3Property<PostProcessVolumeComponent>(
+                        "rotation", "Rotation (deg)", &PostProcessVolumeComponent::rotation, 0.5f,
+                        "局部欧拉角（度）；与 Transform 的旋转顺序一致"),
+                    -360.0f, 360.0f, 0.5f),
+          makeBoolProperty<PostProcessVolumeComponent>(
+              "enabled", "Enabled", &PostProcessVolumeComponent::enabled,
+              "关闭后本体积不参与混合，保留所有设置"),
+          makeFloatProperty<PostProcessVolumeComponent>(
+              "blendRadius", "Blend Radius (m)", &PostProcessVolumeComponent::blendRadius,
+              0.01f, 20.0f, "软边宽度：相机进入盒子后效果在这个距离内线性过渡", 0.01f),
+          makeFloatProperty<PostProcessVolumeComponent>(
+              "bloomScale", "Bloom x", &PostProcessVolumeComponent::bloomScale,
+              0.0f, 4.0f, "相对乘数；1 = 不变，0.5 = 体积内 bloom 减半", 0.01f),
+          makeFloatProperty<PostProcessVolumeComponent>(
+              "exposureScale", "Exposure x", &PostProcessVolumeComponent::exposureScale,
+              0.05f, 4.0f, "相对乘数；1 = 不变", 0.01f),
+          makeFloatProperty<PostProcessVolumeComponent>(
+              "fogScale", "Fog x", &PostProcessVolumeComponent::fogScale,
+              0.0f, 4.0f, "相对乘数；1 = 不变，0 = 体积内关雾", 0.01f) }));
     registry.add(makeComponentDescriptor<FogVolumeComponent>(
         "effects.fogVolume", "体积雾 (Fog Volume)", "体积效果",
         { makeVec3Property<FogVolumeComponent>(

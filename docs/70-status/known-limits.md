@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 判断某个需求现在能不能做
 size: ~171 行
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 已知边界
@@ -169,3 +169,11 @@ updated: 2026-12-08
   回溯到新位置（`--print-assets` 可核对三个根），但退出时仍会撞既有的 VMA teardown 断言
   （`vk_mem_alloc.h:10975 Some allocations were not freed`）。这与路径解析无关，
   是资源销毁顺序的历史问题；修它要单独一次改动（见 [decisions](../10-architecture/decisions.md) 决策 37）。
+
+## 后处理体积（A4）覆盖范围
+
+- 只覆盖 **bloom 强度 / 曝光 / 雾密度**三项。暗角不在内——引擎当前没有暗角参数（全仓 `vignette` 0 处），
+  等暗角落地再进体积（决策 185）。
+- 求值在 **CPU**、每帧一次，按相机位置决定权重：因此它是「相机所在体积」的效果，不会随逐像素位置变化，
+  也不做体积相交/穿透的逐像素渐隐。盒体本身是轴对齐局部空间（可旋转），软边是三轴线性。
+- 同一帧最多 8 个体积生效（`kMaxPostProcessVolumes`）；超出按组件遍历顺序丢弃，不告警。

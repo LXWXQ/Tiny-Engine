@@ -5,7 +5,7 @@ type: build
 scope: 空（症状 -> 原因 -> 修法）
 read-when: 构建失败、启动失败、或回归莫名失败时
 size: ~164 行
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 故障排查
@@ -199,3 +199,13 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 3. 按 [debug/tools](../60-debug-profiling/tools.md) 补专项证据；
 4. 改完跑 `tools/Validate.ps1`；
 5. 涉及性能/画面时跑 `tools/Baseline.ps1 -Action Diff`。
+
+### 4.11 体积类组件「权重恒为 1」——盒体矩阵带了 size 缩放
+
+症状：`effects.fxVolume` 的权重读数与相机位置无关，永远 1（或永远 0）。
+
+原因：`localMatrix()` 是 `T * R * S(size)`（归一化盒空间，FogVolume 的 raymarch 需要它）。
+拿它算「相机在盒内的米制权重」，相机点会被压进 ±0.5 的归一化空间，`halfExtents - |local|` 恒为正。
+
+修法：权重用只含位移+旋转的矩阵（`PostProcessVolumeComponent::placementMatrix()`），`halfExtents` 用米。
+自查：把相机放到盒外 1 m，权重必须是 0；放到面内 0.25 m、软边 0.5 m，权重必须是 0.5。

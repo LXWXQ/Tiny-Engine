@@ -50,6 +50,7 @@
 #include "Render/LightingPass.h"
 #include "Render/CloudPass.h"
 #include "Render/FogVolumePass.h"
+#include "Render/PostProcessVolume.h"
 #include "Render/BloomPass.h"
 #include "Render/PresentPass.h"
 #include "Render/UiCompositePass.h"
@@ -793,6 +794,55 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			&scene->getCameraTransform(),
 			&scene->getCameraController()
 		};
+
+		// A4（决策 185）：后处理体积 —— 相机在盒内的软边权重把 bloom / 曝光 / 雾乘到本帧设置上。
+		// 求值放 CPU（每帧一次）：这三项本来就是每帧一个标量，GPU 化只会多一次 UBO 与三个分支。
+		if (tiny::cvar::Registry::instance().getFloat("r.fxvolume.enabled") > 0.5f)
+		{
+			std::vector<render::PostProcessVolumeParams> volumes;
+			volumes.reserve(render::kMaxPostProcessVolumes);
+			auto volumeView = frameInfo.registry.view<scene::PostProcessVolumeComponent,
+			                                             WorldTransformComponent>();
+			for (auto entity : volumeView)
+			{
+				if (volumes.size() >= render::kMaxPostProcessVolumes)
+				{
+					break;
+				}
+				const auto& volume = volumeView.get<scene::PostProcessVolumeComponent>(entity);
+				if (!volume.enabled)
+				{
+					continue;
+				}
+				const glm::mat4 world =
+					// 只用位移+旋转：权重在「米」空间算，size 缩放会把它变成归一化盒空间。
+volumeView.get<WorldTransformComponent>(entity).matrix * volume.placementMatrix();
+				render::PostProcessVolumeParams params;
+				params.worldToLocal = glm::inverse(world);
+				params.halfExtents = volume.size * 0.5f;
+				params.blendRadius = volume.blendRadius;
+				params.bloomScale = volume.bloomScale;
+				params.exposureScale = volume.exposureScale;
+				params.fogScale = volume.fogScale;
+				volumes.push_back(params);
+			}
+			const glm::vec3 volumeCameraPosition = glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
+const render::PostProcessVolumeBlend volumeBlend =
+				render::blendVolumes(volumes, volumeCameraPosition);
+			if (volumeBlend.activeCount > 0)
+			{
+				frameInfo.settings.bloomIntensity *= volumeBlend.bloomScale;
+				frameInfo.settings.exposure *= volumeBlend.exposureScale;
+				frameInfo.settings.fogDensity *= volumeBlend.fogScale;
+			}
+			if (tiny::cvar::Registry::instance().getFloat("r.fxvolume.debug") > 0.5f)
+			{
+				std::cout << "[FxVolume] blend | boxes=" << volumes.size()
+					          << " active=" << volumeBlend.activeCount << " weight=" << volumeBlend.weight
+					          << " bloom=" << volumeBlend.bloomScale << " exposure=" << volumeBlend.exposureScale
+					          << " fog=" << volumeBlend.fogScale << std::endl;
+			}
+		}
 		// 决策 139：抖动后的投影必须递给 meshlet 路径 —— 否则它的几何是整屏唯一不抖的，
 		// 速度也恒为 0（静态相机下相邻两帧的未抖动 MVP 完全相同）。
 		frameInfo.renderProjectionMatrix = renderProjection;

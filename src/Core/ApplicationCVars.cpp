@@ -549,6 +549,8 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.dof.aperture", 1.0f, 0.0f, 20.0f, "A17 孔径系数：同一深度差下弥散圆的倍率");
     registry.registerFloat("r.dof.maxCoc", 12.0f, 0.0f, 200.0f, "A17 最大弥散圆半径（像素）");
     registry.registerFloat("r.quality.post", 2.0f, 0.0f, 2.0f, "A24 后处理主档（0 低 / 1 中 / 2 高）；其余四项为 -1 时继承它");
+    registry.registerFloat("r.fxvolume.enabled", 1.0f, 0.0f, 1.0f, "A4 后处理体积总开关（决策 185）");
+    registry.registerFloat("r.fxvolume.debug", 0.0f, 0.0f, 1.0f, "A4 每帧打印体积混合权重与乘数");
     registry.registerFloat("r.quality.bloom", -1.0f, -1.0f, 2.0f, "A24 bloom 档（降采样层数：低 2 / 中 3 / 高全链；-1 继承主档）");
     registry.registerFloat("r.quality.ssao", -1.0f, -1.0f, 2.0f, "A24 SSAO 档（核大小：低 16 / 中 32 / 高原值；-1 继承主档）");
     registry.registerFloat("r.quality.cloud", -1.0f, -1.0f, 2.0f, "A24 云档（步数：低 1/3 / 中 1/2 / 高原值；-1 继承主档）");

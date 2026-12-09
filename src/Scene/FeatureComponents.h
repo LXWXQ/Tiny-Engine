@@ -194,6 +194,33 @@ struct FogVolumeComponent
     glm::mat4 localMatrix() const;
 };
 
+// 后处理体积（A4）：盒内按软边权重乘 bloom / 曝光 / 雾三项。
+//
+// 与 FogVolumeComponent 同一个放置模型（center/size/rotation 在实体局部空间），
+// 但它是「设置覆盖」而不是渲染体：求值在 CPU 每帧一次，见 Render/PostProcessVolume.h。
+// 暗角暂不覆盖 —— 引擎当前没有暗角参数（决策 185）。
+struct PostProcessVolumeComponent
+{
+    bool enabled = true;
+
+    glm::vec3 center{ 0.0f, 0.0f, 0.0f };
+    glm::vec3 size{ 16.0f, 8.0f, 16.0f };
+    glm::vec3 rotation{ 0.0f, 0.0f, 0.0f };
+
+    // 软边宽度（米）：相机进入盒子后，效果在这个距离内从 0 线性过渡到全量。
+    float blendRadius = 0.5f;
+
+    // 相对乘数：1 = 不变。例如 bloomScale=0.5 表示体积内 bloom 减半。
+    float bloomScale = 1.0f;
+    float exposureScale = 1.0f;
+    float fogScale = 1.0f;
+
+    // 只有位移与旋转，不带 size 缩放：权重按「米」算，不能落在归一化盒空间。
+    glm::mat4 placementMatrix() const;
+    // T * R * S(size)：需要归一化盒空间的路径用（与 FogVolumeComponent 同一约定）。
+    glm::mat4 localMatrix() const;
+};
+
 // 灯光（A1）：把「场景里能摆灯」变成数据，而不是 48 个 CVar 里的压力场。
 //
 // 与萤火虫/压力场的区别：那是渲染侧的程序化光源，这里是**可作者化**的实体组件 ——

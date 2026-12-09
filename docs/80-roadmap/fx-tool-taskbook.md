@@ -5,7 +5,7 @@ type: roadmap
 scope: src/Render, src/Scene, src/Editor, shaders, tools/Golden.ps1
 read-when: 每次开工「下一个效果 / 下一个工具」时先读本文件的任务卡与 DoD
 size: ~701 行
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 特效与工具任务书（逐项执行）
@@ -231,7 +231,7 @@ updated: 2026-12-08
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | 无 |
 | 预估 | 4 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 2026-12-09 —— 权重 0/0.5/1 → bloom 1/0.625/0.25、exposure 1/1.4/1.8、fog 1/0.6/0.2（单调线性）；盒内画面 ×1.62 亮度 |
 
 
 #### B10 材质实例
@@ -648,7 +648,7 @@ updated: 2026-12-08
 | A27 | W1 | ✅ | 决策 178 | `CloudShadowPass`（src/Render/CloudPass.h:119）+ `shaders/cloudshadow.frag`（`r.cloud.shadow.*`） |
 | A24 | W1 | ✅ | 决策 184 | 主档 `r.quality.post` + 四项覆盖（-1 继承）；级联数改运行期上限（`activeCascades`），bloom 层数 / SSAO 核 / 云步数按档缩放 |
 | A25 | W1 | ✅ | 决策 181 | 曝光链 + `--cvar-at-frame`（`src/Core/ApplicationRender.cpp`、`AutoExposurePass::adaptExposure`） |
-| A4 | W2 | 待开工 | — | — |
+| A4 | W2 | ✅ | 决策 185 | `PostProcessVolume.{h,cpp}` + 组件 `effects.fxVolume`（`r.fxvolume.*`） |
 | B10 | W2 | 待开工 | — | — |
 | B16 | W2 | 待开工 | — | — |
 | B5 | W2 | 待开工 | — | — |

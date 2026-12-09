@@ -5,7 +5,7 @@ type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
 size: ~7398 行
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 关键设计决策
@@ -7495,3 +7495,41 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 帧率随档位**单调递增（档越低越快）**，低档 PSNR 32.11 dB ≥ 28 dB 达标；默认高档金标 26/26 PASS（逐像素无回归）。单独量阴影档（`--no-vsm`）：级联 1/2/3 的 PSNR 都在 58 dB 左右，因为末级级联本就覆盖 90 m，近场差异很小——**这说明「级联数」这项对帧率的贡献大于对画面的贡献**，符合预期。
 
 **坑（写下来省下一次踩）**：`SSAOUbo` 有 `static_assert` 对着 shader 反射头（`ssaoReflect::kUboBlockSize` 等）核对偏移，往这个 UBO 里加字段会连带改反射头；所以 SSAO 档**复用了已有的 `kernelSize`**，而不是新加字段。
+
+## 185. A4 后处理体积：盒内软边权重乘设置，求值放 CPU
+
+### 问题
+
+任务书写的数据通路是「体积列表进 UBO（容量 8），采样按相机位置在盒内权重混合」。按字面做，
+要新增一个 UBO、一组描述符写入和三个着色器分支 —— 而 bloom 强度、曝光、雾密度本来就都是
+「每帧一个标量」，逐像素没有任何差异。
+
+### 决定
+
+1. **求值放 CPU**（`src/Render/PostProcessVolume.{h,cpp}`），每帧一次：相机世界位置 → 逐盒权重 →
+   加权平均 → 乘到 `FrameInfo.settings` 的 `bloomIntensity / exposure / fogDensity`，再走原有管线。
+2. **权重**：`distance = halfExtents - |worldToLocal × camera|`，逐轴 `clamp(distance / blendRadius, 0, 1)` 后三轴相乘。
+   完全在盒内为 1，到面上为 0，软边内线性 —— 这就是验收判据要的单调性。
+3. **多盒混合**：先按权重加权平均，再按总权重（夹到 1）从 1.0 线性过渡；重叠不会叠成两倍。
+4. **容量 8**（`kMaxPostProcessVolumes`），超出忽略。`r.fxvolume.enabled` 总开关、`r.fxvolume.debug` 打印读数。
+5. **组件**注册 id `effects.fxVolume`（与 `effects.fogVolume` 同一命名空间；任务卡里写的 `scene.fxVolume` 是同一件东西）。
+   放置模型复用 FogVolume：`center / size / rotation` 在实体局部空间，再乘 `WorldTransform`。
+6. **权重必须用「只含位移+旋转」的矩阵**：`localMatrix()` 含 `size` 缩放（`T*R*S`），把相机点变到归一化盒空间（±0.5），
+   权重会恒为 1 且与相机位置无关。第一次实现踩到了这个坑（读数 `weight=1` 恒定），后来加了 `placementMatrix()` 分开两者。
+7. **暗角不覆盖**：引擎当前没有暗角参数（全仓 `vignette` 0 处），不新增死字段；等暗角落地再进体积。
+
+### 代价
+
+- 每帧一次 CPU 求值，至多 8 次 `glm::inverse`；未进热点。
+- 软边是「三轴线性」而非真距离场，斜角过渡略快于线性；1 m 以上尺度看不出来。
+
+### 读数（Debug，`tools/scenes/probe/a4-fxvolume.scene.json`；盒 z∈[-26,-14]，半边长 6，blend 0.5 m）
+
+| 相机 z | 权重 | bloom × | exposure × | fog × |
+|---|---|---|---|---|
+| -13.0（盒外） | 0 | 1.0 | 1.0 | 1.0 |
+| -14.25（软边内 0.25 m） | 0.5 | 0.625 | 1.4 | 0.6 |
+| -14.6（盒内） | 1.0 | 0.25 | 1.8 | 0.2 |
+
+画面（`--screenshot-frame 20`）：盒外 mean=46.79 → 盒内 mean=75.63（×1.62），32.28% 像素变化 >8。
+`r.fxvolume.enabled=0` 时整块跳过、不打印读数，画面回到全局值。金标 **26/26 PASS**（`tools\Golden.ps1 -Diff -Config Release`）。
