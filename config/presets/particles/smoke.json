@@ -1,0 +1,25 @@
+{
+  "id": "smoke",
+  "label": "烟",
+  "kind": "particle",
+  "color": [
+    0.45,
+    0.45,
+    0.47,
+    1.0
+  ],
+  "size": 0.7,
+  "fallSpeed": -0.5,
+  "sway": 0.6,
+  "swaySpeed": 0.8,
+  "span": 20.0,
+  "radiusMin": 2.5,
+  "radiusMax": 7.0,
+  "segmentStep": 0.0,
+  "alpha": 0.1,
+  "flicker": 0.0,
+  "spinSpeed": 0.06,
+  "windFactor": 0.12,
+  "segments": 1,
+  "count": 320
+}

@@ -1,0 +1,25 @@
+{
+  "id": "embers",
+  "label": "火星",
+  "kind": "particle",
+  "color": [
+    1.0,
+    0.55,
+    0.18,
+    1.0
+  ],
+  "size": 0.045,
+  "fallSpeed": -1.4,
+  "sway": 0.25,
+  "swaySpeed": 2.6,
+  "span": 14.0,
+  "radiusMin": 2.0,
+  "radiusMax": 8.0,
+  "segmentStep": 0.0,
+  "alpha": 0.85,
+  "flicker": 0.55,
+  "spinSpeed": 0.06,
+  "windFactor": 0.12,
+  "segments": 1,
+  "count": 900
+}

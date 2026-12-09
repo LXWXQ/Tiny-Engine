@@ -1,0 +1,20 @@
+{
+  "id": "rain",
+  "label": "雨",
+  "kind": "particle",
+  "color": [1.0, 1.0, 1.0, 1.0],
+  "size": 0.045,
+  "fallSpeed": 16.0,
+  "sway": 0.05,
+  "swaySpeed": 1.7,
+  "span": 18.0,
+  "radiusMin": 4.0,
+  "radiusMax": 14.0,
+  "segmentStep": 0.11,
+  "alpha": 0.30,
+  "flicker": 0.0,
+  "spinSpeed": 0.06,
+  "windFactor": 0.12,
+  "segments": 3,
+  "count": 1800
+}

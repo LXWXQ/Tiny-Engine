@@ -7679,3 +7679,28 @@ push 常量 96 B → 112 B（`LightingExtrasPush` 加第 7 个 `vec4 nprParams`�
 「PBR 档 0 差」：`r.npr.mode=0` vs 改动前基线，`0.370%` 像素 >2/255、`0.00%` >8/255、max 5.3，与同构建两次运行的噪声同量级（另有 0.011% 的 over8 漂移），没有可见变化。
 
 已知局限：toon 只量化直接光，不影响 IBL/SSGI —— 环境光远大于直射光的场景（默认 showcase 就是）几乎看不出差别；没有太阳强度 CVar，改直射占比只能改场景的 `scene.environment.lightIntensity`；描边不看深度/ID，天地交界也会被描。
+
+## 190. A8 粒子预设：外观参数外置到 config/presets/particles，一份 json 两处用
+
+A8 要让雨/雪/火星/烟四套共用同一条 billboard 管线，只靠参数区分：
+
+- **数据在 json，不在代码**：`config/presets/particles/<id>.json` 四个文件，字段是 `size` / `fallSpeed` / `sway` / `swaySpeed` / `span` / `radiusMin` / `radiusMax` / `segmentStep` / `alpha` / `flicker` / `spinSpeed` / `windFactor` / `segments` / `count`，外加 `color` 和 `label`。加第五套（灰烬、孢子、雪暴）只加一个文件。
+- **内置一份默认值**：`src/Scene/ParticlePresets.cpp` 的 `g_presets` 表给每套写好出厂值；json 缺失或只写几个键都合法，缺的字段沿用内置值 —— 打包后 `config/` 不在、单测里也不会有空画面。
+- **谁读**：`src/Core/ApplicationRender.cpp` 每帧调 `particlePreset(index)`，把原来 8 个硬编码常量（1800/1200 粒子数、0.045/0.09 直径、16/3.2 下落速度、0.05/0.45 摆幅、18 米跨度、0.30/0.5 透明度、3/1 段拖尾）全部换掉。`fallSpeed` 为负就是「往上升」，火星和烟靠它：`travel = fmod(clock * fallSpeed + span * c, span)`，负值 fmod 落在负半边，所以补一次 `if (travel < 0) travel += span`，`y = camPos.y + span * 0.5f - travel`。
+- **选哪一套**：`r.weather.preset`（-1 = 由组件 `weatherType` 决定；0 雨 / 1 雪 / 2 火星 / 3 烟）。取到 2、3 时颜色用预设自带色（`presetTinted`），雨雪仍读组件的 `rainColor`/`snowColor` —— 否则编辑器里调雨色就失效了。
+- **没接进 B21 预设面板**：`PresetLibrary::rescan`（`src/Editor/PresetLibrary.cpp:81-83`）只扫 `config/presets` 与 `config/presets/components` 两级，粒子预设放在第三级 `particles/`，所以**不会**出现在编辑器预设面板里 —— 卡片写的「经 B21 预设库暴露」这一半没做到。之所以先不改扫描逻辑：预设面板的应用路径假设文件里是组件块，粒子 json 不是那套结构，硬塞进去会变成「能看见、点了没反应」。等 B15 粒子编辑器落地时统一处理。
+
+实测（`tools/scenes/weather/weather.scene.json`，相机 `0,3.6,-14,-8,0`，第 60 帧，与 `r.weather.precip=0` 的对照图逐像素比，阈值 |ΔRGB|>6）：
+
+| 预设 | 连通块数 | 覆盖像素 | 平均块面积 | 覆盖像素均色 |
+|---|---|---|---|---|
+| 雨 | 254 | 0.25% | 20 px | (128,132,141) 冷白、带拖尾 |
+| 雪 | 45 | 0.30% | 136 px | (172,172,172) 白、圆点 |
+| 火星 | 90 | 0.25% | 58 px | (178,148,87) 暖黄、上升 |
+| 烟 | 50 | 21.5% | 8930 px | (55,55,56) 灰、成团 |
+
+四套的块数、块径、覆盖率、色相两两不同 —— 判据「切换后外观可辨」（截图 `.tmp/presets/sheet2.png`）。
+
+金标：注册表加 `embers`（`r.weather.preset` = 2）与 `smoke`（= 3）两行，`-AutoEffectCases` 自动生成 on/off 四例；雨/雪两行沿用 A20 的 `r.weather.precip`。
+
+已知局限：粒子是**跟着相机走的 billboard**，烟不是体积流体 —— 大团灰度靠 `size`/`count` 堆出来，贴脸会糊成一片灰；`r.weather.precip=0` 一关就全消失，没有「已发射的粒子继续飘完」的生命周期。

@@ -568,6 +568,7 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.weather.type", -1.0f, -1.0f, 1.0f, "A20 降水类型覆盖（-1 = 沿用组件，0 = 雨，1 = 雪）");
     registry.registerFloat("r.weather.precip", 1.0f, 0.0f, 1.0f, "A20 降水粒子开关（0 = 只要湿地/闪电，A/B 用）");
     registry.registerFloat("r.weather.flash", -1.0f, -1.0f, 1.0f, "A20 闪电亮度覆盖（-1 = 实时脉冲，>=0 = 固定值；金标用它拿到确定画面）");
+    registry.registerFloat("r.weather.preset", -1.0f, -1.0f, 3.0f, "A8 粒子预设（-1 = 由天气类型决定，0 = 雨，1 = 雪，2 = 火星，3 = 烟）");
     registry.registerFloat("r.weather.lightning", 1.0f, 0.0f, 1.0f, "A20 闪电开关（0 = 不要脉冲，A/B 用）");
     registry.registerFloat("r.weather.debug", 0.0f, 0.0f, 1.0f, "A20 每帧打印天气状态与闪电脉冲");
     registry.registerFloat("r.quality.bloom", -1.0f, -1.0f, 2.0f, "A24 bloom 档（降采样层数：低 2 / 中 3 / 高全链；-1 继承主档）");

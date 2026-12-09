@@ -26,6 +26,8 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "rain",      "Rain",          "scene.weather",   "r.weather.precip",   "1", "0", "Weather", 1.20f, true, "0,3.6,-14,-8,0" },
     { "snow",      "Snow",          "scene.weather",   "r.weather.precip",   "1", "0", "Weather", 1.20f, true, "0,3.6,-14,-8,0" },
     { "lightning", "Lightning",     "scene.weather",   "r.weather.flash",    "1", "0", "Weather", 0.40f, true, "0,3.6,-14,10,0" },
+    { "embers", "Embers", "scene.weather", "r.weather.preset", "2", "0", "Weather", 0.60f, true, "0,3.6,-14,-8,0" },
+    { "smoke", "Smoke", "scene.weather", "r.weather.preset", "3", "0", "Weather", 0.60f, true, "0,3.6,-14,-8,0" },
     // A23：NPR 也是纯渲染期开关；on=1 绑的是 toon 档。
     { "npr",        "NPR toon",     "",                "r.npr.mode",        "1",     "0",     "Lighting",   0.35f, true, "0,3.6,-14,12,135" },
     // A21：SSGI 没有 scene 组件（纯渲染期效果，靠 CVar 开关），所以 component 传空。

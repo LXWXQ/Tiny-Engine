@@ -1,0 +1,25 @@
+{
+  "id": "snow",
+  "label": "雪",
+  "kind": "particle",
+  "color": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "size": 0.09,
+  "fallSpeed": 3.2,
+  "sway": 0.45,
+  "swaySpeed": 1.7,
+  "span": 18.0,
+  "radiusMin": 4.0,
+  "radiusMax": 14.0,
+  "segmentStep": 0.0,
+  "alpha": 0.5,
+  "flicker": 0.0,
+  "spinSpeed": 0.018,
+  "windFactor": 0.12,
+  "segments": 1,
+  "count": 1200
+}

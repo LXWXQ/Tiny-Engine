@@ -59,6 +59,7 @@
 #include "Render/GlassPass.h"
 #include "Render/WaterPass.h"
 #include "Render/ParticlePass.h"
+#include "Scene/ParticlePresets.h"
 #include "Render/ViewModelPass.h"
 #include "Render/VegetationPass.h"
 #include "Render/ReflectionPass.h"
@@ -517,55 +518,72 @@ const float typeOverride = tiny::cvar::Registry::instance().getFloat("r.weather.
 const int type = typeOverride >= 0.0f ? static_cast<int>(typeOverride) : weatherSettings.weatherType;
 const float intensity = glm::clamp(weatherSettings.weatherIntensity, 0.0f, 2.0f);
 const float precipOn = tiny::cvar::Registry::instance().getFloat("r.weather.precip");
-const int count = precipOn > 0.5f ? static_cast<int>((type == 0 ? 1800.0f : 1200.0f) * intensity) : 0;
+// A8：粒子长什么样不再写死在这里，改成按预设取（config/presets/particles/*.json 可覆盖）。
+// r.weather.preset >= 0 时按下标显式选；-1 时雨/雪跟着组件类型走，火星/烟只能靠它。
+const float presetOverride = tiny::cvar::Registry::instance().getFloat("r.weather.preset");
+const int presetIndex = presetOverride >= 0.0f ? static_cast<int>(presetOverride)
+                                              : particlePresetIndexForWeatherType(type);
+const ParticlePreset& preset = particlePreset(presetIndex);
+const bool presetTinted = presetIndex >= 2;   // 火星/烟自带颜色，雨雪仍用组件里调的色
+const int count = precipOn > 0.5f ? static_cast<int>(static_cast<float>(preset.count) * intensity) : 0;
 const glm::vec3 camPos = scene->getCameraTransform().getTranslation();
-const glm::vec4 color = type == 0 ? weatherSettings.weatherRainColor : weatherSettings.weatherSnowColor;
-const float size = type == 0 ? 0.045f : 0.09f;
-const float fallSpeed = type == 0 ? 16.0f : 3.2f;
-const float swayAmount = type == 0 ? 0.05f : 0.45f;
-constexpr float kSpan = 18.0f;   // 落体范围：相机上下各 9 米
-const float wind = weatherSettings.weatherWindSpeed;
+const glm::vec4 color = presetTinted
+    ? preset.color
+    : (type == 0 ? weatherSettings.weatherRainColor : weatherSettings.weatherSnowColor);
+const float size = preset.size;
+const float fallSpeed = preset.fallSpeed;
+const float swayAmount = preset.sway;
+const float swaySpeed = preset.swaySpeed;
+const float kSpan = std::max(preset.span, 1.0f);   // 落体范围：相机上下各半
+const float drift = weatherSettings.weatherWindSpeed * preset.windFactor;
 const float clock = weatherSettings.weatherTime;
 
 // 每个粒子靠序号哈希拿到固定的相位/半径，位置再叠加时间 —— 同一次运行内可复现。
 const auto hash01 = [](uint32_t seed, uint32_t salt)
 {
-uint32_t v = seed ^ (salt * 0x9E3779B9u);
-v ^= v >> 15; v *= 0x85EBCA6Bu; v ^= v >> 13;
-return static_cast<float>(v & 0xFFFFFFu) / 16777215.0f;
+    uint32_t v = seed ^ (salt * 0x9E3779B9u);
+    v ^= v >> 15; v *= 0x85EBCA6Bu; v ^= v >> 13;
+    return static_cast<float>(v & 0xFFFFFFu) / 16777215.0f;
 };
 
 std::vector<ParticleInstance> precip;
-precip.reserve(static_cast<size_t>(count) * (type == 0 ? 3u : 1u));
+precip.reserve(static_cast<size_t>(count) * static_cast<size_t>(preset.segments));
 for (int index = 0; index < count; ++index)
 {
-const uint32_t seed = static_cast<uint32_t>(index);
-const float a = hash01(seed, 1u);
-const float b = hash01(seed, 2u);
-const float c = hash01(seed, 3u);
-// 环绕相机的圆柱（半径 4~14 米）：相机一动雨雪就跟着走，不会走出雨幕。
-const float radius = 4.0f + 10.0f * b;
-const float angle = 6.2831853f * a
-+ clock * (0.04f + 0.08f * c) * (type == 0 ? 1.0f : 0.3f);
-const float y = camPos.y + 9.0f - std::fmod(clock * fallSpeed + kSpan * c, kSpan);
-const float px = camPos.x + std::cos(angle) * radius + wind * clock * 0.12f
-+ std::sin(clock * 1.7f + c * 6.2831853f) * swayAmount;
-const float pz = camPos.z + std::sin(angle) * radius;
-// 一颗雨滴画 3 个点，沿落体方向往回拖成一小段雨丝：单点直径只有几厘米，
-// 10 米外连一个像素都占不满，看起来是白点而不是雨。
-const int segments = type == 0 ? 3 : 1;
-for (int segment = 0; segment < segments; ++segment)
-{
-ParticleInstance instance;
-instance.positionSize = glm::vec4(px,
-y + static_cast<float>(segment) * (type == 0 ? 0.11f : 0.0f),
-pz,
-size * (type == 0 ? (segment == 0 ? 1.0f : 0.8f) : 1.0f));
-// 粒子着色器会把颜色乘 1.4，这里先压下去保住颗粒感，不然雨幕会糊成白雾。
-instance.color = glm::vec4(glm::vec3(color),
-color.w * (type == 0 ? 0.30f : 0.5f));
-precip.push_back(instance);
-}
+    const uint32_t seed = static_cast<uint32_t>(index);
+    const float a = hash01(seed, 1u);
+    const float b = hash01(seed, 2u);
+    const float c = hash01(seed, 3u);
+    // 环绕相机的圆柱：相机一动雨雪就跟着走，不会走出雨幕。
+    const float radius = preset.radiusMin + (preset.radiusMax - preset.radiusMin) * b;
+    const float angle = 6.2831853f * a
+        + clock * (0.04f + 0.08f * c) * (preset.spinSpeed / 0.06f);
+    // fallSpeed 为负时 travel 递减，粒子往上飘（火星、烟）。
+    float travel = std::fmod(clock * fallSpeed + kSpan * c, kSpan);
+    if (travel < 0.0f)
+    {
+        travel += kSpan;
+    }
+    const float y = camPos.y + kSpan * 0.5f - travel;
+    const float px = camPos.x + std::cos(angle) * radius + drift * clock
+        + std::sin(clock * swaySpeed + c * 6.2831853f) * swayAmount;
+    const float pz = camPos.z + std::sin(angle) * radius;
+    // 雨滴画 3 个点沿落体方向拖成一小段雨丝：单点直径只有几厘米，
+    // 10 米外连一个像素都占不满，看起来是白点而不是雨。
+    const float flicker = preset.flicker > 0.0f
+        ? 1.0f - preset.flicker * (0.5f + 0.5f * std::sin(clock * 7.0f + c * 61.0f))
+        : 1.0f;
+    for (int segment = 0; segment < preset.segments; ++segment)
+    {
+        ParticleInstance instance;
+        instance.positionSize = glm::vec4(px,
+                                          y + static_cast<float>(segment) * preset.segmentStep,
+                                          pz,
+                                          size * (segment == 0 ? 1.0f : 0.8f));
+        // 粒子着色器会把颜色乘 1.4，这里先压下去保住颗粒感，不然雨幕会糊成白雾。
+        instance.color = glm::vec4(glm::vec3(color), color.w * preset.alpha * flicker);
+        precip.push_back(instance);
+    }
 }
 particlePassPtr->setExtraInstances(std::move(precip));
 

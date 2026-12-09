@@ -199,9 +199,11 @@ updated: 2026-12-09
 - 预览出现在 `MaterialPanel` 里，需要先选中带材质的实体；`--selftest` 截图覆盖不到这条交互（tech-debt #33）。
 ## 天气（A20）覆盖范围
 
-- 降水是"绕相机圆柱"里的程序化粒子（半径 4~14 米、高 18 米），不是与场景地形/遮挡求交的雨幕：室内、屋檐下、桥洞里照样下雨。要遮挡得等 A8 的粒子碰撞/遮挡。
+- 降水是"绕相机圆柱"里的程序化粒子（半径 4~14 米、高 18 米），不是与场景地形/遮挡求交的雨幕：室内、屋檐下、桥洞里照样下雨。要遮挡得等后续的粒子碰撞/遮挡改造（A8 只把外观参数外置成预设，不含碰撞）。
+- 粒子预设文件在 `config/presets/particles/`，`PresetLibrary` 只扫 `config/presets` 与 `config/presets/components` 两级，所以这四套**不在编辑器预设面板里**（能改的是 json 文件本身）；要它们进面板得等 B15 粒子编辑器把「预设=组件块」的假设拆开。
 - 萤火虫和天气共用 `ParticlePass::setExtraInstances()`：两者同时开会互相覆盖，最后调用的那个赢（要同时用就得给粒子批加"多来源通道"，属于后续改造）。
 - 湿地只改 `lighting.frag` 里直接光的反照率与粗糙度（`albedo *= mix(1,0.68,wet)`、`roughness *= mix(1,0.35,wet)`），不改材质资产、不写环境反射探针 —— 湿的是"天光高光"，不是真实水面反射。
 - 闪电是加在 ambient 上的脉冲（`ambient += flash * vec3(0.75,0.8,1.0) * 0.18`），没有阴影、没有分叉、不照亮体积雾。
 - 帧率开销与构建配置强相关：Release `-10.2%`，Debug `-77%`（透明混合在 Debug 下未优化）。判据以 Release 为准。
+- 粒子预设（A8，`config/presets/particles/*.json` + `r.weather.preset`）只换参数：雨 0.045 米直径拖 3 段尾、雪 0.09 米圆点、火星暖黄且 `fallSpeed` 为负（上升）、烟 0.70 米半透明大团。烟不是体积流体，是一堆贴脸 billboard 叠出的灰团，靠 `size`/`count`/`alpha` 硬凑；`r.weather.precip=0` 会立刻清空，没有"已发射粒子飘完"的生命周期；也没有逐粒子旋转、风场贴图或与地形的碰撞。
 - NPR（A23）是最小侵入实现：toon 只量化 `CalcLightBRDF` 里的 `NdotL`，描边只是雾前的一次乘算。因此间接光（IBL/SSGI）不参与卡通化 —— 环境光远大于直射光的场景几乎看不出差别（默认 showcase 开/关 `mean|d|` 只有 1.41/255）；没有太阳强度 CVar，提高直射占比只能改场景的 `scene.environment.lightIntensity`；描边只看法线不连续，不看深度/物体 ID，天地交界与远近遮挡边也会被描。
