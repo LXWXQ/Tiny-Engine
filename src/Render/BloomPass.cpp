@@ -1,4 +1,5 @@
 #include "BloomPass.h"
+#include "Core/QualityTier.h"
 #include "RHI/CommandUtils.h"
 #include "AssetPaths.h"
 #include <stdexcept>
@@ -244,7 +245,9 @@ void BloomPass::resize(VkExtent2D extent)
 void BloomPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
     const EngineSettings& s = frameInfo.settings;
-    const uint32_t downs = kLevelCount - 1;
+    // A24（决策 184）：bloom 档位 → 降采样层数（低 2 / 中 3 / 高全链）。上采样跟着
+    // downs 走，所以少采样几级等于整条 bloom 链少跑一半的 pass。
+    const uint32_t downs = tiny::quality::scaleLevels(kLevelCount - 1, "r.quality.bloom");
     const uint32_t frame = frameInfo.frameInFlightIndex;
     const auto& levels = resources.bloomLevels[frame];
     const uint32_t setCount = 1 + 2 * (kLevelCount - 1);

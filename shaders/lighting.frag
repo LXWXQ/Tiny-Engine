@@ -260,6 +260,11 @@ float SampleShadow(vec3 fragPosWorld, float viewDepth, vec3 N, float NdotL) {
     else
         return 1.0;   // 超出最后一级：不投影，直接受光
 
+    // A24（决策 184）：级联数是运行期值（shadowCascadeSplits.w）。未启用的槽位在 CPU
+    // 侧复刻了最后一级的矩阵与 range，避免选到空级联；但它们的深度图这帧根本没渲染过，
+    // 所以这里必须把选中的级联夹到「最后一个启用级联」。
+    cascade = min(cascade, uint(max(ubo.shadowCascadeSplits.w, 1.0)) - 1u);
+
     // 法线偏移（世界空间）：沿法线抬起半个纹素对应的世界距离，压住自遮蔽。
     vec3 samplePos = fragPosWorld + N * 0.05;
     vec4 lightSpace = ubo.shadowMatrices[cascade] * vec4(samplePos, 1.0);

@@ -33,6 +33,15 @@ class ShadowPass : public IRenderPass
 {
 public:
     static constexpr uint32_t kCascadeCount = 3;
+    // A24（决策 184）：kCascadeCount 从此只是**上限**。layerViews / 计时槽 / cascades
+    // 数组仍按上限分配，实际参与渲染与查找的级联数是 activeCascades（1..kCascadeCount）。
+    // 这样画质档可以把级联数降到 1/2，而不动任何资源布局。
+    uint32_t activeCascades = kCascadeCount;
+    void setActiveCascades(uint32_t count)
+    {
+        activeCascades = count < 1u ? 1u : (count > kCascadeCount ? kCascadeCount : count);
+    }
+    uint32_t getActiveCascades() const { return activeCascades; }
     // P2 的视图槽：0 = 主视图，1 = 平面反射，2/3/4 = 三个级联。级联视图不做 Hi-Z 遮挡
     // 与屏幕空间误差剔除（前者是按主相机建的，后者阈值按主视图像素密度定）。
     static constexpr uint32_t kShadowViewBase = 2u;

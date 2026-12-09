@@ -158,17 +158,20 @@ ShadowPass::Cascade buildCascade(const std::array<glm::vec3, 8>& corners, float 
 
 std::array<ShadowPass::Cascade, ShadowPass::kCascadeCount> buildCascades(
     const glm::mat4& cameraView, const CameraIntrinsics& intrinsics,
-    const glm::vec3& lightDirection, uint32_t resolution)
+    const glm::vec3& lightDirection, uint32_t resolution, uint32_t cascadeCount)
 {
+    // A24（决策 184）：分级的分母是**实际级联数**而不是上限——否则 1 级联只覆盖 1/3 视锥。
+    cascadeCount = cascadeCount < 1u ? 1u
+                 : (cascadeCount > ShadowPass::kCascadeCount ? ShadowPass::kCascadeCount : cascadeCount);
     std::array<ShadowPass::Cascade, ShadowPass::kCascadeCount> result{};
     const glm::mat4 inverseView = glm::inverse(cameraView);
     const float farUsed = std::min(intrinsics.farZ, kMaxShadowDistance);
     const float nearZ = intrinsics.nearZ;
 
     float previous = nearZ;
-    for (uint32_t i = 0; i < ShadowPass::kCascadeCount; ++i)
+    for (uint32_t i = 0; i < cascadeCount; ++i)
     {
-        const float fraction = static_cast<float>(i + 1) / static_cast<float>(ShadowPass::kCascadeCount);
+        const float fraction = static_cast<float>(i + 1) / static_cast<float>(cascadeCount);
         const float linearSplit = nearZ + (farUsed - nearZ) * fraction;
         const float logSplit = nearZ * std::pow(farUsed / std::max(nearZ, 1.0e-4f), fraction);
         const float split = kSplitLambda * logSplit + (1.0f - kSplitLambda) * linearSplit;
@@ -177,6 +180,10 @@ std::array<ShadowPass::Cascade, ShadowPass::kCascadeCount> buildCascades(
         result[i] = buildCascade(corners, split, lightDirection, resolution);
         previous = split;
     }
+    // 未启用的槽位复刻最后一级，而不是清零：shader 仍按「就近 range」选级联，
+    // 空级联会让远处像素选到 range=[0,0] 的槽位，阴影整块消失。
+    for (uint32_t i = cascadeCount; i < ShadowPass::kCascadeCount; ++i)
+        result[i] = result[cascadeCount - 1];
     return result;
 }
 }   // namespace
@@ -360,7 +367,7 @@ void ShadowPass::updateCascades(const glm::mat4& cameraView, const glm::mat4& ca
                                const glm::vec3& lightDirection)
 {
     const CameraIntrinsics intrinsics = extractIntrinsics(cameraProjection);
-    cascades = buildCascades(cameraView, intrinsics, lightDirection, kResolution);
+    cascades = buildCascades(cameraView, intrinsics, lightDirection, kResolution, activeCascades);
 
     cachedLightDirection = lightDirection;
     cascadesDirty = false;
@@ -442,14 +449,15 @@ void ShadowPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                               sceneGpuBatch->isShadowBatchReady();
         if (gpuBatch)
         {
-            for (uint32_t cascade = 0; cascade < kCascadeCount; ++cascade)
+            // A24：只给**启用**的级联派发 GPU batch，未启用层不再准备
+            for (uint32_t cascade = 0; cascade < activeCascades; ++cascade)
                 sceneGpuBatch->prepareView(cmd, frameInfo, kShadowViewBase + cascade,
                                            cascades[cascade].viewProjection, glm::mat4(1.0f), false);
             if (!reportedGpuBatch)
             {
                 reportedGpuBatch = true;
                 const SceneGpuBatch::Stats& batchStats = sceneGpuBatch->getStats();
-                std::cout << "[Shadow] gpu batch | cascades=" << kCascadeCount
+                std::cout << "[Shadow] gpu batch | cascades=" << activeCascades
                           << " viewBase=" << kShadowViewBase
                           << " instances=" << batchStats.submitted
                           << " groups=" << batchStats.groups << std::endl;
@@ -460,7 +468,7 @@ void ShadowPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         // 空隙不会被算进本级联），出用 ALL_COMMANDS（本级联的命令全做完）。
         const uint32_t timingBase = frameInfo.frameInFlightIndex * kTimingQueriesPerFrame;
         const bool timingThisFrame = timingEnabled && timingPending[frameInfo.frameInFlightIndex];
-        for (uint32_t cascade = 0; cascade < kCascadeCount; ++cascade)
+        for (uint32_t cascade = 0; cascade < activeCascades; ++cascade)
         {
             if (timingThisFrame)
                 vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timingPool,
@@ -473,7 +481,7 @@ void ShadowPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
         if (!reported)
         {
-            std::cout << "[Shadow] first frame | cascades=" << kCascadeCount
+            std::cout << "[Shadow] first frame | cascades=" << activeCascades
                       << " entities=" << stats.drewEntities
                       << " terrainChunks=" << stats.drewTerrainChunks
                       << " drawCalls=" << stats.drawCalls << std::endl;
@@ -1346,7 +1354,7 @@ bool ShadowPass::selfTest()
 
     const glm::vec3 lightDirection = glm::normalize(glm::vec3(-0.35f, -1.0f, -0.25f));
     const std::array<Cascade, kCascadeCount> cascades =
-        buildCascades(view, intrinsics, lightDirection, kResolution);
+        buildCascades(view, intrinsics, lightDirection, kResolution, ShadowPass::kCascadeCount);
 
     // 1) split 必须严格递增，且末级不超过 kMaxShadowDistance（否则每级纹素密度暴跌）。
     bool splitsIncrease = true;

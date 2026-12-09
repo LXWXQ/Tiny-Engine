@@ -1,6 +1,7 @@
 #include "Scene/ScenePresets.h"
 #include "Application.h"
 #include "CVar.h"
+#include "QualityTier.h"
 
 // Win32 文件对话框（编辑器 Open/Save 用）。
 // 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
@@ -700,12 +701,17 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			    virtualShadowMap->updateClipmaps(vsmCameraPosition, settings.directionalLightDir);
 			}
 
+// A24（决策 184）：阴影档位 → 级联数（低 1 / 中 2 / 高 3）。级联数在 CPU 侧是上限 3 的
+			// 运行期值，矩阵数组仍写满 3 个槽位（未启用的复刻最后一级）。
+			const double shadowTierRaw = tiny::cvar::Registry::instance().getFloat("r.quality.shadow");
+			const uint32_t shadowTier = shadowTierRaw < 0.5 ? 0u : (shadowTierRaw < 1.5 ? 1u : 2u);
+			shadowPassPtr->setActiveCascades(shadowTier + 1u);
 			const auto& cascades = shadowPassPtr->getCascades();
 			for (uint32_t cascade = 0; cascade < ShadowPass::kCascadeCount; ++cascade)
 				ubo.shadowMatrices[cascade] = cascades[cascade].viewProjection;
 			ubo.shadowCascadeSplits = glm::vec4(cascades[0].splitDistance,
 				cascades[1].splitDistance, cascades[2].splitDistance,
-				static_cast<float>(ShadowPass::kCascadeCount));
+				static_cast<float>(shadowPassPtr->getActiveCascades()));
 
 			ubo.shadowParams = glm::vec4(1.0f / static_cast<float>(ShadowPass::kResolution),
 				settings.shadowEnabled ? settings.shadowStrength : 0.0f, 1.5f,

@@ -1,4 +1,5 @@
 #include "Render/SSAOPass.h"
+#include "Core/QualityTier.h"
 #include "RHI/ResourceStats.h"
 #include "RHI/CommandUtils.h"
 #include "RHI/ScratchArena.h"
@@ -364,7 +365,8 @@ void SSAOPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     ubo.view = frameInfo.viewMatrix;
     ubo.radius = frameInfo.settings.ssaoRadius;
     ubo.bias = frameInfo.settings.ssaoBias;
-    ubo.kernelSize = frameInfo.settings.ssaoKernelSize;
+// A24（决策 184）：SSAO 档位 → 核大小（低 16 / 中 32 / 高原值；只取前 N 个样本，
+    ubo.kernelSize = static_cast<int>(tiny::quality::scaleCount(static_cast<uint32_t>(frameInfo.settings.ssaoKernelSize), "r.quality.ssao", 16u));
     ubo.enabled = frameInfo.settings.ssaoEnabled ? 1.0f : 0.0f;
     memcpy(ubo.samples, ssaoKernel.data(), 64 * sizeof(glm::vec4));
 

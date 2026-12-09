@@ -7465,3 +7465,33 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 - 首版用 16 taps 时球体上出现明显的 16 重影（像复制粘贴），加到 32 taps 才散成光斑——**这个数值不能省**。
 
 **遗留**：卡片里的 `scene.dof` 组件没做，参数只走 CVar。等场景序列化需要持久化景深时再补组件，成本比现在低（Present 侧已经全部就位）。
+
+## 184. A24 画质档：主档 + 单项覆盖，级联数改成运行期上限
+
+**结论**：五项 `r.quality.post/bloom/ssao/cloud/shadow`，其中 `post` 是主档，其余四项取值 `-1` 表示**继承主档**、`0/1/2` 显式覆盖。新增 `src/Core/QualityTier.h`（`tiny::quality::tier / scaleCount / scaleLevels`）作为唯一读数入口。
+
+**为什么是「主档 + 覆盖」而不是五个独立档**：卡片要的是「三档统一开关」，交互上必须有总开关；但调参时要能单独压低某一项（例如只降云步数），所以保留覆盖位、默认 `-1` 全部跟随主档。默认主档 = 2（高），行为与引入档位之前逐像素一致——金标 26/26 是这条的守卫。
+
+**级联数是本项最贵的一处**：`src/Render/ShadowPass.h:35` 的 `kCascadeCount` 原本同时充当「数组维度」与「渲染数量」。现在它只是**上限**：新增 `uint32_t activeCascades = kCascadeCount;` 与 `setActiveCascades()/getActiveCascades()`，分配（`layerViews`、`subresourceRange`、barrier reserve、计时槽）全部留在上限，渲染与派发（`prepareView` / 时间戳 / `recordCascade`）走实际值。
+
+三个必须配套的细节，缺一个就出画面问题：
+1. `buildCascades()` 的分级**分母**要换成实际级联数（`src/Render/ShadowPass.cpp:174` `fraction = (i+1)/cascadeCount`），否则 1 级联只覆盖 1/3 视锥；
+2. 未启用槽位**复刻最后一级**的矩阵与 range（`:185`），不能清零——着色器按「就近 range」选级联，空级联会让远处像素选到 `range=[0,0]` 的槽位，阴影整块消失；
+3. 着色器把选中的级联**夹到最后一个启用级联**（`shaders/lighting.frag:263` `cascade = min(cascade, uint(max(ubo.shadowCascadeSplits.w, 1.0)) - 1u);`），因为未启用槽位的深度图这帧没渲染过，采样到就是脏数据。`ubo.shadowCascadeSplits.w` 顺带从常量改成 `getActiveCascades()`。
+
+**其余四项的落点**
+- bloom：`src/Render/BloomPass.cpp:250` 的 `downs`（降采样层数）按档取 2/3/全链，上采样跟着 `downs` 走，等于整条链少跑一半 pass。
+- SSAO：`src/Render/SSAOPass.cpp:367` 的 `ubo.kernelSize` 按档缩放（16/32/原值，保底 16）。
+- 云：`src/Render/CloudPass.cpp` 的 `push.params1.z` 按档缩放步数（1/3、1/2、原值，保底 8）。云是逐像素 raymarch，步数是该 Pass 最大的旋钮。
+
+**验收读数**（Release，showcase `--cloud-demo`，`--camera 0,3.6,-14,28,135`）
+
+| 主档 | 帧率（400 帧 × 3 次取最好） | PSNR vs 高档 |
+|---|---|---|
+| 0 低 | **283.8 FPS** | 32.11 dB ✅（判据 ≥ 28） |
+| 1 中 | 260.2 FPS | 38.64 dB |
+| 2 高 | 208.3 FPS | — |
+
+帧率随档位**单调递增（档越低越快）**，低档 PSNR 32.11 dB ≥ 28 dB 达标；默认高档金标 26/26 PASS（逐像素无回归）。单独量阴影档（`--no-vsm`）：级联 1/2/3 的 PSNR 都在 58 dB 左右，因为末级级联本就覆盖 90 m，近场差异很小——**这说明「级联数」这项对帧率的贡献大于对画面的贡献**，符合预期。
+
+**坑（写下来省下一次踩）**：`SSAOUbo` 有 `static_assert` 对着 shader 反射头（`ssaoReflect::kUboBlockSize` 等）核对偏移，往这个 UBO 里加字段会连带改反射头；所以 SSAO 档**复用了已有的 `kernelSize`**，而不是新加字段。

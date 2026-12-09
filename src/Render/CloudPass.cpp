@@ -1,6 +1,7 @@
 #include "CloudPass.h"
 #include "AssetPaths.h"
 #include "Core/CVar.h"
+#include "Core/QualityTier.h"
 
 #include <algorithm>
 #include <cmath>
@@ -461,7 +462,10 @@ void CloudPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     PushConstants push{};
     push.inverseProjectionView = glm::inverse(frameInfo.projectionMatrix * frameInfo.viewMatrix);
     push.params0 = glm::vec4(s.cloudCoverage, s.cloudDensity, s.cloudBaseHeight, s.cloudThickness);
-    push.params1 = glm::vec4(s.cloudSpeed, s.cloudAbsorption, float(s.cloudSteps), 4.0f);
+    // A24（决策 184）：云步数按档缩放（低 1/3、中 1/2、高原值，保底 8 步）。云是逐像素
+    // raymarch，步数是本 Pass 最大的性能旋钮。
+    const uint32_t cloudStepsUsed = tiny::quality::scaleCount(s.cloudSteps, "r.quality.cloud", 8u);
+    push.params1 = glm::vec4(s.cloudSpeed, s.cloudAbsorption, float(cloudStepsUsed), 4.0f);
     push.params2 = glm::vec4(timeSeconds, 6500.0f, s.cloudAmbient, 1.0f);
     push.color = s.cloudColor;
 

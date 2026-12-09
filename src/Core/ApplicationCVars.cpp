@@ -548,6 +548,11 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.dof.focusDistance", 12.0f, 0.05f, 10000.0f, "A17 对焦距离（米，世界空间到相机）");
     registry.registerFloat("r.dof.aperture", 1.0f, 0.0f, 20.0f, "A17 孔径系数：同一深度差下弥散圆的倍率");
     registry.registerFloat("r.dof.maxCoc", 12.0f, 0.0f, 200.0f, "A17 最大弥散圆半径（像素）");
+    registry.registerFloat("r.quality.post", 2.0f, 0.0f, 2.0f, "A24 后处理主档（0 低 / 1 中 / 2 高）；其余四项为 -1 时继承它");
+    registry.registerFloat("r.quality.bloom", -1.0f, -1.0f, 2.0f, "A24 bloom 档（降采样层数：低 2 / 中 3 / 高全链；-1 继承主档）");
+    registry.registerFloat("r.quality.ssao", -1.0f, -1.0f, 2.0f, "A24 SSAO 档（核大小：低 16 / 中 32 / 高原值；-1 继承主档）");
+    registry.registerFloat("r.quality.cloud", -1.0f, -1.0f, 2.0f, "A24 云档（步数：低 1/3 / 中 1/2 / 高原值；-1 继承主档）");
+    registry.registerFloat("r.quality.shadow", -1.0f, -1.0f, 2.0f, "A24 阴影档（级联数：低 1 / 中 2 / 高 3；-1 继承主档）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
     registry.registerBool("r.meshlet.perCluster", false,
                           "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");

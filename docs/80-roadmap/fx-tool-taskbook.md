@@ -198,10 +198,11 @@ updated: 2026-12-08
 | 落点 | `src/Core/ApplicationCVars.cpp`、五个 Pass |
 | 数据通路 | `r.quality.post/bloom/ssao/cloud/shadow` 各 0/1/2；Pass 读注册表值选档 |
 | 验收判据 | 三档帧率单调递增（读数表）；低档 PSNR ≥ 28 dB |
+| 验收读数 | 283.8 / 260.2 / 208.3 FPS（低/中/高，400 帧×3 取最好）；低 vs 高 PSNR 32.11 dB ✅ |
 | 金标用例 | B20 |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 决策 184 |
 
 #### A25 曝光一致性
 
@@ -645,7 +646,7 @@ updated: 2026-12-08
 | A19 | W1 | ✅ | 决策 182 | 整帧径向扭曲在 Present（`PresentPush` 88→116 B、`r.distort.*`、`shaders/present*.frag` 的 `DistortUV`） |
 | A22 | W1 | ✅ | 决策 180 | `PresentPass` + `present(_no_bloom).frag`（`r.water.*`） |
 | A27 | W1 | ✅ | 决策 178 | `CloudShadowPass`（src/Render/CloudPass.h:119）+ `shaders/cloudshadow.frag`（`r.cloud.shadow.*`） |
-| A24 | W1 | 待开工 | — | — |
+| A24 | W1 | ✅ | 决策 184 | 主档 `r.quality.post` + 四项覆盖（-1 继承）；级联数改运行期上限（`activeCascades`），bloom 层数 / SSAO 核 / 云步数按档缩放 |
 | A25 | W1 | ✅ | 决策 181 | 曝光链 + `--cvar-at-frame`（`src/Core/ApplicationRender.cpp`、`AutoExposurePass::adaptExposure`） |
 | A4 | W2 | 待开工 | — | — |
 | B10 | W2 | 待开工 | — | — |
