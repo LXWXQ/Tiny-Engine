@@ -261,7 +261,10 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | B19 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 已完成（决策 174，R3 阶段先落地） |
+| 落地记录 | `src/Render/PreviewSphere.{h,cpp}`（`Key{baseColor,metallic,roughness}` + `fromMaterial()`，Key 变化才重算）；CPU 128² GGX 近似 → `Texture` 上传；`EngineServices::materialPreview` 在 `ApplicationEditor.cpp` 里懒建并重建 ImGui 纹理句柄；`MaterialPanel` 预览块取**有效材质**（B10 决策 186） |
+| 读数 | `--dump-preview-selftest`：`red=(r 100.5 b 86.0) blue=(r 78.6 b 107.7)`（红/蓝料像素分离）、`mirror=81.89 > rough=79.38`、`roughness_shift=-2.51`；`PreCommit` 的 `preview-sphere` 步 PASS |
+| 未覆盖 | 只吃标量参数，不采样 albedo/normal/MR 贴图；面板交互截图覆盖不到（tech-debt #33） |
 
 
 #### B5 组件预设与复制粘贴
@@ -652,7 +655,7 @@ updated: 2026-12-09
 | A25 | W1 | ✅ | 决策 181 | 曝光链 + `--cvar-at-frame`（`src/Core/ApplicationRender.cpp`、`AutoExposurePass::adaptExposure`） |
 | A4 | W2 | ✅ | 决策 185 | `PostProcessVolume.{h,cpp}` + 组件 `effects.fxVolume`（`r.fxvolume.*`） |
 | B10 | W2 | ✅ 已完成 | 决策 186 | 覆盖实体 0/1 的差异掩码交集 0 像素 |
-| B16 | W2 | 待开工 | — | — |
+| B16 | W2 | ✅ 已完成 | 决策 174 | 预览球自检红/蓝料像素分离，面板改读有效材质 |
 | B5 | W2 | 待开工 | — | — |
 | A20 | W3 | 待开工 | — | — |
 | A21 | W3 | 待开工 | — | — |

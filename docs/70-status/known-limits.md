@@ -185,3 +185,10 @@ updated: 2026-12-09
 - 实例覆盖**不写进场景文件**：`SceneSerializer` 仍只写 `material.name`，重开场景实例消失（B10 卡片「未覆盖」）。
 - 贴图仍是共享的 `std::shared_ptr`：改实例的贴图引用不影响对方，但直接改贴图里的像素会两边一起变。
 - 每个被覆盖的实体消耗 `DescriptorManager` 1024 个材质槽中的一个。
+
+## 材质预览球（B16）覆盖范围
+
+- 预览只吃 `baseColorFactor / metallicFactor / roughnessFactor` 三个标量：`albedoMap / normalMap / metallicRoughnessMap` **不采样**，贴图槽在面板里仍以"已赋值/默认"只读显示。
+- 环境是写死的天空/地面渐变（当 IBL 替身），不跟随场景的 IBL/Skybox；同一材质在预览球和场景里不应期待同色。
+- 着色走 CPU（128²，参数变化才重算），不是帧内 Pass；升级入口是 `MaterialPreviewSphere::renderPixels()`。
+- 预览出现在 `MaterialPanel` 里，需要先选中带材质的实体；`--selftest` 截图覆盖不到这条交互（tech-debt #33）。

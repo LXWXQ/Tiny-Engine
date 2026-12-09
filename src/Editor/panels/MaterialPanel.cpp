@@ -80,7 +80,8 @@ void MaterialPanel::drawBody(EditorState& state)
     // B16：预览球。放在参数上面，改哪个滑杆都能立刻看到球面的变化。
     if (state.services.materialPreview)
     {
-        const ImTextureID previewSet = state.services.materialPreview(materialComp->material.get());
+        // B10（决策 186）：预览取「有效材质」——有实例时预览必须跟着实例走。
+        const ImTextureID previewSet = state.services.materialPreview(&material);
         if (previewSet != 0)
         {
             ImGui::Image(previewSet, ImVec2(128.0f, 128.0f));
