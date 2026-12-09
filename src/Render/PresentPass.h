@@ -40,6 +40,7 @@ public:
     void setMotionBlurMatrix(bool enable) { motionBlurMatrix = enable; }
     // A19：画面宽高比（resize 时更新），用来把扭曲圆心校正成正圆。
     float aspectRatio = 16.0f / 9.0f;
+    VkExtent2D lastExtent{};   // A17：景深 maxCoc 要从像素换算成 uv
 
 private:
     struct PresentPush
@@ -76,8 +77,12 @@ private:
         float distortStrength;  // 峰值屏幕位移（uv 单位）
         float distortFalloff;   // 边缘软化 0..0.99
         float distortAspect;    // 宽/高，用来把圆心校正成正圆
+        // A17（决策 183）：景深。dofCocScale <= 0 表示关闭。
+        float dofFocus;         // 对焦距离（米，沿世界空间到相机的距离）
+        float dofCocScale;      // 孔径系数：同一深度差下的弥散圆倍率
+        float dofMaxCoc;        // 最大弥散圆半径（uv 单位，0.011 ≈ 12 px@1080p）
     };
-    static_assert(sizeof(PresentPush) == 116,
+    static_assert(sizeof(PresentPush) == 128,
         "PresentPush must match present.frag/present_no_bloom.frag");
 
     void createDescriptorLayout();

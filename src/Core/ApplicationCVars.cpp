@@ -544,6 +544,10 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.distort.radius", 0.25f, 0.0f, 2.0f, "A19 扭曲半径（归一化，1=半屏高）");
     registry.registerFloat("r.distort.strength", 0.0f, 0.0f, 0.2f, "A19 峰值位移（uv 单位，0.01≈10px@1080p）");
     registry.registerFloat("r.distort.falloff", 0.6f, 0.0f, 0.99f, "A19 边缘软化（0=硬边）");
+    registry.registerBool("r.dof.enabled", false, "A17 景深开关（TAA 之后在 Present 里做）");
+    registry.registerFloat("r.dof.focusDistance", 12.0f, 0.05f, 10000.0f, "A17 对焦距离（米，世界空间到相机）");
+    registry.registerFloat("r.dof.aperture", 1.0f, 0.0f, 20.0f, "A17 孔径系数：同一深度差下弥散圆的倍率");
+    registry.registerFloat("r.dof.maxCoc", 12.0f, 0.0f, 200.0f, "A17 最大弥散圆半径（像素）");
     // 决策 130：把剩下四个开关也迁进来，专用参数只剩「一行赋值」。
     registry.registerBool("r.meshlet.perCluster", false,
                           "对照臂：整批簇按每簇一条间接命令提交（P6-3 命令表）");

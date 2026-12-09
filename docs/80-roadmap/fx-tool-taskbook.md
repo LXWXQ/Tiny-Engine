@@ -128,10 +128,11 @@ updated: 2026-12-08
 | 落点 | 新 `src/Render/DofPass.{h,cpp}`、`shaders/dof.frag`、组件 `scene.dof` |
 | 数据通路 | 设置→Ubo：`focusDistance/aperture/focalLength/maxCoc`；Pass 在 TAA 前、Present 前 |
 | 验收判据 | 开/关 `diff_px(>8)` ≥ 8%；对焦实体边缘锐利（bokeh 半径 ≥ 6 px） |
+| 验收读数 | diff_px(>8)=27.12%；强边 10–90% 过渡 13→37 px（半径≈12 px ≥ 6）✅ |
 | 金标用例 | B19 |
 | 依赖 | 无 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 决策 183（落在 Present，未新建 DofPass） |
 
 #### A18 体积光 / 神光
 
@@ -639,7 +640,7 @@ updated: 2026-12-08
 | B20 | W0 | ✅ | 决策 172 | `EffectRegistry` + `-AutoEffectCases` |
 | B23 | W0 | ✅ | 决策 173 | `StatsPanel` + `<Pass>.cpuMs` |
 | B21 | W0 | ✅ | 决策 175 | `config/presets/` + `PresetPanel`（`--dump-presets-selftest`） |
-| A17 | W1 | 待开工 | — | — |
+| A17 | W1 | ✅ | 决策 183 | TAA 之后在 Present 做（`PresentPush` 116→128 B、`DofCoc/DofScene` 32 点 Vogel 盘、`r.dof.*`） |
 | A18 | W1 | ✅ | 决策 176/177 | `GodRayPass` + `shaders/godray.frag`（`r.godray.*`） |
 | A19 | W1 | ✅ | 决策 182 | 整帧径向扭曲在 Present（`PresentPush` 88→116 B、`r.distort.*`、`shaders/present*.frag` 的 `DistortUV`） |
 | A22 | W1 | ✅ | 决策 180 | `PresentPass` + `present(_no_bloom).frag`（`r.water.*`） |

@@ -204,6 +204,7 @@ void PresentPass::createPipeline()
 
 void PresentPass::resize(VkExtent2D extent)
 {
+    lastExtent = extent;
     // A19：扭曲是圆形的，圆心要按宽高比校正，所以这里记住当前画面比例。
     aspectRatio = extent.height > 0
         ? static_cast<float>(extent.width) / static_cast<float>(extent.height)
@@ -338,6 +339,23 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     push.distortStrength = gradeRegistry.getFloat("r.distort.strength");
     push.distortFalloff = distortFalloffCvar < 0.0f ? 0.0f : (distortFalloffCvar > 0.99f ? 0.99f : distortFalloffCvar);
     push.distortAspect = aspectRatio > 0.01f ? aspectRatio : 1.0f;
+    // A17（决策 183）：景深参数。关闭时 cocScale = 0，shader 直接走原路径。
+    if (gradeRegistry.getBool("r.dof.enabled"))
+    {
+        const float focus = static_cast<float>(gradeRegistry.getFloat("r.dof.focusDistance"));
+        const float aperture = static_cast<float>(gradeRegistry.getFloat("r.dof.aperture"));
+        const float maxCocPx = static_cast<float>(gradeRegistry.getFloat("r.dof.maxCoc"));
+        push.dofFocus = std::max(focus, 0.05f);
+        push.dofCocScale = std::max(aperture, 0.0f);
+        const float height = static_cast<float>(std::max(1u, lastExtent.height));
+        push.dofMaxCoc = std::clamp(maxCocPx, 0.0f, height * 0.25f) / height;
+    }
+    else
+    {
+        push.dofFocus = 1.0f;
+        push.dofCocScale = 0.0f;
+        push.dofMaxCoc = 0.0f;
+    }
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

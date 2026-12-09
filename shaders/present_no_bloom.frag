@@ -58,6 +58,9 @@ layout(push_constant) uniform Push {
     float distortStrength;  // 最大屏幕位移（uv 单位，0.01 ≈ 中心环 10 px@1080p）
     float distortFalloff;   // 边缘软化 0..0.99
     float distortAspect;    // 宽/高，用来把圆心校正成正圆
+float dofFocus;         // 对焦距离（米）
+float dofCocScale;      // 孔径系数，<=0 关闭
+float dofMaxCoc;        // 最大弥散圆半径（uv）
 } pc;
 
 const int MOTION_BLUR_SAMPLES = 32;
@@ -250,6 +253,47 @@ vec3 ApplyUnderwater(vec3 color, vec2 uv)
     return color;
 }
 
+
+// A17（决策 183）：景深。按世界位置算弥散圆，用黄金角螺旋做圆形散景。
+// dofCocScale <= 0 时整条路径被短路，画面与关闭景深完全一致。
+float DofCoc(vec2 uv)
+{
+    if (pc.dofCocScale <= 0.0)
+        return 0.0;
+    vec3 world = texture(worldPosTex, uv).xyz;
+    if (dot(world, world) < 1e-8)
+        return 0.0;                       // 天空没有世界位置：不糊
+    float dist = length(world - ubo.cameraPos.xyz);
+    if (dist <= 1e-3)
+        return 0.0;
+    float coc = pc.dofCocScale * abs(dist - pc.dofFocus) / dist;
+    if (dist < pc.dofFocus)
+        coc *= 0.35;                      // 前景只轻微虚化，保持"前景不糊"
+    return clamp(coc, 0.0, 1.0);
+}
+
+vec3 DofScene(vec2 uv)
+{
+    vec3 center = SampleScene(uv);
+    float cocCenter = DofCoc(uv);
+    if (cocCenter <= 0.001)
+        return center;
+    float radiusUV = pc.dofMaxCoc * cocCenter;
+    vec3 acc = center;
+    float wsum = 1.0;
+    for (int i = 0; i < 32; ++i)
+    {
+        float t = (float(i) + 0.5) / 32.0;
+        float ang = float(i) * 2.39996323;     // 黄金角，散景不成环
+        vec2 off = vec2(cos(ang), sin(ang)) * sqrt(t) * radiusUV;
+        vec2 suv = clamp(uv + off, vec2(0.0), vec2(1.0));
+        float w = smoothstep(0.0, 0.5, DofCoc(suv));
+        acc += SampleScene(suv) * w;
+        wsum += w;
+    }
+    return acc / wsum;
+}
+
 void main()
 {
     // A19：先用扭曲后的 uv 采样场景，后续分级/曝光都基于同一张图。
@@ -268,7 +312,7 @@ void main()
             // jitter, a large velocity shows the discrete taps as ghost bands.
             const float frameSeed = pc.motionBlurFrame;
             const vec2 texel = 1.0 / vec2(textureSize(hdrScene, 0));
-            hdr = SampleScene(sceneUV) * 2.0;
+            hdr = DofScene(sceneUV) * 2.0;
             float totalWeight = 2.0;
 
             for (int i = 0; i < MOTION_BLUR_SAMPLES; ++i)
@@ -288,19 +332,19 @@ void main()
                 // A smoother, center-biased kernel avoids hard ghost bands
                 // while still leaving a visible trail at high angular speed.
                 float weight = exp(-6.0 * t * t);
-                hdr += SampleScene(sampleUV) * weight;
+                hdr += DofScene(sampleUV) * weight;
                 totalWeight += weight;
             }
             hdr /= totalWeight;
         }
         else
         {
-            hdr = SampleScene(sceneUV);
+            hdr = DofScene(sceneUV);
         }
     }
     else
     {
-        hdr = SampleScene(sceneUV);
+        hdr = DofScene(sceneUV);
     }
 
     // A3：白平衡 -> 色调映射（ACES/AgX/Reinhard/Linear）-> 饱和度/对比度 -> gamma。

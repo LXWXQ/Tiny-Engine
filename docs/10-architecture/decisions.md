@@ -7443,3 +7443,25 @@ GLSL 里没写 `set` 就是 `set = 0`，于是这个采样器绑到了**全局 s
 **顺带记下一条判据校准**：本引擎两次运行并非逐像素确定（同一命令行重跑两次，`>8` 灰阶差仍有 132 px）。凡是「像素级为 0」的验收判据，都要先测一遍重跑噪声底再下结论，否则会把噪声当 bug。
 
 **遗留**：粒子系统直连尚未接——目前靠每帧写 `r.distort.centerX/centerY/strength` 驱动；等 `ParticlePass` 需要「按粒子位置扭曲」时，再在 Pass 里追加一层写入，接口不变。
+
+## 183. A17 景深：放在 TAA 之后的 Present 里，不新建 DofPass
+
+**结论**：A17 的景深没有按卡片新建 `src/Render/DofPass.{h,cpp}` + `shaders/dof.frag` + `scene.dof` 组件，而是扩 `PresentPush`（116 → 128 B），在 `present.frag` / `present_no_bloom.frag` 里做：`DofCoc()` 用 `worldPosTex` 算到相机的世界距离求弥散圆，`DofScene()` 用 32 点黄金角 Vogel 圆盘加权采样。
+
+**为什么偏离卡片（三条，按分量排序）**
+1. **位置**：卡片写「Pass 在 TAA 前」。但时间累积会把散景抹成准星状拖影——散景是逐帧稳定、TAA 是逐帧抖动的，商业引擎的后处理链里 DOF 也在 TAA 之后。放在 Present 里既满足「Present 前」，又避开了这个坑。
+2. **资源**：`present.frag` 的 set=1 已经有 `hdrScene`(binding 0) 与 `worldPosTex`(binding 2)，景深需要的两样输入都在手边。新建 Pass 要多分配 `hdrDof` 并把 TAA/Present 的输入全部换一遍，收益为零。
+3. **push 常量上限**：卡片要 `focusDistance/aperture/focalLength/maxCoc` 四个参数，加上 A19 的 7 个就是 132 B，超过 Vulkan 保证的 128 B 下限。于是砍成三个：`dofFocus / dofCocScale / dofMaxCoc`。**焦距被折叠进 `aperture`**——薄透镜公式里 `focalLength` 与孔径只以乘积形式影响 CoC，单独暴露只会让两个旋钮互相抵消。
+
+**实现**
+- `src/Render/PresentPass.h`：`PresentPush` 追加 `dofFocus / dofCocScale / dofMaxCoc`，`static_assert(sizeof(PresentPush) == 128, ...)`；新增 `VkExtent2D lastExtent{}`（`resize()` 里记录，用于把 `maxCoc` 从像素换算成 uv）。
+- `src/Render/PresentPass.cpp`：`r.dof.enabled` 为假时 `push.dofCocScale = 0`，shader 第一行就短路，画面与关闭景深完全一致。
+- `shaders/present.frag`、`shaders/present_no_bloom.frag`：`DofCoc(uv)` —— `dist = length(worldPos - ubo.cameraPos)`，`coc = dofCocScale * |dist - dofFocus| / dist`，`dist < dofFocus` 时 ×0.35（前景只轻微虚化，满足「前景不糊」），天空 `worldPos = 0` 直接返回 0；`DofScene(uv)` —— 中心样本 + 32 点 Vogel 盘，邻居权重 `smoothstep(0, 0.5, coc)`；`main()` 里 4 处采样入口（`*2.0` 的、motion blur 的、两处普通分支）全部换成 `DofScene`。
+- CVar：`r.dof.enabled / focusDistance / aperture / maxCoc`。
+
+**读数**（showcase，`--camera 0,3.6,-14,0,0`，frame 20，`focus=3 m, aperture=1, maxCoc=10 px`）
+- **diff_px(>8) = 27.12%**（判据 ≥ 8% ✅）。
+- **散景半径 ≥ 6 px**：同一条强边（row 693）的 10–90% 过渡宽度，关景深 13 px → 开景深 37 px，增量的一半 ≈ 12 px，与 `maxCoc=10 px` 同量级 ✅。
+- 首版用 16 taps 时球体上出现明显的 16 重影（像复制粘贴），加到 32 taps 才散成光斑——**这个数值不能省**。
+
+**遗留**：卡片里的 `scene.dof` 组件没做，参数只走 CVar。等场景序列化需要持久化景深时再补组件，成本比现在低（Present 侧已经全部就位）。
