@@ -75,6 +75,11 @@ struct GlobalUbo
 	// B1（决策 167）：视口显示模式的全局开关位。x > 0.5 = Unlit
 	// （lighting.frag 直接输出 albedo，跳过直接光/间接光/雾/天光遮蔽）。
 	alignas(16) glm::vec4 debugFlags{ 0.f, 0.f, 0.f, 0.f };
+
+	// A5：距离雾的高度衰减与相函数各向异性。x = 高度衰减系数(1/m，0 = 均匀雾，
+	// 保持旧行为), y = Henyey-Greenstein 各向异性 g（0 = 各向同性）, z = 高度参考面
+	// （世界 y = 0，米，暂不暴露）, w 保留。接在 UBO 尾部，不动已有偏移。
+	alignas(16) glm::vec4 fogParams2{ 0.f, 0.f, 0.f, 0.f };
 };
 
 // ---------------------------------------------------------------------------
@@ -111,7 +116,9 @@ static_assert(offsetof(GlobalUbo, vsmParams) == 208 + 7 * sizeof(glm::mat4) + 9 
 	"GlobalUbo.vsmParams offset mismatch");
 static_assert(offsetof(GlobalUbo, debugFlags) == 208 + 7 * sizeof(glm::mat4) + 10 * sizeof(glm::vec4),
 	"GlobalUbo.debugFlags offset mismatch");
-static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 11 * sizeof(glm::vec4),
+static_assert(offsetof(GlobalUbo, fogParams2) == 208 + 7 * sizeof(glm::mat4) + 11 * sizeof(glm::vec4),
+	"GlobalUbo.fogParams2 offset mismatch");
+static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 12 * sizeof(glm::vec4),
 	"GlobalUbo size mismatch");
 
 struct SimplePushConstantData
@@ -350,6 +357,10 @@ struct EngineSettings
 	bool  fogEnabled = true;
 	float fogStart = 80.0f;
 	float fogDensity = 0.00045f;
+	// A5：高度雾。heightFalloff 是 1/m（0 = 均匀雾，保持旧画面）；anisotropy 是
+	// HG 相函数 g（0 = 各向同性，>0 朝向太阳时雾更亮）。
+	float fogHeightFalloff = 0.0f;
+	float fogAnisotropy = 0.0f;
 
 	// F6-05：体积云。默认关闭 —— 云会遮挡远景，开着会改变所有现有场景的
 	// 对比截图；需要时在 Inspector 添加「体积云」场景组件，或用 --cloud-demo。

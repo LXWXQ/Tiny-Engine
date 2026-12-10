@@ -7712,3 +7712,25 @@ A8 要让雨/雪/火星/烟四套共用同一条 billboard 管线，只靠参数
 
 
 已知局限：粒子是**跟着相机走的 billboard**，烟不是体积流体 —— 大团灰度靠 `size`/`count` 堆出来，贴脸会糊成一片灰；`r.weather.precip=0` 一关就全消失，没有「已发射的粒子继续飘完」的生命周期。
+
+### 决策 191：距离雾加指数高度衰减，相函数作用在「太阳方向内散射」上
+
+**背景**：A5 卡片写的是「在现有体积雾上加高度衰减与各向异性相函数」。勘察后发现盒形体积雾（`shaders/fog_volume.frag`）早就有 `heightFalloff` 和 HG 相函数，真正的缺口是**全场景距离雾**（`scene.fog` + `shaders/lighting.frag` 里那段指数雾）。
+
+**做法**：
+- `src/Core/FrameInfo.h` 的 `GlobalUbo` 尾部加 `alignas(16) glm::vec4 fogParams2`（x = 高度衰减 1/m，y = HG g，z = 高度参考面世界 y，w 保留），断言同步到 12 个 `vec4`；`EngineSettings` 加 `fogHeightFalloff / fogAnisotropy`（默认 0）；`scene.fog` 组件、`config.engine.json`、CVar `r.fog.heightFalloff` / `r.fog.anisotropy`（负值 = 跟随组件）四条通路都接上。
+- **高度衰减**：视线从相机高度 h0 走到片元高度 h1，对 `exp(-k*h)` 做解析积分得到等效密度缩放 `profile = (exp(-k*h0) - exp(-k*h1)) / (k*dh)`（`|dh|` 很小时退化成 `exp(-k*h0)`），再 `fogAmount = 1 - pow(1 - fogAmount, profile)`。k = 0 时整段不执行，保证默认场景与旧画面逐字节一致。
+- **相函数**：`cosTheta = dot(normalize(-V), normalize(ubo.lightDirection.xyz))`，HG `phase = (1-g²)/pow(1+g²-2g·cosTheta, 1.5)`，钳到 `[0, 4]`。
+
+**两个必须记住的坑**：
+1. **雾色是黑的**。showcase 等场景没有天空盒，`SampleFogColor(V)` 取到的环境雾色接近 0 —— 只把 `fogColour` 乘相位，画面**逐字节不变**（实测 `mean|d| = 0.00`），和 A8 的「空金标」同型。所以相函数同时作用到太阳方向的内散射：`fogColour = fogColour * phase + ubo.lightColor.rgb * 0.02 * phase`，这样才既有物理意义（相函数描述的是内散射的方向分布）又能在黑雾色场景里看见。
+2. **`toSun` 不能取 `-lightDirection`**。取反后实测「0% 像素变亮、61% 变暗」，全画面压暗，方向完全反了；改成 `normalize(ubo.lightDirection.xyz)` 后才出现 23% 变亮 / 33% 变暗的方向性分布。
+
+**读数**（`tools/scenes/showcase/a5-fog.scene.json`，相机 `0,120,-14,8,45`，Debug，帧 60）：
+
+| 对照 | 关闭 | 开启 | `mean\|d\|` | 覆盖 >4/255 | max |
+|---|---|---|---|---|---|
+| `p9-effect-heightfog`（`r.fog.heightFalloff` 0 → 0.09） | 102.55 | 66.32 | 52.78 | 60.87% | 129 |
+| `p9-effect-foganiso`（`r.fog.anisotropy` 0 → 0.90） | 102.55 | 96.34 | 33.71 | 58.55% | 122 |
+
+相机是这一轮最大的时间黑洞：`--camera` 的顺序是 `x,y,z,pitch,yaw`，且 **pitch 正值向下**（pitch=180 就是正下方俯视，yaw 在那种机位下完全等价，因此换 yaw 拍出来的图一模一样）。早前把 `-8` 当俯仰角用，实际得到的是「俯视 180°」，拍到整屏绿草或黑屏，白白怀疑了两轮引擎回归。

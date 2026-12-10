@@ -899,6 +899,21 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			std::max(settings.fogDensity, 0.0f), 0.0f,
 			settings.fogEnabled ? 1.0f : 0.0f);
 
+		// A5：高度衰减与各向异性。CVar 为负表示「跟随 scene.fog 组件」，便于
+		// 场景作者在 Inspector 里调，也便于金标/截图用 --set 现场覆盖。
+		float fogHeightFalloff = settings.fogHeightFalloff;
+		const float cvarFogHeightFalloff = static_cast<float>(
+			tiny::cvar::Registry::instance().getFloat("r.fog.heightFalloff"));
+		if (cvarFogHeightFalloff >= 0.0f)
+			fogHeightFalloff = cvarFogHeightFalloff;
+		float fogAnisotropy = settings.fogAnisotropy;
+		const float cvarFogAnisotropy = static_cast<float>(
+			tiny::cvar::Registry::instance().getFloat("r.fog.anisotropy"));
+		if (cvarFogAnisotropy >= 0.0f)
+			fogAnisotropy = cvarFogAnisotropy;
+		ubo.fogParams2 = glm::vec4(std::max(fogHeightFalloff, 0.0f),
+			glm::clamp(fogAnisotropy, -0.95f, 0.95f), 0.0f, 0.0f);
+
 		memcpy(uboMapped[frameInFlight], &ubo, sizeof(ubo));
 		// 持久映射的 UBO 不保证落在 HOST_COHERENT 内存，必须显式 flush，
 		// 否则 GPU 可能读到上一帧的旧数据（对 non-coherent 堆是未定义行为）。

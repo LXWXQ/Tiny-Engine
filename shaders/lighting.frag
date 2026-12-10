@@ -33,6 +33,8 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
     vec4 vsmLevels[4];   // xyz = 级中心, w = halfExtent
     vec4 vsmParams;      // x = 启用, y = 页边长纹素, z = 图集分辨率, w = 每边页数
     vec4 debugFlags;     // B1：x > 0.5 = Unlit（只输出 albedo）
+    // A5：x = 高度衰减(1/m), y = HG 各向异性 g, z = 高度参考面(世界 y), w 保留
+    vec4 fogParams2;
 } ubo;
 
 // P2-6：灯数据从 UBO 搬进 storage buffer —— UBO 只剩 numLights，
@@ -657,7 +659,39 @@ void main() {
     if (ubo.fogParams.w > 0.5) {
         float fogDistance = length(ubo.cameraPos.xyz - fragPosWorld);
         float fogAmount = 1.0 - exp(-ubo.fogParams.y * max(fogDistance - ubo.fogParams.x, 0.0));
-        color = mix(color, SampleFogColor(V), clamp(fogAmount, 0.0, 1.0));
+
+        // A5：指数高度雾。视线从相机高度 h0 走到片元高度 h1，把 exp(-k*h)
+        // 沿这段做解析积分，得到「相对海平面密度」的等效缩放；k = 0 时整段跳过，
+        // 保证默认场景与旧画面逐字节一致。
+        float heightFalloff = max(ubo.fogParams2.x, 0.0);
+        if (heightFalloff > 0.0001) {
+            float h0 = max(ubo.cameraPos.y - ubo.fogParams2.z, 0.0);
+            float h1 = max(fragPosWorld.y - ubo.fogParams2.z, 0.0);
+            float dh = h1 - h0;
+            float profile = abs(dh) > 0.01
+                ? (exp(-heightFalloff * h0) - exp(-heightFalloff * h1)) / (heightFalloff * dh)
+                : exp(-heightFalloff * h0);
+            fogAmount = 1.0 - pow(1.0 - clamp(fogAmount, 0.0, 1.0), clamp(profile, 0.0, 1.0));
+        }
+
+        vec3 fogColour = SampleFogColor(V);
+
+        // A5：Henyey-Greenstein 相函数。g = 0 时整段跳过（旧画面）。
+        // 光是「朝向太阳方向」的内散射更强：太阳侧雾发亮、背阳侧变暗。
+        float anisoG = clamp(ubo.fogParams2.y, -0.95, 0.95);
+        if (abs(anisoG) > 0.001) {
+            vec3 toEye = normalize(-V);
+            vec3 toSun = normalize(ubo.lightDirection.xyz);
+            float cosTheta = clamp(dot(toEye, toSun), -1.0, 1.0);
+            float g2 = anisoG * anisoG;
+            float phase = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * anisoG * cosTheta, 1e-4), 1.5);
+            phase = clamp(phase, 0.0, 4.0);
+            // 环境雾色常常是黑的（showcase 没有天空），只乘相位看不出任何变化，
+            // 所以相函数同时作用到「太阳方向的内散射光」上 —— 这才是相函数的意义。
+            fogColour = fogColour * phase + ubo.lightColor.rgb * 0.02 * phase;
+        }
+
+        color = mix(color, fogColour, clamp(fogAmount, 0.0, 1.0));
     }
 
     // =====================================================================

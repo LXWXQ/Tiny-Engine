@@ -248,6 +248,12 @@ void registerSceneComponents(ComponentRegistry& registry)
             floatProperty<SceneFogComponent>("density", "密度", &SceneFogComponent::density,
                                              0.0f, 0.003f, 0.00001f,
                                              "1/m。0.00045 约 1km 处 34%、4km 处 83%；0 等于关闭"),
+            floatProperty<SceneFogComponent>("heightFalloff", "高度衰减", &SceneFogComponent::heightFalloff,
+                                             0.0f, 1.0f, 0.005f,
+                                             "1/m。低处浓、高处淡（以世界 y=0 为参考面）；0 = 均匀雾，即旧画面"),
+            floatProperty<SceneFogComponent>("anisotropy", "各向异性", &SceneFogComponent::anisotropy,
+                                             -0.95f, 0.95f, 0.01f,
+                                             "HG 相函数 g。>0 朝太阳时雾更亮（地平线太阳附近泛白），0 = 各向同性"),
         },
         sceneOptions));
 
@@ -470,6 +476,8 @@ void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity set
     fog.enabled = settings.fogEnabled;
     fog.start = settings.fogStart;
     fog.density = settings.fogDensity;
+    fog.heightFalloff = settings.fogHeightFalloff;
+    fog.anisotropy = settings.fogAnisotropy;
     registry.emplace<SceneFogComponent>(settingsEntity, fog);
 
     SceneCloudsComponent clouds;
@@ -577,6 +585,8 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
     settings.fogEnabled = false;
     settings.fogStart = defaults.fogStart;
     settings.fogDensity = defaults.fogDensity;
+    settings.fogHeightFalloff = defaults.fogHeightFalloff;
+    settings.fogAnisotropy = defaults.fogAnisotropy;
 
     settings.cloudEnabled = defaults.cloudEnabled;
     settings.cloudCoverage = defaults.cloudCoverage;
@@ -707,6 +717,8 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.fogEnabled = true;
         settings.fogStart = fog->start;
         settings.fogDensity = fog->density;
+        settings.fogHeightFalloff = fog->heightFalloff;
+        settings.fogAnisotropy = fog->anisotropy;
     }
 
     if (const auto* clouds = registry.try_get<SceneCloudsComponent>(settingsEntity);

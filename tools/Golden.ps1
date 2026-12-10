@@ -151,6 +151,11 @@ if ($cases.Contains("p9")) {
             $case.Scene = "tools\scenes\weather\weather.scene.json"
             if ($case.Name -like "p9-effect-snow-*") { $case.Scene = "tools\scenes\weather\snow.scene.json" }
         }
+        # A5: 高度雾/各向异性要有远景 + 足够浓的雾才看得出来。showcase 的
+        # density 0.00045 在 200 米内几乎没有雾，所以重定向到 a5-fog 副本（density 0.004）。
+        if ($case.Name -like "p9-effect-heightfog-*" -or $case.Name -like "p9-effect-foganiso-*") {
+            $case.Scene = "tools\scenes\showcase\a5-fog.scene.json"
+        }
     }
 }
 

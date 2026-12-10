@@ -570,6 +570,12 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.weather.flash", -1.0f, -1.0f, 1.0f, "A20 闪电亮度覆盖（-1 = 实时脉冲，>=0 = 固定值；金标用它拿到确定画面）");
     registry.registerFloat("r.weather.preset", -1.0f, -1.0f, 3.0f, "A8 粒子预设（-1 = 由天气类型决定，0 = 雨，1 = 雪，2 = 火星，3 = 烟）");
     registry.registerFloat("r.weather.lightning", 1.0f, 0.0f, 1.0f, "A20 闪电开关（0 = 不要脉冲，A/B 用）");
+
+    // A5：距离雾的高度衰减与相函数各向异性。负数 = 跟随 scene.fog 组件。
+    registry.registerFloat("r.fog.heightFalloff", -1.0f, -1.0f, 1.0f,
+        "A5 距离雾高度衰减 1/m（<0 = 跟随组件，0 = 均匀雾）");
+    registry.registerFloat("r.fog.anisotropy", -1.0f, -1.0f, 1.0f,
+        "A5 距离雾 HG 各向异性（<0 = 跟随组件，0 = 各向同性，>0 朝太阳更亮）");
     registry.registerFloat("r.weather.debug", 0.0f, 0.0f, 1.0f, "A20 每帧打印天气状态与闪电脉冲");
     registry.registerFloat("r.quality.bloom", -1.0f, -1.0f, 2.0f, "A24 bloom 档（降采样层数：低 2 / 中 3 / 高全链；-1 继承主档）");
     registry.registerFloat("r.quality.ssao", -1.0f, -1.0f, 2.0f, "A24 SSAO 档（核大小：低 16 / 中 32 / 高原值；-1 继承主档）");

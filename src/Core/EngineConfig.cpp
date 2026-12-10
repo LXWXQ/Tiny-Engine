@@ -139,6 +139,8 @@ namespace
 		fog["enabled"] = s.fogEnabled;
 		fog["start"] = s.fogStart;
 		fog["density"] = s.fogDensity;
+		fog["heightFalloff"] = s.fogHeightFalloff;
+		fog["anisotropy"] = s.fogAnisotropy;
 		j["fog"] = std::move(fog);
 
 		// F6-05：体积云。独立节点，默认 enabled=false，不改变旧配置的画面。
@@ -268,6 +270,8 @@ namespace
 			out.fogEnabled = read(n, "enabled", out.fogEnabled, warnings);
 			out.fogStart = read(n, "start", out.fogStart, warnings);
 			out.fogDensity = read(n, "density", out.fogDensity, warnings);
+			out.fogHeightFalloff = read(n, "heightFalloff", out.fogHeightFalloff, warnings);
+			out.fogAnisotropy = read(n, "anisotropy", out.fogAnisotropy, warnings);
 		}
 
 		if (j.contains("clouds") && j["clouds"].is_object())

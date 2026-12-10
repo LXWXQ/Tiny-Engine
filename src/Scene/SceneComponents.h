@@ -102,6 +102,9 @@ struct SceneFogComponent
     bool enabled = true;
     float start = 80.0f;
     float density = 0.00045f;
+    // A5：高度衰减（1/m，0 = 均匀雾）与 HG 各向异性 g（0 = 各向同性）。
+    float heightFalloff = 0.0f;
+    float anisotropy = 0.0f;
 };
 
 // F6-05：体积云。参数对应 CloudPass 的全屏 raymarch：

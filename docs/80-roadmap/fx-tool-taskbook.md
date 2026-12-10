@@ -76,10 +76,10 @@ updated: 2026-12-09
 | 落点 | 新 `src/Editor/panels/EffectPanelBase.h`（header-only） |
 | 数据通路 | 基类持 `EditorState&` 与组件类型；写操作走 `state.commands`；提供 `drawHeader()/drawPresets()/drawParams()/drawBudget()` |
 | 验收判据 | 新面板继承后 ≤ 40 行可接入（用 B23 当第一个用户） |
-| 金标用例 | 随注册表自动生成 |
+| 金标用例 | `p9-effect-heightfog-{on,off}`（`mean\|d\|` 52.78/255，60.87% 像素 >4）、`p9-effect-foganiso-{on,off}`（33.71/255，58.55% >4） |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成（2026-12-10，决策 191） |
 
 #### B20 效果注册表 + 开关对金标自动生成
 
@@ -677,7 +677,7 @@ updated: 2026-12-09
 | A9 | W3 | 待开工 | — | — |
 | A16 | W3 | 待开工 | — | — |
 | A15 | W3 | 待开工 | — | — |
-| A5 | W3 | 待开工 | — | — |
+| A5 | W3 | 已完成 | 决策 191 | `p9-effect-heightfog*`、`p9-effect-foganiso*` |
 | A6 | W3 | 待开工 | — | — |
 | A8 | W3 | ✅ | 190 | 四套预设覆盖 0.25% / 0.30% / 0.25% / 21.5%，块径 20 / 136 / 58 / 8930 px，均色冷白 / 白 / 暖黄 / 灰 |
 | B15 | W4 | 待开工 | — | — |

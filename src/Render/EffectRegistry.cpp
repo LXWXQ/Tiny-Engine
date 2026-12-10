@@ -33,6 +33,10 @@ const EffectDescriptor kBuiltinEffects[] = {
     // A21：SSGI 没有 scene 组件（纯渲染期效果，靠 CVar 开关），所以 component 传空。
     { "ssgi",       "SSGI",         "",                "r.ssgi.enabled",    "1",     "0",     "SSGI",       0.35f, true, "0,3.6,-14,28,135" },
     { "grade",      "Tonemap",      "",                "r.grade.tonemap",   "1",     "0",     "Present",    0.20f, true },
+    // A5：距离雾的高度衰减与各向异性。showcase 自带 scene.fog（density 0.00045），
+    // 所以这两条能直接跑，不像天气类效果那样要重定向到别的场景。
+    { "heightfog",  "Height fog",   "scene.fog",       "r.fog.heightFalloff", "0.09", "0", "Lighting", 0.20f, true, "0,120,-14,8,45" },
+    { "foganiso",   "Fog aniso",    "scene.fog",       "r.fog.anisotropy",    "0.90", "0", "Lighting", 0.20f, true, "0,120,-14,8,45" },
 };
 
 } // namespace
