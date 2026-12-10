@@ -58,6 +58,16 @@ ReflectionPass::~ReflectionPass()
         vkDestroyDescriptorSetLayout(device.getDevice(), lightingSkySetLayout, nullptr);
         lightingSkySetLayout = VK_NULL_HANDLE;
     }
+    if (lightingSkyDummyDecal != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device.getDevice(), lightingSkyDummyDecal, nullptr);
+        lightingSkyDummyDecal = VK_NULL_HANDLE;
+    }
+    if (lightingSkyDummyDecalMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device.getDevice(), lightingSkyDummyDecalMemory, nullptr);
+        lightingSkyDummyDecalMemory = VK_NULL_HANDLE;
+    }
     if (lightingSkyDummyStorage != VK_NULL_HANDLE)
     {
         vkDestroyBuffer(device.getDevice(), lightingSkyDummyStorage, nullptr);
@@ -130,7 +140,33 @@ void ReflectionPass::createLightingSkyDescriptors()
     if (vkBindBufferMemory(device.getDevice(), lightingSkyDummyStorage, lightingSkyDummyMemory, 0) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: sky dummy buffer bind failed");
 
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    // A7：贴花 UBO 占位（784 = vec4 + 8 × 96）。全 0 表示「本帧没有贴花」。
+    VkBufferCreateInfo decalInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    decalInfo.size = 16u + 8u * 96u;
+    decalInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    decalInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device.getDevice(), &decalInfo, nullptr, &lightingSkyDummyDecal) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: decal dummy buffer creation failed");
+    VkMemoryRequirements decalRequirements{};
+    vkGetBufferMemoryRequirements(device.getDevice(), lightingSkyDummyDecal, &decalRequirements);
+    VkMemoryAllocateInfo decalAlloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    decalAlloc.allocationSize = decalRequirements.size;
+    decalAlloc.memoryTypeIndex = device.findMemoryType(decalRequirements.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(device.getDevice(), &decalAlloc, nullptr, &lightingSkyDummyDecalMemory) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: decal dummy memory allocation failed");
+    if (vkBindBufferMemory(device.getDevice(), lightingSkyDummyDecal, lightingSkyDummyDecalMemory, 0) != VK_SUCCESS)
+        throw std::runtime_error("ReflectionPass: decal dummy buffer bind failed");
+    {
+        void* decalMapped = nullptr;
+        if (vkMapMemory(device.getDevice(), lightingSkyDummyDecalMemory, 0, VK_WHOLE_SIZE, 0, &decalMapped) == VK_SUCCESS)
+        {
+            std::memset(decalMapped, 0, static_cast<size_t>(16u + 8u * 96u));
+            vkUnmapMemory(device.getDevice(), lightingSkyDummyDecalMemory);
+        }
+    }
+
+    VkDescriptorSetLayoutBinding bindings[4]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -145,20 +181,25 @@ void ReflectionPass::createLightingSkyDescriptors()
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[3].binding = 3;
+    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    layoutInfo.bindingCount = 3;
+    layoutInfo.bindingCount = 4;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &layoutInfo, nullptr, &lightingSkySetLayout) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky set layout failed");
 
-    VkDescriptorPoolSize poolSizes[3]{};
+    VkDescriptorPoolSize poolSizes[4]{};
     poolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     poolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
+    poolSizes[3] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
     VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     poolInfo.maxSets = kFramesInFlight;
-    poolInfo.poolSizeCount = 3;
+    poolInfo.poolSizeCount = 4;
     poolInfo.pPoolSizes = poolSizes;
     if (vkCreateDescriptorPool(device.getDevice(), &poolInfo, nullptr, &lightingSkyPool) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky pool failed");
@@ -594,7 +635,8 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                 renderGraph.getView(resources.cloudShadow[frame]),
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-            VkWriteDescriptorSet writes[3]{};
+            VkDescriptorBufferInfo decalInfo{ lightingSkyDummyDecal, 0, VK_WHOLE_SIZE };
+            VkWriteDescriptorSet writes[4]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -614,7 +656,14 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[2].descriptorCount = 1;
             writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[2].pImageInfo = &imageInfo;
-            vkUpdateDescriptorSets(device.getDevice(), 3, writes, 0, nullptr);
+            // A7：binding 3 是贴花 UBO 占位（全 0 = 没有贴花），反射里不做贴花。
+            writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[3].dstSet = skySet;
+            writes[3].dstBinding = 3;
+            writes[3].descriptorCount = 1;
+            writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[3].pBufferInfo = &decalInfo;
+            vkUpdateDescriptorSets(device.getDevice(), 4, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }

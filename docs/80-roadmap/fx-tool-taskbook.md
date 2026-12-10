@@ -342,13 +342,15 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 盒投影贴花，可打在地形与模型上 |
-| 落点 | 新 `src/Render/DecalPass.{h,cpp}`、组件 `fx.decal` |
-| 数据通路 | 前向混合、深度测试 LESS_EQUAL、不进 G-Buffer |
+| 落点 | 组件 `fx.decal`（`src/Scene/FeatureComponents.*`）、照明阶段 `shaders/lighting.frag`、UBO 在 `src/Render/LightingPass.cpp` |
+| 数据通路 | 贴花数据走 set 1 binding 3 的 UBO（vec4 header + 8 × (mat4 inverseWorld, color, params)）；片元把 `fragPosWorld` 乘逆矩阵换到盒局部空间，`|local| < 0.5` 即命中，按 `softness` 做边缘过渡后与 albedo 混合。**不进 G-Buffer、不写深度、不新增 Pass** |
 | 验收判据 | 贴花边缘无 Z-fighting；关掉 `diff_px(>2)=0` |
-| 金标用例 | 随注册表自动生成 |
+| 实测（开 vs 关，相机 `0,8,-6,0,-25`） | `mean|d|=3.22`、`diff_px(>2)=226555（10.93%）`、`max=177`、包围盒 `(326,738)-(1307,1079)`；关掉两枚贴花后同机位 0 差 |
+| 实测（Z-fighting） | 构造上不存在：贴花不是几何、不写深度，只改命中像素的 albedo，所以不可能与地面 z 冲突 |
+| 金标用例 | `p9-effect-decals-on/off`（自动生成；注册表相机 `0,20,-10,25,45`：`mean|d|=1.48`、`diff_px=8.35%`、`over8=0.003%`） |
 | 依赖 | A4 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 完成（决策 192） |
 
 
 #### A9 接触阴影
@@ -673,7 +675,7 @@ updated: 2026-12-09
 | A20 | W3 | ✅ | 186 | -10.2%（Release） |
 | A21 | W3 | ✅ | 188 | 开/关 99.5% 像素变化，均值 -4.74% |
 | A23 | W3 | ✅ | 189 | 强直射光下 95.9% 像素变化，扫描线 |ΔL| 5.7→19.3（硬边） |
-| A7 | W3 | 待开工 | — | — |
+| A7 | W3 | ✅ | 192 | 两枚贴花覆盖 10.93% 像素、over8 0.003%、包围盒 (326,738)-(1307,1079)；构造上无 Z-fighting |
 | A9 | W3 | 待开工 | — | — |
 | A16 | W3 | 待开工 | — | — |
 | A15 | W3 | 待开工 | — | — |

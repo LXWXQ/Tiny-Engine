@@ -44,6 +44,13 @@ private:
     // shader 共用，动它等于给所有 Pass 增加回归面。
     VkDescriptorSetLayout skySetLayout = VK_NULL_HANDLE;
     VkDescriptorPool skyPool = VK_NULL_HANDLE;
+
+    // A7：贴花数据走 set 1 binding 3 的 UBO（照明着色器里做盒投影）。
+    // 放这个照明专用集合里，理由同 P7-2/A21/A27：全局集合被二十多个 shader 共用。
+    static constexpr uint32_t kMaxDecals = 8;
+    VkBuffer decalBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory decalMemory = VK_NULL_HANDLE;
+    void* decalMapped = nullptr;
     std::array<VkDescriptorSet, kFramesInFlight> skySets{};
 
     // A27：云影覆盖度图的采样器。图本身由 CloudShadowPass 写，这里只负责「谁来采」——

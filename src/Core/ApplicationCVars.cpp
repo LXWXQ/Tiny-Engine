@@ -564,6 +564,11 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.quality.post", 2.0f, 0.0f, 2.0f, "A24 后处理主档（0 低 / 1 中 / 2 高）；其余四项为 -1 时继承它");
     registry.registerFloat("r.fxvolume.enabled", 1.0f, 0.0f, 1.0f, "A4 后处理体积总开关（决策 185）");
     registry.registerFloat("r.fxvolume.debug", 0.0f, 0.0f, 1.0f, "A4 每帧打印体积混合权重与乘数");
+    // A7：盒投影贴花。
+    registry.registerBool("r.decal.enabled", true, "贴花总开关：关掉后 DecalPass 不进渲染图");
+    registry.registerFloat("r.decal.opacityScale", 1.0f, 0.0f, 1.0f,
+                           "贴花不透明度乘数：调低可以做出半透明的印记");
+    registry.registerBool("r.decal.debug", false, "每帧打印参与渲染的贴花数量");
     registry.registerFloat("r.weather.enabled", 1.0f, 0.0f, 1.0f, "A20 天气总开关（0 = 关掉降水/湿地/闪电，用于 A/B）");
     registry.registerFloat("r.weather.type", -1.0f, -1.0f, 1.0f, "A20 降水类型覆盖（-1 = 沿用组件，0 = 雨，1 = 雪）");
     registry.registerFloat("r.weather.precip", 1.0f, 0.0f, 1.0f, "A20 降水粒子开关（0 = 只要湿地/闪电，A/B 用）");

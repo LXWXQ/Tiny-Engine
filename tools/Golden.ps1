@@ -156,6 +156,11 @@ if ($cases.Contains("p9")) {
         if ($case.Name -like "p9-effect-heightfog-*" -or $case.Name -like "p9-effect-foganiso-*") {
             $case.Scene = "tools\scenes\showcase\a5-fog.scene.json"
         }
+        # A7: 贴花要有地形/模型承接，showcase 副本 a7-decal 里放了两个贴花实体。
+        if ($case.Name -like "p9-effect-decals-*") {
+            $case.Scene = "tools\scenes\showcase\a7-decal.scene.json"
+            $case.Extra = @($case.Extra) + @("--set", "r.render.noWater=true")
+        }
     }
 }
 

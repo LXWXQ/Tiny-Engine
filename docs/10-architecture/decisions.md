@@ -7734,3 +7734,29 @@ A8 要让雨/雪/火星/烟四套共用同一条 billboard 管线，只靠参数
 | `p9-effect-foganiso`（`r.fog.anisotropy` 0 → 0.90） | 102.55 | 96.34 | 33.71 | 58.55% | 122 |
 
 相机是这一轮最大的时间黑洞：`--camera` 的顺序是 `x,y,z,pitch,yaw`，且 **pitch 正值向下**（pitch=180 就是正下方俯视，yaw 在那种机位下完全等价，因此换 yaw 拍出来的图一模一样）。早前把 `-8` 当俯仰角用，实际得到的是「俯视 180°」，拍到整屏绿草或黑屏，白白怀疑了两轮引擎回归。
+
+## 192. A7 贴花：照明阶段盒投影改写 albedo，不新增 Pass
+
+**背景**：卡片原本写的是「新 `src/Render/DecalPass.{h,cpp}`，前向混合、深度测试 LESS_EQUAL」。
+实际实现时先按卡片做了一条独立的 fullscreen Pass：整幅覆盖、`inUV`、push constant 三项都验证通过，
+但它 `textureLod(inPosition, inUV, 0.0)` 拿到的世界坐标几乎恒定（右半屏探针只有 308 个电平、值集中在
+`(206,205,169)~(212,205,194)`），最终画面变成全屏噪点；同一条 G-Buffer 位置图在 `lighting.frag`
+与 `fog_volume.frag` 里是正常的。根因未定位（详见 `docs/40-build/troubleshooting.md` §4.11）。
+
+**决策**：贴花不新开 Pass，直接做在 `shaders/lighting.frag` 里 —— 那条管线读 `inPosition` 是可靠的。
+贴花数据挂在照明专用描述符集（set 1）新开的 binding 3 上，一个 UBO：`vec4 header`（x = 本帧贴花数）
++ `8 × (mat4 inverseWorld, vec4 color, vec4 params)`，共 784 字节。片元把 `fragPosWorld` 乘逆矩阵
+换到盒局部空间，`abs(local) < 0.5` 即命中，按 `softness` 做 `smoothstep` 边缘过渡，最后
+`albedo = mix(albedo, color.rgb, opacity * fade)`。
+
+**为什么不是几何投影**：盒投影贴花要么读场景深度做裁剪、要么用模板两遍法，两条路都要么依赖
+上面那条不可靠的读取、要么显著加复杂度；而「只改命中像素的 albedo」在构造上就不可能与地面
+Z-fighting（贴花不是几何、不写深度），正好满足卡片「边缘无 Z-fighting」的判据。
+
+**连带改动**：`ReflectionPass` 用同一个 `lighting.frag` 但自建 set 1 布局，必须同步补 binding 3
+（全 0 的 784 字节占位 UBO），否则 `vkCreateGraphicsPipelines` 报 `VUID-VkGraphicsPipelineCreateInfo-layout-07988`。
+这和 A21（binding 2）、A27（binding 1）踩的是同一个坑：**给 set 1 加绑定时，反射路径的自建布局必须同步**。
+
+**结果**：两枚贴花（地面 9×6×9 @ y=2.2、地形 5×4×5 旋转 25° @ (6.5,2.6,12)）在
+`tools/scenes/showcase/a7-decal.scene.json` 里可见，同机位关掉后 0 差；金标 `p9-effect-decals-on/off`
+自动生成并通过（`diff_px=8.35%`、`over8=0.003%`）。验证层 errors=0/warnings=0。

@@ -1,7 +1,10 @@
 #include "LightingPass.h"
 #include "Core/DescriptorManager.h"
 #include "Render/CloudPass.h"
-#include "Core/CVar.h"   // A27：共享 ShadowActive 谓词（云影开没开，两边必须同一个判断）
+#include "Core/CVar.h"
+#include "Scene/FeatureComponents.h"   // A7：贴花组件
+#include <glm/glm.hpp>   // A27：共享 ShadowActive 谓词（云影开没开，两边必须同一个判断）
+#include <iostream>
 #include <stdexcept>
 #include <array>
 
@@ -17,6 +20,21 @@ LightingPass::~LightingPass()
 {
     // 管线布局持有 skySetLayout，必须先把它放掉再销毁 layout。
     lightingSystem.reset();
+    if (decalMapped != nullptr)
+    {
+        vkUnmapMemory(vulkanDevice.getDevice(), decalMemory);
+        decalMapped = nullptr;
+    }
+    if (decalBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(vulkanDevice.getDevice(), decalBuffer, nullptr);
+        decalBuffer = VK_NULL_HANDLE;
+    }
+    if (decalMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(vulkanDevice.getDevice(), decalMemory, nullptr);
+        decalMemory = VK_NULL_HANDLE;
+    }
     if (skyPool != VK_NULL_HANDLE)
     {
         vkDestroyDescriptorPool(vulkanDevice.getDevice(), skyPool, nullptr);
@@ -84,7 +102,7 @@ void LightingPass::init()
     // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1，单个 storage buffer）。
     // 单独开一个集合的原因：全局集合被二十多个 shader 共用，往里加 binding 等于给
     // 所有 Pass 增加回归面；而这一步只需要「光照能采到体积」。
-    VkDescriptorSetLayoutBinding skyBindings[3]{};
+    VkDescriptorSetLayoutBinding skyBindings[4]{};
     skyBindings[0].binding = 0;
     skyBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     skyBindings[0].descriptorCount = 1;
@@ -100,20 +118,48 @@ void LightingPass::init()
     skyBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     skyBindings[2].descriptorCount = 1;
     skyBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // A7：binding 3 = 贴花 UBO（8 个盒投影贴花）。同样只挂在这个照明专用集合上。
+    skyBindings[3].binding = 3;
+    skyBindings[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    skyBindings[3].descriptorCount = 1;
+    skyBindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    // A7：贴花 UBO —— host visible，每帧直接 memcpy。布局必须和 lighting.frag 的
+    // DecalBlock 一致：vec4 header + 8 × (mat4 inverseWorld, vec4 color, vec4 params)。
+    {
+        VkDeviceSize decalSize = sizeof(glm::vec4) + kMaxDecals * (sizeof(glm::mat4) + 2 * sizeof(glm::vec4));
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = decalSize;
+        bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(vulkanDevice.getDevice(), &bi, nullptr, &decalBuffer) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: decal buffer failed!");
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(vulkanDevice.getDevice(), decalBuffer, &req);
+        VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = vulkanDevice.findMemoryType(req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(vulkanDevice.getDevice(), &ai, nullptr, &decalMemory) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: decal memory failed!");
+        vkBindBufferMemory(vulkanDevice.getDevice(), decalBuffer, decalMemory, 0);
+        vkMapMemory(vulkanDevice.getDevice(), decalMemory, 0, decalSize, 0, &decalMapped);
+    }
 
     VkDescriptorSetLayoutCreateInfo skyLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    skyLayoutInfo.bindingCount = 3;
+    skyLayoutInfo.bindingCount = 4;
     skyLayoutInfo.pBindings = skyBindings;
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &skyLayoutInfo, nullptr, &skySetLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility set layout failed!");
 
-    VkDescriptorPoolSize skyPoolSizes[3]{};
+    VkDescriptorPoolSize skyPoolSizes[4]{};
     skyPoolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     skyPoolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     skyPoolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
+    skyPoolSizes[3] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
     VkDescriptorPoolCreateInfo skyPoolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     skyPoolInfo.maxSets = kFramesInFlight;
-    skyPoolInfo.poolSizeCount = 3;
+    skyPoolInfo.poolSizeCount = 4;
     skyPoolInfo.pPoolSizes = skyPoolSizes;
     if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &skyPoolInfo, nullptr, &skyPool) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility pool failed!");
@@ -267,7 +313,38 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                               : renderGraph.getView(resources.brdfLut),
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-            VkWriteDescriptorSet writes[3]{};
+        // A7：把本帧的贴花拷进 UBO。盒投影在照明着色器里做，因为那条管线
+        // 读 inPosition 是可靠的（单独开一条 Pass 去读 G-Buffer 位置在本引擎上拿不到数据）。
+        struct DecalGpuData { glm::mat4 inverseWorld; glm::vec4 color; glm::vec4 params; };
+        int decalCount = 0;
+        if (decalMapped != nullptr)
+        {
+            auto* header = static_cast<glm::vec4*>(decalMapped);
+            auto* dst = reinterpret_cast<DecalGpuData*>(header + 1);
+            if (tiny::cvar::Registry::instance().getBool("r.decal.enabled"))
+            {
+                const float opacityScale =
+                    static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.decal.opacityScale"));
+                auto decalView = frameInfo.registry.view<scene::DecalComponent, WorldTransformComponent>();
+                for (auto [entity, decal, worldTransform] : decalView.each())
+                {
+                    (void)entity;
+                    if (!decal.enabled || decalCount >= static_cast<int>(kMaxDecals))
+                        continue;
+                    const glm::mat4 world = worldTransform.matrix * decal.localMatrix();
+                    dst[decalCount].inverseWorld = glm::inverse(world);
+                    dst[decalCount].color = decal.color;
+                    dst[decalCount].params = glm::vec4(decal.opacity * opacityScale, decal.softness, 0.0f, 0.0f);
+                    ++decalCount;
+                }
+            }
+            header->x = static_cast<float>(decalCount);
+            header->y = 0.0f;
+            header->z = 0.0f;
+            header->w = 0.0f;
+        }
+
+            VkWriteDescriptorSet writes[4]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -292,7 +369,14 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[2].descriptorCount = 1;
             writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[2].pImageInfo = &ssgiInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 3, writes, 0, nullptr);
+            VkDescriptorBufferInfo decalInfo{ decalBuffer, 0, VK_WHOLE_SIZE };
+            writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[3].dstSet = skySet;
+            writes[3].dstBinding = 3;
+            writes[3].descriptorCount = 1;
+            writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[3].pBufferInfo = &decalInfo;
+            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 4, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }

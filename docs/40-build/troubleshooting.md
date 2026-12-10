@@ -230,3 +230,18 @@ A21 那次是 2 → 3（binding 2 = SSGI 图，反射侧填占位视图，因为
 顺带：`LightingSystem.cpp` 的 `skyPush.size` 是**唯一**的 push 常量范围声明，改 `lighting.frag` 的 push 块大小要同时改
 `LightingPass` 的 `SkyOcclusionPush`、`ReflectionPass` 的 `ReflectionLightingPush`，三处少一处就是渲染错位而不是报错。
 
+### 4.13 独立 fullscreen Pass 读 G-Buffer 位置拿不到数据（A7 踩坑）
+
+症状：新建一条 fullscreen Pass，layout(set = 0, binding = 2) uniform sampler2D texPosition +
+	extureLod(texPosition, inUV, 0.0)，画面是全屏噪点。把同一段读取换成常量、换成 inUV 可视化都正常，
+push constant 也正常（矩阵探针证明传进去的数据是对的）。
+
+证据：左右半屏探针（左半屏输出 pc.inverseWorld[3]、右半屏输出 position * 0.01 + 0.5）——
+左半屏单一颜色（push constant 正确），右半屏只有 308 个电平、值集中在 (206,205,169)~(212,205,194)，
+即采样到的世界坐标近似常数，与真实几何不符。同一个 binding 在 lighting.frag、og_volume.frag、
+ssr.frag 里都正常。
+
+结论：根因未定位。规避方式：需要世界坐标的后效别单开 Pass，直接做进 lighting.frag
+（它读 inPosition 可靠），数据用 set 1 的 UBO/采样器传 —— A7 贴花、A22 水下焦散、A23 NPR 都这么做。
+给 set 1 加 binding 时 ReflectionPass 的自建布局必须同步补，否则报
+VUID-VkGraphicsPipelineCreateInfo-layout-07988。

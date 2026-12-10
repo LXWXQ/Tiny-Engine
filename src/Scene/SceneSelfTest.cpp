@@ -306,8 +306,8 @@ bool Scene::selfTest()
         componentCount = scene.getComponentRegistry().descriptors().size();
         systemCount = scene.getSystemScheduler().systemCount();
         // C4b 之后是 32 个组件（新增 audio.source / audio.listener）与 9 个系统（新增 audio.sources）。
-        // M1-A1 新增 light.point，变成 35 个组件；A4 新增 effects.fxVolume，变成 36 个；A20 新增 scene.weather，变成 37 个。
-        if (componentCount != 37 || systemCount != 9)
+        // M1-A1 新增 light.point，变成 35 个组件；A4 新增 effects.fxVolume，变成 36 个；A20 新增 scene.weather，变成 37 个；A7 新增 fx.decal，变成 38 个。
+        if (componentCount != 38 || systemCount != 9)
         {
             std::cerr << "[Scene] selfTest FAIL: built-in component/system registration mismatch\n";
             ok = false;

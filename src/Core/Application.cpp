@@ -1068,6 +1068,8 @@ streamingConfig.skirtsEnabled = false;
 	auto fogVolumePass = std::make_unique<FogVolumePass>(*vulkanDevice, *renderGraph, *renderResources,
 		descriptorManager->getGlobalSetLayout(), descriptorManager.get(),
 		renderer->getCommandPool());
+	// A7：盒投影贴花。排在体积雾之后、反射之前 —— 贴花要出现在水面和玻璃
+	// 的反射里；粒子在 Water 之后画，所以粒子不会盖住贴花。
 	// C1：平面反射用镜像相机把水面以上的几何重画到半分辨率 G-Buffer，再跑一遍
 	// 光照。必须排在 Lighting 之后（LightingPass::init 先建好 hdrScene，反射
 	// 据此决定分辨率），Glass/Water 之前（水面要读反射颜色）。

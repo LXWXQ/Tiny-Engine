@@ -831,6 +831,15 @@ glm::mat4 PostProcessVolumeComponent::localMatrix() const
     return placementMatrix() * glm::scale(glm::mat4(1.0f), glm::max(size, glm::vec3(1e-3f)));
 }
 
+glm::mat4 DecalComponent::localMatrix() const
+{
+    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), center);
+    matrix = glm::rotate(matrix, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+    return matrix * glm::scale(glm::mat4(1.0f), glm::max(size, glm::vec3(1e-3f)));
+}
+
 void registerFeatureComponents(ComponentRegistry& registry)
 {
     registry.add(makeComponentDescriptor<SpinComponent>(
@@ -1074,6 +1083,31 @@ void registerFeatureComponents(ComponentRegistry& registry)
           makeFloatProperty<PostProcessVolumeComponent>(
               "fogScale", "Fog x", &PostProcessVolumeComponent::fogScale,
               0.0f, 4.0f, "相对乘数；1 = 不变，0 = 体积内关雾", 0.01f) }));
+    registry.add(makeComponentDescriptor<DecalComponent>(
+        "fx.decal", "贴花 (Decal)", "效果",
+        { makeVec3Property<DecalComponent>(
+              "center", "Center (local)", &DecalComponent::center, 0.05f,
+              "盒心相对实体原点的局部偏移（米）"),
+          withRange(makeVec3Property<DecalComponent>(
+                        "size", "Size (m)", &DecalComponent::size, 0.1f,
+                        "盒体全尺寸（米）；贴花只投影到盒内的表面"),
+                    0.05f, 500.0f, 0.1f),
+          withRange(makeVec3Property<DecalComponent>(
+                        "rotation", "Rotation (deg)", &DecalComponent::rotation, 0.5f,
+                        "局部欧拉角（度）；用 -90 让盒体朝下打在水平面上"),
+                    -360.0f, 360.0f, 0.5f),
+          makeColorProperty<DecalComponent>(
+              "color", "Color", &DecalComponent::color,
+              "贴花颜色；不透明度看 opacity"),
+          makeFloatProperty<DecalComponent>(
+              "opacity", "Opacity", &DecalComponent::opacity,
+              0.0f, 1.0f, "最大不透明度；0 等于关掉这个贴花", 0.01f),
+          makeFloatProperty<DecalComponent>(
+              "softness", "Edge Softness", &DecalComponent::softness,
+              0.0f, 0.95f, "边缘淡出宽度：0 = 硬边，0.95 = 几乎全渐变", 0.01f),
+          makeBoolProperty<DecalComponent>(
+              "enabled", "Enabled", &DecalComponent::enabled,
+              "关闭后不渲染这个贴花，保留所有设置") }));
     registry.add(makeComponentDescriptor<FogVolumeComponent>(
         "effects.fogVolume", "体积雾 (Fog Volume)", "体积效果",
         { makeVec3Property<FogVolumeComponent>(

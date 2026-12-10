@@ -37,6 +37,8 @@ const EffectDescriptor kBuiltinEffects[] = {
     // 所以这两条能直接跑，不像天气类效果那样要重定向到别的场景。
     { "heightfog",  "Height fog",   "scene.fog",       "r.fog.heightFalloff", "0.09", "0", "Lighting", 0.20f, true, "0,120,-14,8,45" },
     { "foganiso",   "Fog aniso",    "scene.fog",       "r.fog.anisotropy",    "0.90", "0", "Lighting", 0.20f, true, "0,120,-14,8,45" },
+    { "decals", "Decals", "fx.decal", "r.decal.enabled", "1", "0", "Lighting", 0.30f, true,
+      "0,20,-10,25,45" },   // A7：贴花盒子在地面/模型上
 };
 
 } // namespace

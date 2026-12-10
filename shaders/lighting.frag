@@ -101,6 +101,9 @@ layout(set = 1, binding = 1) uniform sampler2D cloudShadowTex;
 
 // A21：半分辨率间接光颜色图（rgb = 周围环境渗出来的颜色，1.0 = 中性）。
 layout(set = 1, binding = 2) uniform sampler2D ssgiTex;
+// A7：盒投影贴花。header.x = 本帧贴花数，其余 8 个是「世界→盒局部」的逆矩阵。
+struct DecalGpu { mat4 inverseWorld; vec4 color; vec4 params; };   // params: x=opacity y=softness
+layout(set = 1, binding = 3) uniform DecalBlock { vec4 header; DecalGpu decals[8]; } decalBlock;
 
 // 与 distance_field_sky_occlusion.comp / sky_visibility_slice.frag 同一套三线性插值，
 // 索引顺序都是 (z * res + y) * res + x。
@@ -521,6 +524,22 @@ void main() {
     vec3 fragPosWorld = texture(inPosition, inUV).xyz;
     vec3 N            = texture(inNormal, inUV).xyz;
     vec3 albedo       = texture(inAlbedo, inUV).rgb;
+
+    // A7：贴花 —— 世界坐标变换到盒局部空间，|local| < 0.5 的就是盒内。
+    // 边缘用 softness 做平滑过渡（避免锯齿硬边），不在盒内的贡献精确为 0。
+    const int decalCount = int(decalBlock.header.x);
+    for (int decalIndex = 0; decalIndex < decalCount; ++decalIndex)
+    {
+        const DecalGpu decal = decalBlock.decals[decalIndex];
+        vec3 local = (decal.inverseWorld * vec4(fragPosWorld, 1.0)).xyz;
+        vec3 edge = abs(local);
+        if (edge.x > 0.5 || edge.y > 0.5 || edge.z > 0.5)
+            continue;
+        float soft = max(decal.params.y, 1e-4);
+        vec3 fade = smoothstep(vec3(0.5 - soft), vec3(0.5), edge);
+        float alpha = decal.params.x * (1.0 - max(max(fade.x, fade.y), fade.z));
+        albedo = mix(albedo, decal.color.rgb, clamp(alpha, 0.0, 1.0));
+    }
     vec4 pbr          = texture(inPbr, inUV); 
     float ssao        = texture(inSSAO, inUV).r;
     float metallic  = pbr.r;

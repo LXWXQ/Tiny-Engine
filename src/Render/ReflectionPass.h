@@ -97,6 +97,10 @@ private:
     std::array<VkDescriptorSet, kFramesInFlight> lightingSkySets{};
     VkBuffer lightingSkyDummyStorage = VK_NULL_HANDLE;
     VkDeviceMemory lightingSkyDummyMemory = VK_NULL_HANDLE;
+    // A7：lighting.frag 静态声明 set 1 binding 3（贴花 UBO），反射路径也要有这项，
+    // 否则报 VUID-VkGraphicsPipelineCreateInfo-layout-07988。里面 header.x=0，不进贴花循环。
+    VkBuffer lightingSkyDummyDecal = VK_NULL_HANDLE;
+    VkDeviceMemory lightingSkyDummyDecalMemory = VK_NULL_HANDLE;
     VkSampler colorSampler = VK_NULL_HANDLE;
     VkSampler gbufferSampler = VK_NULL_HANDLE;
 

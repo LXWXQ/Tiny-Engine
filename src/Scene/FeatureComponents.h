@@ -250,6 +250,29 @@ bool particleSystemBenchmark();
 
 // 注册全部效果组件的元数据。重复调用是安全的：ComponentRegistry::add
 // 会拒绝同 id 的第二个描述。
+// 盒投影贴花（A7）。
+//
+// 盒体由组件自己的 center / size / rotation 定义（实体局部空间），再乘实体
+// WorldTransform。渲染时 DecalPass 不画几何：每个贴花画一遍全屏三角形，
+// 用 G-Buffer 里的世界坐标做盒体裁剪，只有落在盒内的表面像素才被着色。
+// 因此贴花不可能和目标表面共面，天然没有 Z-fighting（也不写深度、不做深度测试）。
+struct DecalComponent
+{
+    bool enabled = true;
+
+    // ---- 放置（局部空间；实体 Transform 之下）----
+    glm::vec3 center{ 0.0f, 0.0f, 0.0f };    // 盒心相对实体原点的偏移
+    glm::vec3 size{ 4.0f, 4.0f, 4.0f };      // 盒体全尺寸（米）
+    glm::vec3 rotation{ 0.0f, 0.0f, 0.0f };  // 欧拉角（度），与 Transform 同一顺序
+
+    glm::vec4 color{ 0.85f, 0.22f, 0.16f, 1.0f };
+    float opacity = 0.85f;    // 最大不透明度
+    float softness = 0.30f;   // 边缘淡出宽度（归一化局部坐标，0..0.95）
+
+    // T(center) * R(rotation) * S(size)，与体积雾同一套放置模型。
+    glm::mat4 localMatrix() const;
+};
+
 void registerFeatureComponents(ComponentRegistry& registry);
 
 // 注册 effects.* 系统到 Simulation 阶段。
