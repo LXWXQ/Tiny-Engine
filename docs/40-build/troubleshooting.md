@@ -246,56 +246,61 @@ ssr.frag 里都正常。
 给 set 1 加 binding 时 ReflectionPass 的自建布局必须同步补，否则报
 VUID-VkGraphicsPipelineCreateInfo-layout-07988。
 
-### 4.15 屏幕空间接触阴影（A9）「开了等于没开」——负结果记录
+### 4.15 屏幕空间接触阴影（A9）：G-Buffer 重投影路线证伪 → 改走 SSAO 短半径核
 
-**现象**：`r.contact.enabled=true`、`r.contact.radius=2.0`、`r.contact.strength=1.0`，
-在 `tools/scenes/showcase/a7-decal.scene.json`（相机 `0,8,-6,0,-25`）上与关闭状态对比，
-最终画面只有 **112 个像素**差超过 8（0.01%），bbox 固定在画面最底边
-`754–804 × 1045–1079`。换言之：效果存在，但只有脚边几个像素能看见。
+**最终结论（2026-12-10）**：从着色点朝太阳做屏幕空间 march、再拿 `inPosition` 回采遮挡物的这条路，
+在本仓库证伪；A9 改成在 `shaders/ssao.frag` 的 AO 核里**用很短的半径再跑一遍**（决策 193）。
 
-**三个探针的读数**（探针都加在 `shaders/lighting.frag` 的 `SampleContactShadow()` 里）：
+**第一轮读数**（旧实现：`shaders/lighting.frag` 的 `SampleContactShadow()` + `shadowFilterParams.z/w` 传参）：
 
 | 探针 | 读数 | 说明 |
 |---|---|---|
-| 参数检查之后直接 `return 0.0` | 画面均值 `42.0 → 33.4`（−8.6，约 20%） | CVar → `shadowFilterParams.z/w` → 着色器的链路是通的，`rayLength/strength` 都非零 |
-| `return vec3(contact)` 直接输出接触项 | 地面各行约 `240/255`（≈0.94） | 遮挡值几乎恒为 1，即 march 基本不命中 |
-| 最终画面 on/off | 恒定 112 px | 与上一条一致 |
+| 参数检查后直接 `return 0.0` | 画面均值 `42.0 → 33.4`（−8.6，约 20%） | CVar → UBO → 着色器链路通 |
+| `return vec3(contact)` 直接输出接触项 | 地面各行约 `240/255`（≈0.94） | 遮挡值几乎恒为 1 |
+| 最终画面 on/off（radius 2.0 / strength 1.0） | 恒定 **112 px**（0.01%），bbox `754–804 × 1045–1079` | 效果存在但只在脚边几像素 |
 
-**判据换过四种，读数完全一致**（这是最关键的线索）：
+**第二轮探针推翻了第一轮的「G-Buffer 覆盖不全」根因**（别被第一版结论误导）：
 
-1. 「采样点到光线的垂直距离 < max(0.01, stepLen*1.25)」→ a7-decal 仅 276 px；
-2. 放宽到 `perp < 1.5` → p6-2m 上 `darkened>8` 也只有 7.21%，且与噪声同量级；
-3. 改成「采样点与光线点谁更靠近相机 + 同法线跳过 + 厚度上限」（当前实现）；
-4. 把空像素的 `break` 改成 `continue`、把光线方向改成正对相机（必然自遮挡）。
+| 探针 | 读数 | 说明 |
+|---|---|---|
+| 覆盖率：`outColor = vec4(vec3(step(1.0, length(fragPosWorld))), 1.0)` | **44.77%**，逐 90 行 `0/0/0/0/0/0/37%/100%…` | 与法线视图非黑比例 44.77% **完全一致** → G-Buffer 对几何**没有洞**；上方 55% 是真天空 |
+| 步数：文件级 `gContactSteps` 记 `i`，`outColor = vec4(vec3(gContactSteps/12.0),1.0)` | 几何区均值 **10.73/12**，只有 1459 px 早退 | march **跑满了 12 步**，不是「第一步就 break」 |
+| 自反投影：`projectionView * fragPosWorld` 回采 `inPosition` | 地面行误差 0%；只有最上方 1–2 行 100% | 投影矩阵与 `inUV` 约定一致 |
+| `uv.y = 1.0 - uv.y` | on/off **完全无变化**（max=0） | uv 不翻转 |
 
-四种都吐同样的 112 px ⇒ 循环**第一步就 `break`** 了，判据本身根本没机会生效。
+**真正的死因**：判据在「不漏」与「不误判」之间没有稳定解 —— 厚度上限放宽（`max(0.10, along*0.6)`）
+会把远处背景当成遮挡，圆锥判据（`perp < max(0.03, along*z*0.12)`）又会漏掉真实接触点；
+四次不同判据在同一场景给出的读数完全一致（p6-2m 上 on/off 恒为 0）。再加上它依赖 G-Buffer 像素级一致，
+工程上不划算，于是按卡片原意改走 SSAO 核。
 
-**根因**：G-Buffer 覆盖不全。同一场景的 `--set r.debug.view=3`（法线视图）
-只有 **44.8% 非黑**，上方 55% 是天空，而天空的 `inPosition` 按引擎约定写 **0**
-（见 `shaders/ssao.frag` 里「长度为 0 是本引擎约定的非几何标记」）。
-相机俯视 −25° 时，地面点朝太阳的射线投影只需几步就进入天空区 → `break`。
-低太阳 + 大面积天空 + 半覆盖 G-Buffer 这个组合下，屏幕空间里确实没有可采样的遮挡物。
+**最终实现**：`shaders/ssao.frag` 主体核跑完后，用 `ubo.contactParams.x`（默认 0.5 m）再跑一遍同一套拟合核，
+`occlusion = mix(occlusion, min(occlusion, contactAO), contactParams.y)`（**与 SSAO 取 max**）。
+短半径核的 `bias` 必须按半径等比缩（`bias * contactRadius/radius`，下限 0.002），否则整个效果被自适应 bias 吃掉。
 
-**仪器校准（顺手记下来，以后测微弱效果都用它）**：
+**读数**（干净仪器 `tools/scenes/probe/a9-contact.scene.json`：a7-decal 去云、关天气、球压到 `y=0.2`；
+`--set r.render.noTaa=true --set r.weather.enabled=0`，关闭状态两次运行 `|d|mean=0.0000`）：
 
-- `build-ninja\golden-assets\p6-2m.scene.json` + `--set r.render.noSsao=true --set r.render.noTaa=true`
-  → 同一配置运行两次**逐像素完全相同**（`|d|mean=0.0000`、`max=0`，画面均值 147.7）。
-  这是本仓库目前唯一的干净仪器。
-- `a7-decal` 这类展示场景每次都有云/粒子/天气的时间推进，两次运行 `|d|mean≈4.3`、`|d|>2` 占 14.7%，
-  任何亚像素级效果都会被淹没；加 `--set r.render.noTaa=true` 不会让它变干净。
-- 想读 SSAO 的遮蔽值只能用 `--set r.debug.view=5`（`present.frag` 里 `pow(ao, 6.0)` 放大后的 AO 视图）；
-  `r.debug.view=2` 是「不做色调映射的 lit 画面」，不是 AO。AO 视图是单通道 R8，
-  往 `vec4(r,g,b,1)` 里写彩色探针只有 R 生效 —— 彩色探针天生不可读。
+| 半径 | 强度 | 全画面 \|d\|mean | dark>2 | 物体区 mean | 远处地面 mean | 天空 mean |
+|---|---|---|---|---|---|---|
+| 0.35 | 1.0 | 0.113 | 1.31% | +0.246 | +0.000 | +0.000 |
+| **0.50（默认）** | **1.0（默认）** | **0.234** | **2.99%** | **+0.549** | **+0.000** | **+0.000** |
+| 0.70 | 1.0 | 0.340 | 3.90% | +0.834 | +0.000 | +0.000 |
+| 1.50 | 1.0 | 0.669 | 6.68% | +1.658 | +0.000 | +0.000 |
 
-**结论与去向**：A9 保持屏幕空间路线（用户 2026-12-10 决定），代码留在树里、CVar 默认关，
-状态记为「进行中（未达验收）」。要达标有两条路，任选其一：
+分区读数满足卡片判据：物体区（`400–1300 × 300–1020`）变暗，远处地面（`1400–1900 × 200–500`）
+与天空（`y<120`）逐像素不变（mean `0.000`、max `0`）。
 
-1. 补 G-Buffer 覆盖（让天空/非几何像素也带可用的世界坐标或深度），屏幕空间 march 才有东西可采；
-2. 改走卡片原本写的「SSAO 核内短距离」，并把结果乘到**整条辐照度**上。
+**仪器校准（以后测微弱效果都用它）**：
 
-**两条已经踩过的坑**（写在 `CalcDirectionalLight` 的注释里）：
+- 干净仪器一：`build-ninja\golden-assets\p6-2m.scene.json` + `--set r.render.noSsao=true --set r.render.noTaa=true`
+  → 两次运行逐像素相同（`|d|mean=0.0000`、`max=0`）。
+- 干净仪器二：本次新增的 `tools/scenes/probe/a9-contact.scene.json`（同样逐像素 0 噪声，且带贴地物体）。
+- `a7-decal` 原始版本每次运行 `|d|mean≈4.3`、`|d|>2` 占 14.7%（云/粒子/天气在推进），
+  必须先在这些场景里关掉云与天气才能拿来量化。
+- 读 AO 只能用 `--set r.debug.view=5`（`present.frag` 里 `pow(ao, 6.0)`）；`view=2` 是「不色调映射的 lit 画面」；
+  AO 是单通道 R8，彩色探针天生不可读。
+- **探针残留会让 `.spv` 变成探针版**：改完 `.frag` 必须确认 `build-ninja/shaders/*.spv` 时间戳刷新
+  （把源文件 `LastWriteTime` 往后拨再编），否则金标会对着探针画面报 `mean 82.99 > 1.0` 这种假警报。
 
-- 不能把接触阴影并进 `shadow` 再走 `mix(1.0, shadow, 阴影强度)` —— 阴影强度为 0 时那一步恒等于 1，
-  接触阴影会跟着被丢掉，表现为「完全没效果」；
-- 只压太阳项也看不见 —— 接触区本来就落在级联阴影里，太阳项早就是 0 了，再乘一次没有任何变化
-  （实测「太阳项已被遮挡」的像素占 10%，但最终画面 on/off 只差 112 px）。
+**两条已经踩过的坑**：不能把接触阴影并进 `shadow` 再走 `mix(1.0, shadow, 阴影强度)`（强度为 0 时那步恒为 1，
+效果整个消失）；只压太阳项也等于没做（接触区本来就在级联阴影里，太阳项早就是 0）。

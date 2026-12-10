@@ -358,13 +358,13 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 屏幕空间接触阴影，与 SSAO 取 max |
-| 落点 | `shaders/lighting.frag`（`SampleContactShadow`）、`src/Core/ApplicationRender.cpp`（`shadowFilterParams.z/w` 传参） |
-| 数据通路 | 从着色点朝太阳做短距离屏幕空间 ray march，采样 `inPosition`/`inNormal`；乘在直接光照辐照度上 |
-| 验收判据 | 物体底部变暗、地面亮部不变（分区读数） |
-| 金标用例 | 随注册表自动生成 |
+| 落点 | `shaders/ssao.frag`（短半径核，`contactParams`）、`src/Render/SSAOPass.{h,cpp}`（UBO 镜像 + 参数）、`src/Core/ApplicationCVars.cpp`（`r.contact.*`） |
+| 数据通路 | 主体 SSAO 核跑完后，用同一套 `samples[]` 以 `r.contact.radius`（默认 0.5 m）再跑一遍，`occlusion = mix(occlusion, min(occlusion, contactAO), 强度)` —— 与 SSAO 取 max；bias 按半径等比缩 |
+| 验收判据 | 物体底部变暗、地面亮部不变（分区读数）|
+| 金标用例 | `tools/golden/p9/p9-effect-contact-on.png` / `-off.png`（随注册表自动生成；`Golden.ps1 -Diff -AutoEffectCases` 复核 PASS：`mean=0.071` / `max=9` / `over8=0`，画面下半 6% 像素差 1–2 灰阶，主要是 TAA 抖动） |
 | 依赖 | A16 |
 | 预估 | 2 人日 |
-| 状态 | 进行中（未达验收，见 `docs/40-build/troubleshooting.md` §4.15） |
+| 状态 | ✅ 已完成（决策 193）：默认 0.5/1.0 下物体区 mean +0.549、`dark>2` 2.99%、最大 +44，远处地面与天空 `mean=0.000/max=0`；旧 marched 路线证伪过程见 `docs/40-build/troubleshooting.md` §4.15 |
 
 
 #### A16 GTAO
@@ -676,7 +676,7 @@ updated: 2026-12-09
 | A21 | W3 | ✅ | 188 | 开/关 99.5% 像素变化，均值 -4.74% |
 | A23 | W3 | ✅ | 189 | 强直射光下 95.9% 像素变化，扫描线 |ΔL| 5.7→19.3（硬边） |
 | A7 | W3 | ✅ | 192 | 两枚贴花覆盖 10.93% 像素、over8 0.003%、包围盒 (326,738)-(1307,1079)；构造上无 Z-fighting |
-| A9 | W3 | 待开工 | — | — |
+| A9 | W3 | ✅ | 193 | SSAO 短半径核：物体区 mean +0.549 / dark>2 2.99% / 远处地面与天空 mean 0.000 |
 | A16 | W3 | 待开工 | — | — |
 | A15 | W3 | 待开工 | — | — |
 | A5 | W3 | 已完成 | 决策 191 | `p9-effect-heightfog*`、`p9-effect-foganiso*` |

@@ -20,6 +20,8 @@ struct SSAOUbo
     float radius = 0.5f;
     float bias = 0.025f;
     float enabled = 1.0f;
+    // A9 接触阴影：短半径再跑一遍核。x = 半径, y = 强度（半径 0 表示关闭）
+    glm::vec4 contactParams{ 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 // 屏幕空间环境光遮蔽。

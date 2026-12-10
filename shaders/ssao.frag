@@ -15,6 +15,7 @@ layout(set = 1, binding = 0) uniform SSAOUbo {
     float radius;
     float bias;
     float enabled;
+    vec4 contactParams;   // x = 半径, y = 强度（A9）
 } ubo;
 
 layout(set = 1, binding = 1) uniform sampler2D texNoise;
@@ -96,5 +97,29 @@ void main()
     }
 
     occlusion = 1.0 - (occlusion / float(actualKernelSize));
+
+    // A9 接触阴影：同一套拟合核，换成很短的半径再跑一遍。长半径核会把「紧贴
+    // 表面」的那层几何（物体与地面的交线、缝隙）平均掉；短半径只勾得到它。
+    // 按卡片要求与 SSAO 取 max（遮蔽更大者胜），再用强度混合回原值。
+    if (ubo.contactParams.x > 1e-4 && ubo.contactParams.y > 1e-4)
+    {
+        // bias 跟着半径等比缩，否则短半径核会被自适应 bias 整个吃掉。
+        const float contactBias = max(ubo.bias * (ubo.contactParams.x / max(ubo.radius, 1e-4)), 0.002);
+        float contactOcc = 0.0;
+        for (int i = 0; i < actualKernelSize; ++i)
+        {
+            vec3 samplePos = viewPos + (TBN * ubo.samples[i].xyz) * ubo.contactParams.x;
+            vec4 offset = ubo.projection * vec4(samplePos, 1.0);
+            vec2 sampleUV = (offset.xy / offset.w) * 0.5 + 0.5;
+            if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) continue;
+
+            vec3 sampleWorld  = texture(texPosition, sampleUV).xyz;
+            float sampleViewZ = (ubo.view * vec4(sampleWorld, 1.0)).z;
+            float rangeCheck = smoothstep(0.0, 1.0, ubo.contactParams.x / (abs(viewPos.z - sampleViewZ) + 0.0001));
+            contactOcc += (sampleViewZ >= samplePos.z + contactBias ? 1.0 : 0.0) * rangeCheck;
+        }
+        const float contactAO = 1.0 - (contactOcc / float(actualKernelSize));
+        occlusion = mix(occlusion, min(occlusion, contactAO), clamp(ubo.contactParams.y, 0.0, 1.0));
+    }
     outFragColor = vec4(occlusion, occlusion, occlusion, 1.0);
 }

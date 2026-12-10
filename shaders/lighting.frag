@@ -445,42 +445,6 @@ float gCloudShadow = 1.0;
 // 通常接近遮挡物半径（球 0.8 m），永远大于 stepLen*1.25，实测几乎零命中（a7-decal 仅 276 px）。
 // 参数走 GlobalUbo.shadowFilterParams 的保留位：z = 光线长度(米，0 表示关闭)，w = 强度。
 // 返回 1 = 无遮挡。
-float SampleContactShadow(vec3 P, vec3 N)
-{
-    const float rayLength = ubo.shadowFilterParams.z;
-    const float strength = clamp(ubo.shadowFilterParams.w, 0.0, 1.0);
-    if (rayLength <= 1e-4 || strength <= 1e-4) return 1.0;
-
-    const vec3 L = normalize(-ubo.lightDirection.xyz);
-    if (dot(N, L) < 0.1) return 1.0;   // 背光面本来就没有方向光
-
-    const int steps = 12;
-    const float stepLen = rayLength / float(steps);
-    vec3 rayPos = P + N * 0.02;
-    for (int i = 1; i <= steps; ++i)
-    {
-        rayPos += L * stepLen;
-        const vec4 clip = ubo.projectionView * vec4(rayPos, 1.0);
-        if (clip.w <= 1e-4) break;
-        const vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
-        if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998) break;
-        const vec3 sceneWorld = texture(inPosition, uv).xyz;
-        if (dot(sceneWorld, sceneWorld) < 1e-8) break;   // 天空：光线飞出场景
-        const vec3 sampleNormal = texture(inNormal, uv).xyz;
-        if (dot(sampleNormal, sampleNormal) < 1e-6) break;
-        if (dot(normalize(sampleNormal), N) > 0.9) continue;   // 同一平面：那是自遮挡，不是接触阴影
-        const float occluderToCam = length(sceneWorld - ubo.cameraPos.xyz);
-        const float rayToCam = length(rayPos - ubo.cameraPos.xyz);
-        const float delta = rayToCam - occluderToCam;          // > 0：采样点更靠近相机，光线被挡
-        if (delta > 0.02 && delta < max(0.06, float(i) * stepLen * 0.4))
-        {
-            const float fade = 1.0 - float(i) / float(steps);
-            return clamp(1.0 - strength * (0.55 + 0.45 * fade), 0.0, 1.0);
-        }
-    }
-    return 1.0;
-}
-
 vec3 CalcDirectionalLight(vec3 N, vec3 V, vec3 albedo, float roughness, float metallic, vec3 F0,
                           vec3 fragPosWorld, float viewDepth) {
     vec3 L = normalize(-ubo.lightDirection.xyz);
@@ -630,8 +594,9 @@ void main() {
     float viewDepth = (ubo.projectionView * vec4(fragPosWorld, 1.0)).w;
     // A9：接触阴影乘在整条直接光照上（不只是太阳项）—— 接触区本来就在级联阴影里，
     // 只压太阳项等于什么也没做；乘整条辐照度才是卡片要的"物体底部变暗、地面亮部不变"。
-    const float contactShadow = SampleContactShadow(fragPosWorld, N);
-    Lo += CalcDirectionalLight(N, V, albedo, roughness, metallic, F0, fragPosWorld, viewDepth) * contactShadow;
+    // A9 接触阴影不在这里做：它由 SSAO 的短半径核写进 AO 图（见 shaders/ssao.frag）。
+    // 在照明里再造一条屏幕空间 marched 遮蔽会和 AO 各说各话，读数也量不准。
+    Lo += CalcDirectionalLight(N, V, albedo, roughness, metallic, F0, fragPosWorld, viewDepth);
 
     // TM-13 / P2-6：两条路径共用同一个 CalcPointLight，只是灯来源不同 ——
     // 聚簇路径读簇内灯表（binding 18），逐灯路径读全量灯表（binding 19）。

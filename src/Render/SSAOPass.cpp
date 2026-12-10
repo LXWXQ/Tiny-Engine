@@ -368,6 +368,13 @@ void SSAOPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 // A24（决策 184）：SSAO 档位 → 核大小（低 16 / 中 32 / 高原值；只取前 N 个样本，
     ubo.kernelSize = static_cast<int>(tiny::quality::scaleCount(static_cast<uint32_t>(frameInfo.settings.ssaoKernelSize), "r.quality.ssao", 16u));
     ubo.enabled = frameInfo.settings.ssaoEnabled ? 1.0f : 0.0f;
+    // A9：接触阴影复用这张 AO 图，走短半径核。参数来自 r.contact.*
+    {
+        const auto& contactCvars = tiny::cvar::Registry::instance();
+        const bool contactOn = contactCvars.getBool("r.contact.enabled");
+        ubo.contactParams.x = contactOn ? static_cast<float>(contactCvars.getFloat("r.contact.radius")) : 0.0f;
+        ubo.contactParams.y = contactOn ? static_cast<float>(contactCvars.getFloat("r.contact.strength")) : 0.0f;
+    }
     memcpy(ubo.samples, ssaoKernel.data(), 64 * sizeof(glm::vec4));
 
     // TM-07：参数不再自己养一份映射 UBO，而是从每帧暂存区拿一段。

@@ -626,12 +626,10 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     // 所以默认路径与旧 SSAO 完全一致，只有显式打开才有画面变化。
     registry.registerBool("r.contact.enabled", false,
                           "A9：接触阴影（物体与地面接缝处的短距离挡光，默认关）");
-    registry.registerFloat("r.contact.radius", 0.35, 0.02, 4.0,
-                           "A9：接触阴影光线长度（米），越大越能吃到大件物体的投影");
-    registry.registerFloat("r.contact.steps", 16.0, 4.0, 64.0,
-                           "A9：接触阴影步进次数，越大越细但越慢");
-    registry.registerFloat("r.contact.strength", 0.7, 0.0, 1.0,
-                           "A9：接触阴影强度（命中时把 AO 压到 1-strength）");
+    registry.registerFloat("r.contact.radius", 0.5, 0.02, 4.0,
+                           "A9：接触阴影核半径（米）—— 一个像素的短半径 AO，只勾紧贴表面的那层遮挡");
+    registry.registerFloat("r.contact.strength", 1.0, 0.0, 1.0,
+                           "A9：接触阴影强度（与 SSAO 的遮蔽取 max 后按此混合）");
     registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
     registry.registerBool("r.render.noTaa", false, "旧 --no-taa（决策 152 迁移）");
     registry.registerBool("r.render.noWater", false, "旧 --no-water（决策 152 迁移）");

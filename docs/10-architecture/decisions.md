@@ -7760,3 +7760,27 @@ Z-fighting（贴花不是几何、不写深度），正好满足卡片「边缘�
 **结果**：两枚贴花（地面 9×6×9 @ y=2.2、地形 5×4×5 旋转 25° @ (6.5,2.6,12)）在
 `tools/scenes/showcase/a7-decal.scene.json` 里可见，同机位关掉后 0 差；金标 `p9-effect-decals-on/off`
 自动生成并通过（`diff_px=8.35%`、`over8=0.003%`）。验证层 errors=0/warnings=0。
+
+## 193. A9 接触阴影：屏幕空间 marched 路线证伪，改在 SSAO 核里用短半径再跑一遍
+
+**背景**：卡片原本写的是「屏幕空间接触阴影，与 SSAO 取 max」，落点指向 `shaders/lighting.frag`。
+第一版照字面实现（从着色点朝太阳 march、回采 `inPosition`），读数只有 112 px（0.01%）。
+
+**证伪过程**（读数见 `docs/40-build/troubleshooting.md` §4.15）：换过四种判据（垂直距离、深度差 + 同法线跳过、
+厚度上限、圆锥），同一场景读数完全一致；随后两个探针推翻了「G-Buffer 覆盖不全」的第一版解释 ——
+覆盖率 44.77% 与法线视图非黑比例完全一致（几何没有洞，55% 是真天空），步数探针显示 march 跑满 12 步（均值 10.73）。
+真正的死因是**判据在「不漏」与「不误判」之间没有稳定解**：厚度放宽会抓远处背景，圆锥收紧会漏掉真实接触点。
+
+**决定**：放弃 marched 路线（`SampleContactShadow` 与 `shadowFilterParams.z/w` 传参一并删除，`r.contact.steps` 也随之取消），
+改在 `shaders/ssao.frag` 用**同一套拟合核 + 很短半径再跑一遍**，`occlusion = mix(occlusion, min(occlusion, contactAO), 强度)`
+—— 这一步就是卡片要的「与 SSAO 取 max」。半径/强度走 `r.contact.radius`（默认 0.5）/ `r.contact.strength`（默认 1.0）/ `r.contact.enabled`（默认关）。
+
+**为什么是 SSAO 核而不是照明阶段**：AO 图天然是「已经被模糊过的可见性」，短半径核只勾紧贴表面那层几何，
+不需要额外的 bias/厚度调参，也不会和 SSAO 各说各话；而 marched 版本要么和 SSAO 冲突，要么需要自己维护一套 G-Buffer 约定。
+
+**读数**：干净仪器（`tools/scenes/probe/a9-contact.scene.json`，关云关天气，两次关闭运行 `|d|mean=0.0000`）下，
+默认参数（0.5 / 1.0）物体区 mean **+0.549**、`dark>2` **2.99%**、最大 **+44**，
+远处地面与天空 **mean 0.000 / max 0**（卡片判据「物体底部变暗、地面亮部不变」的分区读数）。
+
+**已知上限**：AO 只调制 `ambient` 项，所以接缝压暗天生偏弱；要更硬需要把遮蔽乘到整条辐照度，
+那是 A16（GTAO / 辐照度级接触阴影）的范围，记在 `docs/70-status/known-limits.md`。
