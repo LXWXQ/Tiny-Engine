@@ -28,6 +28,14 @@ PresentPass::~PresentPass()
         vkDestroyDescriptorSetLayout(device.getDevice(), setLayout, nullptr);
     if (noBloomSetLayout != VK_NULL_HANDLE)
         vkDestroyDescriptorSetLayout(device.getDevice(), noBloomSetLayout, nullptr);
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        if (lensBuffers[frame] != VK_NULL_HANDLE)
+            vmaDestroyBuffer(device.getVmaAllocator(), lensBuffers[frame], lensAllocations[frame]);
+        lensBuffers[frame] = VK_NULL_HANDLE;
+        lensAllocations[frame] = VK_NULL_HANDLE;
+        lensMapped[frame] = nullptr;
+    }
     if (sampler != VK_NULL_HANDLE)
         vkDestroySampler(device.getDevice(), sampler, nullptr);
     if (positionSampler != VK_NULL_HANDLE)
@@ -54,6 +62,8 @@ void PresentPass::init()
     si.minFilter = VK_FILTER_NEAREST;
     if (vkCreateSampler(device.getDevice(), &si, nullptr, &positionSampler) != VK_SUCCESS)
         throw std::runtime_error("PresentPass: position sampler creation failed");
+
+    createLensBuffers();
 
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
     {
@@ -83,7 +93,8 @@ void PresentPass::updateBloomDescriptor(uint32_t frame, VkImageView colorView)
         { sampler, renderGraph.getView(resources.ssao[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
 
-    VkWriteDescriptorSet writes[6]{};
+    VkDescriptorBufferInfo lensInfo{ lensBuffers[frame], 0, sizeof(LensUbo) };
+    VkWriteDescriptorSet writes[7]{};
     for (uint32_t i = 0; i < 6; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -93,7 +104,14 @@ void PresentPass::updateBloomDescriptor(uint32_t frame, VkImageView colorView)
         writes[i].descriptorCount = 1;
         writes[i].pImageInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(device.getDevice(), 6, writes, 0, nullptr);
+    // A6：镜头参数 UBO（binding 8）。
+    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[6].dstSet = sets[frame];
+    writes[6].dstBinding = 8;
+    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[6].descriptorCount = 1;
+    writes[6].pBufferInfo = &lensInfo;
+    vkUpdateDescriptorSets(device.getDevice(), 7, writes, 0, nullptr);
 }
 
 void PresentPass::updateNoBloomDescriptor(uint32_t frame, VkImageView colorView)
@@ -110,7 +128,8 @@ void PresentPass::updateNoBloomDescriptor(uint32_t frame, VkImageView colorView)
         { sampler, renderGraph.getView(resources.ssao[frame]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
 
-    VkWriteDescriptorSet writes[5]{};
+    VkDescriptorBufferInfo lensInfo{ lensBuffers[frame], 0, sizeof(LensUbo) };
+    VkWriteDescriptorSet writes[6]{};
     for (uint32_t i = 0; i < 5; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -120,12 +139,53 @@ void PresentPass::updateNoBloomDescriptor(uint32_t frame, VkImageView colorView)
         writes[i].descriptorCount = 1;
         writes[i].pImageInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(device.getDevice(), 5, writes, 0, nullptr);
+    // A6：镜头参数 UBO（binding 8）。
+    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[5].dstSet = noBloomSets[frame];
+    writes[5].dstBinding = 8;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[5].descriptorCount = 1;
+    writes[5].pBufferInfo = &lensInfo;
+    vkUpdateDescriptorSets(device.getDevice(), 6, writes, 0, nullptr);
+}
+
+void PresentPass::createLensBuffers()
+{
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        VkBufferCreateInfo info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        info.size = sizeof(LensUbo);
+        info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        VmaAllocationCreateInfo alloc{};
+        alloc.usage = VMA_MEMORY_USAGE_AUTO;
+        alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+                    | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo allocInfo{};
+        if (vmaCreateBuffer(device.getVmaAllocator(), &info, &alloc,
+                            &lensBuffers[frame], &lensAllocations[frame], &allocInfo) != VK_SUCCESS)
+            throw std::runtime_error("PresentPass: lens UBO creation failed");
+        lensMapped[frame] = allocInfo.pMappedData;
+    }
+}
+
+void PresentPass::updateLensParams(uint32_t frame)
+{
+    // 每帧从 CVar 读：改了立刻生效，不需要重编管线。
+    auto& registry = tiny::cvar::Registry::instance();
+    LensUbo lens{};
+    lens.params0 = glm::vec4(
+        std::clamp(static_cast<float>(registry.getFloat("r.lens.vignette")), 0.0f, 1.0f),
+        std::max(static_cast<float>(registry.getFloat("r.lens.chroma")), 0.0f),
+        std::clamp(static_cast<float>(registry.getFloat("r.lens.dirt")), 0.0f, 1.0f),
+        0.35f);
+    lens.params1 = glm::vec4(3.0f, 0.0f, 0.0f, 0.0f);
+    if (lensMapped[frame] != nullptr)
+        std::memcpy(lensMapped[frame], &lens, sizeof(lens));
 }
 
 void PresentPass::createDescriptorLayout()
 {
-    VkDescriptorSetLayoutBinding bloomBindings[6]{};
+    VkDescriptorSetLayoutBinding bloomBindings[7]{};
     for (uint32_t i = 0; i < 6; ++i)
     {
         bloomBindings[i].binding = i;
@@ -133,14 +193,19 @@ void PresentPass::createDescriptorLayout()
         bloomBindings[i].descriptorCount = 1;
         bloomBindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
+    // A6：binding 8 放镜头参数 UBO（7 号留空，避免和图像绑定号混在一起看错）。
+    bloomBindings[6].binding = 8;
+    bloomBindings[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bloomBindings[6].descriptorCount = 1;
+    bloomBindings[6].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo bloomInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    bloomInfo.bindingCount = 6;
+    bloomInfo.bindingCount = 7;
     bloomInfo.pBindings = bloomBindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &bloomInfo, nullptr, &setLayout) != VK_SUCCESS)
         throw std::runtime_error("PresentPass: bloom descriptor layout creation failed");
 
-    VkDescriptorSetLayoutBinding noBloomBindings[5]{};
+    VkDescriptorSetLayoutBinding noBloomBindings[6]{};
     for (uint32_t i = 0; i < 5; ++i)
     {
         noBloomBindings[i].binding = i;
@@ -148,9 +213,14 @@ void PresentPass::createDescriptorLayout()
         noBloomBindings[i].descriptorCount = 1;
         noBloomBindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
+    // A6：同一个 binding 8 承载镜头参数 UBO。
+    noBloomBindings[5].binding = 8;
+    noBloomBindings[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    noBloomBindings[5].descriptorCount = 1;
+    noBloomBindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo noBloomInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    noBloomInfo.bindingCount = 5;
+    noBloomInfo.bindingCount = 6;
     noBloomInfo.pBindings = noBloomBindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &noBloomInfo, nullptr, &noBloomSetLayout) != VK_SUCCESS)
         throw std::runtime_error("PresentPass: no-bloom descriptor layout creation failed");
@@ -356,6 +426,8 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         push.dofCocScale = 0.0f;
         push.dofMaxCoc = 0.0f;
     }
+
+    updateLensParams(frame);
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

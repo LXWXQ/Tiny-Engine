@@ -42,6 +42,11 @@ const EffectDescriptor kBuiltinEffects[] = {
     // A9：接触阴影跟着 SSAO 走（component 用 scene.ssao，on/off 由 r.contact.enabled 控制）。
     // 机位压到球体与地面的接缝附近，否则相机看不到接触阴影那一圈。
     { "contact",    "Contact shadow", "scene.ssao",    "r.contact.enabled", "1",     "0",     "SSAO",       0.30f, true, "0,3.2,-9,0,10" },
+    // A6：镜头效果组合（暗角 / 色差 / 脏镜头）。三者都是 present 阶段的全屏修饰，没有 scene 组件，
+    // 靠 CVar 开关；默认全 0 时与旧画面逐像素一致，所以 on/off 的差就是效果本身。
+    { "vignette",   "Vignette",      "",                "r.lens.vignette",   "0.85",  "0",     "Present",    0.45f, true },
+    { "lenschroma", "Lens chroma",   "",                "r.lens.chroma",     "0.006", "0",     "Present",    0.45f, true },
+    { "lensdirt",   "Lens dirt",     "",                "r.lens.dirt",       "0.90",  "0",     "Present",    0.45f, true },
 };
 
 } // namespace

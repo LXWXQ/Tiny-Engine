@@ -576,6 +576,14 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.weather.preset", -1.0f, -1.0f, 3.0f, "A8 粒子预设（-1 = 由天气类型决定，0 = 雨，1 = 雪，2 = 火星，3 = 烟）");
     registry.registerFloat("r.weather.lightning", 1.0f, 0.0f, 1.0f, "A20 闪电开关（0 = 不要脉冲，A/B 用）");
 
+    // A6：镜头效果（暗角 / 色差 / 脏镜头）。默认全 0 —— 传 NULL 时严格恒等，旧画面逐像素不变。
+    registry.registerFloat("r.lens.vignette", 0.0f, 0.0f, 1.0f,
+        "A6 暗角强度（0 = 关；1 = 四角压到全黑）");
+    registry.registerFloat("r.lens.chroma", 0.0f, 0.0f, 0.04f,
+        "A6 径向色差（uv 偏移系数，0.004 约边缘 4 px@1080p；0 = 关）");
+    registry.registerFloat("r.lens.dirt", 0.0f, 0.0f, 1.0f,
+        "A6 脏镜头强度（值噪声图案，0 = 关）");
+
     // A5：距离雾的高度衰减与相函数各向异性。负数 = 跟随 scene.fog 组件。
     registry.registerFloat("r.fog.heightFalloff", -1.0f, -1.0f, 1.0f,
         "A5 距离雾高度衰减 1/m（<0 = 跟随组件，0 = 均匀雾）");

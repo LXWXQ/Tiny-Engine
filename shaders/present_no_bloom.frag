@@ -24,6 +24,13 @@ layout(set = 1, binding = 3) uniform sampler2D normalTex;
 // 决策 169（B1 第六档）：SSAO 结果（单通道，线性过滤足够做可视化）。
 layout(set = 1, binding = 4) uniform sampler2D aoTex;
 
+// A6：镜头效果参数（暗角 / 色差 / 脏镜头）。Push 已占满 128 B 的 Vulkan 保底上限，
+// 所以这一组参数走独立 UBO（两套描述符布局都用 binding 8）。
+layout(set = 1, binding = 8) uniform LensUbo {
+    vec4 lensParams0; // x=暗角强度 y=色差 z=脏镜头 w=暗角起始半径（按角归一）
+    vec4 lensParams1; // x=脏镜头噪声尺度
+} lens;
+
 layout(push_constant) uniform Push {
     float exposure;
     float bloomIntensity;
@@ -294,6 +301,60 @@ vec3 DofScene(vec2 uv)
     return acc / wsum;
 }
 
+
+// A6：屏幕固定的脏镜头图案。用值噪声而不是贴图 —— 不引入资源依赖，
+// 且图案只跟 uv 走，镜头不会随着相机运动「抖」。
+float LensValueNoise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = Hash12(i);
+    float b = Hash12(i + vec2(1.0, 0.0));
+    float c = Hash12(i + vec2(0.0, 1.0));
+    float d = Hash12(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// 径向色差：R 向外、B 向内各偏一点，中心恒等（0 处没有偏移）。
+vec3 ApplyLensChroma(vec3 base, vec2 uv)
+{
+    const float k = lens.lensParams0.y;
+    if (k <= 0.0)
+        return base;
+    vec2 c = uv - 0.5;
+    float r = length(c);
+    if (r < 1e-5)
+        return base;
+    vec2 offset = c * (k * r);
+    vec3 out3 = base;
+    out3.r = DofScene(clamp(uv + offset, vec2(0.0), vec2(1.0))).r;
+    out3.b = DofScene(clamp(uv - offset, vec2(0.0), vec2(1.0))).b;
+    return out3;
+}
+
+// 暗角 + 脏镜头：都在显示空间做。强度为 0 时严格恒等（旧画面逐像素一致）。
+vec3 ApplyLensEffects(vec3 color, vec2 uv)
+{
+    const float vignette = lens.lensParams0.x;
+    if (vignette > 0.0)
+    {
+        float d = length(uv - 0.5) * 1.41421356;
+        float start = clamp(lens.lensParams0.w, 0.0, 0.95);
+        color *= clamp(1.0 - vignette * smoothstep(start, 1.0, d), 0.0, 1.0);
+    }
+    const float dirt = lens.lensParams0.z;
+    if (dirt > 0.0)
+    {
+        vec2 p = uv * max(lens.lensParams1.x, 1.0);
+        float n = LensValueNoise(p) * 0.62 + LensValueNoise(p * 2.7 + vec2(11.3, 7.1)) * 0.38;
+        float mask = smoothstep(0.52, 0.88, n) * dirt;
+        // 脏污是散射而不是纯乘黑：略压暗 + 偏暖的雾感。
+        color = mix(color, color * vec3(0.90, 0.85, 0.74) + vec3(0.055, 0.045, 0.03), mask * 0.75);
+    }
+    return color;
+}
+
 void main()
 {
     // A19：先用扭曲后的 uv 采样场景，后续分级/曝光都基于同一张图。
@@ -347,11 +408,17 @@ void main()
         hdr = DofScene(sceneUV);
     }
 
+    // A6：色差是采样位置偏移，必须在色调映射之前做。
+    hdr = ApplyLensChroma(hdr, sceneUV);
     // A3：白平衡 -> 色调映射（ACES/AgX/Reinhard/Linear）-> 饱和度/对比度 -> gamma。
     vec3 color = GradeHdr(hdr * pc.exposure, inUV);
     // A22：水下与焦散。放在分级之后，颜色已经是显示空间，直接乘吸收/加焦散就够。
     if (pc.underwater > 0.5)
         color = ApplyUnderwater(color, inUV);
+
+    // A6：暗角与脏镜头属于镜头本身，放在最后一层；调试视图保持干净。
+    if (pc.debugView < 0.5)
+        color = ApplyLensEffects(color, inUV);
 
     outColor = vec4(color, 1.0);
 }

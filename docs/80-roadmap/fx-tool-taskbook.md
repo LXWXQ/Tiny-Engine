@@ -413,13 +413,15 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 暗角 + 色差 + 脏镜头（打磨项，但仍要开关对） |
-| 落点 | `shaders/present.frag` |
-| 数据通路 | push constant 增 3 个参数，默认关闭 |
+| 落点 | `shaders/present.frag`、`shaders/present_no_bloom.frag`、`src/Render/PresentPass.{h,cpp}` |
+| 数据通路 | `LensUbo`（set=1 binding=8，32 B）+ `r.lens.vignette/chroma/dirt`，默认全 0；色差在色调映射**前**（采样偏移），暗角与脏镜头在**后**（显示域）；`debugView` 激活时整体跳过 |
 | 验收判据 | 默认 0 差；开启后四角变暗 ≥ 10% |
-| 金标用例 | 随注册表自动生成 |
+| 实测 | 默认 vs 改动前**逐像素一致**（`mean\|d\|=0.0000 max=0`）；暗角 0.85 左上角 `190.43→37.31`（**−80.4%**）、中心 `Δ=+0.00`、上边中点 `−69.22`；色差 0.006 R−B 中心 `0.02` / 左边缘 `0.68` / 轮廓 `max 186`；脏镜头 0.9 `mean\|d\|=2.40 px>2=36.5%`；`errors=0 warnings=0` |
+| 决策 | 195 |
+| 金标用例 | `p9-effect-vignette-*`（ON/OFF `mean\|d\|=13.863`）、`p9-effect-lenschroma-*`（0.420）、`p9-effect-lensdirt-*`（1.914）随注册表自动生成；默认全 0 所以既有 26 例不动（22 PASS + 4 例既存 `p7` `CAPTURE-FAIL`） |
 | 依赖 | A3 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ |
 
 
 #### A8 粒子预设
@@ -679,7 +681,7 @@ updated: 2026-12-09
 | A16 | W3 | ✅ | 194 | GTAO：AO 均值 202.73 vs 202.96、噪声 PSNR 43.1 dB、照明对差 5.53% | — | — |
 | A15 | W3 | 待开工 | — | — |
 | A5 | W3 | 已完成 | 决策 191 | `p9-effect-heightfog*`、`p9-effect-foganiso*` |
-| A6 | W3 | 待开工 | — | — |
+| A6 | W3 | 已完成 | 决策 195 | `p9-effect-vignette*`、`p9-effect-lenschroma*`、`p9-effect-lensdirt*` |
 | A8 | W3 | ✅ | 190 | 四套预设覆盖 0.25% / 0.30% / 0.25% / 21.5%，块径 20 / 136 / 58 / 8930 px，均色冷白 / 白 / 暖黄 / 灰 |
 | B15 | W4 | 待开工 | — | — |
 | B17 | W4 | 待开工 | — | — |

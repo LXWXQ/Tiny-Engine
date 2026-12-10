@@ -9,6 +9,7 @@
 #include "Core/ImGuiSystem.h"
 #include <memory>
 #include <array>
+#include <glm/glm.hpp>
 #include "Core/FrameInFlight.h"
 #include "Render/ViewExtension.h"
 
@@ -85,11 +86,22 @@ private:
     static_assert(sizeof(PresentPush) == 128,
         "PresentPush must match present.frag/present_no_bloom.frag");
 
+    // A6：镜头效果（暗角 / 色差 / 脏镜头）。Push 已经占满 128 B 的 Vulkan 保底上限，
+    // 所以这组参数走一个独立的 32 B UBO（set 1 binding 8，两套布局共用同一个绑定号）。
+    struct LensUbo
+    {
+        glm::vec4 params0; // x=暗角强度 y=色差 z=脏镜头 w=暗角起始半径（按角归一）
+        glm::vec4 params1; // x=脏镜头噪声尺度
+    };
+    static_assert(sizeof(LensUbo) == 32, "LensUbo 必须与 present*.frag 的块一致");
+
     void createDescriptorLayout();
     void createPipeline();
     // P8-3 第二步：colorView 非空时用它替换 resources.taaOutput[frame]（扩展置换 Present 输入）。
     void updateBloomDescriptor(uint32_t frame, VkImageView colorView = VK_NULL_HANDLE);
     void updateNoBloomDescriptor(uint32_t frame, VkImageView colorView = VK_NULL_HANDLE);
+    void createLensBuffers();
+    void updateLensParams(uint32_t frame);
 
     Device& device;
     Swapchain& swapchain;
@@ -121,4 +133,9 @@ private:
 
     // 每个 frame slot 上一次写进描述符的颜色视图；置换开关切换时靠它决定要不要重写。
     std::array<VkImageView, kFramesInFlight> boundColorViews{};
+
+    // A6：每个 frame slot 一份镜头参数 UBO（持久映射，每帧覆盖写）。
+    std::array<VkBuffer, kFramesInFlight> lensBuffers{};
+    std::array<VmaAllocation, kFramesInFlight> lensAllocations{};
+    std::array<void*, kFramesInFlight> lensMapped{};
 };

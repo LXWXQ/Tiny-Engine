@@ -7815,3 +7815,36 @@ AO 高频噪声 PSNR（AO 与自身 3×3 盒滤波）**43.1 dB vs 旧核 40.0 dB
 
 **已知上限**：AO 只乘 `ambient`（与 A9 同一条限制）；地平线搜索只看单层深度、没有厚度启发，
 所以「一块挡在后面的薄板」会贡献过强遮蔽；方向 6 × 步数 6 依赖 TAA 收敛，关 TAA 时能看到方向性噪声。
+
+## 195. A6 镜头效果：暗角/色差/脏镜头走独立 UBO，而不是 push constant
+
+**背景**：卡片写的是"push constant 增 3 个参数"，但 `PresentPush` 已经顶到 128 字节上限
+（`src/Render/PresentPass.h` 里 `static_assert(sizeof(PresentPush) == 128, ...)`），A6 要加 3 个 float
+没有空间；把已有字段挤掉又会牵动 A22 水下／A24 后处理档的读数基线。
+
+**决定**：新增 `LensUbo`（`vec4 lensParams0 / vec4 lensParams1`，32 B），走 **set=1 binding=8** 的
+uniform buffer，bloom 与 no-bloom 两套布局同号；`shaders/present.frag` 与 `shaders/present_no_bloom.frag`
+各自带一份同样的 `LensValueNoise / ApplyLensChroma / ApplyLensEffects`。默认 `r.lens.vignette = 0`、
+`r.lens.chroma = 0`、`r.lens.dirt = 0`，即"装好了但不出图"。
+
+**为什么把色差放在色调映射前、暗角与脏镜头放在后**：色差是**采样偏移**（对 R/B 各取一次 `DofScene`），
+必须在 `GradeHdr` 之前，否则色散会被色调映射的非线性压平；暗角与脏镜头是**显示域**的遮挡/污渍，
+跟着 `color` 走才对。三者都包在 `if (pc.debugView < 0.5)` 里，调试视图（法线/AO/深度）不被污染。
+
+**读数**（`tools/scenes/showcase/a5-fog.scene.json`，相机 `0,120,-14,8,45`，TAA 关，`--selftest 26`，全部 `errors=0 warnings=0`）：
+默认值下与改动前**逐像素完全一致**（`mean|d| = 0.0000`、`max = 0`、`px>0 = 0.000%`）—— 卡片判据"默认 0 差"以最强形式满足。
+暗角 0.85：中心 240² 块 `Δ = +0.00`，左上角 120² 块 `190.43 → 37.31`（`Δ = -153.13`，**-80.4%**），上边中点 `Δ = -69.22`。
+色差 0.006：R−B 分离量中心 200² `0.02`、左边缘 200 宽 `0.68`、轮廓处 `max 186`。
+脏镜头 0.9：`mean|d| = 2.40`、`px>2 = 36.5%`、`max = 13.0`。
+强制走 bloom 档时读数相同（`r.render.bloom=true`：左上角同为 `190.43 → 37.31`、中心 `Δ = +0.00`、全图 `mean|d| = 23.20`），
+说明两套 present 着色器行为一致。
+金标 ON/OFF 对差：`vignette` `mean|d| = 13.863`（`px>8` 32.6%）、`lensdirt` `1.914`（4.5%）、
+`lenschroma` `0.420`（`max 70`，色差本质只在轮廓上有效）。
+
+**金标基线**：默认全 0，所以既有用例不动 —— 全量 `-Diff` 仍是 `cases=26 passed=22 failed=4`，
+4 例即既存 `p7-* CAPTURE-FAIL`（VMA 断言），且 `p6-2m-plain` 逐像素 `0` 差、`p9-showcase` 在容差内。
+新增 6 张自动金标（`p9-effect-vignette-{on,off}` / `-lenschroma-` / `-lensdirt-`），金标总数 62 → 68。
+
+**已知上限**：色差只做 R/B 两次额外采样（近似径向色散，不是光谱型 PSF）；脏镜头是两倍频值噪声乘一层暖色
+（不依赖污渍贴图资产，也不随光圈/焦距变化）；暗角是**圆形**径向的（未按宽高比做椭圆校正）；
+三者都在色调映射后的显示域，因此 HDR 亮度越高时暗角压得越"实"。热浪/冲击波那类**几何扭曲**不属于 A6（见 A19）。
