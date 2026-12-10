@@ -200,6 +200,7 @@ updated: 2026-12-09
 ## 天气（A20）覆盖范围
 
 - 降水是"绕相机圆柱"里的程序化粒子（半径 4~14 米、高 18 米），不是与场景地形/遮挡求交的雨幕：室内、屋檐下、桥洞里照样下雨。要遮挡得等后续的粒子碰撞/遮挡改造（A8 只把外观参数外置成预设，不含碰撞）。
+- 天气类效果金标（雨/雪/闪电/火星/烟）都由 `tools/Golden.ps1:143-152` 重定向到 `tools/scenes/weather/*.scene.json`，因为默认的 showcase 没有 `scene.weather` 组件 —— 忘了重定向就会得到 ON/OFF 逐字节相同的"空金标"（A8 加 embers/smoke 时踩过）。以后新增依赖场景组件的效果，注册表那两行之外还得改这段匹配式。
 - 粒子预设文件在 `config/presets/particles/`，`PresetLibrary` 只扫 `config/presets` 与 `config/presets/components` 两级，所以这四套**不在编辑器预设面板里**（能改的是 json 文件本身）；要它们进面板得等 B15 粒子编辑器把「预设=组件块」的假设拆开。
 - 萤火虫和天气共用 `ParticlePass::setExtraInstances()`：两者同时开会互相覆盖，最后调用的那个赢（要同时用就得给粒子批加"多来源通道"，属于后续改造）。
 - 湿地只改 `lighting.frag` 里直接光的反照率与粗糙度（`albedo *= mix(1,0.68,wet)`、`roughness *= mix(1,0.35,wet)`），不改材质资产、不写环境反射探针 —— 湿的是"天光高光"，不是真实水面反射。

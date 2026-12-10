@@ -7703,4 +7703,12 @@ A8 要让雨/雪/火星/烟四套共用同一条 billboard 管线，只靠参数
 
 金标：注册表加 `embers`（`r.weather.preset` = 2）与 `smoke`（= 3）两行，`-AutoEffectCases` 自动生成 on/off 四例；雨/雪两行沿用 A20 的 `r.weather.precip`。
 
+**踩到的坑**：`tools/Golden.ps1:143-152` 原本只把 `p9-effect-rain/snow/lightning-*` 重定向到 `tools/scenes/weather/*.scene.json`，新加的 embers/smoke 四个用例落到 showcase —— 而 showcase 没有 `scene.weather` 组件，ON/OFF 两张图**逐字节相同**（都是 `176D2271E5F4`），属于「有基线、什么都没测」的空金标。把匹配式扩成 rain/snow/lightning/embers/smoke 后重生成，ON/OFF 才真的有差：
+
+| 用例对 | `mean|d|` | 覆盖 >4/255 | max |
+|---|---|---|---|
+| `p9-effect-embers-on` vs `-off` | 0.714/255 | 0.52% | 212 |
+| `p9-effect-smoke-on` vs `-off` | 11.337/255 | 20.73% | 212 |
+
+
 已知局限：粒子是**跟着相机走的 billboard**，烟不是体积流体 —— 大团灰度靠 `size`/`count` 堆出来，贴脸会糊成一片灰；`r.weather.precip=0` 一关就全消失，没有「已发射的粒子继续飘完」的生命周期。
