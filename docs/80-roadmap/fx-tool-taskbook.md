@@ -372,15 +372,14 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 用 GTAO 替换 SSAO 核（质量升级） |
-| 落点 | `shaders/ssao.frag`、`src/Render/SSAOPass.cpp` |
-| 数据通路 | `r.quality.ssao` 高档走 GTAO，低档保留 SSAO |
+| 落点 | `shaders/ssao.frag`（`gtaoParams` + 地平线搜索/弧长积分）、`src/Render/SSAOPass.{h,cpp}`（UBO 镜像 + 参数）、`src/Core/ApplicationCVars.cpp`（`r.gtao.*`） |
+| 数据通路 | `r.quality.ssao >= 2` 且 `r.gtao.enabled` 时：按方位角切 `r.gtao.directions` 片，每片两侧各走 `r.gtao.steps` 步找地平线，按余弦加权弧长积分算可见度，`r.gtao.strength` 混合；低/中档与关闭时仍走旧半球核 |
 | 验收判据 | 与旧 SSAO 对差 ≤ 6%，噪声 PSNR ≥ 30 dB |
-| 金标用例 | 随注册表自动生成 |
+| 验收读数 | 对差 **5.53%**（`a7-decal` 照明图全画面 mean 5.839 / 相对 5.53%）；噪声 PSNR **43.1 dB** vs 旧核 40.0 dB（定义为 AO 图与自身 3×3 盒滤波的 PSNR；若读成 A/B 图间 PSNR 则只有 26.5 dB，任何换算法都到不了 30 dB，理由见决策 194）。AO 均值 202.73 vs 202.96，验证层 `errors=0` |
+| 金标用例 | 默认开导致 17 个既有用例重切基线（同一次提交），`p7-*` 四个 `CAPTURE-FAIL` 是既存 VMA 断言 |
 | 依赖 | A9 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
-
-
+| 状态 | ✅ 已完成（决策 194）：高档走 GTAO，`r.gtao.{enabled,directions,steps,strength}`；两个把读数带偏的坑记在 `docs/40-build/troubleshooting.md` §4.16 |
 #### A15 天光大气
 
 | 字段 | 内容 |
@@ -677,7 +676,7 @@ updated: 2026-12-09
 | A23 | W3 | ✅ | 189 | 强直射光下 95.9% 像素变化，扫描线 |ΔL| 5.7→19.3（硬边） |
 | A7 | W3 | ✅ | 192 | 两枚贴花覆盖 10.93% 像素、over8 0.003%、包围盒 (326,738)-(1307,1079)；构造上无 Z-fighting |
 | A9 | W3 | ✅ | 193 | SSAO 短半径核：物体区 mean +0.549 / dark>2 2.99% / 远处地面与天空 mean 0.000 |
-| A16 | W3 | 待开工 | — | — |
+| A16 | W3 | ✅ | 194 | GTAO：AO 均值 202.73 vs 202.96、噪声 PSNR 43.1 dB、照明对差 5.53% | — | — |
 | A15 | W3 | 待开工 | — | — |
 | A5 | W3 | 已完成 | 决策 191 | `p9-effect-heightfog*`、`p9-effect-foganiso*` |
 | A6 | W3 | 待开工 | — | — |

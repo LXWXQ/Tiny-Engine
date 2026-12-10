@@ -22,6 +22,10 @@ struct SSAOUbo
     float enabled = 1.0f;
     // A9 接触阴影：短半径再跑一遍核。x = 半径, y = 强度（半径 0 表示关闭）
     glm::vec4 contactParams{ 0.0f, 0.0f, 0.0f, 0.0f };
+    // A16（决策 194）：GTAO 参数。x = 方向数, y = 每侧步数, z = 开关(1/0), w = 强度。
+    // 放在最后并保持 vec4 对齐：用 int/float 混排会让 std140 块大小与着色器侧对不上，
+    // SSAOPass.cpp 的 static_assert(sizeof(SSAOUbo) == ssaoReflect::kUboBlockSize) 会当场拦下。
+    glm::vec4 gtaoParams{ 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 // 屏幕空间环境光遮蔽。

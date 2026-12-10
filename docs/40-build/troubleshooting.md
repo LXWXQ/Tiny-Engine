@@ -304,3 +304,22 @@ VUID-VkGraphicsPipelineCreateInfo-layout-07988。
 
 **两条已经踩过的坑**：不能把接触阴影并进 `shadow` 再走 `mix(1.0, shadow, 阴影强度)`（强度为 0 时那步恒为 1，
 效果整个消失）；只压太阳项也等于没做（接触区本来就在级联阴影里，太阳项早就是 0）。
+
+### 4.16 GTAO（A16）：两个把读数带偏的坑
+
+**坑 1：`else` 后面跟了 `for`，归一化行落在分支外。**
+GTAO 分支写成 `if (gtao) { occlusion = mix(1.0, ao, strength); } else for (...) {...}`，
+而旧核的归一化 `occlusion = 1.0 - occlusion / kernelSize;` 在循环之后 —— 它**不属于 else**，
+于是 GTAO 的输出被再除一次核大小。症状极具迷惑性：`r.gtao.strength` 从 0.2 调到 1.0，AO 均值只动 3.8 灰阶
+（本该动几十），看起来像"参数没传进去"。修法是把整个旧核（循环 + 归一化）包进 `else { ... }`。
+教训：C 系语言里 `else` 只吃一条语句，`for` 后面那行不在里面。
+
+**坑 2：AO 图是 `R8_UNORM`，探针只能读红通道。**
+参数探针写成 `outFragColor = vec4(w, z, x/16, 1)` 再读图，会得到 `R=G=B` 且三通道同值 ——
+因为 G/B 被格式丢掉了，调试视图把 `.r` 复制到三通道。第一反应是"UBO 偏移错了"，其实是过滤器。
+二值化探针（`vec4(step(0.5, w), ...)`）同样只能看 `.r`，一次只能验一个量。
+最终改用 C++ 侧临时打印（`frameNumber < 2` 时输出 `gtaoParams` 与 `sizeof(SSAOUbo)` / `ssaoReflect::kUboBlockSize`）
+才一次定位：值都对（on=1 dirs=6 steps=6 strength=0.5 sizeof=1200 reflected=1200），问题在着色器作用域。
+
+**读数基线**（`a7-decal`，TAA 关，两次同配置 `|d|mean=0`）：AO 均值 202.73（GTAO，strength 0.7）vs 202.96（旧核）；
+照明图相对对差 5.53%；`p9`/`p6`/`p5`/`p8` 共 17 个金标因默认开而重切基线（见决策 194）。

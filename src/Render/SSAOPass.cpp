@@ -375,6 +375,17 @@ void SSAOPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         ubo.contactParams.x = contactOn ? static_cast<float>(contactCvars.getFloat("r.contact.radius")) : 0.0f;
         ubo.contactParams.y = contactOn ? static_cast<float>(contactCvars.getFloat("r.contact.strength")) : 0.0f;
     }
+    // A16（决策 194）：高档走 GTAO，低/中档仍是旧半球核。
+    // 判据要"算法可切"，否则没法做 ON/OFF 对差 —— 所以除了档位还有一个显式开关。
+    {
+        const auto& gtaoCvars = tiny::cvar::Registry::instance();
+        const bool highTier = tiny::quality::tier("r.quality.ssao") >= 2u;
+        const bool gtaoOn = highTier && gtaoCvars.getBool("r.gtao.enabled");
+        ubo.gtaoParams.x = gtaoOn ? static_cast<float>(gtaoCvars.getFloat("r.gtao.directions")) : 0.0f;
+        ubo.gtaoParams.y = gtaoOn ? static_cast<float>(gtaoCvars.getFloat("r.gtao.steps")) : 0.0f;
+        ubo.gtaoParams.z = gtaoOn ? 1.0f : 0.0f;
+        ubo.gtaoParams.w = gtaoOn ? static_cast<float>(gtaoCvars.getFloat("r.gtao.strength")) : 0.0f;
+    }
     memcpy(ubo.samples, ssaoKernel.data(), 64 * sizeof(glm::vec4));
 
     // TM-07：参数不再自己养一份映射 UBO，而是从每帧暂存区拿一段。

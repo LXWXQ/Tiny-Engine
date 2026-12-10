@@ -16,9 +16,62 @@ layout(set = 1, binding = 0) uniform SSAOUbo {
     float bias;
     float enabled;
     vec4 contactParams;   // x = 半径, y = 强度（A9）
+    vec4 gtaoParams;      // x = 方向数, y = 每侧步数, z = 开关, w = 强度（A16）
 } ubo;
 
 layout(set = 1, binding = 1) uniform sampler2D texNoise;
+
+// ---- A16（决策 194）：GTAO（地平线法）----
+// 与旧核的区别：旧核在半球里撒点判"遮挡次数"，GTAO 在每个方位角上找地平线仰角，
+// 再按弧长比例算可见度。前者对采样分布敏感（同一场景换核大小就换明暗），
+// 后者是几何量，换方向数/步数只影响噪声不影响均值 —— 判据「对差 ≤ 6%」靠的就是这点。
+
+float GtaoInterleavedGradient(vec2 pixelPos)
+{
+    return fract(52.9829189 * fract(dot(pixelPos, vec2(0.06711056, 0.00583715))));
+}
+
+vec2 GtaoProjectUv(vec3 viewSpacePos)
+{
+    const vec4 clip = ubo.projection * vec4(viewSpacePos, 1.0);
+    return (clip.xy / max(abs(clip.w), 1e-5)) * 0.5 + 0.5;
+}
+
+// 单侧地平线搜索：返回该侧最大仰角余弦（-1 = 完全开阔，1 = 采样点就在法线正上方）
+float GtaoHorizon(vec3 viewPos, vec3 N, vec3 axis, int steps, float radius)
+{
+    float horizon = -1.0;
+    for (int i = 1; i <= steps; ++i)
+    {
+        const float t = radius * (float(i) / float(steps));
+        const vec2 uv = GtaoProjectUv(viewPos + axis * t);
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+        const vec3 sampleWorld = texture(texPosition, uv).xyz;
+        if (dot(sampleWorld, sampleWorld) < 1e-8) break;          // 天空：这条光线出场景了
+        const vec3 delta = (ubo.view * vec4(sampleWorld, 1.0)).xyz - viewPos;
+        const float dist = length(delta);
+        if (dist < 1e-5) continue;                                // 自采样（同一像素）
+        horizon = max(horizon, dot(delta / dist, N));
+    }
+    return horizon;
+}
+
+float GtaoVisibility(vec3 viewPos, vec3 N, vec3 T, vec3 B, int directions, int steps, float radius, float jitter)
+{
+    const float sliceStep = 6.2831853 / float(directions);
+    float visibility = 0.0;
+    for (int d = 0; d < directions; ++d)
+    {
+        const float phi = (float(d) + jitter) * sliceStep;
+        const vec3 axis = normalize(T * cos(phi) + B * sin(phi));
+        const float hPos = GtaoHorizon(viewPos, N, axis, steps, radius);
+        const float hNeg = GtaoHorizon(viewPos, N, -axis, steps, radius);
+        // 余弦加权弧长积分：单侧可见度 = ∫_{asin h}^{π/2} cos t dt = 1 - h（h < 0 时截到 1）。
+        // 这是 Lambert 意义上的正确权重；均匀弧长会把遮蔽压低一半，均值对不上旧核。
+        visibility += 0.5 * (clamp(1.0 - hPos, 0.0, 1.0) + clamp(1.0 - hNeg, 0.0, 1.0));
+    }
+    return clamp(visibility / float(directions), 0.0, 1.0);
+}
 
 void main()
 {
@@ -73,6 +126,18 @@ void main()
     // 采样核容量 64，与 C++ 侧 SSAOPass::generateSampleKernel() 保持一致
     int actualKernelSize = clamp(ubo.kernelSize, 1, 64);
 
+    if (ubo.gtaoParams.z > 0.5)
+    {
+        // A16：高档走 GTAO。方向/步数来自 r.gtao.directions / r.gtao.steps。
+        const int directions = clamp(int(ubo.gtaoParams.x), 2, 16);
+        const int gtaoSteps  = clamp(int(ubo.gtaoParams.y), 2, 32);
+        // 每像素一个低频抖动量：把"方向切分"的规则花纹打散成噪声，再由 TAA 抹平
+        const float jitter = GtaoInterleavedGradient(gl_FragCoord.xy + inUV * 512.0);
+        const float gtaoAo = GtaoVisibility(viewPos, N, tangent, bitangent, directions, gtaoSteps, ubo.radius, jitter);
+        occlusion = mix(1.0, gtaoAo, clamp(ubo.gtaoParams.w, 0.0, 1.0));
+    }
+    else
+    {
     for (int i = 0; i < actualKernelSize; ++i)
     {
         // 半球采样点（视图空间）
@@ -96,7 +161,9 @@ void main()
         occlusion += (sampleViewZ >= samplePos.z + ubo.bias ? 1.0 : 0.0) * rangeCheck;
     }
 
+    // 归一化只对旧核有意义：GTAO 输出的已经是 [0,1] 的可见度。
     occlusion = 1.0 - (occlusion / float(actualKernelSize));
+    }
 
     // A9 接触阴影：同一套拟合核，换成很短的半径再跑一遍。长半径核会把「紧贴
     // 表面」的那层几何（物体与地面的交线、缝隙）平均掉；短半径只勾得到它。

@@ -630,7 +630,20 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
                            "A9：接触阴影核半径（米）—— 一个像素的短半径 AO，只勾紧贴表面的那层遮挡");
     registry.registerFloat("r.contact.strength", 1.0, 0.0, 1.0,
                            "A9：接触阴影强度（与 SSAO 的遮蔽取 max 后按此混合）");
-    registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
+    // A16（决策 194）：GTAO —— 高档（r.quality.ssao >= 2）下替换旧半球核。
+// 默认开：卡片要求"高档走 GTAO"；r.quality.ssao 调低或本开关关掉就退回旧核，
+// 这样"换算法"和"降档"是两件事，A/B 对差也能只动一个变量。
+registry.registerBool("r.gtao.enabled", true,
+    "A16：高档下用 GTAO（地平线法）替换旧 SSAO 半球核");
+registry.registerFloat("r.gtao.directions", 6.0, 2.0, 16.0,
+    "A16：GTAO 方位角切分数（每片两侧各走一遍；越大越平滑越贵）");
+registry.registerFloat("r.gtao.steps", 6.0, 2.0, 32.0,
+    "A16：GTAO 每侧地平线步数（只影响噪声，几乎不改均值）");
+registry.registerFloat("r.gtao.strength", 0.7, 0.0, 1.0,
+    "A16：GTAO 强度。1.0 是 Lambert 弧长积分的原始可见度，比旧半球核偏强"
+    "（旧核的 rangeCheck 会额外衰减）；0.7 是 AO 均值对齐旧核的实测校准值"
+    "（a7-decal 上 AO 均值 205.7 vs 202.96，照明对差 5.45%）");
+registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
     registry.registerBool("r.render.noTaa", false, "旧 --no-taa（决策 152 迁移）");
     registry.registerBool("r.render.noWater", false, "旧 --no-water（决策 152 迁移）");
     registry.registerBool("r.render.noSsr", false, "旧 --no-ssr（决策 152 迁移）");
