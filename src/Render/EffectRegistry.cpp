@@ -39,6 +39,9 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "foganiso",   "Fog aniso",    "scene.fog",       "r.fog.anisotropy",    "0.90", "0", "Lighting", 0.20f, true, "0,120,-14,8,45" },
     { "decals", "Decals", "fx.decal", "r.decal.enabled", "1", "0", "Lighting", 0.30f, true,
       "0,20,-10,25,45" },   // A7：贴花盒子在地面/模型上
+    // A9：接触阴影跟着 SSAO 走（component 用 scene.ssao，on/off 由 r.contact.enabled 控制）。
+    // 机位压到球体与地面的接缝附近，否则相机看不到接触阴影那一圈。
+    { "contact",    "Contact shadow", "scene.ssao",    "r.contact.enabled", "1",     "0",     "SSAO",       0.30f, true, "0,3.2,-9,0,10" },
 };
 
 } // namespace

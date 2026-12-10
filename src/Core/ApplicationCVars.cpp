@@ -622,6 +622,16 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
                            "A25：曝光平滑速度（1/s），越大越快追上目标；60 时基本等于瞬间到位");
     registry.registerFloat("r.exposure.bias", 1.0, 0.05, 20.0,
                            "曝光手动偏置：乘在预设曝光与自动曝光之上（A25 调色/验收用）");
+    // A9（决策 193）：接触阴影做在 SSAO 核里（短距离朝太阳的屏幕空间 ray march），默认关，
+    // 所以默认路径与旧 SSAO 完全一致，只有显式打开才有画面变化。
+    registry.registerBool("r.contact.enabled", false,
+                          "A9：接触阴影（物体与地面接缝处的短距离挡光，默认关）");
+    registry.registerFloat("r.contact.radius", 0.35, 0.02, 4.0,
+                           "A9：接触阴影光线长度（米），越大越能吃到大件物体的投影");
+    registry.registerFloat("r.contact.steps", 16.0, 4.0, 64.0,
+                           "A9：接触阴影步进次数，越大越细但越慢");
+    registry.registerFloat("r.contact.strength", 0.7, 0.0, 1.0,
+                           "A9：接触阴影强度（命中时把 AO 压到 1-strength）");
     registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁移）");
     registry.registerBool("r.render.noTaa", false, "旧 --no-taa（决策 152 迁移）");
     registry.registerBool("r.render.noWater", false, "旧 --no-water（决策 152 迁移）");

@@ -358,13 +358,13 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 屏幕空间接触阴影，与 SSAO 取 max |
-| 落点 | `shaders/ssao.frag`、`src/Render/SSAOPass.cpp` |
-| 数据通路 | 在 SSAO 核内加短距离 ray march |
+| 落点 | `shaders/lighting.frag`（`SampleContactShadow`）、`src/Core/ApplicationRender.cpp`（`shadowFilterParams.z/w` 传参） |
+| 数据通路 | 从着色点朝太阳做短距离屏幕空间 ray march，采样 `inPosition`/`inNormal`；乘在直接光照辐照度上 |
 | 验收判据 | 物体底部变暗、地面亮部不变（分区读数） |
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | A16 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | 进行中（未达验收，见 `docs/40-build/troubleshooting.md` §4.15） |
 
 
 #### A16 GTAO

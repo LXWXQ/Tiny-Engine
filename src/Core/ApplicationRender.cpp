@@ -871,6 +871,17 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			// （布局仍是 SHADER_READ_ONLY，内容无意义），所以着色器要整条跳过 CSM
 			// 采样、直接用 VSM 的结果。y 是 shadowFilterParams 里一直空着的保留位。
 			ubo.shadowFilterParams.y = settings.csmEnabled ? 1.0f : 0.0f;
+			// A9 接触阴影：z = 光线长度(米，0 表示整条路径关闭)、w = 强度。
+			// 放在 shadowFilterParams 的保留位里，不新开绑定 —— 这三个数只被
+			// lighting.frag 的 SampleContactShadow 读，物理上就是方向光的可见性。
+			{
+				const auto& contactCvars = tiny::cvar::Registry::instance();
+				const bool contactOn = contactCvars.getBool("r.contact.enabled");
+				ubo.shadowFilterParams.z = contactOn
+					? static_cast<float>(contactCvars.getFloat("r.contact.radius")) : 0.0f;
+				ubo.shadowFilterParams.w = contactOn
+					? static_cast<float>(contactCvars.getFloat("r.contact.strength")) : 0.0f;
+			}
 
 			// P4-6：虚拟阴影图。只有建了图集、开关打开、且阴影本身没关时才把三级
 			// clipmap 搬进 UBO；否则 vsmParams.x = 0，着色器整条走 CSM（--no-vsm）。
