@@ -16,6 +16,7 @@ updated: 2026-12-11
 | [test-matrix](test-matrix.md) | 96 项回归各测什么？判据是什么？ |
 | [acceptance](acceptance.md) | 什么算"通过"？测量本身怎么保证可信？ |
 | [effect-budgets](effect-budgets.md) | 每个 Pass/效果花多少 GPU 毫秒？现在比基线慢了吗？（`tools\EffectBudgetCheck.ps1`） |
+| [scene-demos](scene-demos.md) | 某个效果现在长什么样？用哪条命令复现？（`tools\SceneDemos.ps1`，26 个效果） |
 
 ## 唯一权威入口
 

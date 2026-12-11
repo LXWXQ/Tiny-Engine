@@ -649,7 +649,8 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | 全部 |
 | 预估 | 1 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成 |
+| 实测 | `tools\SceneDemos.ps1` 26/26 PASS（每行 `--selftest 40 --screenshot`，断言退出码 + 截图 + 32×32 抽样均值 ≥ 2.0）；`-Update` 生成 `docs/50-validation/scene-demos.md`（表 26 行）；`-List` 每行一条命令；决策 204 |
 
 
 ## 4. 排期（按轮次推进，一轮 = 1~2 项）
