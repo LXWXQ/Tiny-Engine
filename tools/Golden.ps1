@@ -106,6 +106,9 @@ $cases = [ordered]@{
 # R1 B20：效果注册表 -> 金标用例。注册表是唯一权威，这里不再手写一份。
 # 每条注册过的效果生成 <id>-on / <id>-off 两条用例；没有独立 CVar 的效果
 # （fog / clouds / sun，只由组件控制）跳过 —— 它们的开关金标在组件级用例里。
+# 逐像素不可重复的效果（见下面 maxOver8 处的注释）。加新条目要给出实测抖动数字。
+$JitteryEffects = @("motion")
+
 function Merge-AutoEffectCases {
     $engineExe = Join-Path $repoRoot (Join-Path $BuildDir (Join-Path $Config "TinyEngine.exe"))
     if (-not (Test-Path -LiteralPath $engineExe)) {
@@ -122,6 +125,9 @@ function Merge-AutoEffectCases {
         $on = if ($line -match ' on=(\S+)') { $Matches[1] } else { "" }
         $off = if ($line -match ' off=(\S+)') { $Matches[1] } else { "" }
         $cam = if ($line -match ' camera=(\S+)') { $Matches[1] } else { "-" }
+        # TD-39：注册表可以给某条效果指定"金标专用额外参数"（例如运动模糊要 --camera-pan）。
+        # extra= 是行尾最后一段，可能含空格（--camera-pan 1），必须吃到行尾。
+        $extraFromRow = if ($line -match ' extra=(.+)$') { $Matches[1].Trim() } else { "-" }
         if ([string]::IsNullOrWhiteSpace($id) -or $cvar -eq "-" -or $cvar -eq "") { continue }
         $base = @("--set", "r.render.noWater=true")
         if ($cvar -eq "r.render.noWater") { $base = @() }
@@ -132,13 +138,20 @@ function Merge-AutoEffectCases {
         foreach ($pair in @(@("on", $on), @("off", $off))) {
             if ([string]::IsNullOrWhiteSpace($pair[1])) { continue }
             $extra = @($base) + @("--set", ($cvar + "=" + $pair[1]))
+            if ($extraFromRow -ne "-" -and -not [string]::IsNullOrWhiteSpace($extraFromRow)) {
+                $extra += @($extraFromRow -split "\s+" | Where-Object { $_ -ne "" })
+            }
+            # TD-39：有些效果的输出本身带帧间抖动 —— 运动模糊按"相机这一帧走了多远"算速度，
+            # ON 那张图逐像素不可重复（实测 over8 ≈ 1.05%），OFF 那张则是 0.000%。
+            # 只放宽 over8、保留 mean 阈值：效果整体消失时 ON 会退化成 OFF，mean_diff 2.9 仍会被抓住。
+            $maxOver8 = if ($JitteryEffects -contains $id) { 2.0 } else { 0.5 }
             $cases["p9"] = @($cases["p9"]) + @(@{
                 Name = ("p9-effect-" + $id + "-" + $pair[0])
                 Scene = "tools\scenes\showcase\showcase.scene.json"
                 Camera = if ($cam -eq "-" -or [string]::IsNullOrWhiteSpace($cam)) { "0,3.6,-14,0,0" } else { $cam }
                 Extra = $extra
                 MaxMean = 1.0
-                MaxOver8 = 0.5
+                MaxOver8 = $maxOver8
             })
             $added += 1
         }

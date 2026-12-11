@@ -20,9 +20,10 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "clouds",     "Clouds",       "scene.clouds",    "r.cloud.enabled",   "1",     "0",     "Cloud",      2.50f, true },   // G1：通道开关
     { "godrays", "God Rays", "", "r.render.noGodRays", "false", "true", "GodRay", 0.80f, true, "0,3.6,-14,-0.35,2.36" },
     { "sun",        "Sun flare",    "scene.sun",       "r.sun.flare",       "1",     "0",     "SunFlare",   0.12f, true, "0,3.6,-14,-0.5,2.36" },   // G1：机位对着太阳
-    // 运动模糊没有独立 CVar（只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关），
-    // 所以这条没有 on/off 值：自动生成用例会跳过它（decision 172 的 effect-golden 步骤也会跳过）。
-    { "motion",     "Motion blur",  "scene.motionBlur","",                  "",      "",      "TAA",      0.30f, false },
+    // TD-39：运动模糊原来只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关，没有独立 CVar，
+    // 于是自动生成的开关金标对一直是缺的。现在由 r.motion.enabled 做通道开关；静止机位下模糊是空操作，
+    // 所以 extraArgs 带 --camera-pan 让相机真的动起来（否则 on/off 两图逐像素相同）。
+    { "motion",     "Motion blur",  "scene.motionBlur","r.motion.enabled",  "1",     "0",     "Present",   0.30f, false, "", "--camera-pan 1" },
     { "rain",      "Rain",          "scene.weather",   "r.weather.precip",   "1", "0", "Weather", 1.20f, true, "0,3.6,-14,-8,0" },
     { "snow",      "Snow",          "scene.weather",   "r.weather.precip",   "1", "0", "Weather", 1.20f, true, "0,3.6,-14,-8,0" },
     { "lightning", "Lightning",     "scene.weather",   "r.weather.flash",    "1", "0", "Weather", 0.40f, true, "0,3.6,-14,10,0" },
@@ -92,7 +93,7 @@ void EffectRegistry::dump() const
     std::printf("[effects] count=%zu\n", effects.size());
     for (const EffectDescriptor& descriptor : effects)
     {
-        std::printf("[effects] id=%s label=%s component=%s cvar=%s on=%s off=%s pass=%s budget=%.2f enabled=%d golden=p9-effect-%s camera=%s\n",
+        std::printf("[effects] id=%s label=%s component=%s cvar=%s on=%s off=%s pass=%s budget=%.2f enabled=%d golden=p9-effect-%s camera=%s extra=%s\n",
             descriptor.id.c_str(),
             descriptor.label.c_str(),
             descriptor.componentType.empty() ? "-" : descriptor.componentType.c_str(),
@@ -103,7 +104,8 @@ void EffectRegistry::dump() const
             static_cast<double>(descriptor.budgetMs),
             descriptor.enabledByDefault ? 1 : 0,
             descriptor.id.c_str(),
-            descriptor.camera.empty() ? "-" : descriptor.camera.c_str());
+            descriptor.camera.empty() ? "-" : descriptor.camera.c_str(),
+            descriptor.extraArgs.empty() ? "-" : descriptor.extraArgs.c_str());
     }
 }
 

@@ -352,7 +352,12 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         : frameInfo.settings.exposure;
     push.bloomIntensity = bloomEnabled ? frameInfo.settings.bloomIntensity : 0.0f;
     push.bloomEnabled = bloomEnabled ? 1.0f : 0.0f;
-    push.motionBlurEnabled = frameInfo.settings.motionBlurEnabled ? 1.0f : 0.0f;
+    // TD-39：r.motion.enabled 三态 —— -1（默认）完全跟随 scene.motionBlur 组件（行为不变），
+    // 0 强制关、1 强制开（忽略组件，金标对用它）。以前只有组件 + --motion-blur-matrix 诊断开关，
+    // 没有能被 --set 的通道，所以运动模糊一直缺 ON/OFF 金标对。
+    const double motionChannel = tiny::cvar::Registry::instance().getFloat("r.motion.enabled");
+    const bool motionOn = motionChannel < 0.0 ? frameInfo.settings.motionBlurEnabled : motionChannel > 0.5;
+    push.motionBlurEnabled = motionOn ? 1.0f : 0.0f;
     push.motionBlurStrength = frameInfo.settings.motionBlurStrength;
     push.motionBlurMaxRadius = frameInfo.settings.motionBlurMaxRadius;
     push.motionBlurFrame = static_cast<float>(frameInfo.frameNumber % 4096u);

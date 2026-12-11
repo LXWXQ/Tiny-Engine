@@ -35,6 +35,10 @@ struct EffectDescriptor
     // 可选：金标用例专用机位（空 = 用 Golden.ps1 的默认 p9 机位）。
     // 屏幕空间效果的开关金标必须「效果真的可见」，否则 on/off 两图相同、这条金标什么也测不到。
     std::string camera;
+    // 可选：金标用例追加的命令行参数（空格分隔，空 = 不追加）。
+    // TD-39：运动模糊在静止机位下是空操作，必须配合 --camera-pan 让相机真的动起来，
+    // 否则 on/off 两张图逐像素相同 —— 那样的"金标对"什么也没测到。
+    std::string extraArgs;
 };
 
 class EffectRegistry

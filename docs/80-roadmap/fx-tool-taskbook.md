@@ -603,7 +603,7 @@ updated: 2026-12-09
 | 预估 | 2 人日 |
 | 状态 | 已完成 |
 
-**读数（2026-12-11）**：`tools\Golden.ps1 -Diff` 全量 `cases=76 passed=76 failed=0 goldens=76`（手写 26 + 效果 50）；`-EffectOnly cases=50 passed=50`。三个新开关 `r.cloud.enabled` / `r.fog.volume` / `r.sun.flare`（默认 1）与旧画面逐像素一致。`motion` 无静态 ON/OFF，记 TD-39。详见决策 201。
+**读数（2026-12-11）**：`tools\Golden.ps1 -Diff` 全量 `cases=78 passed=78 failed=0 goldens=78`（手写 26 + 效果 52）；`-EffectOnly cases=52 passed=52`。三个新开关 `r.cloud.enabled` / `r.fog.volume` / `r.sun.flare`（默认 1）与旧画面逐像素一致。`motion` 起初没有静态 ON/OFF（记 TD-39），当日以 `r.motion.enabled` 三态通道 + `--camera-pan` 用例补齐（决策 205）。详见决策 201。
 
 
 #### G2 性能预算表
@@ -717,10 +717,10 @@ updated: 2026-12-09
 | B7 | W4 | ✅ | 决策 193 | `--stats-plot-selftest` 17 项；`StatsPlotCheck.ps1` 逐点对拍 `max\|diff\|` 0.000004 ms；金标 11/11 PASS |
 | B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |
 | B24 | W4 | ✅ | 决策 200 | 命令表 180 条（面板 15 / 效果 22 / CVar 129 / 场景 14）；`--command-palette-selftest` PASS；编辑器自检逐面板核对；速查表 entries=21 conflicts=0 |
-| G1 | W5 | 已完成 | 76/76 | 2026-12-11 |
+| G1 | W5 | 已完成 | 78/78 | 2026-12-11 |
 | G2 | W5 | 已完成 | 15 Pass / 25% | 2026-12-11 |
 | G3 | W5 | 已完成 | DocCheck/Guards 绿 | 2026-12-11 |
-| G4 | W5 | 待开工 | — | — |
+| G4 | W5 | ✅ 已完成 | 决策 204 | `SceneDemos.ps1` 26/26 PASS；`docs/50-validation/scene-demos.md` 表 26 行 |
 
 ## 6. 每项完成后的固定流程
 

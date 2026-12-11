@@ -588,6 +588,11 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
         "A15 大气里太阳辐照度缩放（亮度对齐用）");
 
     // A6：镜头效果（暗角 / 色差 / 脏镜头）。默认全 0 —— 传 NULL 时严格恒等，旧画面逐像素不变。
+    // TD-39：运动模糊的通道开关。-1（默认）= 完全跟随 scene.motionBlur 组件，行为与以前一致；
+    // 0 = 强制关、1 = 强制开（忽略组件）。金标对用 0/1 才能在有/无组件的场景上都测到东西。
+    registry.registerFloat("r.motion.enabled", -1.0, -1.0, 1.0,
+        "TD-39 运动模糊通道开关（-1 跟随组件；0 强制关；1 强制开）");
+
     registry.registerFloat("r.lens.vignette", 0.0f, 0.0f, 1.0f,
         "A6 暗角强度（0 = 关；1 = 四角压到全黑）");
     registry.registerFloat("r.lens.chroma", 0.0f, 0.0f, 0.04f,
