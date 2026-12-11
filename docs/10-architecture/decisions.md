@@ -7885,3 +7885,24 @@ multiscatter，共 `kLutBytes = 49184`），走 **set=1 binding=4** 的 storage 
 
 **金标基线**：新增 `p9-effect-atmosphere-{on,off}` 两张，金标总数 68 → 70；默认 `r.atmosphere.enabled = 0`，
 所以既有用例不动。
+
+
+### 决策 192：相机书签存绝对位姿、回放按「剪辑」处理，编辑器与命令行共用一份 JSON
+
+**问题**：`--camera 0,3.6,-14,35,45` 这种数字不可读、不可记，也没法在编辑器里「先把视角存下来，待会儿再回来」。B6 的目标是让「一个可复现的视角」有名字，并且回放后能和保存时逐像素对上。
+
+**决定**：
+- 书签表落在 `scene::CameraBookmarks`（`src/Scene/CameraBookmarks.{h,cpp}`），文件 `config/camera-bookmarks.json`，格式 `{version, bookmarks:[{name, position, rotation, fovDegrees}]}`。放 Scene 层而不是 Editor 层：`Core/Application.cpp` 也要用，放 Editor 会反向依赖。
+- **position 存绝对坐标**（保存时 `getTranslation() + worldOrigin`，回放时减回去）。理由同 `EngineConfig` 的相机存档：浮动原点 rebase 之后存局部坐标，下次回放会整体偏出去。
+- **rotation 不做单位换算**：存 `getEuler()` 原值、回放原样 `setEuler()` —— `--camera` 的 pitch/yaw 也是原样透传，两边必须是同一约定，否则命令行存的书签与编辑器存的书签回放会差一个单位。
+- **回放瞬时生效**并置 `hasPreviousViewProjection = false`，否则运动模糊 / TAA 重投影会把旧视角拖进来一帧。
+- 命令行四件套（`--bookmark` / `--bookmark-save` / `--bookmark-list` / `--bookmarks-file`）走早退块（那条 else-if 链已经顶到 MSVC C1061 的上限），并登记进 `CliCatalog` —— `--cli-parser-selftest` 会校验表与解析一致。
+- 主相机 FOV 从写死在 `Scene::update()` 改成 `Scene::cameraFovDegrees` + `setCameraFovDegrees()`，书签才能连视场角一起存。
+
+**实测**（`tools/BookmarkCheck.ps1`，`showcase`，`--camera 0,3.6,-14,35,45`）：`--camera` 截图 vs `--bookmark` 回放截图 `max_diff = 0`、`mean = 0`、`diff_px = 0`，满足卡片判据 `max_delta ≤ 1`。
+
+**判据必须关退化项**：TAA / SSAO 打开时**同参数两次运行**就已经差到 `max = 8`、`2.25%` 像素超 1；不关掉的话姿态漂移会被噪声淹掉，等于测不出来。所以 `BookmarkCheck.ps1` 固定加 `--set r.render.noTaa=true --set r.render.noSsao=true`，此时同参数两次运行 `max = 0`。
+
+**为什么自检写在 workspace 而不是 `%TEMP%`**：`std::ofstream` 打开 `%TEMP%\tiny-camera-bookmarks-selftest\bookmarks.json` 在这台机器上是 `errno=13 Permission denied`（目录建得出来、PowerShell 也写得进去，只有本进程写不进去），换成 `cwd/.tmp/bookmark-selftest` 后 19 项自检全过。
+
+**编辑器一侧**：「视图 → 相机书签」列出所有书签（点一下回放）+「保存当前视角…」（弹窗起名，默认 `view-N`，同名覆盖）。读盘失败时禁止保存，免得把用户手改坏的文件覆盖成空表。已知小瑕疵：编辑器里瞬移视角没清 TAA 历史，视口会有一两帧残影；命令行回放不受影响。

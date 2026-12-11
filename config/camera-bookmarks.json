@@ -1,0 +1,19 @@
+{
+  "bookmarks": [
+    {
+      "fovDegrees": 60.0,
+      "name": "showcase-hero",
+      "position": [
+        0.0,
+        3.5999999046325684,
+        -14.0
+      ],
+      "rotation": [
+        35.0,
+        45.0,
+        0.0
+      ]
+    }
+  ],
+  "version": 1
+}

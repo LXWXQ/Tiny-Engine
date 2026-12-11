@@ -506,13 +506,13 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 保存/回放相机位姿 + 截图对比（把相机变成可回归的） |
-| 落点 | `src/Editor/EditorLayer.cpp`、`tools/Screenshot.ps1` |
-| 数据通路 | 书签 = `{pos, euler, fov, name}`；回放走插值或瞬时 |
-| 验收判据 | 回放后与保存时截图 `max_delta ≤ 1` |
-| 金标用例 | 随注册表自动生成 |
+| 落点 | `src/Scene/CameraBookmarks.{h,cpp}`（书签表，Scene 层，命令行与编辑器共用）、`src/Core/Application.cpp`、`src/Core/CliParser.cpp`、`src/Editor/EditorLayer.{h,cpp}`（视图 → 相机书签）、`tools/BookmarkCheck.ps1`、`tools/Screenshot.ps1` |
+| 数据通路 | 书签 = `{name, position(绝对坐标), rotation(setEuler 原值), fovDegrees}` → `config/camera-bookmarks.json`；命令行 `--bookmark` 回放、`--bookmark-save` 保存、`--bookmark-list` 列出、`--bookmarks-file` 换文件；回放瞬时生效并置 `hasPreviousViewProjection = false` |
+| 验收判据 | 回放后与保存时截图 `max_delta ≤ 1`：实测 `BookmarkCheck.ps1` `max_diff = 0`（截图退化项关掉后同参数两次运行也是 `0`） |
+| 金标用例 | 无（不是场景效果，走 `BookmarkCheck.ps1` + PreCommit `bookmark` / `bookmark-replay` 两步） |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成（决策 192） |
 
 
 #### B8 场景模板
@@ -689,7 +689,7 @@ updated: 2026-12-09
 | B17 | W4 | 待开工 | — | — |
 | B18 | W4 | 待开工 | — | — |
 | B4 | W4 | 待开工 | — | — |
-| B6 | W4 | 待开工 | — | — |
+| B6 | W4 | ✅ 已完成 | 决策 192 | 相机书签：`--bookmark/-save/-list` + 编辑器「视图 → 相机书签」，回放与 `--camera` 截图 `max_diff = 0` |
 | B8 | W4 | 待开工 | — | — |
 | B7 | W4 | 待开工 | — | — |
 | B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |

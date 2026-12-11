@@ -23,6 +23,7 @@
 #include "Editor/EditorPreferences.h"
 #include "Scene/SimulationClock.h"
 #include "Scene/SimulationReplay.h"
+#include "Scene/CameraBookmarks.h"
 
 #include <memory>
 #include <string>
@@ -125,6 +126,18 @@ private:
     char renameSceneBuffer[256] = {};
     std::string renameSceneError;
 
+
+    // ---- B6（决策 192）：相机书签 ----
+    // 书签文件与命令行 --bookmark 共用一份，编辑器存、截图脚本放。
+    void drawCameraBookmarkMenu();
+    void drawCameraBookmarkPrompt();
+    bool ensureCameraBookmarks();
+    void saveCameraBookmark(const std::string& name);
+    void applyCameraBookmark(const scene::CameraBookmark& bookmark);
+    std::unique_ptr<scene::CameraBookmarks> cameraBookmarks;
+    std::string cameraBookmarkError;
+    bool cameraBookmarkPromptRequested = false;
+    char cameraBookmarkNameBuffer[128] = {};
 
     // ---- E4-c：快捷键速查（Help 菜单 / ? 键） ----
     void drawShortcutSheet();

@@ -33,6 +33,7 @@
 #include "RHI/QueueStats.h"
 #include "Core/CliCatalog.h"
 #include "Core/AssetPath.h"
+#include "Scene/CameraBookmarks.h"
 #include "Core/AppEvents.h"
 #include "Core/EventBus.h"
 #include "RHI/ShaderReload.h"
@@ -384,6 +385,83 @@ std::cout << "[Config] 相机位姿由 --camera 覆盖 ("
 << diagnosticsOptions.cameraPosition[0] << ", " << diagnosticsOptions.cameraPosition[1] << ", "
 << diagnosticsOptions.cameraPosition[2] << ")\n";
 }
+// B6（决策 192）：相机书签。位置刻意放在 --camera 之后 —— 两个都是"定视角"的入口，
+// 同时给的时候书签（有名字的那个）赢，并显式提示，避免"改了 --camera 却没变化"。
+if (diagnosticsOptions.bookmarkList || !diagnosticsOptions.bookmarkSaveName.empty() ||
+!diagnosticsOptions.bookmarkName.empty())
+{
+if (diagnosticsOptions.hasCameraOverride && !diagnosticsOptions.bookmarkName.empty())
+{
+std::cout << "[B6] --camera 与 --bookmark 同时给出：以 --bookmark "
+<< diagnosticsOptions.bookmarkName << " 为准\n";
+}
+
+const std::string bookmarkPath = diagnosticsOptions.bookmarksFile.empty()
+? tiny::assetpath::resolve("config://camera-bookmarks.json")
+: diagnosticsOptions.bookmarksFile;
+scene::CameraBookmarks bookmarks(bookmarkPath);
+std::string bookmarkError;
+if (!bookmarks.load(bookmarkError))
+std::cerr << "[B6] 书签读取失败: " << bookmarkError << "\n";
+
+TransformComponent& bookmarkCamera = scene->getCameraTransform();
+const glm::vec3 bookmarkOrigin(scene->getWorldOrigin());
+
+if (!diagnosticsOptions.bookmarkSaveName.empty())
+{
+scene::CameraBookmark saved;
+saved.name = diagnosticsOptions.bookmarkSaveName;
+saved.position = bookmarkCamera.getTranslation() + bookmarkOrigin;
+saved.rotation = bookmarkCamera.getEuler();
+saved.fovDegrees = scene->getCameraFovDegrees();
+const bool inserted = bookmarks.upsert(saved);
+if (!bookmarks.save(bookmarkError))
+{
+std::cerr << "[B6] 书签写入失败: " << bookmarkError << "\n";
+}
+else
+{
+std::cout << "[B6] 书签已保存 name=" << saved.name << (inserted ? " (新增)" : " (覆盖)")
+<< " pos=(" << saved.position.x << ", " << saved.position.y << ", " << saved.position.z
+<< ") rot=(" << saved.rotation.x << ", " << saved.rotation.y << ", " << saved.rotation.z
+<< ") fov=" << saved.fovDegrees << " file=" << bookmarkPath << "\n";
+}
+}
+
+if (diagnosticsOptions.bookmarkList)
+{
+std::cout << "[B6] 书签共 " << bookmarks.all().size() << " 条 (" << bookmarkPath << ")\n";
+for (const scene::CameraBookmark& bookmark : bookmarks.all())
+{
+std::cout << "[B6]   " << bookmark.name << " pos=(" << bookmark.position.x << ", "
+<< bookmark.position.y << ", " << bookmark.position.z << ") rot=(" << bookmark.rotation.x
+<< ", " << bookmark.rotation.y << ", " << bookmark.rotation.z << ") fov="
+<< bookmark.fovDegrees << "\n";
+}
+}
+
+if (!diagnosticsOptions.bookmarkName.empty())
+{
+const scene::CameraBookmark* bookmark = bookmarks.find(diagnosticsOptions.bookmarkName);
+if (bookmark == nullptr)
+{
+std::cerr << "[B6] 找不到书签 " << diagnosticsOptions.bookmarkName << " (" << bookmarkPath << ")\n";
+}
+else
+{
+bookmarkCamera.setTranslation(bookmark->position - bookmarkOrigin);
+bookmarkCamera.setEuler(bookmark->rotation);
+scene->setCameraFovDegrees(bookmark->fovDegrees);
+// 切视角按"剪辑"处理，否则运动模糊 / TAA 重投影会把旧视角拖进来一帧。
+hasPreviousViewProjection = false;
+std::cout << "[B6] 已回放书签 name=" << bookmark->name << " pos=(" << bookmark->position.x << ", "
+<< bookmark->position.y << ", " << bookmark->position.z << ") rot=(" << bookmark->rotation.x
+<< ", " << bookmark->rotation.y << ", " << bookmark->rotation.z << ") fov="
+<< bookmark->fovDegrees << "\n";
+}
+}
+}
+
 	// --terrain-test: persistent end-to-end terrain for render/screenshot runs.
 	// Placement mirrors the editor rule: centre in front of the camera, flattened
 	// to Y=0 so TerrainConfig::baseHeight remains the visible ground elevation.

@@ -22,6 +22,7 @@
 #include "Render/VisibilityBuffer.h"
 #include "RHI/RenderGraphAlias.h"
 #include "RHI/StatRegistry.h"
+#include "Scene/CameraBookmarks.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/SimulationReplay.h"
 #include "Scene/Trace.h"
@@ -214,6 +215,10 @@ int parse(int argc, char** argv, Options& out)
     auto& meshletRender = out.meshletRender;
     auto& cameraPanPixels = out.cameraPanPixels;
     auto& cvarAtFrame = out.cvarAtFrame;
+    auto& bookmarkName = out.diagOptions.bookmarkName;
+    auto& bookmarkSaveName = out.diagOptions.bookmarkSaveName;
+    auto& bookmarkList = out.diagOptions.bookmarkList;
+    auto& bookmarksFile = out.diagOptions.bookmarksFile;
 
     // 决策 152：解析表自检（纯逻辑，不建设备）。放在循环前 —— 表本身是静态数据，
     // 不需要走一遍参数循环。
@@ -278,6 +283,27 @@ int parse(int argc, char** argv, Options& out)
         if (arg == "--cvar-at-frame" && i + 1 < argc)
         {
             cvarAtFrame.push_back(argv[++i]);
+            continue;
+        }
+        // B6（决策 192）：书签四件套同样走早退块 —— 那条 else-if 链已经顶到 C1061 的上限。
+        if (arg == "--bookmark" && i + 1 < argc)
+        {
+            bookmarkName = argv[++i];
+            continue;
+        }
+        if (arg == "--bookmark-save" && i + 1 < argc)
+        {
+            bookmarkSaveName = argv[++i];
+            continue;
+        }
+        if (arg == "--bookmark-list")
+        {
+            bookmarkList = true;
+            continue;
+        }
+        if (arg == "--bookmarks-file" && i + 1 < argc)
+        {
+            bookmarksFile = argv[++i];
             continue;
         }
         // P4-6：同样走早退块 —— 那条 else-if 链再加两个分支就又是 C1061。
@@ -364,6 +390,13 @@ if (arg == "--viewext-selftest")
             std::string report;
             const bool ok = MaterialPreviewSphere::selfTest(report);
             std::cout << "[preview] " << report << std::endl;
+            return ok ? 0 : 1;
+        }
+        if (arg == "--bookmark-selftest")
+        {
+            std::string report;
+            const bool ok = scene::CameraBookmarks::selfTest(report);
+            std::fputs(report.c_str(), ok ? stdout : stderr);
             return ok ? 0 : 1;
         }
         if (arg == "--stats-registry-selftest")

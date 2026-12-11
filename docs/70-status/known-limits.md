@@ -238,3 +238,13 @@ updated: 2026-12-09
 - LUT 的色相被 `kAtmoSkyGain = 1.0` 直接乘出来，**不参与光照**：它不改 albedo/IBL/阴影，只替换背景颜色，所以物体边缘不会因为大气色而与天空"对不上"——反过来也不会有大气透视（远处物体不会变蓝变淡），那是 A5 雾的职责。
 - 太阳强度缩放（`r.atmosphere.sunScale`，0..100）是**线性亮度旋钮**，不是物理量；默认 1.0 时正午天空接近中性灰（`showcase` 实测 `CCT ≈ 6050K`），想要蓝天要把它调到 2–4。
 - 两张表由 CPU 一次性烘好（`src/Render/Atmosphere.cpp`），**不随太阳位置重烘**：`sunScale` 之外的参数（瑞利/米氏系数、行星半径、标尺高度）全是编译期常量，改参数要重编译。
+
+
+## 相机书签（B6）覆盖范围
+
+- **只存位姿**：`{name, position, rotation, fovDegrees}`，不存时间、不存天气/预设、不存场景路径。书签是「相机在哪」，不是「此刻的整个工程」。
+- **回放是瞬时的**：没有插值/过渡选项。回放会置 `hasPreviousViewProjection = false`（按剪辑处理），所以运动模糊与 TAA 不会拖影。
+- **编辑器里回放会有一两帧残影**：编辑器侧没有清 TAA 历史的接口（`EditorContext` 不暴露 TAA Pass），瞬移视角后视口会抖一两帧。命令行 `--bookmark` 回放没有这个现象（`Application` 直接改 `hasPreviousViewProjection`）。
+- **编辑器只能存和放，不能删**：删除走 `CameraBookmarks::remove()` 或直接改 `config/camera-bookmarks.json`；菜单还没有删除入口。
+- **rotation 单位跟着 `setEuler()` 走**：存和放都是原值，不做度/弧度换算 —— 与 `--camera` 的 pitch/yaw 同一种「原样透传」约定。手改文件时照抄 `--camera` 的数字即可。
+- **判据要用退化项关掉的截图**：TAA/SSAO 开着时同参数两次运行就差 `max = 8`，`BookmarkCheck.ps1` 因此固定加 `--set r.render.noTaa=true --set r.render.noSsao=true`。

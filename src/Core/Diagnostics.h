@@ -133,6 +133,12 @@ uint32_t cubeField = 0;
     float cameraPosition[3] = {0.0f, 0.0f, 0.0f};
     float cameraPitch = 0.0f;
     float cameraYaw = 0.0f;
+    // B6（决策 192）：相机书签 —— 用名字回放固定视角，替代一长串 --camera 数字。
+    // 空名字 = 命令行没给；--bookmarks-file 只给自检/CI 指到临时文件用。
+    std::string bookmarkName;
+    std::string bookmarkSaveName;
+    bool bookmarkList = false;
+    std::string bookmarksFile;
         // TM-19：打印本机对本引擎用到的那些格式的能力（颜色/深度/采样/存储/blit/线性过滤），
         // 打印完就退出 —— 改 G-Buffer 格式或加 storage image 之前先跑一次。
         bool printFormats = false;

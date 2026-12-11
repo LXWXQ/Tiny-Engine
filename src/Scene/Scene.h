@@ -136,6 +136,13 @@ public:
 
     VulkanCamera& getCamera() { return camera; }
     CameraController& getCameraController() { return cameraController; }
+    // B6（决策 192）：主相机垂直视场角（度）。之前写死在 update() 里，于是「书签 =
+    // {位置, 朝向, 视场角}」里的视场角没法回放；默认 60 与改动前逐像素一致。
+    float getCameraFovDegrees() const { return cameraFovDegrees; }
+    void setCameraFovDegrees(float degrees)
+    {
+        cameraFovDegrees = degrees < 1.0f ? 1.0f : (degrees > 179.0f ? 179.0f : degrees);
+    }
     EngineSettings& getSettings() { return engineSettings; }
     RenderTelemetry& getTelemetry() { return currentTelemetry; }
     const RenderTelemetry& getDisplayTelemetry() const { return displayTelemetry; }
@@ -596,6 +603,7 @@ private:
     // F2-c：浮动原点状态。delta 一律吸到整块 chunk，实体与流送 key 才能整体平移。
     glm::dvec3 worldOrigin{ 0.0, 0.0, 0.0 };
     uint64_t originRebaseCount = 0;
+    float cameraFovDegrees = 60.0f;
     float maxLocalCameraDistance = 0.0f;
     double maxTerrainPollMs = 0.0;
     uint64_t terrainPollCount = 0;

@@ -6,6 +6,10 @@ param(
     [string]$Preset = "",
     [string]$Scene = "",
     [string]$Camera = "",
+    # B6 (decision 192): name a camera bookmark to replay, or save the captured pose as one.
+    [string]$Bookmark = "",
+    [string]$BookmarkSave = "",
+    [string]$BookmarksFile = "",
     [string[]]$ExtraArgs = @(),
     [string]$Out = "",
     [string]$Golden = "",
@@ -156,7 +160,22 @@ if ($Mode -eq "viewport") {
 else {
     $engineArgs += @("--set", "r.ui.panels=false")
 }
-$engineArgs += @("--scene", $Scene, "--camera", $Camera)
+$engineArgs += @("--scene", $Scene)
+# Replaying a bookmark already fixes the pose, so --camera is only forwarded when no
+# bookmark is named (the engine would let the bookmark win anyway, but two sources of
+# truth in one command line is how "I changed --camera and nothing happened" starts).
+if (-not [string]::IsNullOrWhiteSpace($Bookmark)) {
+    $engineArgs += @("--bookmark", $Bookmark)
+}
+else {
+    $engineArgs += @("--camera", $Camera)
+}
+if (-not [string]::IsNullOrWhiteSpace($BookmarkSave)) {
+    $engineArgs += @("--bookmark-save", $BookmarkSave)
+}
+if (-not [string]::IsNullOrWhiteSpace($BookmarksFile)) {
+    $engineArgs += @("--bookmarks-file", $BookmarksFile)
+}
 if ($null -ne $ExtraArgs -and $ExtraArgs.Count -gt 0) {
     # P8-4: these used to be declared and documented but never forwarded, so a
     # manual (non-preset) capture silently dropped every extra engine flag.

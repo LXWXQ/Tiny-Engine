@@ -541,7 +541,7 @@ void Scene::update(float dt, GLFWwindow* window, float aspectRatio, bool allowCa
 
     maybeRebaseWorldOrigin();
     camera.setViewYXZ(cameraTransform.getTranslation(), cameraTransform.getEuler());
-    camera.setPerspectiveProjection(glm::radians(60.0f), aspectRatio, 0.1f, 5000.0f);
+    camera.setPerspectiveProjection(glm::radians(cameraFovDegrees), aspectRatio, 0.1f, 5000.0f);
 
     // F2 收尾：分阶段计时（默认关闭，计时器在关闭时也被跳过）。
     double streamingMs = 0.0;

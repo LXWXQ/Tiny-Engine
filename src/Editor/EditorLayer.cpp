@@ -27,6 +27,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include "AssetPaths.h"
+#include "Core/AssetPath.h"
 #include <iostream>
 #include <cmath>
 #include <algorithm>
@@ -412,6 +413,7 @@ void EditorLayer::drawUI()
 
     // 未保存确认放在所有面板之后：它要盖在最上层，且本帧的改动要先算进 dirty。
     drawRenameScenePrompt();
+    drawCameraBookmarkPrompt();
 
     // 未保存确认放在所有面板之后：它要盖在最上层，且本帧的改动要先算进 dirty。
     drawUnsavedPrompt();
@@ -424,6 +426,155 @@ void EditorLayer::drawUI()
         if (state.services.scene)
             state.services.scene->refreshTransformsAndVisibility();
     }
+}
+
+// ---- B6（决策 192）：相机书签 ----
+
+bool EditorLayer::ensureCameraBookmarks()
+{
+    if (cameraBookmarks)
+        return true;
+
+    // 与命令行 --bookmark 共用同一个文件：编辑器里存好的视角，
+    // tools/Screenshot.ps1 -Bookmark 能直接回放，反过来也一样。
+    cameraBookmarks = std::make_unique<scene::CameraBookmarks>(
+        tiny::assetpath::resolve("config://camera-bookmarks.json"));
+
+    std::string error;
+    if (!cameraBookmarks->load(error))
+    {
+        cameraBookmarkError = error;
+        return false;
+    }
+    cameraBookmarkError.clear();
+    return true;
+}
+
+void EditorLayer::applyCameraBookmark(const scene::CameraBookmark& bookmark)
+{
+    Scene* scene = state.services.scene;
+    if (scene == nullptr)
+        return;
+
+    // 书签存绝对坐标（存的时候加回了 worldOrigin），回放时再减掉 —— 浮动原点
+    // rebase 之后直接写绝对坐标会让视角整体偏出去。
+    const glm::vec3 origin(scene->getWorldOrigin());
+    TransformComponent& camera = scene->getCameraTransform();
+    camera.setTranslation(bookmark.position - origin);
+    camera.setEuler(bookmark.rotation);
+    scene->setCameraFovDegrees(bookmark.fovDegrees);
+
+    // 已知小瑕疵：编辑器里瞬移视角没有清 TAA 历史，视口会有一两帧残影。
+    // 命令行回放（--bookmark）是精确的 —— Application 那边会置
+    // hasPreviousViewProjection = false，按「剪辑」处理。
+}
+
+void EditorLayer::saveCameraBookmark(const std::string& name)
+{
+    Scene* scene = state.services.scene;
+    if (scene == nullptr)
+    {
+        cameraBookmarkError = "没有打开的场景";
+        return;
+    }
+    if (name.empty())
+    {
+        cameraBookmarkError = "书签名字不能为空";
+        return;
+    }
+    // 读盘失败时不要再往下写：那会把用户手改坏的文件覆盖成空表，书签就全丢了。
+    if (!ensureCameraBookmarks())
+        return;
+
+    scene::CameraBookmark bookmark;
+    bookmark.name = name;
+    bookmark.position = scene->getCameraTransform().getTranslation() +
+                        glm::vec3(scene->getWorldOrigin());
+    bookmark.rotation = scene->getCameraTransform().getEuler();
+    bookmark.fovDegrees = scene->getCameraFovDegrees();
+    cameraBookmarks->upsert(bookmark);
+
+    std::string error;
+    if (!cameraBookmarks->save(error))
+    {
+        cameraBookmarkError = error;
+        return;
+    }
+    cameraBookmarkError.clear();
+}
+
+void EditorLayer::drawCameraBookmarkMenu()
+{
+    if (!ImGui::BeginMenu("相机书签"))
+        return;
+
+    ensureCameraBookmarks();
+
+    if (!cameraBookmarkError.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", cameraBookmarkError.c_str());
+
+    if (cameraBookmarks)
+    {
+        const std::vector<scene::CameraBookmark>& all = cameraBookmarks->all();
+        if (all.empty())
+            ImGui::TextDisabled("还没有书签");
+        for (const scene::CameraBookmark& bookmark : all)
+        {
+            if (ImGui::MenuItem(bookmark.name.c_str()))
+                applyCameraBookmark(bookmark);
+        }
+        ImGui::Separator();
+    }
+
+    // 名字默认带序号，连按两次不会互相覆盖。
+    const int nextIndex = cameraBookmarks ? static_cast<int>(cameraBookmarks->all().size()) + 1 : 1;
+    if (ImGui::MenuItem("保存当前视角…", nullptr, false, state.services.scene != nullptr))
+    {
+        std::snprintf(cameraBookmarkNameBuffer, sizeof(cameraBookmarkNameBuffer), "view-%d", nextIndex);
+        cameraBookmarkPromptRequested = true;
+    }
+    ImGui::EndMenu();
+}
+
+void EditorLayer::drawCameraBookmarkPrompt()
+{
+    constexpr const char* kPopupId = "保存相机书签";
+
+    if (cameraBookmarkPromptRequested)
+    {
+        ImGui::OpenPopup(kPopupId);
+        cameraBookmarkPromptRequested = false;
+    }
+
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(kPopupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+
+    ImGui::TextUnformatted("为当前视角起个名字（同名会覆盖）：");
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    const bool submitted = ImGui::InputText("##bookmark_name", cameraBookmarkNameBuffer,
+                                            sizeof(cameraBookmarkNameBuffer),
+                                            ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (!cameraBookmarkError.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", cameraBookmarkError.c_str());
+
+    if (submitted || ImGui::Button("保存", ImVec2(120.0f, 0.0f)))
+    {
+        saveCameraBookmark(cameraBookmarkNameBuffer);
+        if (cameraBookmarkError.empty())
+        {
+            state.services.pushLog(std::string("[书签] 已保存视角 ") + cameraBookmarkNameBuffer);
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("取消", ImVec2(120.0f, 0.0f)))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 void EditorLayer::drawMenuBar()
@@ -574,6 +725,8 @@ void EditorLayer::drawMenuBar()
             if (ImGui::MenuItem("渲染设置", nullptr, &panel->visible) && panel->visible)
                 focusRenderPanel = true;
         }
+        ImGui::Separator();
+        drawCameraBookmarkMenu();
         ImGui::Separator();
         if (ImGui::MenuItem("重置布局"))
         {

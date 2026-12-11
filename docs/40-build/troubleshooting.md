@@ -343,3 +343,18 @@ GTAO 分支写成 `if (gtao) { occlusion = mix(1.0, ao, strength); } else for (.
 
 **读数基线**（`a7-decal`，TAA 关，两次同配置 `|d|mean=0`）：AO 均值 202.73（GTAO，strength 0.7）vs 202.96（旧核）；
 照明图相对对差 5.53%；`p9`/`p6`/`p5`/`p8` 共 17 个金标因默认开而重切基线（见决策 194）。
+
+
+### 4.17 自检写 `%TEMP%` 报 `Permission denied`，而同目录 PowerShell 写得进去
+
+现象：`std::ofstream` 打开 `C:\Users\<user>\AppData\Local\Temp\<子目录>\file.json` 失败，`errno = 13`；
+`std::filesystem::exists(parent) = true`、`create_directories` 也没报错；用 PowerShell 在同一个目录
+`Set-Content` 却成功（B6 相机书签自检踩到）。
+
+排查顺序：
+
+1. 先把 `errno` 和 `exists / parent` 打出来。只报一句「cannot write」会把「目录没建」「权限被拒」混成同一条，
+   两次实验都白跑。
+2. 换个目录试一次（`cwd/.tmp/...`）。能写 = 这台机器的临时目录对本进程不友好（安全软件 / 受控文件夹访问），
+   不是代码 bug。
+3. 自检的临时目录就地放在 workspace 的 `.tmp/` 下：能跑、能翻，也不会因为被拦就整条自检挂掉。
