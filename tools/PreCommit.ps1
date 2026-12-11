@@ -70,7 +70,9 @@ $engineSteps = @(
     (New-Step -Name "bookmark" -File $exe -Arguments @("--bookmark-selftest") -Description "camera bookmarks: save/reload/overwrite/remove (B6)"),
     (New-Step -Name "selftest" -File $exe -Arguments @("--selftest", "30", "--hidden") -Description "30-frame render self test + validation layers"),
     (New-Step -Name "effect-golden" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "CheckEffectGoldens.ps1"), "-BuildDir", $BuildDir, "-Config", $Config) -Description "every registered effect owns an ON/OFF golden pair (R1 B20)"),
-    (New-Step -Name "bookmark-replay" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "BookmarkCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config) -Description "replayed camera bookmark reproduces the saved frame (B6, delta <= 1)")
+    (New-Step -Name "bookmark-replay" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "BookmarkCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config) -Description "replayed camera bookmark reproduces the saved frame (B6, delta <= 1)"),
+    (New-Step -Name "stats-plot" -File $exe -Arguments @("--stats-plot-selftest") -Description "GPU pass curve ring buffer: wraparound / average / peak / CSV (B7)"),
+    (New-Step -Name "stats-plot-csv" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "StatsPlotCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config, "-Frames", "120") -Description "curve CSV agrees with gpu_timing.csv within 0.2 ms (B7)")
 )
 
 $buildStep = New-Step -Name "build" -File "cmd" -Arguments @("/c", ("call ""C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"" >nul && ninja -C " + $BuildDir + " -f build-" + $Config + ".ninja")) -Description "incremental " + $Config + " build"

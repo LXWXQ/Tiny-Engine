@@ -358,3 +358,28 @@ GTAO 分支写成 `if (gtao) { occlusion = mix(1.0, ao, strength); } else for (.
 2. 换个目录试一次（`cwd/.tmp/...`）。能写 = 这台机器的临时目录对本进程不友好（安全软件 / 受控文件夹访问），
    不是代码 bug。
 3. 自检的临时目录就地放在 workspace 的 `.tmp/` 下：能跑、能翻，也不会因为被拦就整条自检挂掉。
+
+### 4.18 PowerShell 变量名大小写不敏感：`[int]$Frames` 参数被局部 `$frames` 覆盖
+
+写 `tools/StatsPlotCheck.ps1` 时踩到的坑，表象极其误导：
+
+```
+[stats-plot] run: ...
+Cannot convert the "System.Object[]" value of type "System.Object[]" to type "System.Int32".
+MetadataError: (:) [_marks2.ps1], ArgumentTransformationMetadataException
+```
+
+行号指向第 1 行、位置 `char: 487`、报的是 `NativeCommandError`，看起来像调用方拼参数拼错了。实际原因是脚本里同时有：
+
+```powershell
+param([int]$Frames = 220, ...)                                   # 强类型参数
+$frames = @($timing | ForEach-Object { [int]$_.frame } | Sort-Object -Unique)   # 同名局部
+```
+
+**PowerShell 的变量名大小写不敏感**，`$frames` 就是 `$Frames`，于是把 `Object[]` 赋给了一个 `[int]` 变量 —— 失败发生在**参数绑定/赋值阶段**，所以脚本在失败前一行输出都打不出来（我为了定位插了一堆 `Write-Host 'M-Ex'` 标记，结果只有第一个标记出现，看上去像「某一行之后的全丢了」）。
+
+修法：局部变量改名（`$frameNumbers`）。同类风险：`$Passes` / `$passes`、`$Scene` / `$scene`、`$OutDir` / `$outDir` —— 本仓库的脚本都靠「参数大写、局部小写」区分，这在 PowerShell 里只是**约定，不是不同变量**。所以凡是和参数语义相近的局部，命名要真的不同（`$scenePath` 而不是 `$scene`）。
+
+**顺带记两条本机事实**：
+1. `& .\tools\xxx.ps1` 直接点跑会静默失败（退出码 1、无输出，执行策略拦截）；一律用 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\xxx.ps1`。
+2. 用 here-string + `[IO.File]::WriteAllText` 一条命令写超过约 7 KB 会静默失败（写不进去，也不报错，下一次运行看到的是旧文件）—— 生成大脚本要拆成多条命令。

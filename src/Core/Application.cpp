@@ -20,6 +20,7 @@
 #include "RHI/PipelineStats.h"
 #include "RHI/FrameStats.h"
 #include "RHI/StatRegistry.h"
+#include "RHI/StatHistory.h"
 #include "Render/ViewExtension.h"
 #include "Render/Extensions/FilmGrainExtension.h"
 #include "Render/Extensions/SkyOcclusionDebugExtension.h"
@@ -259,11 +260,15 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 
 	// P8-2：Pass 名自动成计时项 —— 计时器每收回一个 pass 就把名字交给注册表，
 	// 新增 Pass 不需要任何额外登记代码。
-	gpuTimer.setSampleSink([](const char* pass, double milliseconds)
+	gpuTimer.setSampleSink([](const char* pass, double milliseconds, uint64_t frame)
 	{
 		std::string name = "gpu.";
 		name += pass;
 		tiny::stats::Registry::instance().observe(name.c_str(), "GPU Pass", "ms", milliseconds, tiny::stats::Kind::Timer);
+
+		// B7：同一次收回也进 240 帧环形缓冲 —— 面板画曲线、--stats-plot-export 导 CSV
+		// 读的都是这份历史，所以屏幕上的点与导出文件里的数一定对得上。
+		tiny::stats::History::instance().record(pass, milliseconds, frame);
 	});
 
 	// P1-1：Tracy GPU 上下文（每 pass zone）。编译期关闭时不创建任何资源。

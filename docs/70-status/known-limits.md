@@ -248,3 +248,10 @@ updated: 2026-12-09
 - **编辑器只能存和放，不能删**：删除走 `CameraBookmarks::remove()` 或直接改 `config/camera-bookmarks.json`；菜单还没有删除入口。
 - **rotation 单位跟着 `setEuler()` 走**：存和放都是原值，不做度/弧度换算 —— 与 `--camera` 的 pitch/yaw 同一种「原样透传」约定。手改文件时照抄 `--camera` 的数字即可。
 - **判据要用退化项关掉的截图**：TAA/SSAO 开着时同参数两次运行就差 `max = 8`，`BookmarkCheck.ps1` 因此固定加 `--set r.render.noTaa=true --set r.render.noSsao=true`。
+
+### 性能折线图（B7）
+
+- **没有 `--gpu-timing` 就没有曲线**：`gpu.<Pass>` 条目只在 `--gpu-timing` 打开时产生，曲线缓冲也就只在那个时候有样本。面板上写的是 `no GPU pass samples: start with --gpu-timing to collect (B7)`，不做假的空曲线。
+- **窗口只有 240 帧**：约 4 秒（60 fps）。更长的抖动周期（例如 5 秒一次的资源重建）看不全；要长历史就自己存 `stats_plot.csv`（`--stats-plot-export`），它是全量逐帧导出的。
+- **曲线只画 GPU Pass**：`gpu.*` 之外的条目（`scene.update.ms`、`frame.cpuMs` 等）不进曲线，因为它们的单位/量级不同，混在一张图上纵轴就没意义了。
+- **预算线只对登记过的 Pass 存在**：`EffectRegistry` 里没有预算的 Pass 按窗口峰值撑纵轴，不画线。

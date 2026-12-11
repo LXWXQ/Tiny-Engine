@@ -42,7 +42,8 @@ public:
     bool writeCsv(const std::string& path) const;
     // P8-2：把「每次收回一个 pass 的毫秒数」转给统计注册表。回调在 collectSlot() 里、
     // 查到 query 之后触发，因此比记录晚一帧；设为空即回到原行为。
-    void setSampleSink(std::function<void(const char*, double)> sink) { sampleSink = std::move(sink); }
+    // B7：第三个参数是这个样本属于哪一帧 —— 时间曲线必须按帧对齐，不能靠「收到的顺序」猜。
+    void setSampleSink(std::function<void(const char*, double, uint64_t)> sink) { sampleSink = std::move(sink); }
 
 private:
     struct Sample
@@ -60,7 +61,7 @@ private:
     };
 
     void collectSlot(uint32_t frameSlot);
-    std::function<void(const char*, double)> sampleSink;
+    std::function<void(const char*, double, uint64_t)> sampleSink;
 
     VkDevice device = VK_NULL_HANDLE;
     VkQueryPool pool = VK_NULL_HANDLE;

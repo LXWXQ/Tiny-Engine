@@ -144,7 +144,7 @@ void GpuTimer::collectSlot(uint32_t frameSlot)
         sample.ms = (t1 > t0) ? static_cast<double>(t1 - t0) * timestampPeriodNs / 1e6 : 0.0;
         samples.push_back(std::move(sample));
         if (sampleSink)
-            sampleSink(samples.back().pass.c_str(), samples.back().ms);
+            sampleSink(samples.back().pass.c_str(), samples.back().ms, sample.frame);
     }
 }
 

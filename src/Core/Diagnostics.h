@@ -173,6 +173,9 @@ uint32_t cubeField = 0;
         bool gpuTiming = false;
         std::string gpuTimingCsvPath = "gpu_timing.csv";
 
+        // B7：GPU Pass 时间曲线（240 帧环形缓冲）在退出时导出。空 = 不导出。
+        std::string statsPlotCsvPath;
+
         // 截图 / 抓帧（P1）
         bool screenshot = false;
         std::string screenshotPath = "screenshot.png";

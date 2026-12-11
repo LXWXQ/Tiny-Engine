@@ -2,6 +2,7 @@
 
 #include "Editor/EditorPanel.h"
 #include "RHI/StatRegistry.h"
+#include "RHI/StatHistory.h"
 
 #include <string>
 #include <vector>
@@ -40,10 +41,25 @@ private:
     };
 
     void refresh();
+    void drawCurves();
 
     double lastRefreshTime = -1.0;
     std::vector<tiny::stats::Entry> entries;
     std::vector<EffectRow> effects;
+    // B7：每个 GPU Pass 一条曲线。数据是 History 里 240 帧窗口的副本 —— 面板刷新
+    // 4 Hz，直接读环形缓冲会在两次刷新之间被覆盖一半，画出来的折线会跳。
+    struct CurveRow
+    {
+        std::string pass;
+        float budgetMs = 0.0f;      // 来自 EffectRegistry，0 = 没有预算
+        double last = 0.0;
+        double average = 0.0;
+        double peak = 0.0;
+        int samples = 0;
+        std::vector<float> values;  // 旧 → 新
+    };
+    std::vector<CurveRow> curves;
+
     double fps = 0.0;
     double cpuMs = 0.0;
     double draws = 0.0;

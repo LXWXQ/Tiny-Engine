@@ -58,6 +58,33 @@ void StatsPanel::refresh()
         }
         effects.push_back(std::move(row));
     }
+
+    // B7：把 240 帧窗口展开成连续数组。Pass 名来自 GpuTimer（不含 gpu. 前缀），
+    // 预算从 EffectRegistry 里按 passName 反查 —— 两边都没有的 Pass 就是「没预算」。
+    curves.clear();
+    for (const tiny::stats::History::Series& series : tiny::stats::History::instance().series())
+    {
+        if (series.count <= 0)
+            continue;
+
+        CurveRow row;
+        row.pass = series.name;
+        row.last = series.last;
+        row.average = series.average;
+        row.peak = series.peak;
+        row.samples = series.count;
+        tiny::stats::History::instance().samplesOf(series, row.values);
+
+        for (const tiny::EffectDescriptor& descriptor : tiny::EffectRegistry::instance().all())
+        {
+            if (!descriptor.passName.empty() && descriptor.passName == series.name)
+            {
+                row.budgetMs = descriptor.budgetMs;
+                break;
+            }
+        }
+        curves.push_back(std::move(row));
+    }
 }
 
 void StatsPanel::draw(EditorState& /*state*/)
@@ -141,6 +168,9 @@ void StatsPanel::draw(EditorState& /*state*/)
     ImGui::TextDisabled("red: > 120%% of budget | yellow: over budget | grey n/a: pass publishes no cpuMs");
     ImGui::Separator();
 
+    if (ImGui::CollapsingHeader("GPU pass curves (240 frames)", ImGuiTreeNodeFlags_DefaultOpen))
+        drawCurves();
+
     if (ImGui::CollapsingHeader("All statistics", ImGuiTreeNodeFlags_DefaultOpen))
     {
         std::string lastGroup;
@@ -158,6 +188,59 @@ void StatsPanel::draw(EditorState& /*state*/)
     }
 
     ImGui::End();
+}
+
+void StatsPanel::drawCurves()
+{
+    if (curves.empty())
+    {
+        ImGui::TextDisabled("no GPU pass samples: start with --gpu-timing to collect (B7)");
+        return;
+    }
+
+    ImGui::TextDisabled("window %d frames | orange line = effect budget | 4 Hz refresh",
+        static_cast<int>(tiny::stats::History::kCapacity));
+
+    for (const CurveRow& row : curves)
+    {
+        // 纵轴上限：峰值 / 预算 / 窗口最大值三者取大，再留 15% 余量 ——
+        // 否则一次尖峰会把整条曲线压成一条平线。
+        float top = row.budgetMs;
+        top = top > static_cast<float>(row.peak) ? top : static_cast<float>(row.peak);
+        for (float value : row.values)
+            top = value > top ? value : top;
+        if (top <= 0.0f)
+            top = 1.0f;
+        top *= 1.15f;
+
+        ImGui::Text("%s  last %.3f  avg %.3f  peak %.3f ms  (%d frames)", row.pass.c_str(), row.last, row.average,
+            row.peak, row.samples);
+        if (row.budgetMs > 0.0f)
+        {
+            ImGui::SameLine();
+            const bool over = row.average > static_cast<double>(row.budgetMs);
+            ImGui::TextColored(over ? ImVec4(1.0f, 0.55f, 0.45f, 1.0f) : ImVec4(0.72f, 0.78f, 0.82f, 1.0f),
+                "budget %.2f ms", static_cast<double>(row.budgetMs));
+        }
+
+        if (row.samples > 0)
+        {
+            ImGui::PushID(row.pass.c_str());
+            ImGui::PlotLines("##curve", row.values.data(), row.samples, 0, nullptr, 0.0f, top, ImVec2(-1.0f, 64.0f));
+
+            // ImGui 的 PlotLines 没有「预算线」参数，用 item 矩形自己画一条：
+            // 预算 / 纵轴上限 就是它在图里的相对高度。
+            if (row.budgetMs > 0.0f && row.budgetMs < top)
+            {
+                const ImVec2 min = ImGui::GetItemRectMin();
+                const ImVec2 max = ImGui::GetItemRectMax();
+                const float y = max.y - (max.y - min.y) * (row.budgetMs / top);
+                ImGui::GetWindowDrawList()->AddLine(ImVec2(min.x, y), ImVec2(max.x, y),
+                    ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.28f, 0.9f)), 1.0f);
+            }
+            ImGui::PopID();
+        }
+    }
 }
 
 } // namespace editor

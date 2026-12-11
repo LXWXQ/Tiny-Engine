@@ -7906,3 +7906,20 @@ multiscatter，共 `kLutBytes = 49184`），走 **set=1 binding=4** 的 storage 
 **为什么自检写在 workspace 而不是 `%TEMP%`**：`std::ofstream` 打开 `%TEMP%\tiny-camera-bookmarks-selftest\bookmarks.json` 在这台机器上是 `errno=13 Permission denied`（目录建得出来、PowerShell 也写得进去，只有本进程写不进去），换成 `cwd/.tmp/bookmark-selftest` 后 19 项自检全过。
 
 **编辑器一侧**：「视图 → 相机书签」列出所有书签（点一下回放）+「保存当前视角…」（弹窗起名，默认 `view-N`，同名覆盖）。读盘失败时禁止保存，免得把用户手改坏的文件覆盖成空表。已知小瑕疵：编辑器里瞬移视角没清 TAA 历史，视口会有一两帧残影；命令行回放不受影响。
+
+### 决策 193：性能折线图自带 240 帧环形缓冲，判据落在「两份 CSV 逐点对拍」而不是截图
+
+**问题**：B7 要「按 Pass 的 GPU 时间曲线」。曲线数据本来就在两处，但都不是能直接画的东西：`StatRegistry` 的 `gpu.<Pass>` 只有 `last / average / peak` 三个标量，没有逐帧历史；`GpuTimer` 手上有逐帧逐 Pass 的 `samples`，但要等收尾 `writeCsv()` 才落盘，渲染线程里读不到。另外这张卡没法用金标截图验收 —— 面板是 UI，画一条曲线不改任何像素。
+
+**选择**：
+1. 新 `src/RHI/StatHistory.{h,cpp}`：每个 Pass 一条 240 帧环形缓冲，最新样本落在尾部。覆盖最旧点之前先从窗口和里减掉它，所以 `last / average / peak` 都是 O(1) 维护，不需要每帧重扫 240 项。
+2. `GpuTimer` 的 `sampleSink` 签名从 `(pass, ms)` 扩成 `(pass, ms, frame)`：曲线必须知道自己画的是哪一帧，否则 `--selftest 220` 的快帧和慢帧在横轴上无法区分。`Application` 的 sink 同时喂 `StatRegistry`（面板表格）与 `StatHistory`（曲线）。
+3. 曲线用 `ImGui::PlotLines` 画，**预算线自己画**（`GetItemRectMin/Max` + `GetWindowDrawList()->AddLine`）。`PlotLines` 没有预算线参数，塞一条假序列进去会把纵轴上限带歪，等于为了画线牺牲读数。
+4. 验收判据不写截图：`tools/StatsPlotCheck.ps1` 让**同一次运行**同时导出 `gpu_timing.csv`（`--gpu-timing-csv`）与 `stats_plot.csv`（`--stats-plot-export`），按 `frame|pass` 建字典逐点对拍 `|diff| <= 0.2 ms`，再断言 pass 数 >= 3、帧数 >= 请求帧数 - 2。
+
+**为什么用环形缓冲而不是「等 CSV」**：曲线要在渲染过程中实时画，等收尾落盘等于没有曲线；而把 `samples` 原样存下来是每帧 15 × 8 字节 × 无限增长，长时间开着编辑器会一直涨。240 帧 ≈ 4 秒（60 fps）的窗口，够看出抖动周期，也够便宜。
+
+**为什么判据是 CSV 对拍**：两张卡都在说同一件事 —— 「曲线上的点就是 `gpu_timing.csv` 里的读数」。对拍能证明三件事：采样没有丢（键集完全相同，3300 点一个不差）、时间戳没有错位（帧号对齐）、数值没有精度损失（`0.000004 ms`，就是 float 的机器精度）。反过来，只看截图只能证明「有曲线」。
+
+**代价**：`gpu.<Pass>` 条目在 `--gpu-timing` 关闭时永远不出现，曲线也就永远是空的 —— 面板上明写 `no GPU pass samples: start with --gpu-timing to collect (B7)`，不做假的空曲线。另外预算线来自 `EffectRegistry` 反查，没有登记预算的 Pass 就按窗口峰值撑纵轴，不画线。
+

@@ -22,6 +22,7 @@
 #include "Render/VisibilityBuffer.h"
 #include "RHI/RenderGraphAlias.h"
 #include "RHI/StatRegistry.h"
+#include "RHI/StatHistory.h"
 #include "Scene/CameraBookmarks.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/SimulationReplay.h"
@@ -351,6 +352,14 @@ if (arg == "--viewext-selftest")
             diagOptions.statsRegistry = true;
             continue;
         }
+
+        // B7：曲线导出。文件里写的是与 gpu_timing.csv 同格式的 frame,pass,gpu_ms，
+        // 因此可以逐帧对拍「面板上画出来的」与「计时器自己写的」。
+        if (arg == "--stats-plot-export" && i + 1 < argc)
+        {
+            diagOptions.statsPlotCsvPath = argv[++i];
+            continue;
+        }
         if (arg == "--dump-effects")
         {
             diagOptions.dumpEffects = true;
@@ -403,6 +412,15 @@ if (arg == "--viewext-selftest")
         {
             std::string report;
             const bool ok = tiny::stats::Registry::instance().selfTest(report);
+            std::fputs(report.c_str(), ok ? stdout : stderr);
+            return ok ? 0 : 1;
+        }
+
+        // B7：GPU 时间曲线的环形缓冲自检（纯逻辑，不碰 Vulkan）。
+        if (arg == "--stats-plot-selftest")
+        {
+            std::string report;
+            const bool ok = tiny::stats::History::instance().selfTest(report);
             std::fputs(report.c_str(), ok ? stdout : stderr);
             return ok ? 0 : 1;
         }

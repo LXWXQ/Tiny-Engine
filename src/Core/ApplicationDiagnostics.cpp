@@ -5,6 +5,7 @@
 #include "CVar.h"
 
 #include "Render/EffectRegistry.h"
+#include "RHI/StatHistory.h"
 // Win32 文件对话框（编辑器 Open/Save 用）。
 // 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
 // WIN32_LEAN_AND_MEAN 必须在 windows.h 之前定义，NOMINMAX 防止 min/max 宏
@@ -533,6 +534,25 @@ void FirstApp::finalizeDiagnostics()
                       << " (" << gpuTimer.sampleCount() << " samples)\n";
     }
 #endif
+    // B7：曲线导出。历史是独立副本（GpuTimer::destroy 之后仍在），但放在这里
+    // 让两个 CSV 一起产出 —— 出问题时能一眼看出是「计时器少了」还是「曲线少了」。
+    if (!diagnosticsOptions.statsPlotCsvPath.empty())
+    {
+        const tiny::stats::History& history = tiny::stats::History::instance();
+        if (history.writeCsv(diagnosticsOptions.statsPlotCsvPath))
+        {
+            size_t frames = 0;
+            for (const tiny::stats::History::Series& series : history.series())
+                frames = frames > static_cast<size_t>(series.count) ? frames : static_cast<size_t>(series.count);
+            std::cout << "[Diag] stats_plot.csv written: " << diagnosticsOptions.statsPlotCsvPath
+                      << " (" << history.series().size() << " passes, " << frames << " frames)\n";
+        }
+        else
+        {
+            std::cout << "[Diag] stats_plot.csv skipped (no samples; --stats-plot-export 需要 --gpu-timing)\n";
+        }
+    }
+
     gpuTimer.destroy();
     screenshotCapture.destroy();
     renderDoc.destroy();

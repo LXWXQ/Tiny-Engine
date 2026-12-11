@@ -534,13 +534,14 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 按 Pass 的 GPU 时间曲线 |
-| 落点 | `src/Editor/panels/StatsPanel.cpp`、`StatRegistry` |
-| 数据通路 | 环形缓冲 240 帧，逐 Pass 折线 + 预算线 |
-| 验收判据 | 与 `--update-profile` 单帧读数误差 ≤ 0.2 ms |
-| 金标用例 | 随注册表自动生成 |
+| 落点 | `src/RHI/StatHistory.{h,cpp}`（240 帧环形缓冲）、`src/Editor/panels/StatsPanel.{h,cpp}`、`GpuTimer` 的 `sampleSink` |
+| 数据通路 | `GpuTimer::sampleSink(pass, ms, frame)` → `StatHistory::record` → 面板 `PlotLines` 折线 + 预算线（`GetWindowDrawList` 自绘）；环形缓冲 240 帧，逐 Pass 折线 + 预算线 |
+| 验收判据 | 与 `--update-profile` 单帧读数误差 ≤ 0.2 ms（实际改测 `gpu_timing.csv` 与 `stats_plot.csv` 逐点对拍，见「实测」） |
+| 金标用例 | 无（不是场景效果；走 `--stats-plot-selftest` 17 项 + `tools/StatsPlotCheck.ps1`，PreCommit 里是 `stats-plot` / `stats-plot-csv` 两步） |
 | 依赖 | B23 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成 |
+| 实测 | `--stats-plot-selftest` 17 项 0 失败；`StatsPlotCheck.ps1 -Frames 220`：15 个 Pass / 3300 个样本，与 `gpu_timing.csv` 键集完全相同，`max\|diff\| = 0.000004 ms`（阈值 0.2），8 s PASS；金标 `p5,p6,p8` 11/11 PASS、`mean_diff = 0.00`（纯 UI 无像素变化）；决策 193 |
 
 
 #### B22 资产缩略图与收藏
@@ -691,7 +692,7 @@ updated: 2026-12-09
 | B4 | W4 | 待开工 | — | — |
 | B6 | W4 | ✅ 已完成 | 决策 192 | 相机书签：`--bookmark/-save/-list` + 编辑器「视图 → 相机书签」，回放与 `--camera` 截图 `max_diff = 0` |
 | B8 | W4 | 待开工 | — | — |
-| B7 | W4 | 待开工 | — | — |
+| B7 | W4 | ✅ | 决策 193 | `--stats-plot-selftest` 17 项；`StatsPlotCheck.ps1` 逐点对拍 `max\|diff\|` 0.000004 ms；金标 11/11 PASS |
 | B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |
 | B24 | W4 | 待开工 | — | — |
 | G1 | W5 | 待开工 | — | — |
