@@ -3,6 +3,7 @@
 #include <json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,15 @@ std::string toJson(const EditorPreferences& prefs)
     root["version"] = 1;
     root["panels"] = panels;
     root["gizmoMode"] = prefs.gizmoMode;
+    // B4：吸附四件套单独一个对象，坐标系跟 gizmoMode 一起放顶层 ——
+    // 旧版本读到的文件没有这两个键，缺省值就是 Gizmo 的默认值，不会把人设置冲掉。
+    nlohmann::json snap;
+    snap["enabled"] = prefs.gizmoSnapEnabled;
+    snap["translate"] = prefs.gizmoSnapTranslate;
+    snap["rotateDegrees"] = prefs.gizmoSnapRotateDegrees;
+    snap["scale"] = prefs.gizmoSnapScale;
+    root["gizmoSnap"] = snap;
+    root["gizmoSpace"] = prefs.gizmoSpace;
     root["recentScenes"] = prefs.recentScenes;
     root["lastScenePath"] = prefs.lastScenePath;
     return root.dump(2);
@@ -67,6 +77,21 @@ bool fromJson(const std::string& text, EditorPreferences& out, std::string& erro
 
     if (const auto mode = root.find("gizmoMode"); mode != root.end() && mode->is_number_integer())
         out.gizmoMode = std::clamp(mode->get<int>(), 0, 2);
+    if (const auto space = root.find("gizmoSpace");
+        space != root.end() && space->is_number_integer())
+        out.gizmoSpace = std::clamp(space->get<int>(), 0, 1);
+    if (const auto snap = root.find("gizmoSnap"); snap != root.end() && snap->is_object())
+    {
+        // 步长夹到"人能用的范围"：小于 1e-3 等于不吸附（浮点抖动），
+        // 大于 10 米/90 度/10 倍就是误操作了（手滑打进去的 1000 会让吸附看起来像坏了）。
+        out.gizmoSnapEnabled = readBool(*snap, "enabled", out.gizmoSnapEnabled);
+        if (const auto it = snap->find("translate"); it != snap->end() && it->is_number())
+            out.gizmoSnapTranslate = std::clamp(it->get<float>(), 1e-3f, 10.0f);
+        if (const auto it = snap->find("rotateDegrees"); it != snap->end() && it->is_number())
+            out.gizmoSnapRotateDegrees = std::clamp(it->get<float>(), 1.0f, 90.0f);
+        if (const auto it = snap->find("scale"); it != snap->end() && it->is_number())
+            out.gizmoSnapScale = std::clamp(it->get<float>(), 1e-3f, 10.0f);
+    }
 
     if (const auto lastScene = root.find("lastScenePath");
         lastScene != root.end() && lastScene->is_string())
@@ -152,6 +177,12 @@ bool EditorPreferences::selfTest()
     EditorPreferences prefs;
     prefs.setPanelVisible("Console", false);
     prefs.gizmoMode = 2;
+    // B4：吸附 + 坐标系也要能过一遍 JSON 往返。
+    prefs.gizmoSnapEnabled = true;
+    prefs.gizmoSnapTranslate = 0.25f;
+    prefs.gizmoSnapRotateDegrees = 45.0f;
+    prefs.gizmoSnapScale = 0.2f;
+    prefs.gizmoSpace = 1;
     prefs.lastScenePath = "scenes/current.scene.json";
     prefs.pushRecent("a.scene.json");
     prefs.pushRecent("b.scene.json");
@@ -166,6 +197,11 @@ bool EditorPreferences::selfTest()
     }
     if (loaded.panelVisible("Console") || !loaded.panelVisible("Inspector") ||
         loaded.gizmoMode != 2 || loaded.lastScenePath != "scenes/current.scene.json" ||
+        !loaded.gizmoSnapEnabled ||
+        std::abs(loaded.gizmoSnapTranslate - 0.25f) > 1e-6f ||
+        std::abs(loaded.gizmoSnapRotateDegrees - 45.0f) > 1e-6f ||
+        std::abs(loaded.gizmoSnapScale - 0.2f) > 1e-6f ||
+        loaded.gizmoSpace != 1 ||
         loaded.recentScenes.size() != 2 ||
         loaded.recentScenes[0] != "a.scene.json")
     {
@@ -182,6 +218,27 @@ bool EditorPreferences::selfTest()
         return false;
     }
 
+    // B4：手改坏的吸附步长必须被夹住，而不是让吸附变成"永远吸到 0"或"永不吸附"。
+    {
+        EditorPreferences clamped;
+        if (!fromJson(R"({"gizmoSnap":{"translate":0.0,"rotateDegrees":1000.0,"scale":-5.0},)"
+                      R"("gizmoSpace":7})", clamped, error))
+        {
+            std::cerr << "[Editor] preferences selfTest FAIL: clamp fixture rejected: " << error
+                      << std::endl;
+            return false;
+        }
+        if (clamped.gizmoSnapTranslate < 1e-3f || clamped.gizmoSnapRotateDegrees > 90.0f ||
+            clamped.gizmoSnapScale < 1e-3f || clamped.gizmoSpace != 1)
+        {
+            std::cerr << "[Editor] preferences selfTest FAIL: gizmo fields not clamped ("
+                      << clamped.gizmoSnapTranslate << " / " << clamped.gizmoSnapRotateDegrees
+                      << " / " << clamped.gizmoSnapScale << " / " << clamped.gizmoSpace << ")"
+                      << std::endl;
+            return false;
+        }
+    }
+
     // 坏文件不能让编辑器起不来：解析失败只返回 false 并给说明。
     EditorPreferences broken;
     if (fromJson("{ not json", broken, error) || error.empty())
@@ -190,7 +247,8 @@ bool EditorPreferences::selfTest()
         return false;
     }
 
-    std::cout << "[Editor] preferences selfTest PASS | round trip + recent dedupe/cap + broken json" << std::endl;
+    std::cout << "[Editor] preferences selfTest PASS | round trip + recent dedupe/cap + broken json"
+              << " + gizmo snap/space clamp" << std::endl;
     return true;
 }
 

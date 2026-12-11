@@ -492,13 +492,14 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 吸附（网格/15°）、世界/局部、多选 |
-| 落点 | `src/Editor/Gizmo.cpp`、`ViewportPanel.cpp` |
-| 数据通路 | 吸附值进 `EditorPreferences`；多选走 CompositeCommand |
+| 落点 | `src/Editor/Gizmo.{h,cpp}`（`GizmoSpace` + `applyRotationDelta` + `usesWorldAxes`）、`src/Editor/EditorLayer.cpp`（工具栏/状态栏/偏好读写）、`src/Editor/EditorPreferences.{h,cpp}` |
+| 数据通路 | 吸附值进 `EditorPreferences`（`gizmoSnap` 对象 + `gizmoSpace`，读盘夹取）；多选走 CompositeCommand（E2 已完成） |
 | 验收判据 | 多选旋转后每实体朝向一致；撤销一次全退 |
-| 金标用例 | 随注册表自动生成 |
+| 金标用例 | 无（不是场景效果；走 `Gizmo::selfTest` 的世界/局部顺序与 3 实体一致性用例 + `EditorPreferences::selfTest` 的往返/夹取用例，PreCommit 的 `selftest` 一步覆盖） |
 | 依赖 | 无 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成 |
+| 实测 | `--selftest 30`：`[Gizmo] space selfTest PASS \| world/local order + 3-entity consistency`、`[Gizmo] snap selfTest PASS`、`[Editor] preferences selfTest PASS ... + gizmo snap/space clamp`；多选命令侧新增朝向断言（apply 后朝向 = pose 目标、undo 一次后回到旧朝向）；金标 `p5,p6,p8` 11/11 PASS（UI 无像素变化）；决策 194 |
 
 
 #### B6 相机书签
@@ -689,7 +690,7 @@ updated: 2026-12-09
 | B15 | W4 | 待开工 | — | — |
 | B17 | W4 | 待开工 | — | — |
 | B18 | W4 | 待开工 | — | — |
-| B4 | W4 | 待开工 | — | — |
+| B4 | W4 | ✅ | 决策 194 | 世界/局部开关 + 吸附值/坐标系持久化；`Gizmo::selfTest` 顺序与 3 实体朝向一致；金标 11/11 |
 | B6 | W4 | ✅ 已完成 | 决策 192 | 相机书签：`--bookmark/-save/-list` + 编辑器「视图 → 相机书签」，回放与 `--camera` 截图 `max_diff = 0` |
 | B8 | W4 | 待开工 | — | — |
 | B7 | W4 | ✅ | 决策 193 | `--stats-plot-selftest` 17 项；`StatsPlotCheck.ps1` 逐点对拍 `max\|diff\|` 0.000004 ms；金标 11/11 PASS |

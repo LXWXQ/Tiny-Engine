@@ -26,6 +26,14 @@ struct EditorPreferences
     std::map<std::string, bool> panelVisibility;   // 面板名 -> 可见；缺失按 true 处理
     int gizmoMode = 0;                             // 0=Translate 1=Rotate 2=Scale，与 GizmoMode 枚举顺序一致
 
+    // B4：变换工装偏好。吸附值和坐标系都是"用户习惯"，重开编辑器必须还在 ——
+    // 否则每次启动都得重新勾吸附、重新调步长，工装就白做了。
+    bool gizmoSnapEnabled = false;
+    float gizmoSnapTranslate = 0.5f;
+    float gizmoSnapRotateDegrees = 15.0f;
+    float gizmoSnapScale = 0.1f;
+    int gizmoSpace = 0;                            // 0=World 1=Local，与 GizmoSpace 枚举顺序一致
+
     std::vector<std::string> recentScenes;         // 队首最新
     static constexpr size_t kMaxRecentScenes = 8;
 

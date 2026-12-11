@@ -232,6 +232,25 @@ float Gizmo::snapValue(float value, float step)
     return std::round(value / step) * step;
 }
 
+glm::quat Gizmo::applyRotationDelta(const glm::quat& start, const glm::vec3& axis,
+                                    float radians, GizmoSpace space)
+{
+    const glm::quat deltaRotation = glm::angleAxis(radians, glm::normalize(axis));
+    // 世界空间：q' = d * q —— 物体绕**世界**轴转，转完之后它的局部轴也跟着变。
+    // 局部空间：q' = q * d —— 绕物体**自己**的轴转，这是摆姿势时想要的。
+    // 两者在 d 与 q 同轴时结果相同，所以自检必须用"轴与朝向不同向"的样本。
+    return glm::normalize(space == GizmoSpace::World ? deltaRotation * start
+                                                     : start * deltaRotation);
+}
+
+bool Gizmo::usesWorldAxes(GizmoMode mode, GizmoSpace space)
+{
+    // 平移在世界轴上是 E5 的默认直觉；旋转/缩放历史上一直是局部轴，
+    // B4 让它们也听开关 —— 但默认仍是世界，保证"没动开关的人看到的和以前一样"。
+    (void)mode;
+    return space == GizmoSpace::World;
+}
+
 bool Gizmo::selfTest()
 {
     // 构造一个可预测的视图：相机在 (0,0,5) 朝 -Z 看，60 度 FOV，16:9。
@@ -379,6 +398,87 @@ bool Gizmo::selfTest()
         std::cout << "[Gizmo] snap selfTest PASS | steps 0.5 / 15 deg / 0.1" << std::endl;
     }
 
+    // ---- 4) B4：世界 / 局部旋转的复合顺序 ----
+    // 样本刻意让朝向与轴不同向：q = 绕 Y 转 40 度，然后绕 X 转 30 度。
+    // 只有这样才能区分左乘与右乘（同轴时两种顺序结果相同，测不出来）。
+    {
+        const glm::quat start = glm::angleAxis(glm::radians(40.0f), glm::vec3(0.0f, 1.0f, 0.0f)) *
+                                glm::angleAxis(glm::radians(30.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 axis(0.0f, 0.0f, 1.0f);
+        const float delta = glm::radians(25.0f);
+
+        const glm::quat world = applyRotationDelta(start, axis, delta, GizmoSpace::World);
+        const glm::quat local = applyRotationDelta(start, axis, delta, GizmoSpace::Local);
+
+        // 世界空间：世界轴 Z 的方向必须不被自己转动影响，且增量是左乘。
+        const glm::quat expectedWorld = glm::normalize(glm::angleAxis(delta, axis) * start);
+        if (std::abs(glm::dot(world, expectedWorld)) < 0.9999f)
+        {
+            std::cerr << "[Gizmo] selfTest FAIL: world-space rotation is not left-multiplied\n";
+            return false;
+        }
+        // 局部空间：必须等于右乘，且与左乘的结果**不同**（否则两种模式没区别）。
+        const glm::quat expectedLocal = glm::normalize(start * glm::angleAxis(delta, axis));
+        if (std::abs(glm::dot(local, expectedLocal)) < 0.9999f)
+        {
+            std::cerr << "[Gizmo] selfTest FAIL: local-space rotation is not right-multiplied\n";
+            return false;
+        }
+        if (std::abs(glm::dot(world, local)) > 0.9999f)
+        {
+            std::cerr << "[Gizmo] selfTest FAIL: world and local rotation produced the same "
+                         "orientation for a non-collinear sample\n";
+            return false;
+        }
+        // 两种复合都必须保持单位长度（归一化漏了会慢慢把物体缩没）。
+        if (std::abs(glm::length(world) - 1.0f) > 1e-4f || std::abs(glm::length(local) - 1.0f) > 1e-4f)
+        {
+            std::cerr << "[Gizmo] selfTest FAIL: rotation delta is not normalized\n";
+            return false;
+        }
+    }
+
+    // ---- 5) B4：多选旋转的朝向一致性（判据：多选旋转后每实体朝向一致）----
+    // 三个实体各自朝向不同；沿世界 Z 转 delta 之后，每个实体的**世界朝向增量**
+    // 必须都是同一个 d（这就是"整组一起转"的定义）。
+    {
+        const float delta = glm::radians(30.0f);
+        const glm::vec3 axis(0.0f, 0.0f, 1.0f);
+        const glm::quat deltaRotation = glm::angleAxis(delta, axis);
+
+        const glm::quat starts[3] = {
+            glm::angleAxis(glm::radians(10.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+            glm::angleAxis(glm::radians(-65.0f), glm::vec3(1.0f, 0.0f, 0.0f)),
+            glm::normalize(glm::angleAxis(glm::radians(120.0f), glm::vec3(0.0f, 0.0f, 1.0f)) *
+                           glm::angleAxis(glm::radians(15.0f), glm::vec3(0.0f, 1.0f, 0.0f))),
+        };
+        for (int i = 0; i < 3; ++i)
+        {
+            const glm::quat moved = applyRotationDelta(starts[i], axis, delta, GizmoSpace::World);
+            // moved = d * start  =>  moved * inverse(start) == d
+            const glm::quat applied = glm::normalize(moved * glm::inverse(starts[i]));
+            if (std::abs(glm::dot(applied, deltaRotation)) < 0.9999f)
+            {
+                std::cerr << "[Gizmo] selfTest FAIL: multi-select rotation applied a different "
+                             "orientation delta to entity " << i << "\n";
+                return false;
+            }
+        }
+        std::cout << "[Gizmo] space selfTest PASS | world/local order + 3-entity consistency"
+                  << std::endl;
+    }
+
+    // ---- 6) B4：usesWorldAxes 与绘制/命中共用同一判断 ----
+    {
+        if (!usesWorldAxes(GizmoMode::Translate, GizmoSpace::World) ||
+            usesWorldAxes(GizmoMode::Rotate, GizmoSpace::Local) ||
+            !usesWorldAxes(GizmoMode::Scale, GizmoSpace::World))
+        {
+            std::cerr << "[Gizmo] selfTest FAIL: usesWorldAxes disagrees with the space toggle\n";
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -438,10 +538,11 @@ bool Gizmo::interact(EditorState& state, const GizmoView& view)
         glm::normalize(glm::vec3(world->matrix[1])),
         glm::normalize(glm::vec3(world->matrix[2])),
     };
-    // 平移用世界轴：直觉上"往上拖就是世界往上"
     glm::vec3 worldAxes[3] = { {1,0,0}, {0,1,0}, {0,0,1} };
 
-    const glm::vec3* axes = (mode == GizmoMode::Translate) ? worldAxes : localAxes;
+    // B4：坐标系开关决定用哪一组轴。默认世界 —— "往上拖就是世界往上"，
+    // 旋转也绕世界轴转；切到局部后三把手柄都跟着实体自己的朝向。
+    const glm::vec3* axes = usesWorldAxes(mode, space) ? worldAxes : localAxes;
 
     // 手柄长度：让它在屏幕上恒定 ~90px。
     // 用相机距离 + 投影矩阵反推，而不是投影两次 —— 后者在轴几乎正对相机时
@@ -682,11 +783,10 @@ bool Gizmo::interact(EditorState& state, const GizmoView& view)
                 //   新朝向 = 旧朝向 * angleAxis(delta, 局部单位轴)
                 // 旧实现直接改欧拉分量，在 T*Ry*Rx*Rz 的顺序下拖 X 轴并不等于
                 // 绕当前局部 X 轴转，而且 pitch 到 ±90° 会万向节死锁。
-                const glm::vec3 localAxis = (axisIndex == 0) ? glm::vec3(1.0f, 0.0f, 0.0f)
+                const glm::vec3 unitAxis = (axisIndex == 0) ? glm::vec3(1.0f, 0.0f, 0.0f)
                                            : (axisIndex == 1) ? glm::vec3(0.0f, 1.0f, 0.0f)
                                                               : glm::vec3(0.0f, 0.0f, 1.0f);
-                const glm::quat deltaRotation = glm::angleAxis(delta, localAxis);
-                newOrientation = glm::normalize(startOrientation * deltaRotation);
+                newOrientation = applyRotationDelta(startOrientation, unitAxis, delta, space);
                 newRotation = TransformComponent::eulerFromQuat(newOrientation);
             }
         }

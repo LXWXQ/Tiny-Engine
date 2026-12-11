@@ -41,6 +41,18 @@ enum class GizmoMode
     Scale
 };
 
+// B4：坐标系。三把手柄都按这个开关选轴：
+//   * World：手柄画在世界轴上；绕轴旋转时四元数是「增量 x 起始」（左乘）；
+//   * Local：手柄画在实体自己的轴上；旋转是「起始 x 增量」（右乘，E5 以来的行为）。
+//
+// 为什么平移也要跟着开关走：E5 只给了世界轴平移，用户摆"斜放的柜子"时
+// 想沿着自己的面拖，没有局部轴就只能靠旋转手柄凑 —— 这是 B4 要补的那一半。
+enum class GizmoSpace
+{
+    World,
+    Local
+};
+
 // 视口投影所需的只读视图信息。由 ViewportPanel 每帧填好。
 struct GizmoView
 {
@@ -66,6 +78,11 @@ public:
     float snapRotateDegrees = 15.0f;
     float snapScale = 0.1f;
 
+    // B4：世界 / 局部坐标。默认世界 —— 平移画世界轴是这个项目一贯的直觉。
+    // 这三个字段（space + 吸附四件套）都会被 EditorPreferences 持久化，
+    // 否则每次重开编辑器都要重新点一遍。
+    GizmoSpace space = GizmoSpace::World;
+
     // 处理命中测试与拖拽（会修改 transform 并立刻刷新世界变换）。
     // 返回 true 表示这一帧"鼠标交互被手柄吃掉"（调用方不应再去做点选）。
     //
@@ -88,6 +105,16 @@ public:
 
     // 按步长吸附到最近的倍数；step <= 0 表示该模式不吸附（原样返回）。
     static float snapValue(float value, float step);
+
+    // B4：把「绕 axis 转 radians」复合到起始朝向上 —— 世界空间左乘、局部空间右乘。
+    // 顺序写反的表现是"多选旋转后每个物体各朝一个方向歪"，而且不会报任何错，
+    // 所以这里做成静态纯函数，让自检能直接钉住两种顺序的结果。
+    static glm::quat applyRotationDelta(const glm::quat& start, const glm::vec3& axis,
+                                        float radians, GizmoSpace space);
+
+    // B4：给定手柄模式与坐标系，是否用世界轴。（纯函数，自检 + 绘制/命中都用它，
+    // 免得"画的是世界轴、算的是局部轴"这种不一致。）
+    static bool usesWorldAxes(GizmoMode mode, GizmoSpace space);
 
 private:
     enum class Axis { None, X, Y, Z };

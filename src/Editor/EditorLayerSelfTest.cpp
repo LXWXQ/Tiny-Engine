@@ -549,11 +549,27 @@ bool EditorLayer::selfTest()
             return false;
         }
 
+        // B4 判据：多选旋转后每实体朝向一致 —— 这里钉住"命令把 pose 里的朝向原样写下去"，
+        // 朝向本身的复合顺序由 Gizmo::selfTest 的 3 实体用例负责。
+        if (std::abs(glm::dot(transformA->getOrientation(), poseA.newOrientation)) < 0.9999f ||
+            std::abs(glm::dot(transformB->getOrientation(), poseB.newOrientation)) < 0.9999f)
+        {
+            std::cerr << "[Editor] selfTest FAIL: batch transform did not apply orientations" << std::endl;
+            return false;
+        }
+
         moveStack.undo();
         if (glm::distance(transformA->getTranslation(), glm::vec3(0.0f)) > 1e-4f ||
             glm::distance(transformB->getTranslation(), glm::vec3(5.0f)) > 1e-4f)
         {
             std::cerr << "[Editor] selfTest FAIL: batch transform undo did not restore poses" << std::endl;
+            return false;
+        }
+        // 「撤销一次全退」也要退朝向，不然多选旋转撤销后物体朝向会留在转过的状态。
+        if (std::abs(glm::dot(transformA->getOrientation(), poseA.oldOrientation)) < 0.9999f ||
+            std::abs(glm::dot(transformB->getOrientation(), poseB.oldOrientation)) < 0.9999f)
+        {
+            std::cerr << "[Editor] selfTest FAIL: batch transform undo did not restore orientations" << std::endl;
             return false;
         }
 

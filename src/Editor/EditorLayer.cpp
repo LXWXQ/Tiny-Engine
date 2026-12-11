@@ -841,6 +841,19 @@ void EditorLayer::drawToolbar()
         if (barToggle("缩放", state.gizmo.mode == GizmoMode::Scale, "R：缩放手柄"))
             state.gizmo.mode = GizmoMode::Scale;
 
+        // ---- B4：坐标系 ----
+        // 两个按钮而不是一个 ComboBox：只可能有两态，按钮能一眼看出当前是哪个，
+        // 也少一次点击（工具条上的东西按"高频"排序）。
+        if (barToggle("世界", state.gizmo.space == GizmoSpace::World,
+                      "世界坐标：手柄画在世界轴上，旋转绕世界轴"))
+            state.gizmo.space = GizmoSpace::World;
+        if (barToggle("局部", state.gizmo.space == GizmoSpace::Local,
+                      "局部坐标：手柄跟着物体自己的朝向，摆姿势时更好用"))
+            state.gizmo.space = GizmoSpace::Local;
+        ImGui::SameLine();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+
         // ---- 吸附 ----
         ImGui::Checkbox("吸附", &state.gizmo.snapEnabled);
         if (ImGui::IsItemHovered())
@@ -1074,7 +1087,8 @@ void EditorLayer::drawStatusBar()
             else
                 ImGui::Text("%zu 个对象选中", selected);
             ImGui::SameLine();
-            ImGui::TextDisabled("· %s · 吸附 %s", gizmoModeLabel(state.gizmo.mode),
+            ImGui::TextDisabled("· %s · %s · 吸附 %s", gizmoModeLabel(state.gizmo.mode),
+                                state.gizmo.space == GizmoSpace::World ? "世界" : "局部",
                                 state.gizmo.snapEnabled ? "开" : "关（按住 Shift 临时开）");
         }
 
@@ -1548,6 +1562,13 @@ void EditorLayer::applyPreferences()
     default: state.gizmo.mode = GizmoMode::Translate; break;
     }
 
+    // B4：吸附 + 坐标系。读不到文件时 preferences 里就是默认值，等于没动过。
+    state.gizmo.space = (preferences.gizmoSpace == 1) ? GizmoSpace::Local : GizmoSpace::World;
+    state.gizmo.snapEnabled = preferences.gizmoSnapEnabled;
+    state.gizmo.snapTranslate = preferences.gizmoSnapTranslate;
+    state.gizmo.snapRotateDegrees = preferences.gizmoSnapRotateDegrees;
+    state.gizmo.snapScale = preferences.gizmoSnapScale;
+
     state.recentScenes = preferences.recentScenes;
 }
 
@@ -1573,6 +1594,31 @@ void EditorLayer::syncPreferencesFromState()
         preferences.gizmoMode = mode;
         changed = true;
     }
+
+    // B4：坐标系 / 吸附。浮点用"肉眼可辨"的比较阈值 —— 拖一下步长输入框就会
+    // 每帧产生末位抖动，用 != 比会让偏好文件每一帧都变脏、反复写盘。
+    const int space = static_cast<int>(state.gizmo.space);
+    if (preferences.gizmoSpace != space)
+    {
+        preferences.gizmoSpace = space;
+        changed = true;
+    }
+    if (preferences.gizmoSnapEnabled != state.gizmo.snapEnabled)
+    {
+        preferences.gizmoSnapEnabled = state.gizmo.snapEnabled;
+        changed = true;
+    }
+    const auto syncFloat = [&changed](float& target, float value)
+    {
+        if (std::abs(target - value) > 1e-4f)
+        {
+            target = value;
+            changed = true;
+        }
+    };
+    syncFloat(preferences.gizmoSnapTranslate, state.gizmo.snapTranslate);
+    syncFloat(preferences.gizmoSnapRotateDegrees, state.gizmo.snapRotateDegrees);
+    syncFloat(preferences.gizmoSnapScale, state.gizmo.snapScale);
 
     if (preferences.lastScenePath != state.documentPath)
     {
