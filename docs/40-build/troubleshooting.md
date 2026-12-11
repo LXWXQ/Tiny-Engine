@@ -383,3 +383,17 @@ $frames = @($timing | ForEach-Object { [int]$_.frame } | Sort-Object -Unique)   
 **顺带记两条本机事实**：
 1. `& .\tools\xxx.ps1` 直接点跑会静默失败（退出码 1、无输出，执行策略拦截）；一律用 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\xxx.ps1`。
 2. 用 here-string + `[IO.File]::WriteAllText` 一条命令写超过约 7 KB 会静默失败（写不进去，也不报错，下一次运行看到的是旧文件）—— 生成大脚本要拆成多条命令。
+
+### 4.19 地形笔刷（B17）：差分收集的三个坑
+
+**现象一：画完等于没画。** `[Editor] selfTestWithScene FAIL: B17 stroke 4 produced no command` —— 前四种笔刷都有记录，只有 Paint 没有。
+
+原因：`collectPaintDelta` 被嵌在 `collectSculptDelta` 的 `if` 里面。Paint 不改高度，`collectSculptDelta` 返回 false，于是 paint 差分一条都不收。修法：两份差分各自收集，互不嵌套。
+
+**现象二：`heightfield paint count mismatch`。** 第一次落笔时 `before` 的 `paint` 是空的（从来没画过），而校验要求 `paint.size() == width * height`，直接返回 false。修法：把空 `paint` 等价成「全 0」——空的时候按 0 参与逐格比较，`after` 也为空就直接返回「无差分」。
+
+**现象三：`terrain redo did not reuse snapshots`。** 加了 B17 自检之后，原本通过的 `CreateTerrainCommand` 撤销/重做断言挂了：它要求重做后模型指针与 `revision` 原样复用，而在同一块地形上做任何雕刻/上色都会重建模型、顶 `revision`，把这条断言撞坏。
+
+修法不是在断言上打补丁，而是让 B17 自检用**自己的地形**：`scene.createTerrainEntity(config, "B17 brush terrain", (0, 0, -200))`，跑完 5 笔 + 全撤全重做，再 `destroyEntity` 收掉，别把多出来的实体/网格留给后面的计数断言。
+
+**顺带一条**：`smoothstep` 让 Smooth 在中段比 Linear 更"鼓"（归一化距离 0.25 即 `t = 0.75` 时 Smooth = 0.84 > Linear = 0.75），所以 falloff 的单调断言要写 `Constant > Smooth > Linear > Sharp`，按直觉写 `Linear > Smooth` 会自己绊自己。

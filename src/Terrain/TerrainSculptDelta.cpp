@@ -67,6 +67,41 @@ bool collectSculptDelta(const HeightField& before, const HeightField& after,
     return true;
 }
 
+bool collectPaintDelta(const HeightField& before, const HeightField& after,
+                       TerrainSculptDelta& out, std::string& errorMessage)
+{
+    out.indices.clear();
+    out.paint.clear();
+    errorMessage.clear();
+
+    if (before.width != after.width || before.height != after.height)
+    {
+        errorMessage = "heightfield size mismatch";
+        return false;
+    }
+    const std::size_t expected = static_cast<std::size_t>(before.width) * before.height;
+    // 空 paint 等价于「一格都没画」。第一次落笔时 before 一定是空的（没有掩码），
+    // 这里按 0 处理，否则尺寸校验会直接失败，纯 Paint 笔画一条记录都写不进去。
+    if ((!before.paint.empty() && before.paint.size() != expected) ||
+        (!after.paint.empty() && after.paint.size() != expected))
+    {
+        errorMessage = "heightfield paint count mismatch";
+        return false;
+    }
+    if (after.paint.empty())
+        return true;
+
+    for (std::size_t i = 0; i < expected; ++i)
+    {
+        const float beforePaint = before.paint.empty() ? 0.0f : before.paint[i];
+        if (beforePaint == after.paint[i])
+            continue;
+        out.indices.push_back(static_cast<uint32_t>(i));
+        out.paint.push_back(after.paint[i]);
+    }
+    return true;
+}
+
 bool applySculptDelta(HeightField& field, const TerrainSculptDelta& delta,
                       std::string& errorMessage)
 {

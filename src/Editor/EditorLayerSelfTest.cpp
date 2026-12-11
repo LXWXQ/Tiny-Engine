@@ -957,6 +957,131 @@ bool EditorLayer::selfTestWithScene()
             return false;
         }
 
+        // ---- B17：五种笔刷各一条操作记录，撤销全部可逆 ----
+        // 用一块独立地形跑笔画：上面那条 CreateTerrainCommand 的撤销/重做断言
+        // 要求复用模型指针与 revision，任何后加的地形编辑都会把它撞坏。
+        {
+            EditorState& editorState = state;
+            Scene& brushScene = *state.services.scene;
+            const entt::entity brushEntity = brushScene.createTerrainEntity(
+                config, std::string("B17 brush terrain"), glm::vec3(0.0f, 0.0f, -200.0f));
+            brushScene.waitForTerrainGeneration();
+            Scene::TerrainEditSnapshot original;
+            if (brushEntity == entt::null ||
+                !brushScene.getRegistry().any_of<TerrainComponent>(brushEntity) ||
+                !brushScene.captureTerrainEdits(brushEntity, original))
+            {
+                std::cerr << "[Editor] selfTestWithScene FAIL: B17 capture original\n";
+                return false;
+            }
+
+            const terrain::TerrainBrushMode brushModes[5] = {
+                terrain::TerrainBrushMode::Raise,
+                terrain::TerrainBrushMode::Lower,
+                terrain::TerrainBrushMode::Smooth,
+                terrain::TerrainBrushMode::Flatten,
+                terrain::TerrainBrushMode::Paint
+            };
+            const terrain::TerrainBrushFalloff brushFalloffs[5] = {
+                terrain::TerrainBrushFalloff::Smooth,
+                terrain::TerrainBrushFalloff::Linear,
+                terrain::TerrainBrushFalloff::Sharp,
+                terrain::TerrainBrushFalloff::Constant,
+                terrain::TerrainBrushFalloff::Smooth
+            };
+
+            std::vector<Scene::TerrainEditSnapshot> afterStrokes;
+            for (int strokeIndex = 0; strokeIndex < 5; ++strokeIndex)
+            {
+                editor::TerrainBrushStroke stroke;
+                if (!stroke.begin(brushScene))
+                {
+                    std::cerr << "[Editor] selfTestWithScene FAIL: B17 stroke did not begin\n";
+                    return false;
+                }
+
+                terrain::TerrainBrushSettings brush;
+                brush.center = glm::vec3(0.0f, 0.0f, -200.0f);
+                brush.radius = 6.0f;
+                brush.strength = (brushModes[strokeIndex] == terrain::TerrainBrushMode::Smooth ||
+                                  brushModes[strokeIndex] == terrain::TerrainBrushMode::Flatten)
+                    ? 0.7f : 3.0f;
+                brush.paintAmount = 0.8f;
+                brush.mode = brushModes[strokeIndex];
+                brush.falloff = brushFalloffs[strokeIndex];
+
+                Scene::TerrainSculptResult result;
+                std::string errorMessage;
+                if (!stroke.apply(brushScene, brush, result, errorMessage) ||
+                    result.modifiedVertices == 0u)
+                {
+                    std::cerr << "[Editor] selfTestWithScene FAIL: B17 stroke "
+                              << strokeIndex << " applied nothing (" << errorMessage << ")\n";
+                    return false;
+                }
+
+                std::unique_ptr<Command> command = stroke.end(brushScene);
+                if (!command)
+                {
+                    std::cerr << "[Editor] selfTestWithScene FAIL: B17 stroke "
+                              << strokeIndex << " produced no command\n";
+                    return false;
+                }
+                editorState.commands.execute(std::move(command));
+
+                Scene::TerrainEditSnapshot after;
+                if (!brushScene.captureTerrainEdits(brushEntity, after))
+                {
+                    std::cerr << "[Editor] selfTestWithScene FAIL: B17 capture after\n";
+                    return false;
+                }
+                afterStrokes.push_back(std::move(after));
+            }
+
+            // 撤 5 次必须精确回到落笔前：多一条记录会留有高度，少一条会多退。
+            for (int undoIndex = 0; undoIndex < 5; ++undoIndex)
+            {
+                if (!editorState.commands.canUndo())
+                {
+                    std::cerr << "[Editor] selfTestWithScene FAIL: B17 undo stack ran dry at "
+                              << undoIndex << "\n";
+                    return false;
+                }
+                editorState.commands.undo();
+            }
+            Scene::TerrainEditSnapshot restored;
+            brushScene.captureTerrainEdits(brushEntity, restored);
+            if (!(restored == original))
+            {
+                std::cerr << "[Editor] selfTestWithScene FAIL: B17 undo did not restore heights/paint"
+                          << " | heights=" << restored.heights.size()
+                          << "/" << original.heights.size()
+                          << " paint=" << restored.paint.size()
+                          << "/" << original.paint.size() << "\n";
+                return false;
+            }
+
+            for (int redoIndex = 0; redoIndex < 5; ++redoIndex)
+                editorState.commands.redo();
+            Scene::TerrainEditSnapshot redone;
+            brushScene.captureTerrainEdits(brushEntity, redone);
+            if (!(redone == afterStrokes.back()))
+            {
+                std::cerr << "[Editor] selfTestWithScene FAIL: B17 redo did not reach the last stroke\n";
+                return false;
+            }
+            for (int undoIndex = 0; undoIndex < 5; ++undoIndex)
+                editorState.commands.undo();
+
+            std::cout << "[Editor] terrain brush B17 PASS | strokes=5 records=5"
+                      << " heights=" << original.heights.size()
+                      << " paint=" << afterStrokes.back().paint.size() << "\n";
+
+            // 收掉测试地形，别把多出来的实体/网格留给后面的计数断言。
+            brushScene.destroyEntity(brushEntity);
+            brushScene.waitForTerrainGeneration();
+        }
+
         const terrain::HeightField& collisionField = *terrainComp->cpuHeightField;
         const float expectedCenterHeight = collisionField.worldHeightAt(0.0f, 0.0f);
         float localHeight = 0.0f;

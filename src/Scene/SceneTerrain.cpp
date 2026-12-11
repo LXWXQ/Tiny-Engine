@@ -60,8 +60,11 @@ bool Scene::buildTerrainModelFromHeightField(
         return false;
     }
 
+    // B17：paint 掩码只有 CPU 顶点色通路读得到，画过材质的地形强制走 CPU 建网格，
+    // 否则笔刷在画面上看不到任何变化。
     const bool gpuMeshEligible = terrainGpuMeshBuilder &&
-        terrainGpuMeshBuilder->supports(config);
+        terrainGpuMeshBuilder->supports(config) &&
+        !(heightField && heightField->hasPaint());
     if (gpuMeshEligible)
     {
         TerrainGpuMeshBuildResult gpuMesh;
@@ -966,6 +969,107 @@ bool Scene::regenerateTerrain(entt::entity entity, std::string& errorMessage)
     return true;
 }
 
+bool Scene::captureTerrainEdits(entt::entity entity, TerrainEditSnapshot& out) const
+{
+    out = {};
+    const TerrainComponent* terrain = registry.try_get<TerrainComponent>(entity);
+    if (!terrain)
+        return false;
+    out.heights = terrain->sculptEdits;
+    out.paint = terrain->paintEdits;
+    return true;
+}
+
+bool Scene::restoreTerrainEdits(entt::entity entity,
+                                const TerrainEditSnapshot& snapshot,
+                                std::string& errorMessage)
+{
+    errorMessage.clear();
+    TerrainComponent* terrain = registry.try_get<TerrainComponent>(entity);
+    if (!registry.valid(entity) || !terrain || !terrain->cpuHeightField)
+    {
+        errorMessage = "terrain entity has no heightfield to restore";
+        return false;
+    }
+
+    auto nextHeightField = std::make_shared<terrain::HeightField>(*terrain->cpuHeightField);
+    const std::size_t cellCount = static_cast<std::size_t>(nextHeightField->width) *
+        static_cast<std::size_t>(nextHeightField->height);
+
+    for (const auto& [index, height] : snapshot.heights)
+    {
+        if (index >= cellCount || !std::isfinite(height))
+        {
+            errorMessage = "terrain height snapshot is invalid";
+            return false;
+        }
+        nextHeightField->heights[index] = std::clamp(height, 0.0f, 1.0f);
+    }
+
+    nextHeightField->paint.assign(cellCount, 0.0f);
+    bool anyPaint = false;
+    for (const auto& [index, weight] : snapshot.paint)
+    {
+        if (index >= cellCount || !std::isfinite(weight))
+        {
+            errorMessage = "terrain paint snapshot is invalid";
+            return false;
+        }
+        const float clamped = std::clamp(weight, 0.0f, 1.0f);
+        nextHeightField->paint[index] = clamped;
+        anyPaint = anyPaint || clamped > 0.0f;
+    }
+    if (!anyPaint)
+        nextHeightField->paint.clear();
+    nextHeightField->refreshMinMax();
+
+    std::shared_ptr<Model> model;
+    uint32_t vertexCount = 0;
+    uint32_t indexCount = 0;
+    double generationMs = 0.0;
+    bool meshGeneratedOnGpu = false;
+    std::string buildError;
+    if (!buildTerrainModelFromHeightField(terrain->config, nextHeightField, model,
+                                          vertexCount, indexCount, generationMs,
+                                          buildError, &meshGeneratedOnGpu) || !model)
+    {
+        errorMessage = buildError.empty()
+            ? std::string("terrain rebuild failed")
+            : buildError;
+        return false;
+    }
+
+    std::shared_ptr<Model> previousModel;
+    if (const auto* previousMesh = registry.try_get<MeshComponent>(entity))
+        previousModel = previousMesh->model;
+
+    terrain->revision += 1u;
+    terrain->vertexCount = vertexCount;
+    terrain->indexCount = indexCount;
+    terrain->lastGenerationMs = generationMs;
+    terrain->lastError.clear();
+    terrain->generated = true;
+    terrain->meshGeneratedOnGpu = meshGeneratedOnGpu;
+    terrain->generationBackend = meshGeneratedOnGpu
+        ? "GPU mesh (restored)" : "CPU fallback (restored paint)";
+    terrain->cpuHeightField = nextHeightField;
+    terrain->sculptEdits = snapshot.heights;
+    terrain->paintEdits = snapshot.paint;
+
+    registry.emplace_or_replace<MeshComponent>(entity, MeshComponent{ model });
+    retireModel(previousModel);
+
+    RenderTagComponent* tag = registry.try_get<RenderTagComponent>(entity);
+    if (!tag)
+        tag = &registry.emplace<RenderTagComponent>(entity);
+    tag->isTerrain = true;
+    setModelBounds(registry, entity, model, &dirtySpatialEntities);
+    attachDirtyTracking(entity);
+    refreshTransformsAndVisibility();
+    errorMessage.clear();
+    return true;
+}
+
 bool Scene::sculptTerrain(const terrain::TerrainBrushSettings& brush,
                           TerrainSculptResult& outResult,
                           std::string& errorMessage)
@@ -1109,7 +1213,19 @@ bool Scene::sculptTerrain(const terrain::TerrainBrushSettings& brush,
                                             brushDelta, deltaError))
             {
                 for (std::size_t edit = 0; edit < brushDelta.indices.size(); ++edit)
-                    terrain->sculptEdits[brushDelta.indices[edit]] = brushDelta.heights[edit];
+                terrain->sculptEdits[brushDelta.indices[edit]] = brushDelta.heights[edit];
+            }
+
+            // B17：绘材质不改高度，所以 paint 差分必须单独收集 —— 之前把它嵌在
+            // 上面那个 if 里，纯 Paint 笔画（高度零变化、collectSculptDelta 返回
+            // false）就一条 paint 记录都不会写，画完等于没画。
+            terrain::TerrainSculptDelta paintDelta;
+            if (terrain->cpuHeightField &&
+                terrain::collectPaintDelta(*terrain->cpuHeightField, *commit.heightField,
+                                           paintDelta, deltaError))
+            {
+                for (std::size_t edit = 0; edit < paintDelta.indices.size(); ++edit)
+                    terrain->paintEdits[paintDelta.indices[edit]] = paintDelta.paint[edit];
             }
         }
         terrain->cpuHeightField = commit.heightField;

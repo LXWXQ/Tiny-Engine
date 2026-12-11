@@ -1,4 +1,5 @@
 #include "Terrain/TerrainSelfTest.h"
+#include "Terrain/TerrainBrush.h"
 #include "Terrain/TerrainHeightField.h"
 #include "Terrain/TerrainMeshBuilder.h"
 #include "Terrain/TerrainTextureGenerator.h"
@@ -662,6 +663,71 @@ bool selfTest()
         ? 0u : static_cast<uint32_t>(mesh.vertices.size());
     const uint32_t indexCount = mesh.indices.empty()
         ? 0u : static_cast<uint32_t>(mesh.indices.size());
+
+    // ---- B17：五种笔刷 + 四种强度曲线 ----
+    {
+        const float wConstant = brushFalloffWeight(0.25f, TerrainBrushFalloff::Constant);
+        const float wLinear = brushFalloffWeight(0.25f, TerrainBrushFalloff::Linear);
+        const float wSmooth = brushFalloffWeight(0.25f, TerrainBrushFalloff::Smooth);
+        const float wSharp = brushFalloffWeight(0.25f, TerrainBrushFalloff::Sharp);
+        // 归一化距离 0.25（t = 0.75）时的顺序：Constant(1) > Smooth(0.84) >
+        // Linear(0.75) > Sharp(0.56)。注意 smoothstep 在中段比线性更"鼓"，
+        // 所以 Smooth > Linear 是正常的，别按直觉写成 Linear > Smooth。
+        const bool curvesOk =
+            wConstant > wSmooth && wSmooth > wLinear && wLinear > wSharp &&
+            wSharp > 0.0f &&
+            brushFalloffWeight(1.0f, TerrainBrushFalloff::Constant) == 0.0f &&
+            brushFalloffWeight(0.0f, TerrainBrushFalloff::Smooth) == 1.0f &&
+            brushFalloffWeight(0.0f, TerrainBrushFalloff::Sharp) == 1.0f;
+
+        terrain::HeightField brushField;
+        std::string brushBuildError;
+        bool brushModesOk = brushField.build(config, brushBuildError);
+
+        const TerrainBrushFalloff modesFalloff[5] = {
+            TerrainBrushFalloff::Smooth, TerrainBrushFalloff::Linear,
+            TerrainBrushFalloff::Sharp, TerrainBrushFalloff::Constant,
+            TerrainBrushFalloff::Smooth
+        };
+        std::vector<float> heightsBeforePaint;
+        for (int modeIndex = 0; brushModesOk && modeIndex < 5; ++modeIndex)
+        {
+            const TerrainBrushMode mode = static_cast<TerrainBrushMode>(modeIndex);
+            if (mode == TerrainBrushMode::Paint)
+                heightsBeforePaint = brushField.heights;
+
+            TerrainBrushSettings brush;
+            brush.center = glm::vec3(0.0f, 0.0f, 0.0f);
+            brush.radius = std::max(2.0f, config.sizeX * 0.25f);
+            brush.strength = (mode == TerrainBrushMode::Smooth ||
+                              mode == TerrainBrushMode::Flatten) ? 0.6f : 1.5f;
+            brush.paintAmount = 0.7f;
+            brush.mode = mode;
+            brush.falloff = modesFalloff[modeIndex];
+
+            TerrainBrushResult result;
+            std::string brushError;
+            brushModesOk = applyTerrainBrush(brushField, glm::mat4(1.0f), brush,
+                                             result, brushError) &&
+                result.modifiedVertices > 0u;
+
+            if (brushModesOk && mode == TerrainBrushMode::Paint)
+            {
+                brushModesOk = result.paintedVertices > 0u &&
+                    brushField.heights == heightsBeforePaint &&
+                    brushField.paintSample(0.0f, 0.0f) > 0.5f &&
+                    brushField.paintSample(brush.radius * 2.0f, 0.0f) == 0.0f;
+            }
+        }
+
+        ok = ok && curvesOk && brushModesOk;
+        if (!curvesOk || !brushModesOk)
+            std::cout << "[Terrain] brush B17 FAIL | curves=" << curvesOk
+                      << " modes=" << brushModesOk << "\n";
+        else
+            std::cout << "[Terrain] brush B17 PASS | modes=5 curves=4"
+                      << " paintCenter=" << brushField.paintSample(0.0f, 0.0f) << "\n";
+    }
 
     if (ok)
     {

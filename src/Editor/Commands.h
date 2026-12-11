@@ -17,6 +17,7 @@
 #include <optional>
 
 class Scene;
+#include "Scene/Scene.h"   // B17：TerrainBrushCommand 用 Scene::TerrainEditSnapshot
 #include <glm/glm.hpp>
 #include <functional>
 #include <string>
@@ -484,6 +485,32 @@ private:
     BoundsComponent newBounds;
     RenderTagComponent oldTag;
     RenderTagComponent newTag;
+};
+
+// B17：地形笔刷的一次 stroke（按下 -> 拖动 -> 抬起）。
+//
+// 为什么是"整表回写"而不是"再刷一遍"：撤销必须精确，而笔刷是带衰减的连续
+// 累加，重放同样的笔刷参数只会得到一个近似结果。所以命令保存的是每个地形实体
+// 的编辑表（下标 -> 高度 / 权重）快照，撤销就是把旧表写回去并重建网格。
+class TerrainBrushCommand : public Command
+{
+public:
+    struct EntityEdits
+    {
+        entt::entity entity = entt::null;
+        Scene::TerrainEditSnapshot before;
+        Scene::TerrainEditSnapshot after;
+    };
+
+    TerrainBrushCommand(Scene& scene, std::vector<EntityEdits> edits);
+
+    void apply() override;
+    void revert() override;
+    const char* name() const override { return "Sculpt Terrain"; }
+
+private:
+    Scene* scene;
+    std::vector<EntityEdits> edits;
 };
 
 // E1：把多条命令当成一条（多选删除/多选复制）。

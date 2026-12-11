@@ -39,6 +39,10 @@ float smoothstep01(float edge0, float edge1, float value)
     return t * t * (3.0f - 2.0f * t);
 }
 
+// B17：绘材质的颜色（陶土红）。只有 CPU 顶点色通路会用到它，
+// GPU mesh compute 的 terrainColor 保持原样。
+constexpr glm::vec3 kTerrainPaintColor{ 0.62f, 0.28f, 0.22f };
+
 glm::vec3 terrainColor(float normalizedHeight, float normalY)
 {
     const LinearColor sand = linearColorFromHex(0xc2b280u);
@@ -168,7 +172,13 @@ bool TerrainMeshBuilder::build(const TerrainConfig& config,
             (worldX + config.sizeX * 0.5f) / config.sizeX * config.uvTiling,
             (worldZ + config.sizeZ * 0.5f) / config.sizeZ * config.uvTiling
         };
-        vertex.color = terrainColor(normalizedHeight, normal.y);
+        // B17：绘材质把 paint 权重混进顶点色（陶土红），和地形自身的分层色相乘关系
+        // 不同——这里是直接插值，所以画过的地方颜色会被完全替换到 paint 色。
+        const float paintWeight = heightField.paintSample(worldX, worldZ);
+        const glm::vec3 baseColor = terrainColor(normalizedHeight, normal.y);
+        vertex.color = paintWeight > 0.0f
+            ? glm::mix(baseColor, kTerrainPaintColor, paintWeight)
+            : baseColor;
         const uint32_t index = static_cast<uint32_t>(outMesh.vertices.size());
         outMesh.vertices.push_back(vertex);
         return index;

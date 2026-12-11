@@ -262,6 +262,10 @@ struct TerrainComponent
     // B4：手动地形被笔刷改过的格子（下标 -> 归一化高度），保存时写进
     // terrainSculpt。流送 chunk 不走这里（它们的存档见 tech-debt #10）。
     std::map<uint32_t, float> sculptEdits;
+
+    // B17：绘材质改过的格子（下标 -> 权重）。和 sculptEdits 一样是"相对生成态
+    // 的差分"，不写盘（见 known-limits「地形画刷（B17）」）。
+    std::map<uint32_t, float> paintEdits;
 };
 
 struct RenderTagComponent

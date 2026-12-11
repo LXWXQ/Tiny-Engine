@@ -545,6 +545,20 @@ updated: 2026-12-09
 | 实测 | `--stats-plot-selftest` 17 项 0 失败；`StatsPlotCheck.ps1 -Frames 220`：15 个 Pass / 3300 个样本，与 `gpu_timing.csv` 键集完全相同，`max\|diff\| = 0.000004 ms`（阈值 0.2），8 s PASS；金标 `p5,p6,p8` 11/11 PASS、`mean_diff = 0.00`（纯 UI 无像素变化）；决策 193 |
 
 
+#### B17 地形笔刷（曲线 / 连续笔画 / 绘材质）
+
+| 字段 | 内容 |
+|---|---|
+| 目标 | 笔刷带 falloff 曲线、拖动连续落笔、可绘材质 |
+| 落点 | `src/Terrain/TerrainBrush.{h,cpp}`、`src/Editor/TerrainBrush.{h,cpp}`、`src/Editor/Commands.{h,cpp}` |
+| 数据通路 | 落笔拍 `Scene::TerrainEditSnapshot`（heights + paint），拖动只重建网格，抬笔合成一条 `TerrainBrushCommand`；paint 存 `HeightField::paint` / `TerrainComponent::paintEdits`，CPU 顶点色混色 |
+| 验收判据 | 5 种模式各留一条记录、撤销 5 次精确回到落笔前、重做 5 次回到最后一笔；falloff 单调 `Constant > Smooth > Linear > Sharp` |
+| 金标用例 | 纯 CPU/编辑器逻辑，不进注册表；金标 `p5,p6,p8` 保持 0 变化 |
+| 依赖 | B4 |
+| 预估 | 2 人日 |
+| 状态 | 已完成 |
+| 实测 | `[Terrain] brush B17 PASS \| modes=5 curves=4 paintCenter=0.7`；`[Editor] terrain brush B17 PASS \| strokes=5 records=5 heights=0 paint=69`；5 种模式各一条命令、全撤全重做往返一致；paint 走 CPU 顶点色、不写盘（known-limits）；决策 196 |
+
 #### B22 资产缩略图与收藏
 
 | 字段 | 内容 |
@@ -688,7 +702,7 @@ updated: 2026-12-09
 | A6 | W3 | 已完成 | 决策 195 | `p9-effect-vignette*`、`p9-effect-lenschroma*`、`p9-effect-lensdirt*` |
 | A8 | W3 | ✅ | 190 | 四套预设覆盖 0.25% / 0.30% / 0.25% / 21.5%，块径 20 / 136 / 58 / 8930 px，均色冷白 / 白 / 暖黄 / 灰 |
 | B15 | W4 | 待开工 | — | — |
-| B17 | W4 | 待开工 | — | — |
+| B17 | W4 | ✅ | 决策 196 | 5 种模式各一条记录，撤销 5 次/重做 5 次往返一致（`paint=69`）；falloff 单调由自检钉住 |
 | B18 | W4 | 待开工 | — | — |
 | B4 | W4 | ✅ | 决策 194 | 世界/局部开关 + 吸附值/坐标系持久化；`Gizmo::selfTest` 顺序与 3 实体朝向一致；金标 11/11 |
 | B6 | W4 | ✅ 已完成 | 决策 192 | 相机书签：`--bookmark/-save/-list` + 编辑器「视图 → 相机书签」，回放与 `--camera` 截图 `max_diff = 0` |

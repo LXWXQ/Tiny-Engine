@@ -1202,4 +1202,37 @@ entt::entity createTerrainThroughCommand(entt::registry& registry,
     return raw->currentEntity();
 }
 
+TerrainBrushCommand::TerrainBrushCommand(Scene& scene, std::vector<EntityEdits> edits)
+    : scene(&scene), edits(std::move(edits))
+{
+}
+
+void TerrainBrushCommand::apply()
+{
+    if (!scene)
+        return;
+    for (const auto& edit : edits)
+    {
+        Scene::TerrainEditSnapshot current;
+        if (scene->captureTerrainEdits(edit.entity, current) && current == edit.after)
+            continue;
+        std::string errorMessage;
+        scene->restoreTerrainEdits(edit.entity, edit.after, errorMessage);
+    }
+}
+
+void TerrainBrushCommand::revert()
+{
+    if (!scene)
+        return;
+    for (const auto& edit : edits)
+    {
+        Scene::TerrainEditSnapshot current;
+        if (scene->captureTerrainEdits(edit.entity, current) && current == edit.before)
+            continue;
+        std::string errorMessage;
+        scene->restoreTerrainEdits(edit.entity, edit.before, errorMessage);
+    }
+}
+
 } // namespace editor

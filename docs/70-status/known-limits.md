@@ -262,3 +262,12 @@ updated: 2026-12-09
 - **世界坐标下的旋转是"绕世界轴"**：物体自己的朝向会跟着变化，所以连续绕世界 X 转 90 度两次，物体的"上"会指向不同的世界方向 —— 这是坐标系的定义，不是 bug。摆姿势请切局部。
 - **吸附步长被夹取**：`config/editor.json` 里手改的 `gizmoSnap` 会被夹到 `1e-3..10`（角度 `1..90`）；夹取发生在读盘时，写回时会变成夹取后的值。
 - **多选只有 Ctrl+点击**：没有框选（rubber band），也没有"Shift+点击选择范围"。多选在 Hierarchy 与视口两侧都能做。
+
+### 地形笔刷（B17）
+
+- **绘材质不写盘**：`TerrainComponent::paintEdits` 只在内存里，`terrainSculpt` JSON 仍然只存 `indices`/`heights`。重开场景、或对同一块地形 `regenerateTerrain`，画笔颜色就没了。
+- **画过的地方走 CPU 网格**：GPU 网格通路（`shaders/terrain_mesh.comp`）不读 paint 掩码，所以 `buildTerrainModelFromHeightField` 见到 `heightField->hasPaint()` 就退回 CPU 装配。33x33 无感，257x257 会多出几十毫秒。
+- **一次笔画 = 一条撤销记录**：拖动过程中的中间态不进撤销栈，抬笔才合成 `TerrainBrushCommand`。想精细控制就多点几次，别指望"每帧一格撤销"。
+- **空处落笔不进撤销栈**：`TerrainBrushStroke::end()` 在 `after == before` 时返回 `nullptr`，避免"点了下空地，撤销栈多一条空记录"。
+- **falloff 只改内圈分布**：曲线不影响半径 —— `normalizedDistance >= 1` 一律返回 0，改的是"中心多重、边缘多轻"。
+- **颜色写死**：`kTerrainPaintColor = (0.62, 0.28, 0.22)` 在 `src/Terrain/TerrainMeshBuilder.cpp`，没有面板入口；要换颜色改常量。

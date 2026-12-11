@@ -10,11 +10,6 @@ namespace terrain
 
 namespace
 {
-    float smoothFalloff(float t)
-    {
-        t = std::clamp(t, 0.0f, 1.0f);
-        return t * t * (3.0f - 2.0f * t);
-    }
 
     float gridHeight(const HeightField& field, uint32_t x, uint32_t z)
     {
@@ -22,6 +17,21 @@ namespace
                         std::min(z, field.height - 1u));
     }
 } // namespace
+
+float brushFalloffWeight(float normalizedDistance, TerrainBrushFalloff falloff)
+{
+    if (normalizedDistance >= 1.0f)
+        return 0.0f;
+    const float t = std::clamp(1.0f - normalizedDistance, 0.0f, 1.0f);
+    switch (falloff)
+    {
+    case TerrainBrushFalloff::Linear: return t;
+    case TerrainBrushFalloff::Sharp: return t * t;
+    case TerrainBrushFalloff::Constant: return 1.0f;
+    case TerrainBrushFalloff::Smooth: break;
+    }
+    return t * t * (3.0f - 2.0f * t);
+}
 
 bool applyTerrainBrush(HeightField& heightField,
                        const glm::mat4& localToWorld,
@@ -86,7 +96,7 @@ bool applyTerrainBrush(HeightField& heightField,
                 continue;
 
             const float distance = std::sqrt(distance2);
-            const float weight = smoothFalloff(1.0f - distance / brush.radius);
+            const float weight = brushFalloffWeight(distance / brush.radius, brush.falloff);
             if (weight <= 0.0f)
                 continue;
 
@@ -125,6 +135,23 @@ bool applyTerrainBrush(HeightField& heightField,
                     const float average = sum / count;
                     next = current + (average - current) * weight * blend;
                 }
+                break;
+            }
+            case TerrainBrushMode::Paint:
+            {
+                // 绘材质不动高度，只往 paint 掩码上叠加权重。
+                if (!heightField.hasPaint())
+                    heightField.paint.assign(heightField.heights.size(), 0.0f);
+                const float step = std::clamp(brush.paintAmount, 0.0f, 1.0f) * weight;
+                float painted = heightField.paint[index] + step;
+                painted = std::clamp(painted, 0.0f, 1.0f);
+                if (std::abs(painted - heightField.paint[index]) > 1.0e-7f)
+                {
+                    heightField.paint[index] = painted;
+                    ++outResult.paintedVertices;
+                    ++outResult.modifiedVertices;
+                }
+                next = current;
                 break;
             }
             case TerrainBrushMode::Flatten:

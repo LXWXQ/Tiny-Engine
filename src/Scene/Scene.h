@@ -25,6 +25,7 @@
 #include <entt/entt.hpp>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -272,6 +273,28 @@ CubeFieldTemplate loadCubeFieldTemplate();
         uint32_t rebuiltEntities = 0;
         std::vector<entt::entity> rebuilt;
     };
+    // B17：一次笔刷操作前后的可撤销快照（格子下标 -> 归一化高度 / 材质权重）。
+    // 存的是绝对编辑表而不是"再刷一遍"，所以撤销是精确的、不受笔刷参数影响。
+    struct TerrainEditSnapshot
+    {
+        std::map<uint32_t, float> heights;
+        std::map<uint32_t, float> paint;
+
+        bool empty() const { return heights.empty() && paint.empty(); }
+        bool operator==(const TerrainEditSnapshot& other) const
+        {
+            return heights == other.heights && paint == other.paint;
+        }
+    };
+
+    // 读取某个地形实体当前的雕刻/绘材质编辑表。
+    bool captureTerrainEdits(entt::entity entity, TerrainEditSnapshot& out) const;
+
+    // 把编辑表整表写回并重建网格（撤销/重做走这里）。
+    bool restoreTerrainEdits(entt::entity entity,
+                             const TerrainEditSnapshot& snapshot,
+                             std::string& errorMessage);
+
     bool sculptTerrain(const terrain::TerrainBrushSettings& brush,
                        TerrainSculptResult& outResult,
                        std::string& errorMessage);

@@ -291,37 +291,42 @@ void ViewportPanel::draw(EditorState& state)
     if (!runtime)
         state.gizmo.draw(gizmoView);
 
-    // ---- B-07 地形雕刻 ----
+    // ---- B-07 / B17 地形雕刻 ----
     // E8：运行模式下左键就是"用工具"，不需要任何修饰键。
     // 编辑模式下左键只做选中，避免"只想选地形却改了高度"。
+    // B17：按下 -> 拖动 -> 抬起算一次 stroke，整条 stroke 只进一条命令。
     bool terrainBrushConsumed = false;
+    Scene* brushScene = state.services.scene;
     if (!gizmoConsumed && viewportHovered && runtime && state.terrainBrushEnabled &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-        state.services.scene != nullptr)
+        brushScene != nullptr)
     {
-        glm::vec3 rayOrigin, rayDir;
-        screenToRay(ImGui::GetIO().MousePos, rectMin, rectMax,
-                    gizmoView.view, gizmoView.projection, rayOrigin, rayDir);
+        const auto hitTerrainUnderCursor = [&](glm::vec3& outPoint) -> bool
+        {
+            glm::vec3 rayOrigin, rayDir;
+            screenToRay(ImGui::GetIO().MousePos, rectMin, rectMax,
+                        gizmoView.view, gizmoView.projection, rayOrigin, rayDir);
+            entt::entity hitTerrain = entt::null;
+            float hitDistance = 0.0f;
+            return brushScene->raycastTerrainWorld(rayOrigin, rayDir, outPoint,
+                                                   hitTerrain, hitDistance);
+        };
 
-        glm::vec3 hitPoint{ 0.0f };
-        entt::entity hitTerrain = entt::null;
-        float hitDistance = 0.0f;
-        if (state.services.scene->raycastTerrainWorld(
-                rayOrigin, rayDir, hitPoint, hitTerrain, hitDistance))
+        const auto applyBrushAt = [&](const glm::vec3& hitPoint)
         {
             terrain::TerrainBrushSettings brush = state.terrainBrush;
             brush.center = hitPoint;
 
             Scene::TerrainSculptResult result;
             std::string errorMessage;
-            if (state.services.scene->sculptTerrain(brush, result, errorMessage))
+            if (state.terrainStroke.apply(*brushScene, brush, result, errorMessage))
             {
                 state.terrainBrush.center = hitPoint;
                 char buffer[320];
                 std::snprintf(buffer, sizeof(buffer),
-                              "[Sculpt] %s | rebuilt=%u vertices=%u radius=%.2f "
+                              "[Sculpt] %s/%s | rebuilt=%u vertices=%u radius=%.2f "
                               "center=(%.2f, %.2f, %.2f)",
                               terrain::terrainBrushModeLabel(brush.mode),
+                              terrain::terrainBrushFalloffLabel(brush.falloff),
                               result.rebuiltEntities, result.modifiedVertices,
                               brush.radius, hitPoint.x, hitPoint.y, hitPoint.z);
                 state.pushLog(LogEntry::Level::Info, buffer);
@@ -332,12 +337,47 @@ void ViewportPanel::draw(EditorState& state)
                 state.pushLog(LogEntry::Level::Error,
                               "[Sculpt] failed: " + errorMessage);
             }
-        }
-        else
+        };
+
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
-            state.pushLog(LogEntry::Level::Warning, "[Sculpt] ray missed terrain");
+            terrainBrushConsumed = true;
+            glm::vec3 hitPoint{ 0.0f };
+            if (hitTerrainUnderCursor(hitPoint))
+            {
+                state.terrainStroke.begin(*brushScene);
+                state.terrainBrushApplyAt = ImGui::GetTime();
+                applyBrushAt(hitPoint);
+            }
+            else
+            {
+                state.pushLog(LogEntry::Level::Warning, "[Sculpt] ray missed terrain");
+            }
         }
-        terrainBrushConsumed = true;
+        else if (state.terrainStroke.active() &&
+                 ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            // 拖动：按时间节流，网格重建比一笔画贵得多。
+            terrainBrushConsumed = true;
+            const double now = ImGui::GetTime();
+            if (now - state.terrainBrushApplyAt >= 0.05)
+            {
+                glm::vec3 hitPoint{ 0.0f };
+                if (hitTerrainUnderCursor(hitPoint))
+                {
+                    state.terrainBrushApplyAt = now;
+                    applyBrushAt(hitPoint);
+                }
+            }
+        }
+
+        if (state.terrainStroke.active() &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        {
+            if (std::unique_ptr<Command> command = state.terrainStroke.end(*brushScene))
+                state.commands.execute(std::move(command));
+            terrainBrushConsumed = true;
+        }
     }
 
     // ---- F3 体素笔刷 ----

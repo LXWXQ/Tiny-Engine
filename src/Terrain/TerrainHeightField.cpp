@@ -42,6 +42,7 @@ bool HeightField::build(const TerrainConfig& config, std::string& errorMessage,
     baseHeight = config.baseHeight;
     heightScale = config.heightScale;
     heights.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0.0f);
+    paint.assign(heights.size(), 0.0f);
 
     // F2-h：噪声是 float 的（要和 GPU compute 生成器逐位一致），所以把 double 锚点
     // 先截成 float 再参与采样；精度上限由这里决定。
@@ -110,6 +111,40 @@ void HeightField::computeMinMax()
     auto [minIt, maxIt] = std::minmax_element(heights.begin(), heights.end());
     minValue = *minIt;
     maxValue = *maxIt;
+}
+
+bool HeightField::hasPaint() const
+{
+    return !paint.empty() && width > 0u && height > 0u &&
+        paint.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
+}
+
+float HeightField::paintSample(float worldX, float worldZ) const
+{
+    if (!hasPaint())
+        return 0.0f;
+    if (width == 1u || height == 1u)
+        return paint.front();
+
+    const float u = (worldX + sizeX * 0.5f) / sizeX *
+        static_cast<float>(width - 1u);
+    const float v = (worldZ + sizeZ * 0.5f) / sizeZ *
+        static_cast<float>(height - 1u);
+    const float cu = std::clamp(u, 0.0f, static_cast<float>(width - 1u));
+    const float cv = std::clamp(v, 0.0f, static_cast<float>(height - 1u));
+    const uint32_t x0 = static_cast<uint32_t>(cu);
+    const uint32_t z0 = static_cast<uint32_t>(cv);
+    const uint32_t x1 = std::min(x0 + 1u, width - 1u);
+    const uint32_t z1 = std::min(z0 + 1u, height - 1u);
+    const float fx = cu - static_cast<float>(x0);
+    const float fz = cv - static_cast<float>(z0);
+    const auto atPaint = [&](uint32_t x, uint32_t z)
+    {
+        return paint[static_cast<size_t>(z) * width + x];
+    };
+    const float top = atPaint(x0, z0) * (1.0f - fx) + atPaint(x1, z0) * fx;
+    const float bottom = atPaint(x0, z1) * (1.0f - fx) + atPaint(x1, z1) * fx;
+    return top * (1.0f - fz) + bottom * fz;
 }
 
 float HeightField::at(uint32_t x, uint32_t z) const

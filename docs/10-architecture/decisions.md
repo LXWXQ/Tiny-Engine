@@ -7941,3 +7941,25 @@ multiscatter，共 `kLutBytes = 49184`），走 **set=1 binding=4** 的 storage 
 
 **代价**：旋转的默认手感变了 —— 以前绕局部轴转，现在绕世界轴转。老用户第一下会觉得"物体转的方向和以前不一样"。这个代价换来的是"世界/局部"这个开关本身，以及和 Unity/Blender 一致的默认（Global）。
 
+### 决策 196：笔刷强度用 falloff 曲线，抬笔才合成一条命令，绘材质走 paint 掩码而不是新顶点属性
+
+**问题**：B17 要三件事，前两件在既有雕刻通路里都没有：
+
+1. **笔刷是硬边的**：`weight` 只有一种 `1 - distance/radius` 的线性衰减，没有"中心重、边缘轻"的曲线可选，大面积抬升永远是一个尖锥。
+2. **拖动不是"一笔"**：视口里每帧都直接调 `sculptTerrain`，拖一下鼠标就是几十次重建，而且没有任何撤销记录 —— 雕错了只能靠再雕回去。
+3. **只能改高度**：没有"把这块地刷成石头"的表达能力。
+
+**选择**：
+
+1. `enum class TerrainBrushFalloff { Smooth, Linear, Sharp, Constant }` + `float brushFalloffWeight(float normalizedDistance, TerrainBrushFalloff)`，`TerrainBrushSettings::falloff` 默认 `Smooth`。Smooth 走 `smoothstep`，所以归一化距离 0.25（`t = 0.75`）时 **Smooth(0.84375) > Linear(0.75) > Sharp(0.5625)** —— 自检断言必须写成 `Constant > Smooth > Linear > Sharp`，按直觉写 `Linear > Smooth` 会直接把自己绊倒。
+2. `editor::TerrainBrushStroke`：落笔时给每个地形拍 `Scene::TerrainEditSnapshot`（`sculptEdits` + `paintEdits` 两张 map），拖动期间只做 `applyTerrainBrush` + 重建网格；**抬笔时比较 before/after，只为真变了的实体生成一条 `TerrainBrushCommand`**。落在空处（`after == before`）返回 `nullptr`，不进撤销栈。
+3. 绘材质不新增顶点属性：`HeightField::paint` 是逐格 0..1 权重，`TerrainComponent::paintEdits` 存同一份数据的"差异"（`std::map<uint32_t,float>`，与 `sculptEdits` 同构，便于撤销 / 后续写盘）；`TerrainMeshBuilder` 在 CPU 顶点色里 `mix(terrainColor(height, normalY), kTerrainPaintColor, paintWeight)`。
+
+**为什么用顶点色而不是 splat 贴图**：地形材质有 12 个 fixed sampler binding 绑定在 GPU 网格管线里，加一层 splat 要同时改顶点布局、compute 端着色和材质描述符三处；顶点色只改 CPU 装配端三行，而且 `terrainColor()` 本来就是"按高度/坡度混色"，paint 只是第四种混色权重。代价是 paint 与 GPU 网格通路互斥：`buildTerrainModelFromHeightField` 的 GPU 资格加了 `&& !heightField->hasPaint()`，画过的地方退回 CPU 装配。
+
+**踩到的两个坑（已写进 troubleshooting）**：
+
+- `collectPaintDelta` 一开始嵌在 `collectSculptDelta` 的 `if` 里。纯 Paint 笔画高度零变化 → `collectSculptDelta` 返回 false → paint 差分一条都不收，"画完等于没画"。
+- `collectPaintDelta` 原来要求 `before.paint.size() == after.paint.size() == cells`，可第一次落笔时 `before.paint` 是空的（从没画过）→ 尺寸校验直接失败。现在把空 paint 当"全 0"。
+
+**代价**：paint 不写盘（`terrainSculpt` JSON 仍只存 indices/heights），重开场景画笔颜色就没了；颜色写死 `kTerrainPaintColor`，没有面板入口。

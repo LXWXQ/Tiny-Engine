@@ -12,6 +12,7 @@
 // ===========================================================================
 
 #include "Editor/CommandStack.h"
+#include "Editor/TerrainBrush.h"
 #include "Editor/EditorContext.h"
 #include "Editor/Gizmo.h"
 #include "Scene/SceneDescription.h"
@@ -244,6 +245,11 @@ struct EditorState
     // 视口中 Alt+左键应用；中心点由射线命中地形决定。
     bool terrainBrushEnabled = false;
     terrain::TerrainBrushSettings terrainBrush;
+
+    // B17：一次按下-拖动-抬起算一条命令；applyAt 节流到 50 ms 一次，
+    // 否则每帧重建一次网格（33x33 也要几毫秒）会把拖动拖成幻灯片。
+    TerrainBrushStroke terrainStroke;
+    double terrainBrushApplyAt = 0.0;
 
     // ---- F3 体素笔刷 ----
     // 视口中 Alt+左键挖掉命中方块、Alt+Shift+左键在命中面外放一块（Ctrl 留给多选）。

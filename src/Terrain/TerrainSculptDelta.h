@@ -28,6 +28,9 @@ struct TerrainSculptDelta
     // 归一化高度 [0, 1]，与 indices 等长。
     std::vector<float> heights;
 
+    // B17：绘材质权重 [0, 1]，与 indices 等长（只有 collectPaintDelta 填它）。
+    std::vector<float> paint;
+
     bool empty() const { return indices.empty(); }
     std::size_t size() const { return indices.size(); }
 };
@@ -36,6 +39,11 @@ struct TerrainSculptDelta
 // 尺寸/高度数组不一致时返回 false 并写 errorMessage。
 bool collectSculptDelta(const HeightField& before, const HeightField& after,
                         TerrainSculptDelta& out, std::string& errorMessage);
+
+// B17：比较两份高度场的 paint 掩码，把权重不同的格子按升序写进 out
+// （填 indices 和 paint，不动 heights）。
+bool collectPaintDelta(const HeightField& before, const HeightField& after,
+                       TerrainSculptDelta& out, std::string& errorMessage);
 
 // 把差分盖到高度场上：下标越界、长度不等、下标非递增都拒绝；
 // 高度被夹到 [0,1]，成功后刷新 minValue/maxValue。

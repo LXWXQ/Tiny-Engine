@@ -61,13 +61,29 @@ void drawTerrainBrushControls(EditorState& state)
         terrain::terrainBrushModeLabel(terrain::TerrainBrushMode::Raise),
         terrain::terrainBrushModeLabel(terrain::TerrainBrushMode::Lower),
         terrain::terrainBrushModeLabel(terrain::TerrainBrushMode::Smooth),
-        terrain::terrainBrushModeLabel(terrain::TerrainBrushMode::Flatten)
+        terrain::terrainBrushModeLabel(terrain::TerrainBrushMode::Flatten),
+        terrain::terrainBrushModeLabel(terrain::TerrainBrushMode::Paint)
     };
-    if (ImGui::Combo("Mode", &mode, modes, 4))
+    if (ImGui::Combo("Mode", &mode, modes, 5))
         state.terrainBrush.mode = static_cast<terrain::TerrainBrushMode>(mode);
+
+    int falloff = static_cast<int>(state.terrainBrush.falloff);
+    const char* falloffs[] = {
+        terrain::terrainBrushFalloffLabel(terrain::TerrainBrushFalloff::Smooth),
+        terrain::terrainBrushFalloffLabel(terrain::TerrainBrushFalloff::Linear),
+        terrain::terrainBrushFalloffLabel(terrain::TerrainBrushFalloff::Sharp),
+        terrain::terrainBrushFalloffLabel(terrain::TerrainBrushFalloff::Constant)
+    };
+    if (ImGui::Combo("Falloff", &falloff, falloffs, 4))
+        state.terrainBrush.falloff = static_cast<terrain::TerrainBrushFalloff>(falloff);
 
     ImGui::DragFloat("Radius", &state.terrainBrush.radius, 0.05f, 0.25f, 64.0f, "%.2f");
     ImGui::DragFloat("Strength", &state.terrainBrush.strength, 0.01f, 0.01f, 2.0f, "%.2f");
+    if (state.terrainBrush.mode == terrain::TerrainBrushMode::Paint)
+    {
+        ImGui::DragFloat("Paint", &state.terrainBrush.paintAmount, 0.01f, 0.0f, 1.0f, "%.2f");
+        ImGui::TextDisabled("Paint builds the mesh on the CPU (vertex color).");
+    }
     ImGui::TextDisabled("World-space center: %.2f, %.2f, %.2f",
                         state.terrainBrush.center.x,
                         state.terrainBrush.center.y,

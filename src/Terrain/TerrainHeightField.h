@@ -26,6 +26,15 @@ struct HeightField
 
     std::vector<float> heights;
 
+    // B17：绘材质掩码，与 heights 同尺寸、取值 [0,1]。空 = 这块地形没被画过。
+    // 只有 CPU 顶点色通路会读它（GPU mesh compute 不读 paint 掩码）。
+    std::vector<float> paint;
+
+    bool hasPaint() const;
+
+    // 按世界 XZ 双线性采样 paint 权重；没画过时返回 0。
+    float paintSample(float worldX, float worldZ) const;
+
     float minValue = 0.0f;
     float maxValue = 0.0f;
 
