@@ -5,8 +5,10 @@
 #include "RHI/GBuffer.h"
 #include "Render/RenderResources.h"
 #include "Core/FrameInfo.h"
+#include "RHI/CubemapTexture.h"
 
 #include <array>
+#include <memory>
 #include <glm/glm.hpp>
 
 class DescriptorManager;
@@ -30,6 +32,17 @@ public:
 
     void init() override;
     void addToGraph(RenderGraph& graph, FrameInfo& frameInfo) override;
+
+    // B18 阶段 2：反射探头捕获。
+    // 每次调用只重渲一个面（6 帧内完成）：这样每帧只写一次 UBO、只用一套
+    // 描述符集，与平面反射完全共用同一批资源，不会互相覆盖。
+    void requestProbeCapture(const glm::vec3& position);
+    bool isProbeCapturePending() const { return probeCapturePending; }
+    bool hasProbeCube() const { return probeCube != nullptr; }
+    bool hasProbeCapture() const { return probeCaptureDone; }
+    VkImageView getProbeCubeView() const { return probeCube != nullptr ? probeCube->getView() : VK_NULL_HANDLE; }
+    VkSampler getProbeCubeSampler() const { return probeCube != nullptr ? probeCube->getSampler() : VK_NULL_HANDLE; }
+    const glm::vec3& getProbeCapturePosition() const { return probeCapturePosition; }
     void resize(VkExtent2D extent) override;
     std::string getName() const override { return "PlanarReflection"; }
 
@@ -68,6 +81,41 @@ private:
     // 而该 shader 静态声明了 set 1（天光可见度 + 云影图）。只建 set 0 会在
     // 管线创建时触发 VUID-VkGraphicsPipelineCreateInfo-layout-07988。
     void createLightingSkyDescriptors();
+    void addPlanarPasses(RenderGraph& graph, FrameInfo& frameInfo);
+    void addProbeCapturePasses(RenderGraph& graph, FrameInfo& frameInfo);
+    bool ensureProbeCaptureResources();
+    // 把一段 set 0 的写入抽出来：平面反射和探头捕获各需要一套
+    // （binding 1~4 指向各自的 G-Buffer，binding 0 指向各自的 UBO）。
+    void writeReflectionSet(VkDescriptorSet set, uint32_t frame,
+                            const VkImageView* gbufferViews, VkBuffer uboBuffer);
+
+    // 探头捕获的立方体贴图：128x128，单 mip，与主场景同格式。
+    std::unique_ptr<CubemapTexture> probeCube;
+    // 每个面先渲到这张 2D 图上，再用一次显式拷贝写进立方体的对应层。
+    // 直接把立方体的面视图当彩色附件会让渲染图在「同一张图、六个句柄」之间
+    // 反复推断布局，实测会报 30 条 InvalidImageLayout。
+    // 逐帧各一套（和平面反射的 gbufferTextures[frame][i] 同样的道理）：捕获的 6 个面
+    // 每一帧自己写自己读，跨帧共享同一张图会让渲染图排不上布局转换。
+    std::array<RenderGraph::TextureHandle, kFramesInFlight> probeFaceRenderTexture{};
+    RenderGraph::TextureHandle probeCubeHandle{};
+    VkImageLayout probeCubeLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::array<std::array<RenderGraph::TextureHandle, 5>, kFramesInFlight> probeGbufferTextures{};
+    std::array<RenderGraph::TextureHandle, kFramesInFlight> probeDepthTexture{};
+    std::array<VkDescriptorSet, kFramesInFlight> probeSets{};
+    std::array<VkBuffer, kFramesInFlight> probeUboBuffers{};
+    std::array<VmaAllocation, kFramesInFlight> probeUboAllocations{};
+    std::array<void*, kFramesInFlight> probeUboMapped{};
+    // 探头 set 里那五张外部导入图（env/ssao/irradiance/prefiltered/brdfLut）
+    // 在捕获帧会被读到 UNDEFINED（它们不在渲染图里，布局由主通道管）。
+    // 非空时用这个视图占位（捕获只关心直接光 + G-Buffer）。
+    VkImageView probeExternalStub{};
+    // B18：探头立方体每面 256 —— 128 时 1 米内的镜面能看出方块。
+    VkExtent2D probeExtent{ 256u, 256u };
+    glm::vec3 probeCapturePosition{ 0.0f };
+    bool probeCapturePending = false;
+    bool probeResourcesReady = false;
+    bool probeCaptureDone = false;
+    uint32_t probeCaptureFace = 0;
 
     Device& device;
     RenderGraph& renderGraph;
@@ -95,6 +143,11 @@ private:
     VkDescriptorSetLayout lightingSkySetLayout = VK_NULL_HANDLE;
     VkDescriptorPool lightingSkyPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kFramesInFlight> lightingSkySets{};
+    // B18：探头参数 UBO（set 1 binding 6）。捕获每面写 (faceDir, -1) 触发补天，
+    // 平面反射那条路径恒为 0。
+    VkBuffer lightingSkyProbeParams = VK_NULL_HANDLE;
+    VkDeviceMemory lightingSkyProbeParamsMemory = VK_NULL_HANDLE;
+    void* lightingSkyProbeParamsMapped = nullptr;
     VkBuffer lightingSkyDummyStorage = VK_NULL_HANDLE;
     VkDeviceMemory lightingSkyDummyMemory = VK_NULL_HANDLE;
     // A7：lighting.frag 静态声明 set 1 binding 3（贴花 UBO），反射路径也要有这项，

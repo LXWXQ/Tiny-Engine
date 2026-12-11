@@ -111,6 +111,14 @@ layout(set = 1, binding = 3) uniform DecalBlock { vec4 header; DecalGpu decals[8
 // 之后 32*32 = multiscatter。
 layout(set = 1, binding = 4) readonly buffer AtmosphereLutBlock { vec4 atmo[]; };
 
+// B18: probe cube (captured reflection probe). Fallback binding is the irradiance cube;
+// probeParams.w <= 0 makes every use of it a no-op.
+layout(set = 1, binding = 5) uniform samplerCube probeCube;
+
+// B18: probe parameters live in their own UBO instead of the push block. Other passes that
+// share this shader never write the push slot, so a push-based switch reads garbage there.
+layout(set = 1, binding = 6) uniform ProbeBlock { vec4 probeParams; } probeBlock;
+
 const int   kAtmoTransW = 64;
 const int   kAtmoTransH = 32;
 const int   kAtmoMsW    = 32;
@@ -731,6 +739,13 @@ void main() {
 
     if (length(N) < 0.1)
     {
+        // B18: probe capture frame (probeParams.w < 0) has no sky geometry, so fill the
+        // background from the global prefiltered cube along the face direction.
+        if (probeBlock.probeParams.w < 0.0)
+        {
+            outColor = vec4(textureLod(prefilteredMap, normalize(probeBlock.probeParams.xyz), 0.0).rgb, 1.0);
+            return;
+        }
         outColor = vec4(albedo, 1.0);
         return;
     }
@@ -788,6 +803,24 @@ void main() {
     vec3 R = reflect(-V, N);
     vec3 prefiltered = textureLod(prefilteredMap, R, roughness * MAX_REFLECTION_LOD).rgb;
     vec2 brdf = texture(brdfLut, vec2(NdotV, roughness)).rg;
+
+    // B18: probe takeover for specular. Near the probe the captured cube wins, far away the
+    // global prefiltered cube stays. NOTE: the epsilon guard matters - smoothstep(e0, e0, x) is
+    // undefined when both edges are equal, so a radius of exactly 0 must never reach the math.
+    if (probeBlock.probeParams.w > 0.001)
+    {
+        const vec3 toProbe = fragPosWorld - probeBlock.probeParams.xyz;
+        const float probeDist = length(toProbe);
+        const float probeRange = max(probeBlock.probeParams.w, 0.001);
+        const float probeDistWeight = 1.0 - smoothstep(probeRange * 0.6, probeRange, probeDist);
+        const float probeRoughWeight = 1.0 - smoothstep(0.25, 0.6, roughness);
+        const float probeWeight = probeDistWeight * probeRoughWeight;
+        if (probeWeight > 0.0)
+        {
+            const vec3 probeSpec = textureLod(probeCube, R, roughness * MAX_REFLECTION_LOD).rgb;
+            prefiltered = mix(prefiltered, probeSpec, probeWeight);
+        }
+    }
     vec3 specularIBL = prefiltered * (F_ambient * brdf.x + brdf.y);
 
     // Fresnel approaches 1.0 at grazing angles. With a bright environment

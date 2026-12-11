@@ -5,6 +5,7 @@
 #include "Render/GeometrySystem.h"
 #include "Render/SceneGpuBatch.h"
 #include "Render/LightingSystem.h"
+#include "RHI/CommandUtils.h"
 #include "Scene/Components.h"
 
 #include <algorithm>
@@ -43,6 +44,18 @@ ReflectionPass::~ReflectionPass()
     lightingSystem.reset();
     destroyUniformBuffers();
 
+    // B18：探头捕获自己的 UBO（立方体由 unique_ptr 释放，描述符随池回收）。
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        if (probeUboBuffers[frame] != VK_NULL_HANDLE)
+        {
+            vmaDestroyBuffer(device.getVmaAllocator(), probeUboBuffers[frame], probeUboAllocations[frame]);
+            probeUboBuffers[frame] = VK_NULL_HANDLE;
+            probeUboAllocations[frame] = VK_NULL_HANDLE;
+            probeUboMapped[frame] = nullptr;
+        }
+    }
+
     if (colorSampler != VK_NULL_HANDLE)
         vkDestroySampler(device.getDevice(), colorSampler, nullptr);
     if (gbufferSampler != VK_NULL_HANDLE)
@@ -78,6 +91,21 @@ ReflectionPass::~ReflectionPass()
     {
         vkFreeMemory(device.getDevice(), lightingSkyDummyDecalMemory, nullptr);
         lightingSkyDummyDecalMemory = VK_NULL_HANDLE;
+    }
+    if (lightingSkyProbeParamsMapped != nullptr)
+    {
+        vkUnmapMemory(device.getDevice(), lightingSkyProbeParamsMemory);
+        lightingSkyProbeParamsMapped = nullptr;
+    }
+    if (lightingSkyProbeParams != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device.getDevice(), lightingSkyProbeParams, nullptr);
+        lightingSkyProbeParams = VK_NULL_HANDLE;
+    }
+    if (lightingSkyProbeParamsMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device.getDevice(), lightingSkyProbeParamsMemory, nullptr);
+        lightingSkyProbeParamsMemory = VK_NULL_HANDLE;
     }
     if (lightingSkyDummyStorage != VK_NULL_HANDLE)
     {
@@ -135,7 +163,8 @@ void ReflectionPass::createLightingSkyDescriptors()
     // 否则 vkUpdateDescriptorSets 会报 VUID-VkDescriptorBufferInfo-buffer-02998。
     VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
     bufferInfo.size = 16u;
-    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    // B18：同一块占位既当 SSBO（binding 0）又当 UBO（binding 6），usage 必须两个都带上。
+    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(device.getDevice(), &bufferInfo, nullptr, &lightingSkyDummyStorage) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: sky dummy buffer creation failed");
@@ -150,6 +179,30 @@ void ReflectionPass::createLightingSkyDescriptors()
         throw std::runtime_error("ReflectionPass: sky dummy memory allocation failed");
     if (vkBindBufferMemory(device.getDevice(), lightingSkyDummyStorage, lightingSkyDummyMemory, 0) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: sky dummy buffer bind failed");
+
+    // B18：探头参数 UBO，常驻映射。
+    {
+        VkBufferCreateInfo probeCreate{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        probeCreate.size = sizeof(glm::vec4);
+        probeCreate.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        probeCreate.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device.getDevice(), &probeCreate, nullptr, &lightingSkyProbeParams) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: probe param buffer creation failed");
+        VkMemoryRequirements probeReq{};
+        vkGetBufferMemoryRequirements(device.getDevice(), lightingSkyProbeParams, &probeReq);
+        VkMemoryAllocateInfo probeAlloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        probeAlloc.allocationSize = probeReq.size;
+        probeAlloc.memoryTypeIndex = device.findMemoryType(probeReq.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(device.getDevice(), &probeAlloc, nullptr, &lightingSkyProbeParamsMemory) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: probe param memory allocation failed");
+        if (vkBindBufferMemory(device.getDevice(), lightingSkyProbeParams, lightingSkyProbeParamsMemory, 0) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: probe param buffer bind failed");
+        if (vkMapMemory(device.getDevice(), lightingSkyProbeParamsMemory, 0, sizeof(glm::vec4), 0,
+                        &lightingSkyProbeParamsMapped) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: probe param map failed");
+        std::memset(lightingSkyProbeParamsMapped, 0, sizeof(glm::vec4));
+    }
 
     // A7：贴花 UBO 占位（784 = vec4 + 8 × 96）。全 0 表示「本帧没有贴花」。
     VkBufferCreateInfo decalInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
@@ -204,7 +257,7 @@ void ReflectionPass::createLightingSkyDescriptors()
         }
     }
 
-    VkDescriptorSetLayoutBinding bindings[5]{};
+    VkDescriptorSetLayoutBinding bindings[7]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -228,22 +281,33 @@ void ReflectionPass::createLightingSkyDescriptors()
     bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[4].descriptorCount = 1;
     bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // B18：lighting.frag 静态声明 set 1 binding 5（探头立方体）。
+    bindings[5].binding = 5;
+    bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[5].descriptorCount = 1;
+    bindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // B18：探头参数 UBO。反射/捕获视角不接探头，绑一块全 0 的占位。
+    bindings[6].binding = 6;
+    bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[6].descriptorCount = 1;
+    bindings[6].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    layoutInfo.bindingCount = 5;
+    layoutInfo.bindingCount = 7;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &layoutInfo, nullptr, &lightingSkySetLayout) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky set layout failed");
 
-    VkDescriptorPoolSize poolSizes[5]{};
+    VkDescriptorPoolSize poolSizes[7]{};
     poolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     poolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     poolSizes[3] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
     poolSizes[4] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
+    poolSizes[5] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     poolInfo.maxSets = kFramesInFlight;
-    poolInfo.poolSizeCount = 5;
+    poolInfo.poolSizeCount = 6;
     poolInfo.pPoolSizes = poolSizes;
     if (vkCreateDescriptorPool(device.getDevice(), &poolInfo, nullptr, &lightingSkyPool) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky pool failed");
@@ -328,7 +392,9 @@ void ReflectionPass::createUniformBuffers()
     {
         VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         bufferInfo.size = sizeof(GlobalUbo);
-        bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        // B18：探头捕获要用 vkCmdUpdateBuffer 在命令缓冲里按顺序改 UBO，
+        // 所以多要一个 TRANSFER_DST（memcpy 是录制期写，同一帧两路会互相顶掉）。
+        bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
         VmaAllocationCreateInfo allocInfo{};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
@@ -413,31 +479,19 @@ void ReflectionPass::setSharedInputs(const VkDescriptorImageInfo& env,
     vsmPageTables = vsmPageTablesIn;
 }
 
-void ReflectionPass::rebuildDescriptors()
+void ReflectionPass::writeReflectionSet(VkDescriptorSet set, uint32_t frame,
+                                        const VkImageView* gbufferViews, VkBuffer uboBuffer)
 {
-    if (descriptorManager == nullptr || lightingSystem == nullptr || colorSampler == VK_NULL_HANDLE)
-        return;
-
-    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
-    {
-        if (!colorTextures[frame].valid())
-            continue;
-
-        if (reflectionSets[frame] == VK_NULL_HANDLE)
-            reflectionSets[frame] = descriptorManager->allocateSet(globalSetLayout);
-        if (reflectionSets[frame] == VK_NULL_HANDLE)
-            throw std::runtime_error("ReflectionPass: reflection descriptor set allocation failed");
-
         VkDescriptorImageInfo gbufferInfos[4]{};
         for (uint32_t i = 0; i < 4; ++i)
         {
             gbufferInfos[i].sampler = gbufferSampler;
-            gbufferInfos[i].imageView = renderGraph.getView(gbufferTextures[frame][i]);
+            gbufferInfos[i].imageView = gbufferViews[i];
             gbufferInfos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
 
         VkDescriptorBufferInfo uboInfo{};
-        uboInfo.buffer = uboBuffers[frame];
+        uboInfo.buffer = uboBuffer;
         uboInfo.offset = 0;
         uboInfo.range = sizeof(GlobalUbo);
 
@@ -456,11 +510,26 @@ void ReflectionPass::rebuildDescriptors()
         colorInfo.imageView = getColorView(frame);
         colorInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+        VkDescriptorImageInfo envInfoLocal = envInfo;
+        VkDescriptorImageInfo ssaoInfoLocal = ssaoInfo;
+        VkDescriptorImageInfo irradianceInfoLocal = irradianceInfo;
+        VkDescriptorImageInfo prefilteredInfoLocal = prefilteredInfo;
+        VkDescriptorImageInfo brdfLutInfoLocal = brdfLutInfo;
+        if (probeExternalStub != VK_NULL_HANDLE)
+        {
+            // 只替换 2D 类型的导入图：irradiance/prefiltered 是 samplerCube，
+            // 用 2D 视图顶替会触发 VUID-vkCmdDraw-viewType-07752（每面 2 条）。
+            // 它们始终停在 SHADER_READ_ONLY，直接复用全局那两张立方体即可。
+            envInfoLocal.imageView = probeExternalStub;
+            ssaoInfoLocal.imageView = probeExternalStub;
+            brdfLutInfoLocal.imageView = probeExternalStub;
+        }
+
         std::vector<VkWriteDescriptorSet> writes(13);  // 0~12；15~19 交给 apply*，20/21 单独 push_back
         auto addImage = [&](uint32_t binding, const VkDescriptorImageInfo* info)
         {
             writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[binding].dstSet = reflectionSets[frame];
+            writes[binding].dstSet = set;
             writes[binding].dstBinding = binding;
             writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[binding].descriptorCount = 1;
@@ -468,37 +537,38 @@ void ReflectionPass::rebuildDescriptors()
         };
 
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[0].dstSet = reflectionSets[frame];
+        writes[0].dstSet = set;
         writes[0].dstBinding = 0;
         writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[0].descriptorCount = 1;
         writes[0].pBufferInfo = &uboInfo;
 
-        addImage(1, &envInfo);
+        addImage(1, &envInfoLocal);
         addImage(2, &gbufferInfos[0]);
         addImage(3, &gbufferInfos[1]);
         addImage(4, &gbufferInfos[2]);
         addImage(5, &gbufferInfos[3]);
-        addImage(6, &ssaoInfo);
-        addImage(7, &irradianceInfo);
-        addImage(8, &prefilteredInfo);
-        addImage(9, &brdfLutInfo);
+        addImage(6, &ssaoInfoLocal);
+        addImage(7, &irradianceInfoLocal);
+        addImage(8, &prefilteredInfoLocal);
+        addImage(9, &brdfLutInfoLocal);
 
         writes[10].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[10].dstSet = reflectionSets[frame];
+        writes[10].dstSet = set;
         writes[10].dstBinding = 10;
         writes[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[10].descriptorCount = 1;
         writes[10].pBufferInfo = &materialInfo;
 
         writes[11].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[11].dstSet = reflectionSets[frame];
+        writes[11].dstSet = set;
         writes[11].dstBinding = 11;
         writes[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         writes[11].descriptorCount = 1;
         writes[11].pImageInfo = &shadowInfo;
 
         addImage(12, &colorInfo);
+
 
         // P4-6：lighting.frag 静态使用 binding 20（VSM 深度图集 sampler2D）与 21（页表
         // SSBO）。图集没开时 binding 20 仍必须是一张 **2D** 视图 —— 拿 CSM 的 2D_ARRAY
@@ -511,7 +581,7 @@ void ReflectionPass::rebuildDescriptors()
         vsmInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkWriteDescriptorSet vsmWrite{};
         vsmWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        vsmWrite.dstSet = reflectionSets[frame];
+        vsmWrite.dstSet = set;
         vsmWrite.dstBinding = 20;
         vsmWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         vsmWrite.descriptorCount = 1;
@@ -525,20 +595,44 @@ void ReflectionPass::rebuildDescriptors()
         vsmPageTableInfo.range = VK_WHOLE_SIZE;
         VkWriteDescriptorSet vsmPageTableWrite{};
         vsmPageTableWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        vsmPageTableWrite.dstSet = reflectionSets[frame];
+        vsmPageTableWrite.dstSet = set;
         vsmPageTableWrite.dstBinding = 21;
         vsmPageTableWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         vsmPageTableWrite.descriptorCount = 1;
         vsmPageTableWrite.pBufferInfo = &vsmPageTableInfo;
         writes.push_back(vsmPageTableWrite);
 
-        descriptorManager->writeSet(reflectionSets[frame], writes);
+        descriptorManager->writeSet(set, writes);
         // lighting.frag 静态使用 binding 15~18（聚簇四张表）。这个 set 是反射通道
         // 自己建的，不会被 buildGlobalSet 覆盖，必须显式补齐，否则验证层会报未更新。
-        descriptorManager->applyClusterBindings(reflectionSets[frame]);
+        descriptorManager->applyClusterBindings(set);
         // P2-6：lighting.frag 还静态使用 binding 19（点光源数组），这个自建的
         // set 0 同样要补齐，否则验证层报 08114。
-        descriptorManager->applyLightBinding(reflectionSets[frame]);
+    descriptorManager->applyClusterBindings(set);
+    // P2-6：lighting.frag 还静态使用 binding 19（点光源数组），这个自建的
+    // set 0 同样要补齐，否则验证层报 08114。
+    descriptorManager->applyLightBinding(set);
+}
+
+void ReflectionPass::rebuildDescriptors()
+{
+    if (descriptorManager == nullptr || lightingSystem == nullptr || colorSampler == VK_NULL_HANDLE)
+        return;
+
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        if (!colorTextures[frame].valid())
+            continue;
+
+        if (reflectionSets[frame] == VK_NULL_HANDLE)
+            reflectionSets[frame] = descriptorManager->allocateSet(globalSetLayout);
+        if (reflectionSets[frame] == VK_NULL_HANDLE)
+            throw std::runtime_error("ReflectionPass: reflection descriptor set allocation failed");
+
+        std::array<VkImageView, 4> views{};
+        for (uint32_t i = 0; i < 4; ++i)
+            views[i] = renderGraph.getView(gbufferTextures[frame][i]);
+        writeReflectionSet(reflectionSets[frame], frame, views.data(), uboBuffers[frame]);
     }
 }
 
@@ -546,6 +640,17 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
     active = false;
 
+    // 平面反射和探头捕获在同一帧里共存：前者用 memcpy 写 UBO（录制期），
+    // 后者用 vkCmdUpdateBuffer（执行期），互不覆盖。也不能只跑探头 ——
+    // 跳过平面反射会让下游读它 G-Buffer 的 pass 拿到 UNDEFINED 布局。
+    addPlanarPasses(graph, frameInfo);
+
+    if (probeCapturePending)
+        addProbeCapturePasses(graph, frameInfo);
+}
+
+void ReflectionPass::addPlanarPasses(RenderGraph& graph, FrameInfo& frameInfo)
+{
     if (!frameInfo.settings.waterEnabled || !frameInfo.settings.waterPlanarReflection)
         return;
     if (lightingSystem == nullptr)
@@ -615,7 +720,7 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             return;
 
         GeometrySystem::GeometryViewOverride viewOverride{};
-        viewOverride.globalSet = reflectionSets[frame];
+        viewOverride.globalSet = probeSets[frame];
         viewOverride.viewProjection = reflectionProjectionView;
         viewOverride.viewMatrix = reflectionView;
         viewOverride.cameraPosition = reflectionCamera;
@@ -665,6 +770,7 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             glm::vec4 weather{ 0.0f };      // A20：反射里不做天气
             glm::vec4 ssgiParams{ 0.0f };   // A21：反射里不做间接光渗色
             glm::vec4 nprParams{ 0.0f };    // A23：反射里不切 NPR 风格
+            glm::vec4 probeParams{ 0.0f };   // B18：反射视角不接探头，但 push 大小必须和着色器一致
         } reflectionPush;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(reflectionPush), &reflectionPush);
@@ -681,7 +787,7 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
             VkDescriptorBufferInfo decalInfo{ lightingSkyDummyDecal, 0, VK_WHOLE_SIZE };
             VkDescriptorBufferInfo atmoInfo{ lightingSkyAtmosphere, 0, VK_WHOLE_SIZE };
-            VkWriteDescriptorSet writes[5]{};
+            VkWriteDescriptorSet writes[7]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -715,7 +821,24 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[4].descriptorCount = 1;
             writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[4].pBufferInfo = &atmoInfo;
-            vkUpdateDescriptorSets(device.getDevice(), 5, writes, 0, nullptr);
+            // B18：binding 5 = 探头立方体。反射路径的 probeParams 恒为 0（不采），
+            // 这里只求一个合法的 cube 句柄，用 irradiance 那张。
+            VkDescriptorImageInfo cubeInfo{ irradianceInfo.sampler, irradianceInfo.imageView,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[5].dstSet = skySet;
+            writes[5].dstBinding = 5;
+            writes[5].descriptorCount = 1;
+            writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[5].pImageInfo = &cubeInfo;
+            VkDescriptorBufferInfo probeParamInfo{ lightingSkyProbeParams, 0, sizeof(glm::vec4) };
+            writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[6].dstSet = skySet;
+            writes[6].dstBinding = 6;
+            writes[6].descriptorCount = 1;
+            writes[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[6].pBufferInfo = &probeParamInfo;
+            vkUpdateDescriptorSets(device.getDevice(), 7, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }
@@ -738,3 +861,428 @@ RenderGraph::TextureHandle ReflectionPass::getColorHandle(uint32_t frame) const
         return {};
     return colorTextures[frame];
 }
+
+void ReflectionPass::requestProbeCapture(const glm::vec3& position)
+{
+    if (probeCapturePending)
+        return;
+
+    probeCapturePosition = position;
+    probeCaptureFace = 0;
+    probeCapturePending = true;
+    std::cout << "[ProbeCapture] requested | pos=" << position.x << "," << position.y << ","
+              << position.z << "\n";
+}
+
+bool ReflectionPass::ensureProbeCaptureResources()
+{
+    if (probeResourcesReady)
+        return true;
+
+    probeCube = std::make_unique<CubemapTexture>(device, probeExtent.width, 1u,
+                                                VK_FORMAT_R16G16B16A16_SFLOAT, "ProbeCapture");
+
+    // 渲染图把导入纹理当成"整帧停在 SHADER_READ_ONLY"，捕获帧它的屏障会以该布局为
+    // 起点；这里先一次性把六面真正转过去，否则首面报 InvalidImageLayout。
+    {
+        VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+        poolInfo.queueFamilyIndex = device.findPhysicalQueueFamilies().graphicsFamily.value();
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        VkCommandPool initPool = VK_NULL_HANDLE;
+        vkCreateCommandPool(device.getDevice(), &poolInfo, nullptr, &initPool);
+        VkCommandBuffer initCmd = cmdBeginSingleTime(device.getDevice(), initPool);
+        VkImageMemoryBarrier cubeInit{};
+        cubeInit.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        cubeInit.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        cubeInit.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        cubeInit.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        cubeInit.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        cubeInit.image = probeCube->getImage();
+        cubeInit.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6 };
+        cubeInit.srcAccessMask = 0;
+        cubeInit.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(initCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                             0, nullptr, 0, nullptr, 1, &cubeInit);
+        cmdEndSingleTime(device.getDevice(), device.getGraphicsQueue(), initPool, initCmd);
+        vkDestroyCommandPool(device.getDevice(), initPool, nullptr);
+        probeCubeLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    RenderGraph::TextureDesc faceDesc{};
+    faceDesc.name = "Probe.FaceRender";
+    faceDesc.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    faceDesc.extent = probeExtent;
+    faceDesc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+        probeFaceRenderTexture[frame] = renderGraph.createTexture(faceDesc);
+
+    RenderGraph::TextureDesc cubeDesc{};
+    cubeDesc.name = "Probe.Cube";
+    cubeDesc.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    cubeDesc.extent = probeExtent;
+    cubeDesc.arrayLayers = 6;
+    cubeDesc.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    cubeDesc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    probeCubeHandle = renderGraph.importTexture(cubeDesc, probeCube->getImage(), probeCube->getView());
+
+    static const VkFormat gbufferFormats[5] = {
+        GBufferFormat::Position, GBufferFormat::Normal, GBufferFormat::Albedo,
+        GBufferFormat::Pbr, GBufferFormat::Velocity
+    };
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        for (uint32_t i = 0; i < 5; ++i)
+        {
+            RenderGraph::TextureDesc desc{};
+            desc.name = "Probe.GBuffer." + std::to_string(frame) + "." + std::to_string(i);
+            desc.format = gbufferFormats[i];
+            desc.extent = probeExtent;
+            desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            probeGbufferTextures[frame][i] = renderGraph.createTexture(desc);
+        }
+        RenderGraph::TextureDesc depthDesc{};
+        depthDesc.name = "Probe.Depth." + std::to_string(frame);
+        depthDesc.format = depthFormat;
+        depthDesc.extent = probeExtent;
+        depthDesc.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        probeDepthTexture[frame] = renderGraph.createTexture(depthDesc);
+    }
+
+    // 探头自己的 UBO：不能和平面反射共用（同一帧两路都写，后写的会顶掉前者）。
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+    {
+        VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bufferInfo.size = sizeof(GlobalUbo);
+        bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+
+        VmaAllocationCreateInfo allocInfo{};
+        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                          VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+        if (vmaCreateBuffer(device.getVmaAllocator(), &bufferInfo, &allocInfo,
+                            &probeUboBuffers[frame], &probeUboAllocations[frame], nullptr) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: probe UBO creation failed");
+
+        VmaAllocationInfo info{};
+        vmaGetAllocationInfo(device.getVmaAllocator(), probeUboAllocations[frame], &info);
+        probeUboMapped[frame] = info.pMappedData;
+    }
+
+    // 探头自己的 set 0：binding 1~4 必须指向探头刚渲的那套 G-Buffer。
+    // 复用平面反射的 set 会采到别人的缓冲 —— 画面是错的，布局检查也会报。
+    if (descriptorManager != nullptr && globalSetLayout != VK_NULL_HANDLE)
+    {
+        for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+        {
+            probeSets[frame] = descriptorManager->allocateSet(globalSetLayout);
+            if (probeSets[frame] == VK_NULL_HANDLE)
+                throw std::runtime_error("ReflectionPass: probe descriptor set allocation failed");
+
+            // 具体的 G-Buffer 绑定在每面捕获时现写（每面各有一套纹理）。
+        }
+    }
+
+    probeResourcesReady = true;
+    std::cout << "[ProbeCapture] resources created | cube=" << probeExtent.width << "x"
+              << probeExtent.height << "\n";
+    return true;
+}
+
+void ReflectionPass::addProbeCapturePasses(RenderGraph& graph, FrameInfo& frameInfo)
+{
+    // 探头捕获在主视角稳定之后才开始：第一帧的相机还没就位、资源也可能还在加载，
+    // 那样录进去的立方体会带着黑边。
+    if (lightingSystem == nullptr || geometrySystem == nullptr || frameInfo.frameNumber < 24)
+        return;
+    // 探头的图在第一次捕获那一帧建（和平面反射的 createTextures 同一时机），
+    // 在 init 里建会让渲染图在本帧排不上它们的布局转换。
+    if (!ensureProbeCaptureResources())
+        return;
+
+    const uint32_t frame = frameInfo.frameInFlightIndex;
+    if (frame >= kFramesInFlight || probeSets[frame] == VK_NULL_HANDLE ||
+        !ensureProbeCaptureResources())
+    {
+        probeCapturePending = false;
+        std::cout << "[ProbeCapture] aborted | probe descriptors unavailable\n";
+        return;
+    }
+
+    // 立方体六面的朝向（Vulkan 的 +X/-X/+Y/-Y/+Z/-Z 顺序）。
+    static const glm::vec3 faceDirections[6] = {
+        { 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f },
+        { 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }
+    };
+
+    // B18：把本面的朝向写进 set 1 binding 6 的 UBO（w = -1 让光照给天空像素补全景色）。
+    if (lightingSkyProbeParamsMapped != nullptr)
+    {
+        const glm::vec4 params = probeCapturePending
+            ? glm::vec4(faceDirections[probeCaptureFace % 6], -1.0f)
+            : glm::vec4(0.0f);
+        std::memcpy(lightingSkyProbeParamsMapped, &params, sizeof(glm::vec4));
+    }
+    static const glm::vec3 faceUpVectors[6] = {
+        { 0.0f, -1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f },
+        { 0.0f, -1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }
+    };
+
+    const uint32_t face = probeCaptureFace;
+    const glm::vec3 origin = probeCapturePosition;
+    const glm::mat4 faceView = glm::lookAt(origin, origin + faceDirections[face], faceUpVectors[face]);
+    const glm::mat4 faceProjection = glm::perspective(glm::radians(90.0f), 1.0f, 0.05f, 256.0f);
+    const glm::mat4 faceProjectionView = faceProjection * faceView;
+
+    // 每面新建一套 G-Buffer：复用同一批纹理会让渲染图在「上一面留下的
+    // SHADER_READ_ONLY」和「本面 CLEAR 写入」之间错判，六面各报四条布局错。
+    static const VkFormat probeGbufferFormats[5] = {
+        GBufferFormat::Position, GBufferFormat::Normal, GBufferFormat::Albedo,
+        GBufferFormat::Pbr, GBufferFormat::Velocity
+    };
+    std::array<RenderGraph::TextureHandle, 5> faceGbuffer{};
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        RenderGraph::TextureDesc desc{};
+        desc.name = "Probe.GBuffer.F" + std::to_string(face) + "." + std::to_string(i);
+        desc.format = probeGbufferFormats[i];
+        desc.extent = probeExtent;
+        desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        faceGbuffer[i] = graph.createTexture(desc);
+    }
+    RenderGraph::TextureDesc faceDepthDesc{};
+    faceDepthDesc.name = "Probe.Depth.F" + std::to_string(face);
+    faceDepthDesc.format = depthFormat;
+    faceDepthDesc.extent = probeExtent;
+    faceDepthDesc.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    const RenderGraph::TextureHandle faceDepth = graph.createTexture(faceDepthDesc);
+
+    // set 0 里的 binding 1~4 必须指向本面这套 G-Buffer（每面一份）。
+    if (probeSets[frame] != VK_NULL_HANDLE)
+    {
+        std::array<VkImageView, 4> faceViews{};
+        for (uint32_t i = 0; i < 4; ++i)
+            faceViews[i] = renderGraph.getView(faceGbuffer[i]);
+        probeExternalStub = faceViews[0];
+        writeReflectionSet(probeSets[frame], frame, faceViews.data(), probeUboBuffers[frame]);
+        probeExternalStub = VK_NULL_HANDLE;
+    }
+
+    auto& gbufferPass = graph.addGraphicsPass("ProbeCapture.GBuffer." + std::to_string(face));
+    for (uint32_t i = 0; i < 5; ++i)
+        gbufferPass.writeColor(faceGbuffer[i], VK_ATTACHMENT_LOAD_OP_CLEAR);
+    VkClearValue depthClear{};
+    depthClear.depthStencil = { 1.0f, 0 };
+    gbufferPass.writeDepth(faceDepth, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                           depthClear, VK_ATTACHMENT_STORE_OP_STORE);
+    // 让探头这一帧排在共享输入的布局转换之后（env/IBL/SSAO 是外部导入图，
+    // 转换由主通道的 pass 声明；探头 pass 排太早会读到 UNDEFINED）。
+
+    gbufferPass.setExtent(probeExtent);
+    gbufferPass.execute([this, &frameInfo, frame, face, faceProjectionView, faceView, origin](VkCommandBuffer cmd)
+    {
+        GlobalUbo probeUbo = frameUbo;
+        probeUbo.projectionView = faceProjectionView;
+        probeUbo.cameraPos = glm::vec4(origin, 1.0f);
+        // 与平面反射一样：逐灯遍历，不能沿用主视角的聚簇表偏移。
+        probeUbo.clusterParams.x = 0.0f;
+        std::memcpy(probeUboMapped[frame], &probeUbo, sizeof(probeUbo));
+        vmaFlushAllocation(device.getVmaAllocator(), probeUboAllocations[frame], 0, sizeof(probeUbo));
+
+        if (geometrySystem == nullptr)
+            return;
+
+        GeometrySystem::GeometryViewOverride viewOverride{};
+        viewOverride.globalSet = reflectionSets[frame];
+        viewOverride.viewProjection = faceProjectionView;
+        viewOverride.viewMatrix = faceView;
+        viewOverride.cameraPosition = origin;
+        viewOverride.clipMode = 0;
+        viewOverride.reflection = true;
+
+        // 探头的绘制不该污染主视角 telemetry。
+        RenderTelemetry saved = frameInfo.telemetry;
+        geometrySystem->render(cmd, frameInfo, &viewOverride);
+        frameInfo.telemetry = saved;
+    });
+
+    auto& lightingPass = graph.addGraphicsPass("ProbeCapture.Lighting." + std::to_string(face));
+    for (uint32_t i = 0; i < 4; ++i)
+        lightingPass.read(faceGbuffer[i]);
+
+    // 不声明 IBL 的 read：这四张图整帧都停在 SHADER_READ_ONLY，声明反而让渲染图
+    // 按"从 UNDEFINED 转过来"处理，每面报一条 InvalidImageLayout。
+    VkClearValue colorClear{};
+    colorClear.color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+    lightingPass.writeColor(probeFaceRenderTexture[frame], VK_ATTACHMENT_LOAD_OP_CLEAR, colorClear);
+    lightingPass.setExtent(probeExtent);
+    const glm::vec3 probeCaptureFaceDirection = faceDirections[face];
+    lightingPass.execute([this, &frameInfo, frame, probeCaptureFaceDirection](VkCommandBuffer cmd)
+    {
+        VkDescriptorSet set = probeSets[frame];
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                lightingSystem->getPipelineLayout(), 0, 1, &set, 0, nullptr);
+
+        // 与平面反射同样的全 0 push：天空可见度、云影、天气、SSGI、NPR 全部关闭。
+        struct ProbeLightingPush
+        {
+            glm::vec4 originAndVoxelSize{ 0.0f };
+            glm::vec4 params{ 0.0f, 0.0f, 1.0f, 0.0f };
+            glm::vec4 cloudShadowMap{ 0.0f, 0.0f, 1.0f, 0.0f };
+            glm::vec4 cloudShadowLayer{ 0.0f };
+            glm::vec4 weather{ 0.0f };
+            glm::vec4 ssgiParams{ 0.0f };
+            glm::vec4 nprParams{ 0.0f };
+        } probePush;
+        vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(probePush), &probePush);
+
+        VkDescriptorSet skySet = lightingSkySets[frame];
+        if (skySet != VK_NULL_HANDLE)
+        {
+            VkDescriptorBufferInfo bufferInfo{ lightingSkyDummyStorage, 0, VK_WHOLE_SIZE };
+            // 捕获路径不绑定云影图：这个场景里 CloudShadowPass 可能整帧不跑，
+            // 那张图会停在 UNDEFINED，绑上去就是 6 条 InvalidImageLayout（每面一条）。
+            // push 里的云影强度已经是 0，绑定谁都不影响结果，这里用本帧确定被读的 brdfLut。
+            VkDescriptorImageInfo imageInfo{ gbufferSampler,
+                renderGraph.getView(resources.brdfLut),
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkDescriptorBufferInfo decalInfo{ lightingSkyDummyDecal, 0, VK_WHOLE_SIZE };
+            VkDescriptorBufferInfo atmoInfo{ lightingSkyAtmosphere, 0, VK_WHOLE_SIZE };
+
+            VkWriteDescriptorSet writes[7]{};
+            for (uint32_t i = 0; i < 5; ++i)
+                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet = skySet; writes[0].dstBinding = 0; writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[0].pBufferInfo = &bufferInfo;
+            writes[1].dstSet = skySet; writes[1].dstBinding = 1; writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[1].pImageInfo = &imageInfo;
+            writes[2].dstSet = skySet; writes[2].dstBinding = 2; writes[2].descriptorCount = 1;
+            writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[2].pImageInfo = &imageInfo;
+            writes[3].dstSet = skySet; writes[3].dstBinding = 3; writes[3].descriptorCount = 1;
+            writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[3].pBufferInfo = &decalInfo;
+            writes[4].dstSet = skySet; writes[4].dstBinding = 4; writes[4].descriptorCount = 1;
+            writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[4].pBufferInfo = &atmoInfo;
+            // B18：binding 5 = 探头立方体。反射路径的 probeParams 恒为 0（不采），
+            // 这里只求一个合法的 cube 句柄，用 irradiance 那张。
+            VkDescriptorImageInfo cubeInfo{ irradianceInfo.sampler, irradianceInfo.imageView,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[5].dstSet = skySet;
+            writes[5].dstBinding = 5;
+            writes[5].descriptorCount = 1;
+            writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[5].pImageInfo = &cubeInfo;
+            VkDescriptorBufferInfo probeParamInfo{ lightingSkyProbeParams, 0, sizeof(glm::vec4) };
+            writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[6].dstSet = skySet;
+            writes[6].dstBinding = 6;
+            writes[6].descriptorCount = 1;
+            writes[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[6].pBufferInfo = &probeParamInfo;
+            vkUpdateDescriptorSets(device.getDevice(), 7, writes, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
+        }
+
+        lightingSystem->render(cmd, frameInfo);
+    });
+
+    // 立方体贴图不在渲染图里当附件：显式声明外部状态 + 手工拷贝进第 face 层，
+    // 拷完再转回 SHADER_READ_ONLY（下一帧采样用）。
+    RenderGraph::ExternalState cubeEnd{};
+    cubeEnd.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    cubeEnd.stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    cubeEnd.access = VK_ACCESS_2_SHADER_READ_BIT;
+    // 渲染图比较外部纹理的"上一帧交回"与"本帧入口"三元组：layout + stage + access。
+    // 只把 layout 写成 SHADER_READ_ONLY 但 stage 留 COPY_BIT 会被判定状态漂移（致命）。
+    RenderGraph::ExternalState cubeStart = cubeEnd;
+    if (probeCubeLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+    {
+        cubeStart.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        cubeStart.stage = VK_PIPELINE_STAGE_2_NONE;
+        cubeStart.access = VK_ACCESS_2_NONE;
+    }
+    graph.declareExternalTexture(probeCubeHandle, cubeStart, cubeEnd);
+
+    auto& copyPass = graph.addGraphicsPass("ProbeCapture.Copy." + std::to_string(face));
+    copyPass.read(probeFaceRenderTexture[frame]);
+    copyPass.execute([this, face, frame](VkCommandBuffer cmd)
+    {
+        VkImageMemoryBarrier toTransfer[2]{};
+        toTransfer[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        toTransfer[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        toTransfer[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        toTransfer[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer[0].image = renderGraph.getImage(probeFaceRenderTexture[frame]);
+        toTransfer[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        toTransfer[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        toTransfer[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+        toTransfer[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        toTransfer[1].oldLayout = probeCubeLayout;
+        toTransfer[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toTransfer[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer[1].image = probeCube->getImage();
+        toTransfer[1].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, face, 1 };
+        toTransfer[1].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        toTransfer[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, toTransfer);
+
+        VkImageCopy region{};
+        region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, face, 1 };
+        region.extent = { probeExtent.width, probeExtent.height, 1 };
+        vkCmdCopyImage(cmd, renderGraph.getImage(probeFaceRenderTexture[frame]),
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, probeCube->getImage(),
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+        VkImageMemoryBarrier back[2]{};
+        back[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        back[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        back[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        back[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        back[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        back[0].image = renderGraph.getImage(probeFaceRenderTexture[frame]);
+        back[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        back[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        back[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+        back[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        back[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        back[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        back[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        back[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        back[1].image = probeCube->getImage();
+        back[1].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, face, 1 };
+        back[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        back[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, back);
+    });
+    probeCubeLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    probeCaptureFace = face + 1;
+    if (probeCaptureFace >= 6)
+    {
+        probeCaptureFace = 0;
+        probeCapturePending = false;
+        probeCaptureDone = true;
+        std::cout << "[ProbeCapture] done | pos=" << origin.x << "," << origin.y << "," << origin.z
+                  << " size=" << probeExtent.width << "\n";
+    }
+}
+

@@ -7886,6 +7886,39 @@ multiscatter，共 `kLutBytes = 49184`），走 **set=1 binding=4** 的 storage 
 **金标基线**：新增 `p9-effect-atmosphere-{on,off}` 两张，金标总数 68 → 70；默认 `r.atmosphere.enabled = 0`，
 所以既有用例不动。
 
+## 197. B18 反射探头：捕获复用几何/光照管线，参数走 set 1 的 UBO 而不是 push
+
+**背景**：卡片要的是"探头实体 + 捕获按钮 → 立方体贴图"，引擎原来只有全局 IBL 的
+`prefilteredMap`，没有任何"局部环境"的概念。分三步落地：①组件 + 面板 + 序列化（语义层，
+`ProbeCaptureComponent`，`docs/80-roadmap/fx-tool-taskbook.md` B18 卡片）；②捕获（把 6 个面的
+G-Buffer 渲进一张 `VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` 立方体）；③光照侧按"探头到片元的距离 +
+粗糙度"把镜面项从全局预过滤图切到探头立方体。
+
+**决定 1：捕获不新开渲染器**。`ReflectionPass` 本来就能把整套几何重渲一遍（平面反射那条路），
+探头捕获复用它：每面一个 `ProbeCapture.Geometry` + 一个 `ProbeCapture.Lighting`，几何视图用
+`GeometryViewOverride` 指向探头的 G-Buffer，光照结果直接渲进立方体的那一面。
+
+**决定 2：参数走 UBO（set=1 binding=6，16 字节），不塞进 push**。这是踩出来的：A23/A27 之后
+`lighting.frag` 的 push 块已经是 7 个 `vec4`，加第 8 个 `probeParams` 之后，凡是共用这个 shader
+但从不写这个槽的 Pass（平面反射、SSR 视角）都会读到**未定义字节**——实测 `p5-helmet-still`
+的面罩镜面被误当成"探头存在"而采样，金标 `mean 5.81` 全红。改成独立 UBO 后同一画面 26/26 全绿。
+UBO 还有个附带好处：`ReflectionPass` 可以每面 memcpy 一次面朝向，不必和后处理竞争 push 空间。
+
+**决定 3：捕获态要自己补天**。G-Buffer 里没有天空——场景里根本没有 `isSkyGeometry` 实体，
+主视角的天空是另一条通道直接画进 hdrScene 的。所以捕获时把 `probeParams.w` 置 `-1` 当哨兵，
+`lighting.frag` 的天空分支按"面朝向"去采全局预过滤立方体（每面一个平色）。
+
+**决定 4：半径 0 必须挡掉**。`smoothstep(e0, e0, x)` 在 GLSL 里是**未定义行为**，实测半径给 0
+时整段探头分支照样生效（面罩被全局预过滤图染了一层）。判定改成 `w > 0.001`，并给
+`probeRange` 加 `max(r, 0.001)` 兜底。
+
+**读数**（`.tmp/b18refl.scene.json`，`Probe0` 在 `(-9,1.6,2)`，相机 `-9,2.0,-4.0,0,0`，第 45 帧）：
+`r.probe.radius=0.5`（近关）mean `117.42`、`=12` mean `116.29`，`mean|d| = 5.99`、`px>4 = 29.88%`，
+两次都是 `errors=0 warnings=0`；全量金标（Debug，26 例）`26/26 PASS`。
+
+**已知局限**：立方体 256²、只有 1 级 mip，球面上是看得见的方块过渡；天空是"按面朝向"的单色近似；
+同一时刻只吃一个探头（最近一次捕获的那个）。这三条记在 `docs/70-status/known-limits.md`。
+
 
 ### 决策 192：相机书签存绝对位姿、回放按「剪辑」处理，编辑器与命令行共用一份 JSON
 

@@ -353,7 +353,19 @@ if (!cvarTimelineRequested.empty())
 				renderProjection[2][1] += 2.0f * jitter.y / static_cast<float>(renderExtent.height);
 			}
 		}
-		const glm::mat4 currentViewProjection = unjitteredProjection * scene->getCamera().getView();
+		// B18：探头立方体接进光照。捕获在第 N 帧完成，从第 N+1 帧起参与合成；
+// 没捕获过时 w = 0，着色器整段跳过（画面与此前逐像素一致）。
+if (lightingPassPtr != nullptr && reflectionPassPtr != nullptr)
+{
+const bool probeReady = reflectionPassPtr->hasProbeCapture();
+const float probeRadius = tiny::cvar::Registry::instance().getFloat("r.probe.radius");
+const glm::vec3 probeCenter = reflectionPassPtr->getProbeCapturePosition();
+lightingPassPtr->setProbeCube(reflectionPassPtr->getProbeCubeView(),
+reflectionPassPtr->getProbeCubeSampler(),
+glm::vec4(probeCenter, probeReady ? probeRadius : 0.0f));
+}
+
+const glm::mat4 currentViewProjection = unjitteredProjection * scene->getCamera().getView();
 
 		GlobalUbo ubo{};
 		ubo.projectionView = renderProjection * scene->getCamera().getView();
@@ -940,6 +952,21 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 		if (reflectionPassPtr != nullptr)
 			reflectionPassPtr->prepareFrame(ubo, scene->getCamera().getView(),
 				unjitteredProjection, settings.waterLevel);
+
+		// B18 阶段 2：场景里第一个反射探头就是捕获源。捕获分 6 帧完成，
+		// 期间平面反射让路（见 ReflectionPass::addToGraph 的早退分支）。
+		if (reflectionPassPtr != nullptr && !reflectionPassPtr->hasProbeCapture() &&
+			!reflectionPassPtr->isProbeCapturePending())
+		{
+			for (auto probeEntity : scene->getRegistry().view<scene::ReflectionProbeComponent>())
+			{
+				glm::vec3 probePosition(0.0f);
+				if (auto* transform = scene->getRegistry().try_get<TransformComponent>(probeEntity))
+					probePosition = transform->getTranslation();
+				reflectionPassPtr->requestProbeCapture(probePosition);
+				break;
+			}
+		}
 
 		FrameInfo frameInfo{
 			frameInFlight,

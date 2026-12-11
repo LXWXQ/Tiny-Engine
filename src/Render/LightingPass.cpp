@@ -78,6 +78,26 @@ LightingPass::~LightingPass()
         vkFreeMemory(vulkanDevice.getDevice(), skyDummyMemory, nullptr);
         skyDummyMemory = VK_NULL_HANDLE;
     }
+    if (probeCubeFallbackSampler != VK_NULL_HANDLE)
+    {
+        vkDestroySampler(vulkanDevice.getDevice(), probeCubeFallbackSampler, nullptr);
+        probeCubeFallbackSampler = VK_NULL_HANDLE;
+    }
+    if (skyProbeMapped != nullptr)
+    {
+        vkUnmapMemory(vulkanDevice.getDevice(), skyProbeMemory);
+        skyProbeMapped = nullptr;
+    }
+    if (skyProbeBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(vulkanDevice.getDevice(), skyProbeBuffer, nullptr);
+        skyProbeBuffer = VK_NULL_HANDLE;
+    }
+    if (skyProbeMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(vulkanDevice.getDevice(), skyProbeMemory, nullptr);
+        skyProbeMemory = VK_NULL_HANDLE;
+    }
 }
 
 void LightingPass::init()
@@ -120,7 +140,7 @@ void LightingPass::init()
     // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1，单个 storage buffer）。
     // 单独开一个集合的原因：全局集合被二十多个 shader 共用，往里加 binding 等于给
     // 所有 Pass 增加回归面；而这一步只需要「光照能采到体积」。
-    VkDescriptorSetLayoutBinding skyBindings[5]{};
+    VkDescriptorSetLayoutBinding skyBindings[7]{};
     skyBindings[0].binding = 0;
     skyBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     skyBindings[0].descriptorCount = 1;
@@ -146,6 +166,17 @@ void LightingPass::init()
     skyBindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     skyBindings[4].descriptorCount = 1;
     skyBindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // B18：探头立方体。
+    skyBindings[5].binding = 5;
+    skyBindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    skyBindings[5].descriptorCount = 1;
+    skyBindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // B18：探头参数走独立 UBO。别的 Pass 也用 lighting.frag，但它们从不写 push 里的这个槽，
+    // 用 push 当开关会读到垃圾（p5 面罩被误采样就是这么来的）。
+    skyBindings[6].binding = 6;
+    skyBindings[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    skyBindings[6].descriptorCount = 1;
+    skyBindings[6].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     // A7：贴花 UBO —— host visible，每帧直接 memcpy。布局必须和 lighting.frag 的
     // DecalBlock 一致：vec4 header + 8 × (mat4 inverseWorld, vec4 color, vec4 params)。
@@ -170,20 +201,22 @@ void LightingPass::init()
     }
 
     VkDescriptorSetLayoutCreateInfo skyLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    skyLayoutInfo.bindingCount = 5;
+    skyLayoutInfo.bindingCount = 7;
     skyLayoutInfo.pBindings = skyBindings;
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &skyLayoutInfo, nullptr, &skySetLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility set layout failed!");
 
-    VkDescriptorPoolSize skyPoolSizes[5]{};
+    VkDescriptorPoolSize skyPoolSizes[7]{};
     skyPoolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     skyPoolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     skyPoolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     skyPoolSizes[3] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
     skyPoolSizes[4] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
+    skyPoolSizes[5] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
+    skyPoolSizes[6] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
     VkDescriptorPoolCreateInfo skyPoolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     skyPoolInfo.maxSets = kFramesInFlight;
-    skyPoolInfo.poolSizeCount = 5;
+    skyPoolInfo.poolSizeCount = 6;
     skyPoolInfo.pPoolSizes = skyPoolSizes;
     if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &skyPoolInfo, nullptr, &skyPool) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility pool failed!");
@@ -239,6 +272,29 @@ void LightingPass::init()
     if (vkBindBufferMemory(vulkanDevice.getDevice(), skyDummyStorage, skyDummyMemory, 0) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky dummy buffer bind failed");
 
+    // B18：探头参数 UBO（set 1 binding 6，16 字节）。常驻映射，每帧 memcpy 一次。
+    {
+        VkBufferCreateInfo probeInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        probeInfo.size = sizeof(glm::vec4);
+        probeInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        probeInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(vulkanDevice.getDevice(), &probeInfo, nullptr, &skyProbeBuffer) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: probe param buffer creation failed");
+        VkMemoryRequirements probeRequirements{};
+        vkGetBufferMemoryRequirements(vulkanDevice.getDevice(), skyProbeBuffer, &probeRequirements);
+        VkMemoryAllocateInfo probeAllocate{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        probeAllocate.allocationSize = probeRequirements.size;
+        probeAllocate.memoryTypeIndex = vulkanDevice.findMemoryType(probeRequirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(vulkanDevice.getDevice(), &probeAllocate, nullptr, &skyProbeMemory) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: probe param memory allocation failed");
+        if (vkBindBufferMemory(vulkanDevice.getDevice(), skyProbeBuffer, skyProbeMemory, 0) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: probe param buffer bind failed");
+        if (vkMapMemory(vulkanDevice.getDevice(), skyProbeMemory, 0, sizeof(glm::vec4), 0, &skyProbeMapped) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: probe param map failed");
+        std::memset(skyProbeMapped, 0, sizeof(glm::vec4));
+    }
+
     // A15：大气 LUT。整块（header 4 个 float + 两张表）host visible，init 时 memcpy 一次，
     // 之后每帧只改 header 的前三个 float（开关 / 多重散射强度 / 太阳强度缩放）。
     {
@@ -265,6 +321,21 @@ void LightingPass::init()
         lutRange.offset = 0;
         lutRange.size = tiny::atmosphere::kLutBytes;
         vkFlushMappedMemoryRanges(vulkanDevice.getDevice(), 1, &lutRange);
+    }
+
+    {
+        // B18：探头立方体用独立采样器 —— 采样 cube 时 U/V/W 必须都是 CLAMP_TO_EDGE，
+        // 2D 采样器直接拿来采 cube 是验证层错误。
+        VkSamplerCreateInfo info{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        info.magFilter = VK_FILTER_LINEAR;
+        info.minFilter = VK_FILTER_LINEAR;
+        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.maxLod = 8.0f;
+        if (vkCreateSampler(vulkanDevice.getDevice(), &info, nullptr, &probeCubeFallbackSampler) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: probe cube sampler failed!");
     }
 
     lightingSystem = std::make_unique<LightingSystem>(vulkanDevice, globalSetLayout, skySetLayout);
@@ -414,7 +485,7 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             header->w = 0.0f;
         }
 
-            VkWriteDescriptorSet writes[5]{};
+            VkWriteDescriptorSet writes[7]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -453,7 +524,27 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[4].descriptorCount = 1;
             writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[4].pBufferInfo = &atmoBufferInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 5, writes, 0, nullptr);
+            // B18：探头立方体。view 为空时退回 irradiance 那张立方体（永远有效）。
+            VkDescriptorImageInfo probeInfo{};
+            probeInfo.sampler = probeCubeSampler != VK_NULL_HANDLE
+                ? probeCubeSampler : probeCubeFallbackSampler;
+            probeInfo.imageView = probeCubeView != VK_NULL_HANDLE
+                ? probeCubeView : renderGraph.getView(resources.irradiance);
+            probeInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[5].dstSet = skySet;
+            writes[5].dstBinding = 5;
+            writes[5].descriptorCount = 1;
+            writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[5].pImageInfo = &probeInfo;
+            VkDescriptorBufferInfo probeParamInfo{ skyProbeBuffer, 0, sizeof(glm::vec4) };
+            writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[6].dstSet = skySet;
+            writes[6].dstBinding = 6;
+            writes[6].descriptorCount = 1;
+            writes[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[6].pBufferInfo = &probeParamInfo;
+            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 7, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }
@@ -469,6 +560,11 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
             glm::vec4 nprParams{ 0.0f };  // A23：x=模式 y=色阶 z=描边 w=1/宽
         } skyPush;
+        if (skyProbeMapped != nullptr)
+        {
+            std::memcpy(skyProbeMapped, &probeParams, sizeof(glm::vec4));
+        }
+
         skyPush.originAndVoxelSize = resources.skyVisibilityOriginAndVoxelSize;
         skyPush.params = glm::vec4(static_cast<float>(resources.skyVisibilityResolution),
                                    (skyValid && resources.skyVisibilityEnabled) ? 1.0f : 0.0f,

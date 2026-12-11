@@ -29,6 +29,15 @@ public:
 
     // A21：SSGI 的输出采样器由 Application 在开始录制前接进来（Pass 之间不直接互相持有）。
     void setIndirectSampler(VkSampler sampler) { indirectSampler = sampler; }
+
+    // B18：探头立方体（set 1 binding 5）。没捕获过探头时绑 irradiance 占位、参数 w = 0。
+    void setProbeCube(VkImageView view, VkSampler sampler, const glm::vec4& params)
+    {
+        probeCubeView = view;
+        probeCubeSampler = sampler;
+        probeParams = params;
+    }
+
     std::string getName() const override { return "Lighting"; }
 
 private:
@@ -58,9 +67,20 @@ private:
     VkSampler cloudShadowSampler = VK_NULL_HANDLE;
     VkSampler indirectSampler = VK_NULL_HANDLE;   // A21：SSGI 图采样器
 
+    // B18：探头立方体（set 1 binding 5）。没捕获过探头时绑 irradiance 那张立方体占位，
+    // 参数 w <= 0 让着色器整段跳过 —— 不这么做就要给 binding 5 写空句柄触发 02998。
+    VkImageView probeCubeView = VK_NULL_HANDLE;
+    VkSampler probeCubeSampler = VK_NULL_HANDLE;
+    VkSampler probeCubeFallbackSampler = VK_NULL_HANDLE;
+    glm::vec4 probeParams{ 0.0f };
+
     // A27：体积缺席时给 set 1 binding 0 一个合法句柄（16 字节占位 SSBO）。
     // 直接写 VK_NULL_HANDLE 会让 vkUpdateDescriptorSets 触发
     // VUID-VkDescriptorBufferInfo-buffer-02998。
+    // B18：探头参数（set 1 binding 6）
+    VkBuffer skyProbeBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory skyProbeMemory = VK_NULL_HANDLE;
+    void* skyProbeMapped = nullptr;
     VkBuffer skyDummyStorage = VK_NULL_HANDLE;
     VkDeviceMemory skyDummyMemory = VK_NULL_HANDLE;
 

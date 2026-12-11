@@ -501,7 +501,9 @@ void FirstApp::registerEngineCVars()
 		"A27: 云影强度覆盖，-1 = 用场景/配置里的值");
 	registry.registerFloat("r.cloud.shadow.extinction", -1.0, -1.0, 4.0,
 		"A27: 云影消光系数覆盖（每米），-1 = 用场景/配置里的值");
-	registry.registerBool("r.cloud.shadow.snap", true,
+	registry.registerFloat("r.probe.radius", 12.0, 0.5, 120.0,
+"B18: 探头立方体的影响半径（米），0 附近才用探头接管镜面");
+registry.registerBool("r.cloud.shadow.snap", true,
 		"A27: 云影中心吸附到整数纹素（关掉可以看到云影随相机滑动）");
 	// A22：水下与焦散。三个都是 -1 = 跟场景组件（scene.water），0/正数是强制值。
 registry.registerInt("r.water.underwater", -1, -1, 1,

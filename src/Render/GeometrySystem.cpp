@@ -1974,9 +1974,13 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         const float tint[4] = { 0.85f, 0.45f, 0.20f, 1.0f };
         // 决策 117：材质与雾。雾由延迟光照按 G-Buffer 位置算，meshlet 侧不用管；
         // 这里把全局描述符集（set 0 binding 10 = 材质因子表）与材质槽位送进管线。
-        VkDescriptorSet meshletGlobalSet = (frameInfo.descriptorManager != nullptr)
-            ? frameInfo.descriptorManager->getGlobalSet(frameInfo.frameInFlightIndex)
-            : VK_NULL_HANDLE;
+        // B18：平面反射/探头捕获会传自己的 set 0。meshlet 这条路径原先无条件取
+        // 主视角的全局集，导致捕获帧里它仍去采主视角的 G-Buffer/IBL（读到 UNDEFINED）。
+        VkDescriptorSet meshletGlobalSet = (viewOverride != nullptr && viewOverride->globalSet != VK_NULL_HANDLE)
+            ? viewOverride->globalSet
+            : ((frameInfo.descriptorManager != nullptr)
+                ? frameInfo.descriptorManager->getGlobalSet(frameInfo.frameInFlightIndex)
+                : VK_NULL_HANDLE);
         // 决策 119：set 1 = 材质贴图集（4 个 bindless 数组），剔除状态在 set 2。
         // 与普通绘制共用同一个 bindless 集（mrt.frag 与 meshlet.frag 的数组布局完全一致）。
         VkDescriptorSet meshletMaterialSet = (frameInfo.descriptorManager != nullptr)
