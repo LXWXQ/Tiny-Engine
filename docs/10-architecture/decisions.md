@@ -7997,3 +7997,28 @@ B8 的五套模板（空白/展示/地形/水面/室内）没有手写 JSON。`-
   A/B 截图 `mean|diff| 5.974`、`max 62.3`、`px>8 19.74%`，左红右黄肉眼可分。
 - **代价**：停靠点数量固定为 4，没有 N 点曲线编辑器；尺寸曲线只管尺寸，不影响速度/旋转；
   渐变只管颜色，不含亮度/发光曲线。
+
+
+### 决策 199：反射探头先落数据层（组件 + 面板），捕获与光照分两个阶段接
+
+- **背景**：B18 要求「体积内放探头 → 捕获立方体贴图存资产 → 室内反射正确」。勘察发现
+  现有反射只有全局 IBL（`shaders/lighting.frag:76` 的 `samplerCube prefilteredMap`），
+  没有任何「按探头采样」的入口；而捕获要把每个探头周围的场景重渲进 6 面 cubemap ——
+  `src/Core/ApplicationRender.cpp:259 FirstApp::render()` 是 ~900 行单体函数，
+  唯一可参考的是 `src/Render/ReflectionPass.cpp`（740 行）那套平面反射重渲路径，
+  放大到 6 面等于新写一条渲染路径。
+- **选择**：本轮只落数据层（阶段 1）—— 新增 `scene::ReflectionProbeComponent`
+  （`enabled` / `radius` / `intensity`）、注册描述符 `effects.reflectionProbe`、
+  新增 `src/Editor/panels/ProbePanel.{h,cpp}`，并在「视图」菜单加入口。
+- **为什么组件先做而不是先做捕获**：组件与序列化走 `ComponentRegistry` 的通用路径
+  （`src/Scene/SceneDescription.cpp:765` 起按 descriptor 序列化），加组件对渲染零影响，
+  11 条金标逐位不变；面板先立起来，阶段 2/3 只往里面填捕获与采样，UI 契约不用再改一遍。
+- **为什么面板写操作全走命令栈**：放置用 `CreateComponentEntityCommand`（撤销即删实体、
+  重做按同样位姿重建），参数拖拽按「一次拖拽一条 `SetComponentRecordCommand`」压栈，
+  与 Inspector / 粒子面板口径一致。
+- **踩到的坑**：新增组件必须同步 `src/Scene/SceneSelfTest.cpp:310` 的注册计数
+  （38 → 39），否则 `--selftest` 直接 FAIL「built-in component/system registration mismatch」。
+- **验证**：`--selftest` PASS（`components=39 | systems=9`）；带 `effects.reflectionProbe`
+  的探针场景加载 `[Validation] errors=0 warnings=0` 并出图。
+- **代价**：阶段 1 里放探头、改半径/强度**不改变画面**（捕获与采样都没接），
+  面板顶部与卡状态都明写；B18 状态记为「进行中（阶段 1/3）」。

@@ -20,6 +20,7 @@
 #include "Editor/panels/LightingPanel.h"
 #include "Editor/panels/MaterialPanel.h"
 #include "Editor/panels/ParticlePanel.h"
+#include "Editor/panels/ProbePanel.h"
 #include "Editor/EditorSceneQuery.h"
 
 #include "Scene/Scene.h"
@@ -112,6 +113,7 @@ void EditorLayer::createDefaultPanels()
     registerPanel<MaterialPanel>();
     // B15：粒子曲线面板。默认隐藏（构造里 visible=false），从「视图」菜单打开。
     registerPanel<ParticlePanel>();
+    registerPanel<ProbePanel>();
 
 }
 
@@ -742,6 +744,8 @@ void EditorLayer::drawMenuBar()
         }
         if (auto* panel = findPanel("Particle"))
             ImGui::MenuItem("粒子曲线", nullptr, &panel->visible);
+        if (auto* panel = findPanel("Reflection Probes"))
+            ImGui::MenuItem("反射探头", nullptr, &panel->visible);
         ImGui::Separator();
         drawCameraBookmarkMenu();
         ImGui::Separator();

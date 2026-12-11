@@ -301,4 +301,21 @@ void registerFeatureComponents(ComponentRegistry& registry);
 // 注册 effects.* 系统到 Simulation 阶段。
 void registerFeatureSystems(SystemScheduler& scheduler);
 
+
+// ===========================================================================
+// B18：反射探头（阶段 1：放置 + 参数）
+//
+// 探头是「位置 + 半径 + 强度」的纯标记组件：实体本身不绘制，由 ProbePanel 管理。
+// 捕获（阶段 2，把探头周围烘成立方体贴图存进资产）与光照混合（阶段 3，按
+// radius 做距离权重）都还没接 —— 现在改参数不会改变画面，面板顶部会明说。
+// ===========================================================================
+struct ReflectionProbeComponent
+{
+    bool enabled = true;
+    // 影响半径（米）：阶段 3 用「相机到探头距离 / radius」做混合权重。
+    float radius = 8.0f;
+    // 反射强度倍数：1 = 与全局 IBL 等强。
+    float intensity = 1.0f;
+};
+
 } // namespace scene

@@ -1235,6 +1235,21 @@ void registerFeatureComponents(ComponentRegistry& registry)
               0.0f, 1.0f, "0=硬边 1=很软；Spot 类型用，暂未参与渲染", 0.005f) },
         lightOptions));
 
+    // B18：反射探头。属性顺序「开关 → 半径 → 强度」，与其它效果组件一致。
+    registry.add(makeComponentDescriptor<ReflectionProbeComponent>(
+        "effects.reflectionProbe", "反射探头 (Reflection Probe)", "效果",
+        { withTooltip(makeBoolProperty<ReflectionProbeComponent>(
+                          "enabled", "Enabled", &ReflectionProbeComponent::enabled,
+                          "关闭后捕获与光照混合都跳过"),
+                      "阶段 3 生效前只有这一个开关有意义"),
+          withTooltip(makeFloatProperty<ReflectionProbeComponent>(
+                          "radius", "Radius (m)", &ReflectionProbeComponent::radius, 0.1f, 200.0f,
+                          "影响半径，单位米", 0.1f),
+                      "相机进入该半径后由这个探头接管反射；阶段 3 生效"),
+          withTooltip(makeFloatProperty<ReflectionProbeComponent>(
+                          "intensity", "Intensity", &ReflectionProbeComponent::intensity, 0.0f, 4.0f,
+                          "反射强度倍数，1 = 与全局 IBL 等强", 0.01f),
+                      "阶段 3 生效") }));
 }
 
 void registerFeatureSystems(SystemScheduler& scheduler)
