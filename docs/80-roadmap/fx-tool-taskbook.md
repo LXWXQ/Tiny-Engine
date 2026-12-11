@@ -385,13 +385,15 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 物理大气 LUT（与 ue-borrowing P7-4 合并） |
-| 落点 | `shaders/sky_geometry.frag`、新 `src/Render/Atmosphere.*` |
-| 数据通路 | transmittance + multiscatter LUT，替换 skybox 颜色 |
+| 落点 | `shaders/lighting.frag`、新 `src/Render/Atmosphere.{h,cpp}`、`src/Render/LightingPass.cpp`、`src/Render/ReflectionPass.cpp`（`sky_geometry.frag` 不动，见决策 196） |
+| 数据通路 | `AtmosphereLutBlock`（set=1 binding=4，48 KB storage buffer）：头 4 float（开关/多重散射/太阳缩放/保留）+ `64×32` transmittance + `32×32` multiscatter；背景像素（G-Buffer 里 `pbr.a == 0`）在 `lighting.frag` 的天空分支换成散射色，`kAtmoSkyGain` 固定曝光 |
 | 验收判据 | 日落时地平线色温变化可测（色温读数） |
-| 金标用例 | 随注册表自动生成 |
+| 实测 | 日落场景 ON/OFF：地平线 `CCT 6768K → 4798K`、`R/B 0.88 → 1.78`，天顶 `6755K → 6383K`；`showcase` 相机 `0,3.6,-14,-0.5,2.36`：`mean\|d\| = 15.14`、99.29% 像素变化、天空亮度 ×2；全部 `errors=0 warnings=0` |
+| 决策 | 196 |
+| 金标用例 | `p9-effect-atmosphere-{on,off}`（相机 `0,3.6,-14,-0.5,2.36`）；默认开关为 0，既有 26 例不动 |
 | 依赖 | A25 |
 | 预估 | 6 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ |
 
 
 #### A5 高度雾各向异性
@@ -679,7 +681,7 @@ updated: 2026-12-09
 | A7 | W3 | ✅ | 192 | 两枚贴花覆盖 10.93% 像素、over8 0.003%、包围盒 (326,738)-(1307,1079)；构造上无 Z-fighting |
 | A9 | W3 | ✅ | 193 | SSAO 短半径核：物体区 mean +0.549 / dark>2 2.99% / 远处地面与天空 mean 0.000 |
 | A16 | W3 | ✅ | 194 | GTAO：AO 均值 202.73 vs 202.96、噪声 PSNR 43.1 dB、照明对差 5.53% | — | — |
-| A15 | W3 | 待开工 | — | — |
+| A15 | W3 | ✅ | 196 | 日落场景地平线 CCT 6768K→4798K（R/B 0.88→1.78）；showcase 对差 mean 15.14 / 99.29% 像素 |
 | A5 | W3 | 已完成 | 决策 191 | `p9-effect-heightfog*`、`p9-effect-foganiso*` |
 | A6 | W3 | 已完成 | 决策 195 | `p9-effect-vignette*`、`p9-effect-lenschroma*`、`p9-effect-lensdirt*` |
 | A8 | W3 | ✅ | 190 | 四套预设覆盖 0.25% / 0.30% / 0.25% / 21.5%，块径 20 / 136 / 58 / 8930 px，均色冷白 / 白 / 暖黄 / 灰 |

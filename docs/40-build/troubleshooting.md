@@ -80,6 +80,26 @@ updated: 2026-12-09
 3. 确认 `Resources/` 里的模型与 HDR 存在且路径对（`AssetPaths.h` 是 configure 时写死的）；
 4. RenderDoc 抓帧看绑定与附件（见 [tools](../60-debug-profiling/tools.md)）。
 
+### 3.6 `vkFlushMappedMemoryRanges` 报 `VUID-VkMappedMemoryRange-size-01390`
+
+给 UBO/表头只刷十几个字节时容易踩：`size` 必须是 `VkPhysicalDeviceLimits::nonCoherentAtomSize`（本机 `0x40`）
+的整数倍，或者 `offset + size` 正好等于整块内存大小。本机实测一次不改，自检里就是**每帧一条** `errors`
+（`--selftest 45` 出来 `errors=45 warnings=0`，画面完全正常，只有金标 `CAPTURE-FAIL exit=1`）。
+修法：把 `flushRange.size` 从 16 改成 64（`src/Render/LightingPass.cpp` 里的大气表头就是这么修的）。
+
+### 3.7 `--set <开关>=1` 明明传了，C++ 读出来还是默认值
+
+`--set` 只走 **float** 通道。用 `registry.registerBool("r.xxx.enabled", ...)` 注册的键，`--set` 会被
+**静默忽略**（不报 unknown CVar，也不生效）。需要现场开关的 CVar 一律 `registerFloat(..., 0.0f, 0.0f, 1.0f)`，
+在代码里自己 `> 0.5f` 判断。
+
+### 3.8 「天空像素到底在哪」——查 `pbr.a`
+
+`lighting.frag` 里 `if (length(N) < 0.1)` 那条"天空透传"分支是**死代码**（把它换成 `if (true)` 强制输出
+一个常量色，画面逐像素不变）。实测天空像素的判据是 **G-Buffer `pbr.a == 0`**：全画面 54% 是 0（没写过）、
+46% 是 1.0（几何）。要看一眼就把 `outColor = vec4(vec3(pbr.a), 1.0)` 打出来，0 的那一片就是背景/天空。
+给 `skybox_mrt.frag` / `sky_geometry.frag` 写哨兵值没用——它们写的 MRT 不是照明读的那张。
+
 ### 3.5 回归 "stderr 不为 0 字节"
 
 - **原因**：某处 `std::cerr` 输出了。验证层回调**已不再写 stderr**，

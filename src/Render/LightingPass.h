@@ -64,6 +64,11 @@ private:
     VkBuffer skyDummyStorage = VK_NULL_HANDLE;
     VkDeviceMemory skyDummyMemory = VK_NULL_HANDLE;
 
+    // A15：大气 LUT（set 1 binding 4）。整块常驻显存，header 每帧刷新。
+    VkBuffer atmosphereBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory atmosphereMemory = VK_NULL_HANDLE;
+    void* atmosphereMapped = nullptr;
+
 
     std::unique_ptr<LightingSystem> lightingSystem;
 };

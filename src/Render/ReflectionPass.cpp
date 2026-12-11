@@ -1,6 +1,7 @@
 #include "ReflectionPass.h"
 
 #include "Core/DescriptorManager.h"
+#include "Render/Atmosphere.h"
 #include "Render/GeometrySystem.h"
 #include "Render/SceneGpuBatch.h"
 #include "Render/LightingSystem.h"
@@ -57,6 +58,16 @@ ReflectionPass::~ReflectionPass()
     {
         vkDestroyDescriptorSetLayout(device.getDevice(), lightingSkySetLayout, nullptr);
         lightingSkySetLayout = VK_NULL_HANDLE;
+    }
+    if (lightingSkyAtmosphere != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device.getDevice(), lightingSkyAtmosphere, nullptr);
+        lightingSkyAtmosphere = VK_NULL_HANDLE;
+    }
+    if (lightingSkyAtmosphereMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device.getDevice(), lightingSkyAtmosphereMemory, nullptr);
+        lightingSkyAtmosphereMemory = VK_NULL_HANDLE;
     }
     if (lightingSkyDummyDecal != VK_NULL_HANDLE)
     {
@@ -166,7 +177,34 @@ void ReflectionPass::createLightingSkyDescriptors()
         }
     }
 
-    VkDescriptorSetLayoutBinding bindings[4]{};
+    // A15：大气 LUT。反射路径查同一张表，内容与 LightingPass 里那份一致。
+    {
+        VkBufferCreateInfo atmoInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        atmoInfo.size = tiny::atmosphere::kLutBytes;
+        atmoInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        atmoInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device.getDevice(), &atmoInfo, nullptr, &lightingSkyAtmosphere) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: atmosphere LUT buffer creation failed");
+        VkMemoryRequirements atmoRequirements{};
+        vkGetBufferMemoryRequirements(device.getDevice(), lightingSkyAtmosphere, &atmoRequirements);
+        VkMemoryAllocateInfo atmoAlloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        atmoAlloc.allocationSize = atmoRequirements.size;
+        atmoAlloc.memoryTypeIndex = device.findMemoryType(atmoRequirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(device.getDevice(), &atmoAlloc, nullptr, &lightingSkyAtmosphereMemory) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: atmosphere LUT memory allocation failed");
+        if (vkBindBufferMemory(device.getDevice(), lightingSkyAtmosphere, lightingSkyAtmosphereMemory, 0) != VK_SUCCESS)
+            throw std::runtime_error("ReflectionPass: atmosphere LUT buffer bind failed");
+        void* atmoMapped = nullptr;
+        if (vkMapMemory(device.getDevice(), lightingSkyAtmosphereMemory, 0, VK_WHOLE_SIZE, 0, &atmoMapped) == VK_SUCCESS)
+        {
+            const std::vector<float> lut = tiny::atmosphere::BuildLutFloats();
+            std::memcpy(atmoMapped, lut.data(), tiny::atmosphere::kLutBytes);
+            vkUnmapMemory(device.getDevice(), lightingSkyAtmosphereMemory);
+        }
+    }
+
+    VkDescriptorSetLayoutBinding bindings[5]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -185,21 +223,27 @@ void ReflectionPass::createLightingSkyDescriptors()
     bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[3].descriptorCount = 1;
     bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // A15：lighting.frag 静态声明 set 1 binding 4（大气 LUT），反射路径同样要有。
+    bindings[4].binding = 4;
+    bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[4].descriptorCount = 1;
+    bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    layoutInfo.bindingCount = 4;
+    layoutInfo.bindingCount = 5;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &layoutInfo, nullptr, &lightingSkySetLayout) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky set layout failed");
 
-    VkDescriptorPoolSize poolSizes[4]{};
+    VkDescriptorPoolSize poolSizes[5]{};
     poolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     poolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     poolSizes[3] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
+    poolSizes[4] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     poolInfo.maxSets = kFramesInFlight;
-    poolInfo.poolSizeCount = 4;
+    poolInfo.poolSizeCount = 5;
     poolInfo.pPoolSizes = poolSizes;
     if (vkCreateDescriptorPool(device.getDevice(), &poolInfo, nullptr, &lightingSkyPool) != VK_SUCCESS)
         throw std::runtime_error("ReflectionPass: lighting sky pool failed");
@@ -636,7 +680,8 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
             VkDescriptorBufferInfo decalInfo{ lightingSkyDummyDecal, 0, VK_WHOLE_SIZE };
-            VkWriteDescriptorSet writes[4]{};
+            VkDescriptorBufferInfo atmoInfo{ lightingSkyAtmosphere, 0, VK_WHOLE_SIZE };
+            VkWriteDescriptorSet writes[5]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -663,7 +708,14 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[3].descriptorCount = 1;
             writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             writes[3].pBufferInfo = &decalInfo;
-            vkUpdateDescriptorSets(device.getDevice(), 4, writes, 0, nullptr);
+            // A15：binding 4 = 大气 LUT。header 全 0（关）时着色器不查表。
+            writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[4].dstSet = skySet;
+            writes[4].dstBinding = 4;
+            writes[4].descriptorCount = 1;
+            writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[4].pBufferInfo = &atmoInfo;
+            vkUpdateDescriptorSets(device.getDevice(), 5, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }

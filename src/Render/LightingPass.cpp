@@ -1,4 +1,7 @@
 #include "LightingPass.h"
+#include "Render/Atmosphere.h"
+#include <cstring>
+#include <vector>
 #include "Core/DescriptorManager.h"
 #include "Render/CloudPass.h"
 #include "Core/CVar.h"
@@ -49,6 +52,21 @@ LightingPass::~LightingPass()
     {
         vkDestroySampler(vulkanDevice.getDevice(), cloudShadowSampler, nullptr);
         cloudShadowSampler = VK_NULL_HANDLE;
+    }
+    if (atmosphereMapped != nullptr)
+    {
+        vkUnmapMemory(vulkanDevice.getDevice(), atmosphereMemory);
+        atmosphereMapped = nullptr;
+    }
+    if (atmosphereBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(vulkanDevice.getDevice(), atmosphereBuffer, nullptr);
+        atmosphereBuffer = VK_NULL_HANDLE;
+    }
+    if (atmosphereMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(vulkanDevice.getDevice(), atmosphereMemory, nullptr);
+        atmosphereMemory = VK_NULL_HANDLE;
     }
     if (skyDummyStorage != VK_NULL_HANDLE)
     {
@@ -102,7 +120,7 @@ void LightingPass::init()
     // P7-2（决策 162）：天光可见度体积的独立描述符集（set 1，单个 storage buffer）。
     // 单独开一个集合的原因：全局集合被二十多个 shader 共用，往里加 binding 等于给
     // 所有 Pass 增加回归面；而这一步只需要「光照能采到体积」。
-    VkDescriptorSetLayoutBinding skyBindings[4]{};
+    VkDescriptorSetLayoutBinding skyBindings[5]{};
     skyBindings[0].binding = 0;
     skyBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     skyBindings[0].descriptorCount = 1;
@@ -123,6 +141,11 @@ void LightingPass::init()
     skyBindings[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     skyBindings[3].descriptorCount = 1;
     skyBindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // A15：binding 4 = 大气 LUT（transmittance + multiscatter，纯 CPU 预计算后直接 memcpy）。
+    skyBindings[4].binding = 4;
+    skyBindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    skyBindings[4].descriptorCount = 1;
+    skyBindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     // A7：贴花 UBO —— host visible，每帧直接 memcpy。布局必须和 lighting.frag 的
     // DecalBlock 一致：vec4 header + 8 × (mat4 inverseWorld, vec4 color, vec4 params)。
@@ -147,19 +170,20 @@ void LightingPass::init()
     }
 
     VkDescriptorSetLayoutCreateInfo skyLayoutInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    skyLayoutInfo.bindingCount = 4;
+    skyLayoutInfo.bindingCount = 5;
     skyLayoutInfo.pBindings = skyBindings;
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &skyLayoutInfo, nullptr, &skySetLayout) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility set layout failed!");
 
-    VkDescriptorPoolSize skyPoolSizes[4]{};
+    VkDescriptorPoolSize skyPoolSizes[5]{};
     skyPoolSizes[0] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     skyPoolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     skyPoolSizes[2] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight };
     skyPoolSizes[3] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight };
+    skyPoolSizes[4] = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight };
     VkDescriptorPoolCreateInfo skyPoolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     skyPoolInfo.maxSets = kFramesInFlight;
-    skyPoolInfo.poolSizeCount = 4;
+    skyPoolInfo.poolSizeCount = 5;
     skyPoolInfo.pPoolSizes = skyPoolSizes;
     if (vkCreateDescriptorPool(vulkanDevice.getDevice(), &skyPoolInfo, nullptr, &skyPool) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky visibility pool failed!");
@@ -214,6 +238,34 @@ void LightingPass::init()
         throw std::runtime_error("LightingPass: sky dummy memory allocation failed");
     if (vkBindBufferMemory(vulkanDevice.getDevice(), skyDummyStorage, skyDummyMemory, 0) != VK_SUCCESS)
         throw std::runtime_error("LightingPass: sky dummy buffer bind failed");
+
+    // A15：大气 LUT。整块（header 4 个 float + 两张表）host visible，init 时 memcpy 一次，
+    // 之后每帧只改 header 的前三个 float（开关 / 多重散射强度 / 太阳强度缩放）。
+    {
+        VkBufferCreateInfo atmoInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        atmoInfo.size = tiny::atmosphere::kLutBytes;
+        atmoInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        atmoInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(vulkanDevice.getDevice(), &atmoInfo, nullptr, &atmosphereBuffer) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: atmosphere buffer failed!");
+        VkMemoryRequirements atmoReq{};
+        vkGetBufferMemoryRequirements(vulkanDevice.getDevice(), atmosphereBuffer, &atmoReq);
+        VkMemoryAllocateInfo atmoAlloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        atmoAlloc.allocationSize = atmoReq.size;
+        atmoAlloc.memoryTypeIndex = vulkanDevice.findMemoryType(atmoReq.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(vulkanDevice.getDevice(), &atmoAlloc, nullptr, &atmosphereMemory) != VK_SUCCESS)
+            throw std::runtime_error("LightingPass: atmosphere memory failed!");
+        vkBindBufferMemory(vulkanDevice.getDevice(), atmosphereBuffer, atmosphereMemory, 0);
+        vkMapMemory(vulkanDevice.getDevice(), atmosphereMemory, 0, tiny::atmosphere::kLutBytes, 0, &atmosphereMapped);
+        const std::vector<float> lut = tiny::atmosphere::BuildLutFloats();
+        std::memcpy(atmosphereMapped, lut.data(), tiny::atmosphere::kLutBytes);
+        VkMappedMemoryRange lutRange{ VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
+        lutRange.memory = atmosphereMemory;
+        lutRange.offset = 0;
+        lutRange.size = tiny::atmosphere::kLutBytes;
+        vkFlushMappedMemoryRanges(vulkanDevice.getDevice(), 1, &lutRange);
+    }
 
     lightingSystem = std::make_unique<LightingSystem>(vulkanDevice, globalSetLayout, skySetLayout);
 }
@@ -281,6 +333,24 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         pass.read(resources.cloudShadow[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
+    // A15：每帧刷大气 LUT 的 header（LUT 本体只在 init 写一次）。
+    // x = 开关（0 = 天空仍按环境贴图出图）；y = 多重散射强度；z = 太阳强度缩放。
+    if (atmosphereMapped != nullptr)
+    {
+        auto* header = static_cast<float*>(atmosphereMapped);
+        header[0] = tiny::cvar::Registry::instance().getFloat("r.atmosphere.enabled") > 0.5f ? 1.0f : 0.0f;
+        header[1] = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.atmosphere.multiscatter"));
+        header[2] = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.atmosphere.sunScale"));
+        header[3] = 0.0f;
+        // 这块内存不保证落在 HOST_COHERENT 堆，必须显式 flush，否则 GPU 读到的是全 0
+        // （对 coherent 内存是空操作，可以无条件调用）—— 和 ApplicationRender 里 UBO 那条同理。
+        VkMappedMemoryRange flushRange{ VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
+        flushRange.memory = atmosphereMemory;
+        flushRange.offset = 0;
+        flushRange.size = 64;   // 必须是 nonCoherentAtomSize(0x40) 的整数倍
+        vkFlushMappedMemoryRanges(vulkanDevice.getDevice(), 1, &flushRange);
+    }
+
     // D-2：写 HDR 中间目标。这一句就是"把后效链接进去"的全部代价 ——
     // 交换链不再出现在这里，谁最终写交换链由 PresentPass 决定。
     pass.writeColor(resources.hdrScene[frame], VK_ATTACHMENT_LOAD_OP_CLEAR, clear);
@@ -344,7 +414,7 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             header->w = 0.0f;
         }
 
-            VkWriteDescriptorSet writes[4]{};
+            VkWriteDescriptorSet writes[5]{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = skySet;
             writes[0].dstBinding = 0;
@@ -376,7 +446,14 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
             writes[3].descriptorCount = 1;
             writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             writes[3].pBufferInfo = &decalInfo;
-            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 4, writes, 0, nullptr);
+            VkDescriptorBufferInfo atmoBufferInfo{ atmosphereBuffer, 0, VK_WHOLE_SIZE };
+            writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[4].dstSet = skySet;
+            writes[4].dstBinding = 4;
+            writes[4].descriptorCount = 1;
+            writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[4].pBufferInfo = &atmoBufferInfo;
+            vkUpdateDescriptorSets(vulkanDevice.getDevice(), 5, writes, 0, nullptr);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 lightingSystem->getPipelineLayout(), 1, 1, &skySet, 0, nullptr);
         }

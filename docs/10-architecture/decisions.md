@@ -7848,3 +7848,40 @@ uniform buffer，bloom 与 no-bloom 两套布局同号；`shaders/present.frag` 
 **已知上限**：色差只做 R/B 两次额外采样（近似径向色散，不是光谱型 PSF）；脏镜头是两倍频值噪声乘一层暖色
 （不依赖污渍贴图资产，也不随光圈/焦距变化）；暗角是**圆形**径向的（未按宽高比做椭圆校正）；
 三者都在色调映射后的显示域，因此 HDR 亮度越高时暗角压得越"实"。热浪/冲击波那类**几何扭曲**不属于 A6（见 A19）。
+
+## 196. A15 大气 LUT：只替换背景像素的颜色，观测高度固定 800 m
+
+**背景**：卡片原写"transmittance + multiscatter LUT 替换 skybox 颜色"，落点写的是
+`shaders/sky_geometry.frag`。实测下来这条路走不通，两个原因分别证伪：
+① `lighting.frag` 里 `if (length(N) < 0.1)` 那条"天空透传"分支是**死代码**（改成 `if (true)` 强制输出
+散射色，画面逐像素不变）；② 给 `skybox_mrt.frag` / `sky_geometry.frag` 的 `outPBR.a` 写哨兵 `0.5`
+之后按 `abs(a-0.5)<0.1` 判定，同样是**逐像素零差异**——这两个 shader 写的 MRT 不是照明读的那张。
+真正的天空像素在 G-Buffer 里的特征是 **`pbr.a == 0`**（该像素根本没被写过：全画面 54% 是 0、
+其余 46% 是 1.0），于是整条大气改在 `lighting.frag` 的天空分支里做，`sky_geometry.frag` 不动。
+
+**决定**：新增 `src/Render/Atmosphere.{h,cpp}` 在 CPU 侧烘两张表（`64×32` transmittance + `32×32`
+multiscatter，共 `kLutBytes = 49184`），走 **set=1 binding=4** 的 storage buffer：前 4 个 float 是头
+（开关 / 多重散射强度 / 太阳强度缩放 / 保留），之后是两张表。`shaders/lighting.frag` 里
+`AtmosphereSky()` 做 16 步单次散射 + 每步查 transmittance + 一张 multiscatter 托底。
+`ReflectionPass` 的第二份 set=1 布局同步到 5 个 binding（它也要有一份 LUT 缓冲，否则描述符写空句柄）。
+
+**为什么不用"保持环境贴图亮度"的归一化**：几何像素可以 `atmoC * (envLuma/atmoLuma)`，但背景像素的
+`albedo` 是黑的，`envLuma = 0` → 输出恒为黑，ON/OFF 逐像素零差异（这是实测踩到的第三个坑）。
+改成固定曝光常量 `kAtmoSkyGain`（烘成 1.0），亮度不再跟着环境贴图走。
+
+**为什么观测高度固定 800 m**：场景里的 `y` 是米级摆放高度（相机常在 y≈3），直接当海拔用会让整层大气
+都被压成地平线那种红色，天顶也是土黄。固定 800 m 之后才有"天顶偏冷、地平线偏暖"的梯度。
+
+**为什么删掉"全局乘一次太阳透过率"**：原先为了不让单次散射互相抵消成灰白，整体乘了
+`AtmoSampleTransmittance(0.05, muSunCam)`；但那个量对全画面是**同一个**，结果整个天穹被压成一片
+均匀的褐黄。方向依赖本来就在每步的 `sunT`（`AtmoSampleTransmittance(height01, muSun)`）里，
+删掉之后梯度回来了。
+
+**读数**（`--selftest 30/45`，`errors=0 warnings=0`）：
+日落场景（太阳高度 −2.33°，临时场景不入库）ON/OFF：`rows(300,420)` `CCT 6768K → 4798K`、
+`R/B 0.88 → 1.78`；`rows(40,120)` `6755K → 6383K`（天顶几乎不动，地平线明显变暖，方向正确）。
+`showcase` 相机 `0,3.6,-14,-0.5,2.36` ON/OFF：`mean|d| = 15.14`、`99.29%` 像素变化、`max 21`，
+天空亮度约 ×2（`15.1 → 31.6`），色温 `6071K → 6050K`（该场景太阳高，天空本来就近中性）。
+
+**金标基线**：新增 `p9-effect-atmosphere-{on,off}` 两张，金标总数 68 → 70；默认 `r.atmosphere.enabled = 0`，
+所以既有用例不动。

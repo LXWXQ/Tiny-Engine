@@ -576,6 +576,15 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.weather.preset", -1.0f, -1.0f, 3.0f, "A8 粒子预设（-1 = 由天气类型决定，0 = 雨，1 = 雪，2 = 火星，3 = 烟）");
     registry.registerFloat("r.weather.lightning", 1.0f, 0.0f, 1.0f, "A20 闪电开关（0 = 不要脉冲，A/B 用）");
 
+    // A15：天光大气 LUT。默认关 —— 老画面的天空仍走环境贴图，金标不受影响。
+    // 用 float 而不是 bool：CLI 的 --set 走的是 float 通道，bool CVar 用 --set 设不进去。
+    registry.registerFloat("r.atmosphere.enabled", 0.0f, 0.0f, 1.0f,
+        "A15 物理大气接管天空色（0 = 天空仍采样环境贴图）");
+    registry.registerFloat("r.atmosphere.multiscatter", 1.0f, 0.0f, 4.0f,
+        "A15 多重散射强度倍率（0 = 只算单次散射）");
+    registry.registerFloat("r.atmosphere.sunScale", 1.0f, 0.0f, 100.0f,
+        "A15 大气里太阳辐照度缩放（亮度对齐用）");
+
     // A6：镜头效果（暗角 / 色差 / 脏镜头）。默认全 0 —— 传 NULL 时严格恒等，旧画面逐像素不变。
     registry.registerFloat("r.lens.vignette", 0.0f, 0.0f, 1.0f,
         "A6 暗角强度（0 = 关；1 = 四角压到全黑）");

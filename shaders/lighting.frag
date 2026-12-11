@@ -105,6 +105,141 @@ layout(set = 1, binding = 2) uniform sampler2D ssgiTex;
 struct DecalGpu { mat4 inverseWorld; vec4 color; vec4 params; };   // params: x=opacity y=softness
 layout(set = 1, binding = 3) uniform DecalBlock { vec4 header; DecalGpu decals[8]; } decalBlock;
 
+// A15：大气 LUT（transmittance 64x32 + multiscatter 32x32）。
+// atmo[0] = header：x=开关 y=多重散射强度 z=太阳强度缩放 w=保留
+// atmo[1 .. 1+64*32) = transmittance（rgba，a 恒 1）
+// 之后 32*32 = multiscatter。
+layout(set = 1, binding = 4) readonly buffer AtmosphereLutBlock { vec4 atmo[]; };
+
+const int   kAtmoTransW = 64;
+const int   kAtmoTransH = 32;
+const int   kAtmoMsW    = 32;
+const int   kAtmoMsH    = 32;
+const float kAtmoPlanetRadius     = 6360000.0;
+const float kAtmoAtmosphereRadius = 6420000.0;
+const float kAtmoRayleighScaleH   = 8000.0;
+const float kAtmoMieScaleH        = 1200.0;
+const float kAtmoMieG             = 0.8;
+const vec3  kAtmoRayleighScatter  = vec3(5.802e-6, 13.558e-6, 33.1e-6);
+const float kAtmoMieScatter      = 3.996e-6;
+const float kAtmoMieExtinction   = 4.44e-6;
+
+// 视线与球（球心在原点）的交点：返回 (近, 远)；无交点时近 > 远。
+vec2 AtmoRaySphere(vec3 origin, vec3 dir, float radius)
+{
+    const float b = dot(origin, dir);
+    const float c = dot(origin, origin) - radius * radius;
+    const float disc = b * b - c;
+    if (disc < 0.0)
+        return vec2(1.0e30, -1.0e30);
+    const float sq = sqrt(disc);
+    return vec2(-b - sq, -b + sq);
+}
+
+vec3 AtmoSampleTransmittance(float height01, float mu)
+{
+    const int x = clamp(int(height01 * float(kAtmoTransW)), 0, kAtmoTransW - 1);
+    const int y = clamp(int((mu * 0.5 + 0.5) * float(kAtmoTransH)), 0, kAtmoTransH - 1);
+    return atmo[1 + y * kAtmoTransW + x].rgb;
+}
+
+vec3 AtmoSampleMultiscatter(float height01, float mu)
+{
+    const int x = clamp(int(height01 * float(kAtmoMsW)), 0, kAtmoMsW - 1);
+    const int y = clamp(int((mu * 0.5 + 0.5) * float(kAtmoMsH)), 0, kAtmoMsH - 1);
+    return atmo[1 + kAtmoTransW * kAtmoTransH + y * kAtmoMsW + x].rgb;
+}
+
+float AtmoRayleighPhase(float cosTheta)
+{
+    return 3.0 / (16.0 * 3.14159265) * (1.0 + cosTheta * cosTheta);
+}
+
+float AtmoMiePhase(float cosTheta, float g)
+{
+    const float g2 = g * g;
+    const float denom = pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-4), 1.5);
+    return 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + cosTheta * cosTheta))
+        / (max(1.0 + g2, 1.0e-4) * denom);
+}
+
+// 单次散射 + 多重散射近似。cameraWorld 是场景坐标系里的机位，
+// 球心放在 (0, -planetRadius, 0)，于是 h=0 恰好是地面，和场景 y=0 对齐。
+vec3 AtmosphereSky(vec3 cameraWorld, vec3 viewDir, vec3 sunDir, float sunScale, float multiscatterScale)
+{
+    // 球心放在 (0, -planetRadius, 0)，但高度取一个固定的 800 m：
+    // 场景里的 y 是米级的摆放高度，直接当海拔用会让整层大气都被压成地平线般的红色。
+    const vec3 origin = vec3(cameraWorld.x, kAtmoPlanetRadius + 800.0, cameraWorld.z);
+
+    vec2 hit = AtmoRaySphere(origin, viewDir, kAtmoAtmosphereRadius);
+    const float tExit = hit.y;
+    if (tExit <= 0.0)
+        return vec3(0.0);
+    // 视线若穿地，就在地表截断（地平线下不该看到大气）。
+    const vec2 ground = AtmoRaySphere(origin, viewDir, kAtmoPlanetRadius);
+    float tEnd = tExit;
+    if (ground.x < ground.y && ground.x > 0.0)
+        tEnd = min(tEnd, ground.x);
+
+    const int steps = 16;
+    const float segment = tEnd / float(steps);
+    const float thickness = kAtmoAtmosphereRadius - kAtmoPlanetRadius;
+    const float cosTheta = dot(viewDir, sunDir);
+
+    vec3 sumR = vec3(0.0);
+    vec3 sumM = vec3(0.0);
+    float opticalR = 0.0;
+    float opticalM = 0.0;
+
+    for (int i = 0; i < steps; ++i)
+    {
+        const vec3 pos = origin + viewDir * (segment * (float(i) + 0.5));
+        const float height = length(pos) - kAtmoPlanetRadius;
+        const float height01 = clamp(height / thickness, 0.0, 1.0);
+        const vec3 up = normalize(pos);
+
+        const float densityR = exp(-height / kAtmoRayleighScaleH);
+        const float densityM = exp(-height / kAtmoMieScaleH);
+
+        // 沿视线累积的光学厚度（每步都按相同步长累加）。
+        opticalR += densityR * segment;
+        opticalM += densityM * segment;
+
+        const float muSun = dot(up, sunDir);
+        // 到太阳的透过率由 LUT 给（LUT 本身已经积分过整层大气）。
+        const vec3 sunT = AtmoSampleTransmittance(height01, muSun);
+        const vec3 pathT = exp(-(kAtmoRayleighScatter * opticalR + vec3(kAtmoMieExtinction) * opticalM));
+
+        const float phaseR = AtmoRayleighPhase(cosTheta);
+        const float phaseM = AtmoMiePhase(cosTheta, kAtmoMieG);
+
+        sumR += densityR * pathT * sunT * phaseR;
+        sumM += densityM * pathT * sunT * phaseM;
+    }
+
+    vec3 scattered = (sumR * kAtmoRayleighScatter + vec3(kAtmoMieScatter) * sumM) * segment;
+    scattered *= sunScale;
+
+    // 让天空跟着太阳色走：低太阳时照亮这层空气的光，本身就是穿过长路径衰减后的红光。
+    // 少了这一步，单次散射的「瑞利蓝系数 × 太阳红透过率」会互相抵消成一片灰白 ——
+    // 物理上没错（散射光确实是这个乘积），但少了「看不见的那部分红光主导近地空气」。
+    // 不再用「相机上方那一个太阳透过率」统一染色：那样整个天穹会被同一个红色压平。
+    // 方向依赖已经由每步的 sunT（AtmoSampleTransmittance(height01, muSun)）给出，
+    // 地平线方向 muSun 小 -> 路径长 -> 偏红，天顶方向 muSun 大 -> 路径短 -> 偏蓝白。
+
+    // 多重散射：用另一张 LUT 近似「被再散射进来的那部分光」，按高度和太阳高度角取。
+    const vec3 msOrigin = origin;
+    const float camHeight = length(msOrigin) - kAtmoPlanetRadius;
+    const float camHeight01 = clamp(camHeight / thickness, 0.0, 1.0);
+    const float muSunView = clamp(dot(normalize(msOrigin), sunDir), -1.0, 1.0);
+    // 多重散射项本身颜色偏中性（它是各方向平均值），直接加上去会把日落时的暖色洗白。
+    // 这里用近地太阳色给它上色、并把量级压到 0.05：它只负责托底亮度，不负责色相。
+    const vec3 msTint = AtmoSampleTransmittance(0.05, muSunView);
+    scattered += AtmoSampleMultiscatter(camHeight01, muSunView) * sunScale * multiscatterScale * 0.05 * msTint;
+
+    return max(scattered, vec3(0.0));
+}
+
 // 与 distance_field_sky_occlusion.comp / sky_visibility_slice.frag 同一套三线性插值，
 // 索引顺序都是 (z * res + y) * res + x。
 float sampleSkyVisibility(vec3 worldPosition)
@@ -551,7 +686,9 @@ void main() {
         float alpha = decal.params.x * (1.0 - max(max(fade.x, fade.y), fade.z));
         albedo = mix(albedo, decal.color.rgb, clamp(alpha, 0.0, 1.0));
     }
-    vec4 pbr          = texture(inPbr, inUV); 
+    vec4 pbr          = texture(inPbr, inUV);
+    const float isSkyPix = pbr.a;   // A15：skybox_mrt.frag 在 pbr.a 写 1 标记天空像素
+
     float ssao        = texture(inSSAO, inUV).r;
     float metallic  = pbr.r;
     float roughness = pbr.g;
@@ -574,7 +711,26 @@ void main() {
         return;
     }
 
-    if (length(N) < 0.1) {
+    // A15：天空像素 —— 由 skybox_mrt.frag 在 pbr.a 打的标记识别（零法线那条路是死代码）。
+    // 大气只换「色相」，亮度仍跟环境贴图，保持与 A20/A27 的曝光约定一致。
+    // A15：天空像素 = G-Buffer 没写过的那片（实测 pbr.a == 0，几何是 1.0）。
+    // 关键：**必须挂在 atmo 开关上**。默认关时这段一行都不执行，画面才和改动前逐像素一致
+    // （只加 `isSkyPix < 0.25` 会让 p9 的 17 个 effect 用例集体飘 1.19，因为有些 pass 只写法线不写 pbr）。
+    if (atmo[0].x > 0.5 && isSkyPix < 0.25)
+    {
+        // 背景像素的 albedo 是黑的（G-Buffer 没写过），所以这里不能沿用
+        // "保持环境贴图亮度" 的归一化写法——那会恒等于黑。直接给固定曝光。
+        const float kAtmoSkyGain = 1.0;   // LUT 存的是未乘 1/scaleHeight 的散射量级（实测 ~0.02）
+        const vec3 sunDirA = normalize(-ubo.lightDirection.xyz);
+        const vec3 camA = ubo.cameraPos.xyz;
+        const vec3 vdA = normalize(fragPosWorld - camA);
+        const vec3 atmoC = AtmosphereSky(camA, vdA, sunDirA, atmo[0].z, atmo[0].y);
+        outColor = vec4(atmoC * kAtmoSkyGain, 1.0);
+        return;
+    }
+
+    if (length(N) < 0.1)
+    {
         outColor = vec4(albedo, 1.0);
         return;
     }

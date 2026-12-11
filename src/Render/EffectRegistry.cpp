@@ -47,6 +47,9 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "vignette",   "Vignette",      "",                "r.lens.vignette",   "0.85",  "0",     "Present",    0.45f, true },
     { "lenschroma", "Lens chroma",   "",                "r.lens.chroma",     "0.006", "0",     "Present",    0.45f, true },
     { "lensdirt",   "Lens dirt",     "",                "r.lens.dirt",       "0.90",  "0",     "Present",    0.45f, true },
+    // A15：大气 LUT。天空像素在 G-Buffer 里 a=0（没写过），着色在 lighting 的天空分支里做；
+    // 机位抬高一点让画面里有一半天，否则读数全被几何占满。
+    { "atmosphere", "Atmosphere LUT", "",               "r.atmosphere.enabled", "1",  "0",     "Lighting",   0.30f, true, "0,3.6,-14,-0.5,2.36" },
 };
 
 } // namespace
