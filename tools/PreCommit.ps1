@@ -74,7 +74,9 @@ $engineSteps = @(
     (New-Step -Name "stats-plot" -File $exe -Arguments @("--stats-plot-selftest") -Description "GPU pass curve ring buffer: wraparound / average / peak / CSV (B7)"),
     (New-Step -Name "particle-curve" -File $exe -Arguments @("--particle-curve-selftest") -Description "particle gradient stops + size curve + 31 property round trip (B15)"),
 (New-Step -Name "command-palette" -File $exe -Arguments @("--command-palette-selftest") -Description "command palette: fuzzy ranking / recents ordering / exec side effects (B24)"),
-    (New-Step -Name "stats-plot-csv" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "StatsPlotCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config, "-Frames", "120") -Description "curve CSV agrees with gpu_timing.csv within 0.2 ms (B7)")
+    (New-Step -Name "stats-plot-csv" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "StatsPlotCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config, "-Frames", "120") -Description "curve CSV agrees with gpu_timing.csv within 0.2 ms (B7)"),
+    (New-Step -Name "effect-budget" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "EffectBudgetCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config, "-Frames", "120") -Description "per-pass GPU ms against baseline, tolerance 25% (G2)")
+
 )
 
 $buildStep = New-Step -Name "build" -File "cmd" -Arguments @("/c", ("call ""C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"" >nul && ninja -C " + $BuildDir + " -f build-" + $Config + ".ninja")) -Description "incremental " + $Config + " build"

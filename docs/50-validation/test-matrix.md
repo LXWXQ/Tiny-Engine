@@ -127,6 +127,7 @@ updated: 2026-11-27
 | `m1-d3-viewmodel` | `--viewmodel-test` | `[ViewModel] selfTest PASS` | 视图模型跟随相机、武器摆动与 FOV 补偿 |
 | `m1-d3b-sky3d` | `--sky3d-test` | `[Sky] cameraSelfTest PASS` | 天空相机时间/朝向推进与太阳方位计算 |
 | `b24-command-palette` | `--command-palette-selftest` | `PASS command palette model (fuzzy / ordering / recents / exec)` | 模糊匹配排序、空搜索按最近使用排名、执行副作用与最近使用截断到 8；编辑器侧 `--editor --selftest` 打印 `panels=15 effects=22 cvars=129 scene=14 total=180` |
+| `g2-effect-budget` | `tools\EffectBudgetCheck.ps1 -Config Release` | `[effect-budget] RESULT: PASS` | 逐 Pass GPU 毫秒对比基线（容差 25%，15 个常开 Pass）；表格见 [effect-budgets](effect-budgets.md) |
 
 ## 3. 工具自测
 

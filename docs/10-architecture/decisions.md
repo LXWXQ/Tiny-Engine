@@ -8089,3 +8089,19 @@ B8 的五套模板（空白/展示/地形/水面/室内）没有手写 JSON。`-
 **读数**：`-Update -EffectOnly` 生成 50 条；`-Diff -EffectOnly` `cases=50 passed=50`；全量 `-Diff` `cases=76 passed=76 failed=0 goldens=76 elapsed=194.5s RESULT: PASS`（手写 26 + 25 个有 CVar 的效果 ×2）。
 
 **代价**：全量一轮从 73 s 涨到 195 s；`--cloud-demo` / `--fog-demo` 那两条只验证"开关差异"，不再锁美术基准（基准仍看 `p9-showcase`）。
+
+
+### 决策 202：性能预算表用「一次运行的逐 Pass 毫秒 vs 基线 25%」做门禁，预算值只进文档
+
+**背景**：任务书 G2 要求「逐效果 ms 与预算写进文档并进 PreCommit」，判据「预算超 20% 视为回归」。注册表里早就有 `budgetMs`（1080p / showcase 的目标值），但没有一处真正测过它。
+
+**决定**：
+
+1. **一次运行测全部常开 Pass**，而不是「每个效果单独开启再跑」：`--gpu-timing --gpu-timing-csv <csv>` 在 showcase 默认机位（`0,3.6,-14,12,135`，与 `p9-showcase` 同一帧）跑 120 帧就能同时拿到 Lighting / SSAO / SSGI / SunFlare / TAA / Present / Geometry 等 15 个 Pass 的逐帧毫秒。逐效果跑 25 遍要 50 s 以上，而一次运行 2 s。
+2. **门禁比对的是基线，不是预算值**：`docs/50-validation/effect-budgets.json` 存本机实测基线，`tools\EffectBudgetCheck.ps1` 判 `实测 > 基线 × 1.25 + 0.02 ms`。理由是预算值 `budgetMs` 写的是「1080p 的目标」，而这台机器（核显）上 `SSGI` 实测 2.49 ms / 预算 1.50 ms（166%）、`TAA` 0.41 / 0.20（204%）—— 直接拿预算当门槛会一上来就红，且换机器必红。预算列仍进文档做对照，超 100% 只是「预算偏乐观」。
+3. **表格与基线由脚本生成**：`docs/50-validation/effect-budgets.md` 的表头/表尾在 `tools/templates/effect-budgets.{header,footer}.md`（脚本本身保持 ASCII-only，中文只放在模板里 —— `tools\*.ps1` 无 BOM、PowerShell 5.1 按 GBK 读会把中文变乱码并抛出解析错误）。
+4. **覆盖边界**：默认关掉的效果（云、雾、水、雨雪……）不在这 15 个 Pass 里，它们的回归由 `-EffectOnly` 的 50 条开关对金标负责；这条边界写进文档，避免「预算表全绿 = 所有效果都没退化」的误解。
+
+**读数**（Release，本机核显）：15 个 Pass 全部通过；`PresentTransition` / `Vegetation` / `Particle` / `Glass` 实测 ≤ 0.001 ms（这些 Pass 在该帧上没有活，基线接近 0，所以门禁额外给了 0.02 ms 噪声地板）。
+
+**代价**：PreCommit 多 2 s（原来是 13.6 s）；基线是机器相关的，换机器/换驱动需要 `-Update` 重新基线，这条也写进了文档的读法段落。

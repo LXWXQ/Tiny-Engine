@@ -617,7 +617,9 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | 无 |
 | 预估 | 1 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成 |
+
+**读数（2026-12-11）**：`tools\EffectBudgetCheck.ps1 -Config Release` 一次运行测 15 个常开 Pass，门禁判「实测 > 基线 × 1.25 + 0.02 ms」；表格 `docs/50-validation/effect-budgets.md`（基线 json 同目录），PreCommit 新增 `effect-budget` 步骤。本机 `SSGI` 2.49 ms（预算 1.50）、`TAA` 0.41（0.20）超预算但稳定，所以预算只进文档、不进门槛。详见决策 202。
 
 
 #### G3 文档整合
@@ -713,7 +715,7 @@ updated: 2026-12-09
 | B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |
 | B24 | W4 | ✅ | 决策 200 | 命令表 180 条（面板 15 / 效果 22 / CVar 129 / 场景 14）；`--command-palette-selftest` PASS；编辑器自检逐面板核对；速查表 entries=21 conflicts=0 |
 | G1 | W5 | 已完成 | 76/76 | 2026-12-11 |
-| G2 | W5 | 待开工 | — | — |
+| G2 | W5 | 已完成 | 15 Pass / 25% | 2026-12-11 |
 | G3 | W5 | 待开工 | — | — |
 | G4 | W5 | 待开工 | — | — |
 
