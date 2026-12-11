@@ -440,6 +440,14 @@ void CloudPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     const EngineSettings& s = frameInfo.settings;
     const uint32_t frame = frameInfo.frameInFlightIndex;
 
+    // G1：注册表 "clouds" 需要一条纯渲染期开关才能做 ON/OFF 金标。默认 1，
+    // 打开时与旧画面逐像素一致；和 r.cloud.shadow.* 一样是"覆盖场景设置"的语义。
+    if (tiny::cvar::Registry::instance().getFloat("r.cloud.enabled") <= 0.5)
+    {
+        active = false;
+        return;
+    }
+
     if (!s.cloudEnabled || s.cloudSteps <= 0 || s.cloudDensity <= 0.0f || s.cloudThickness <= 0.0f)
     {
         active = false;

@@ -16,10 +16,10 @@ const EffectDescriptor kBuiltinEffects[] = {
     { "ssr",        "SSR",          "scene.ssr",       "r.render.noSsr",    "false", "true",  "SSR",        0.45f, true },
     { "taa",        "TAA",          "scene.taa",       "r.render.noTaa",    "false", "true",  "TAA",        0.20f, true },
     { "water",      "Water",        "scene.water",     "r.render.noWater",  "false", "true",  "Water",      0.90f, true },
-    { "fog",        "Fog volume",   "scene.fog",       "",                  "",      "",      "FogVolume",  1.10f, true },
-    { "clouds",     "Clouds",       "scene.clouds",    "",                  "",      "",      "Cloud",      2.50f, true },
+    { "fog",        "Fog volume",   "scene.fog",       "r.fog.volume",      "1",     "0",     "FogVolume",  1.10f, true },   // G1：通道开关
+    { "clouds",     "Clouds",       "scene.clouds",    "r.cloud.enabled",   "1",     "0",     "Cloud",      2.50f, true },   // G1：通道开关
     { "godrays", "God Rays", "", "r.render.noGodRays", "false", "true", "GodRay", 0.80f, true, "0,3.6,-14,-0.35,2.36" },
-    { "sun",        "Sun flare",    "scene.sun",       "",                  "",      "",      "SunFlare",   0.12f, true },
+    { "sun",        "Sun flare",    "scene.sun",       "r.sun.flare",       "1",     "0",     "SunFlare",   0.12f, true, "0,3.6,-14,-0.5,2.36" },   // G1：机位对着太阳
     // 运动模糊没有独立 CVar（只有 scene.motionBlur 组件 + setMotionBlurMatrix 的帧内开关），
     // 所以这条没有 on/off 值：自动生成用例会跳过它（decision 172 的 effect-golden 步骤也会跳过）。
     { "motion",     "Motion blur",  "scene.motionBlur","",                  "",      "",      "TAA",      0.30f, false },

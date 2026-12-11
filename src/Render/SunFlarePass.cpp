@@ -159,6 +159,10 @@ void SunFlarePass::resize(VkExtent2D /*extent*/)
 
 void SunFlarePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
+    // G1：同 fog，给 "sun" 一条纯渲染期开关（组件 scene.sun 决定太阳参数）。
+    if (tiny::cvar::Registry::instance().getFloat("r.sun.flare") <= 0.5)
+        return;
+
     const EngineSettings& s = frameInfo.settings;
     const uint32_t frame = frameInfo.frameInFlightIndex;
 

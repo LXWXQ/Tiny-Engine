@@ -14,6 +14,8 @@ param(
     [switch]$KeepEngineConfig,
     [switch]$PrepareAssets,
     [switch]$AutoEffectCases,
+    [switch]$NoAutoEffectCases,
+    [switch]$EffectOnly,
     [switch]$ListCases,
     [string]$VulkanSdk = $env:VULKAN_SDK
 )
@@ -23,7 +25,9 @@ param(
 #
 #   tools\Golden.ps1 -Phase p8 -Update      regenerate tools\golden\p8\*.png
 #   tools\Golden.ps1 -Phase p6              compare against the goldens
-#   tools\Golden.ps1                        every phase
+#   tools\Golden.ps1                        every phase (effects included)
+#   tools\Golden.ps1 -EffectOnly            only the p9-effect-<id>-on/off cases
+#   tools\Golden.ps1 -NoAutoEffectCases     skip the registry-generated cases
 #   tools\Golden.ps1 -ListCases             show the case table
 #
 # Every case is one named preset (or an explicit scene + camera + extra args)
@@ -121,6 +125,10 @@ function Merge-AutoEffectCases {
         if ([string]::IsNullOrWhiteSpace($id) -or $cvar -eq "-" -or $cvar -eq "") { continue }
         $base = @("--set", "r.render.noWater=true")
         if ($cvar -eq "r.render.noWater") { $base = @() }
+        # G1：TAA 的抖动是帧间的（每帧重建 history），同一份 exe 连跑两次都能差出
+        # mean 1.19 / over8 3.4%，把 p9 的 24 条效果用例全拖红。所以除了"被测的就是
+        # TAA"那两条，其余全部关掉 TAA，让 ON/OFF 只反映效果本身。
+        if ($id -ne "taa") { $base = @($base) + @("--set", "r.render.noTaa=true") }
         foreach ($pair in @(@("on", $on), @("off", $off))) {
             if ([string]::IsNullOrWhiteSpace($pair[1])) { continue }
             $extra = @($base) + @("--set", ($cvar + "=" + $pair[1]))
@@ -138,7 +146,10 @@ function Merge-AutoEffectCases {
     Write-Host ("[golden] auto effect cases: {0}" -f $added)
 }
 
-if ($AutoEffectCases) { Merge-AutoEffectCases }
+# G1：效果用例默认就生成 —— 卡片的验收是"全量 cases >= 60 且 passed = cases"，
+# 要是每次都得手加 -AutoEffectCases，CI 和本地跑的就可能不是同一套用例。
+# 需要只跑手写用例时用 -NoAutoEffectCases。
+if (-not $NoAutoEffectCases) { Merge-AutoEffectCases }
 
 # A20/A8: weather effect goldens must run on a scene that actually has the
 # scene.weather component (showcase has none, so ON/OFF would be identical).
@@ -155,6 +166,14 @@ if ($cases.Contains("p9")) {
         # density 0.00045 在 200 米内几乎没有雾，所以重定向到 a5-fog 副本（density 0.004）。
         if ($case.Name -like "p9-effect-heightfog-*" -or $case.Name -like "p9-effect-foganiso-*") {
             $case.Scene = "tools\scenes\showcase\a5-fog.scene.json"
+        }
+        # G1: clouds / fog 两条效果在裸 showcase 上是空金标（云在头顶、雾盒没实体），
+        # 必须带 demo 开关把"被测对象"放出来：--cloud-demo 造云层、--fog-demo 造雾盒。
+        if ($case.Name -like "p9-effect-clouds-*") {
+            $case.Extra = @($case.Extra) + @("--cloud-demo")
+        }
+        if ($case.Name -like "p9-effect-fog-*") {
+            $case.Extra = @($case.Extra) + @("--fog-demo")
         }
         # A7: 贴花要有地形/模型承接，showcase 副本 a7-decal 里放了两个贴花实体。
         if ($case.Name -like "p9-effect-decals-*") {
@@ -261,6 +280,9 @@ $started = Get-Date
 
 foreach ($phase in $phases) {
     $caseList = @($cases[$phase])
+    if ($EffectOnly) {
+        $caseList = @($caseList | Where-Object { $_.Name -like "p9-effect-*" })
+    }
     if ($onlyList.Count -gt 0) {
         $caseList = @($caseList | Where-Object { $onlyList -contains $_.Name })
         if ($caseList.Count -eq 0) {

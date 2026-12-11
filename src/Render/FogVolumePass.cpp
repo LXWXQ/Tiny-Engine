@@ -3,6 +3,7 @@
 
 #include "Scene/Components.h"
 #include "Scene/FeatureComponents.h"
+#include "Core/CVar.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -319,6 +320,12 @@ void FogVolumePass::destroyUniformBuffers()
 
 void FogVolumePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
+    // G1：注册表里 "fog" 这一条需要一个纯渲染期的开关才能做 ON/OFF 金标 ——
+    // 组件 scene.fog 决定"有哪些体"，这条 CVar 决定"跑不跑这条通道"。默认 1，
+    // 打开时与旧画面逐像素一致，所以 ON/OFF 之差就是体积雾本身。
+    if (tiny::cvar::Registry::instance().getFloat("r.fog.volume") <= 0.5)
+        return;
+
     const uint32_t frame = frameInfo.frameInFlightIndex;
 
     VolumeUbo ubo{};

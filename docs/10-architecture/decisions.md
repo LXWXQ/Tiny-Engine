@@ -8069,3 +8069,23 @@ B8 的五套模板（空白/展示/地形/水面/室内）没有手写 JSON。`-
 - 场景操作是 `EditorLayer` 成员函数，包一层 lambda 即可。
 
 **代价**：面板 / 效果 / CVar 增删后要重建命令表（`rebuildCommandPalette()` 在初始化与 Ctrl+K 各调一次，180 条重建 <1 ms）。**Ctrl+K 的处理放在 `io.WantTextInput` 早退之前**，否则在搜索框里打字时按 Ctrl+K 无效。
+
+
+### 决策 201：金标扩容不新开 phase，效果用例按注册表自动生成且默认开启，静止画面必须关 TAA
+
+**背景**：任务书 G1 要求"每个效果都有开关对、全量 ≥ 60 条"，而 `tools\Golden.ps1` 只有手写 26 条。脚本里其实早就有 `-AutoEffectCases`（解析 `TinyEngine.exe --dump-effects` 的 `cvar/on/off/camera` 批量生成用例），但默认关闭；26 个注册效果里 `fog` / `clouds` / `sun` / `motion` 没有 CVar，即使打开开关也生成不出用例。
+
+**决定**：
+
+1. **不新开 phase、不搬既有文件**。`tools\CheckEffectGoldens.ps1:40` 把路径硬编码为 `tools\golden\p9\p9-effect-$id-$mode.png`，搬目录要同时改校验器与全部既有文件；改为自动效果用例默认开，另给 `-NoAutoEffectCases`（逃生口）与 `-EffectOnly`（只跑 `p9-effect-*`）两个开关。
+2. **给三个"通道总开关"补 CVar**：`r.cloud.enabled` / `r.fog.volume` / `r.sun.flare`（`registerFloat`，默认 1、范围 0..1），落点是 `CloudPass::addToGraph` / `FogVolumePass::addToGraph` / `SunFlarePass::addToGraph` 开头的 `if (<cvar> <= 0) { active = false; return; }`，注册表补 `cvar/on/off/camera` 四列。默认值 1 让整条链路与旧画面逐像素一致 —— 26 条手写金标 0 差即为此。
+3. **`motion` 不补**：静态机位下运动模糊是空操作，做不出静止截图的 ON/OFF，记 TD-39。
+
+**两个必须一起做的修正**（否则用例是空的或抖的）：
+
+- **空洞金标**：showcase 默认机位朝前看不见云，fog 场景里根本没有 `effects.fogVolume` 实体，首轮 ON/OFF 只差 `mean|d| 0.072 / 70 px` —— 看着"通过"其实什么都没测。修法是 remap 段按用例名注入 `--cloud-demo` / `--fog-demo`（后者在 `src/Core/Application.cpp:1602` 附近建 30×10×36 雾盒，density 0.045）。修完读数：clouds `mean|d| 39.986 / 28.65% >8`、fog `11.725 / 16.74%`、sun `5.006 / 5.97%`。
+- **TAA 帧间抖动**：同一份 exe 重跑，效果用例普遍差 `mean 1.19`（阈值 1.0）、`over8 3.41%`（阈值 0.5%）。除 `taa` 自己那对外，所有自动用例追加 `--set r.render.noTaa=true`。
+
+**读数**：`-Update -EffectOnly` 生成 50 条；`-Diff -EffectOnly` `cases=50 passed=50`；全量 `-Diff` `cases=76 passed=76 failed=0 goldens=76 elapsed=194.5s RESULT: PASS`（手写 26 + 25 个有 CVar 的效果 ×2）。
+
+**代价**：全量一轮从 73 s 涨到 195 s；`--cloud-demo` / `--fog-demo` 那两条只验证"开关差异"，不再锁美术基准（基准仍看 `p9-showcase`）。

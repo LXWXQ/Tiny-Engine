@@ -596,7 +596,15 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
         "A6 脏镜头强度（值噪声图案，0 = 关）");
 
     // A5：距离雾的高度衰减与相函数各向异性。负数 = 跟随 scene.fog 组件。
-    registry.registerFloat("r.fog.heightFalloff", -1.0f, -1.0f, 1.0f,
+    // G1：两个"通道总开关" —— 只为让注册表里的 fog / sun 能生成 ON/OFF 金标，
+// 默认 1 时渲染路径与旧版完全一致（早退分支不执行）。
+registry.registerFloat("r.cloud.enabled", 1.0, 0.0, 1.0,
+"G1: 云层通道总开关（0 = 不跑 Cloud，1 = 正常）");
+registry.registerFloat("r.fog.volume", 1.0, 0.0, 1.0,
+"G1: 体积雾通道总开关（0 = 不跑 FogVolume，1 = 正常）");
+registry.registerFloat("r.sun.flare", 1.0, 0.0, 1.0,
+"G1: 太阳炫光通道总开关（0 = 不跑 SunFlare，1 = 正常）");
+registry.registerFloat("r.fog.heightFalloff", -1.0f, -1.0f, 1.0f,
         "A5 距离雾高度衰减 1/m（<0 = 跟随组件，0 = 均匀雾）");
     registry.registerFloat("r.fog.anisotropy", -1.0f, -1.0f, 1.0f,
         "A5 距离雾 HG 各向异性（<0 = 跟随组件，0 = 各向同性，>0 朝太阳更亮）");
