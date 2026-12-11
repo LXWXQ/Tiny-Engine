@@ -676,7 +676,8 @@ bool Scene::selfTest()
             ok = false;
         }
         auto particleRecord = scene.readComponent(particleEntity, "effects.particles");
-        if (!particleRecord || particleRecord->properties.size() != 17 ||
+        // B15 追加 14 个曲线属性（4 停靠点时间 + 4 停靠点颜色 + 4 尺寸系数 + 2 个开关）。
+        if (!particleRecord || particleRecord->properties.size() != 31 ||
             particleRecord->find("texture") == nullptr)
         {
             std::cerr << "[Scene] selfTest FAIL: Particle Emitter default record mismatch\n";

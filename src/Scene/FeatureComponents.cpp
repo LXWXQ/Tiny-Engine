@@ -1040,6 +1040,49 @@ void registerFeatureComponents(ComponentRegistry& registry)
           makeColorProperty<ParticleEmitterComponent>(
               "endColor", "End Color", &ParticleEmitterComponent::endColor,
               "寿命结束颜色；alpha 通常设 0 让粒子淡出"),
+          // B15：颜色渐变 / 尺寸曲线。开关默认关，旧场景与金标的采样结果不变。
+          makeBoolProperty<ParticleEmitterComponent>(
+              "useGradient", "Color Gradient", &ParticleEmitterComponent::useGradient,
+              "勾上后颜色按下面 4 个停靠点随寿命插值，忽略 Start/End Color"),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "gradientT0", "Stop 0 (t)", &ParticleEmitterComponent::gradientT0,
+              0.0f, 1.0f, "第 1 个停靠点在寿命上的位置（0=出生，1=消亡）", 0.005f),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "gradientT1", "Stop 1 (t)", &ParticleEmitterComponent::gradientT1,
+              0.0f, 1.0f, "第 2 个停靠点在寿命上的位置", 0.005f),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "gradientT2", "Stop 2 (t)", &ParticleEmitterComponent::gradientT2,
+              0.0f, 1.0f, "第 3 个停靠点在寿命上的位置", 0.005f),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "gradientT3", "Stop 3 (t)", &ParticleEmitterComponent::gradientT3,
+              0.0f, 1.0f, "第 4 个停靠点在寿命上的位置", 0.005f),
+          makeColorProperty<ParticleEmitterComponent>(
+              "gradientColor0", "Stop 0 Color", &ParticleEmitterComponent::gradientColor0,
+              "第 1 个停靠点的颜色（含 alpha）"),
+          makeColorProperty<ParticleEmitterComponent>(
+              "gradientColor1", "Stop 1 Color", &ParticleEmitterComponent::gradientColor1,
+              "第 2 个停靠点的颜色（含 alpha）"),
+          makeColorProperty<ParticleEmitterComponent>(
+              "gradientColor2", "Stop 2 Color", &ParticleEmitterComponent::gradientColor2,
+              "第 3 个停靠点的颜色（含 alpha）"),
+          makeColorProperty<ParticleEmitterComponent>(
+              "gradientColor3", "Stop 3 Color", &ParticleEmitterComponent::gradientColor3,
+              "第 4 个停靠点的颜色（含 alpha）"),
+          makeBoolProperty<ParticleEmitterComponent>(
+              "useSizeCurve", "Size Curve", &ParticleEmitterComponent::useSizeCurve,
+              "勾上后尺寸 = Start Size × 下面 4 个系数，忽略 End Size"),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "sizeCurve0", "Size @ t=0", &ParticleEmitterComponent::sizeCurve0,
+              0.0f, 4.0f, "出生时的尺寸系数", 0.01f),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "sizeCurve1", "Size @ t=1/3", &ParticleEmitterComponent::sizeCurve1,
+              0.0f, 4.0f, "寿命 1/3 处的尺寸系数", 0.01f),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "sizeCurve2", "Size @ t=2/3", &ParticleEmitterComponent::sizeCurve2,
+              0.0f, 4.0f, "寿命 2/3 处的尺寸系数", 0.01f),
+          makeFloatProperty<ParticleEmitterComponent>(
+              "sizeCurve3", "Size @ t=1", &ParticleEmitterComponent::sizeCurve3,
+              0.0f, 4.0f, "消亡时的尺寸系数", 0.01f),
           // 贴图用 Inspector 专用资源选择器绘制（hidden），避免手输绝对路径。
           makeStringProperty<ParticleEmitterComponent>(
               "texture", "Particle Texture", &ParticleEmitterComponent::texture,

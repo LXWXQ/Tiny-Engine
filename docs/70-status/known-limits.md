@@ -271,3 +271,7 @@ updated: 2026-12-09
 - **空处落笔不进撤销栈**：`TerrainBrushStroke::end()` 在 `after == before` 时返回 `nullptr`，避免"点了下空地，撤销栈多一条空记录"。
 - **falloff 只改内圈分布**：曲线不影响半径 —— `normalizedDistance >= 1` 一律返回 0，改的是"中心多重、边缘多轻"。
 - **颜色写死**：`kTerrainPaintColor = (0.62, 0.28, 0.22)` 在 `src/Terrain/TerrainMeshBuilder.cpp`，没有面板入口；要换颜色改常量。
+
+- **B15 粒子曲线**：渐变与尺寸曲线各只有 4 个定长停靠点（没有 N 点曲线编辑器），
+  只覆盖颜色与尺寸，不影响速度/旋转；预设按 B21 的组件记录整条存取，
+  因此粒子的 `texture` 属性也会一起写进预设 JSON。

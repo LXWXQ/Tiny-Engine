@@ -102,6 +102,7 @@ const std::vector<UsageLine> kCatalog = {
 { "剖析", "--stats-registry-selftest", "只跑统计注册表的逻辑自检（登记 / 累加 / 帧边界 / EMA / 峰值）" },
 { "剖析", "--stats-plot-export <csv>", "退出时导出 GPU Pass 时间曲线（frame,pass,gpu_ms，需 --gpu-timing；B7）" },
 { "剖析", "--stats-plot-selftest", "只跑 240 帧环形缓冲的逻辑自检（回绕 / 窗口均值 / 峰值 / CSV 往返）" },
+        { "剖析", "--particle-curve-selftest", "粒子曲线自检：4 停靠点渐变 / 尺寸曲线 / 14 个新属性在 ComponentRecord 上的往返（B15）" },
 { "剖析", "--stats-frame", "退出时打印屏障 / 绑定 / 帧时间分布 / 资源创建 / 显存 / 剔除汇总（T-10）" },
         { "剖析", "--stats-shadow-timing", "阴影 Pass 每级联 GPU 计时（P4 第零步尺子；每 60 帧一行，退出打平均）" },
         { "剖析", "--page-alloc-selftest", "稀疏页分配器压力自检（P4-1；随机分配/释放与独立口径对账，不建 GPU 资源）" },

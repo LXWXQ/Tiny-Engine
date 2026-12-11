@@ -154,6 +154,29 @@ struct ParticleEmitterComponent
     // ParticlePass 在启动时预加载 Texture/Particles 下的贴图，新增文件需重启。
     std::string texture;
 
+    // B15：颜色渐变与尺寸曲线。
+    //
+    // 为什么是「开关 + 固定 4 个标量/颜色」而不是 std::vector：
+    // 组件属性走 ComponentRecord，而 PropertyValue 只认 bool/int/float/vec3/color/string；
+    // 变长数组既进不了属性系统（Inspector 画不出来、撤销也记不到），
+    // 也进不了 B21 的预设库与场景 JSON。固定 4 个停靠点足够表达
+    // 「火→烟」「亮→灭」这类曲线，同时保证记录是定长的。
+    bool useGradient = false;             // 勾上后忽略 startColor/endColor 的线性插值
+    float gradientT0 = 0.0f;              // 停靠点时间（0..1，相邻按非递减夹取）
+    float gradientT1 = 0.35f;
+    float gradientT2 = 0.70f;
+    float gradientT3 = 1.0f;
+    glm::vec4 gradientColor0{ 1.0f, 0.55f, 0.15f, 1.00f };
+    glm::vec4 gradientColor1{ 1.0f, 0.40f, 0.10f, 0.85f };
+    glm::vec4 gradientColor2{ 1.0f, 0.22f, 0.05f, 0.45f };
+    glm::vec4 gradientColor3{ 1.0f, 0.10f, 0.02f, 0.00f };
+
+    bool useSizeCurve = false;            // 勾上后尺寸 = startSize * 曲线值（忽略 endSize）
+    float sizeCurve0 = 1.00f;             // t = 0 处的尺寸系数
+    float sizeCurve1 = 1.20f;             // t = 1/3
+    float sizeCurve2 = 0.80f;             // t = 2/3
+    float sizeCurve3 = 0.30f;             // t = 1
+
     // 运行期状态，不参与属性/序列化。
     std::vector<Particle> particles;
     float spawnAccumulator = 0.0f;

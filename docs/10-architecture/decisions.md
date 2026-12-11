@@ -7975,3 +7975,25 @@ B8 的五套模板（空白/展示/地形/水面/室内）没有手写 JSON。`-
 
 代价：无头截图对地形/水面这两套模板目前是全黑（见 TD-36），缩略图先只有空白/展示/室内三张真图。
 
+### 决策 198：粒子曲线做成「开关 + 4 个定长停靠点」，预设直接复用 B21 的组件库
+
+- **背景**：B15 要求「发射器曲线 / 颜色渐变 / 实时预览 / 预设保存」，但这些参数同时要能被
+  Inspector 编辑、进撤销栈、存进预设库与场景 JSON。
+- **选择**：`ParticleEmitterComponent` 里加 14 个定长字段（2 个开关 + 4 个停靠点时间 +
+  4 个停靠点颜色 + 4 个尺寸系数），全部默认「关」；采样抽成 `src/Scene/ParticleCurves.h`
+  里的纯函数（`sampleParticleGradient` / `sampleParticleSizeCurve`），
+  `ParticlePass` 只调 `particleColorAt` / `particleSizeAt`。
+- **为什么不用 `std::vector<GradientStop>`**：`PropertyValue` 只认 bool/int/float/vec3/color/string，
+  变长数组进不了 `ComponentRecord`（Inspector 画不出来、撤销与预设都记不到）。
+  4 个定长停靠点已经能表达「火→烟」「亮→灭」这类曲线。
+- **为什么开关默认关**：旧场景与 11 条金标的采样结果必须逐位不变；开关关时走原来的
+  `mix(startColor, endColor, t)`，一行没改。
+- **撤销粒度**：面板直接改组件本体（视口就是实时预览），用 `ImGui::IsAnyItemActive()` 的
+  上升沿抓 before、下降沿和 after 比对后压一条 `SetComponentRecordCommand`——
+  一次拖拽一条撤销，和 Inspector 的属性拖拽口径一致。
+- **预设**：`PresetLibrary::saveComponentPreset` 存 `config/presets/components/*.json`；
+  加载时按 type 找 `effects.particles` 记录再走 `SetComponentRecordCommand`，所以加载可撤销。
+- **验证**：`--particle-curve-selftest`（端点 / 夹取 / 乱序停靠点 / 尺寸曲线 / 31 条属性往返）；
+  A/B 截图 `mean|diff| 5.974`、`max 62.3`、`px>8 19.74%`，左红右黄肉眼可分。
+- **代价**：停靠点数量固定为 4，没有 N 点曲线编辑器；尺寸曲线只管尺寸，不影响速度/旋转；
+  渐变只管颜色，不含亮度/发光曲线。

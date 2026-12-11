@@ -24,6 +24,7 @@
 #include "RHI/StatRegistry.h"
 #include "RHI/StatHistory.h"
 #include "Scene/CameraBookmarks.h"
+#include "Scene/ParticleCurves.h"
 #include "Scene/FeatureComponents.h"
 #include "Scene/SimulationReplay.h"
 #include "Scene/Trace.h"
@@ -421,6 +422,14 @@ if (arg == "--viewext-selftest")
             return ok ? 0 : 1;
         }
 
+        // B15：粒子曲线（4 停靠点渐变 + 尺寸曲线）与属性往返自检（纯逻辑，不碰 Vulkan）。
+        if (arg == "--particle-curve-selftest")
+        {
+            std::string report;
+            const bool ok = scene::particleCurveSelfTest(report);
+            std::fputs(report.c_str(), ok ? stdout : stderr);
+            return ok ? 0 : 1;
+        }
         // B7：GPU 时间曲线的环形缓冲自检（纯逻辑，不碰 Vulkan）。
         if (arg == "--stats-plot-selftest")
         {

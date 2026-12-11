@@ -450,13 +450,13 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 发射器曲线 / 颜色渐变 / 实时预览 / 预设保存 |
-| 落点 | 新 `src/Editor/panels/ParticlePanel.{h,cpp}`、`scene.particle` 扩展 |
+| 落点 | 新 `src/Editor/panels/ParticlePanel.{h,cpp}`、`src/Scene/ParticleCurves.{h,cpp}`、`scene.particle` 扩展 |
 | 数据通路 | 曲线与渐变对话框 + 视口内实时预览；保存走 B21 |
 | 验收判据 | 不改 JSON 也能调出与预设等价的效果（等价性记录） |
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | A8/B21 |
 | 预估 | 5 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成（渐变/尺寸各 4 个定长停靠点；预设走 B21 组件库） |
 
 
 #### B17 地形画刷补齐
@@ -701,7 +701,7 @@ updated: 2026-12-09
 | A5 | W3 | 已完成 | 决策 191 | `p9-effect-heightfog*`、`p9-effect-foganiso*` |
 | A6 | W3 | 已完成 | 决策 195 | `p9-effect-vignette*`、`p9-effect-lenschroma*`、`p9-effect-lensdirt*` |
 | A8 | W3 | ✅ | 190 | 四套预设覆盖 0.25% / 0.30% / 0.25% / 21.5%，块径 20 / 136 / 58 / 8930 px，均色冷白 / 白 / 暖黄 / 灰 |
-| B15 | W4 | 待开工 | — | — |
+| B15 | W4 | ✅ 已完成 | 决策 198 | 渐变开关 A/B `mean\|diff\|` 6.0（19.7% 像素 > 8）；`--particle-curve-selftest` 停靠点夹取/乱序/尺寸曲线/31 属性往返 PASS |
 | B17 | W4 | ✅ | 决策 196 | 5 种模式各一条记录，撤销 5 次/重做 5 次往返一致（`paint=69`）；falloff 单调由自检钉住 |
 | B18 | W4 | 待开工 | — | — |
 | B4 | W4 | ✅ | 决策 194 | 世界/局部开关 + 吸附值/坐标系持久化；`Gizmo::selfTest` 顺序与 3 实体朝向一致；金标 11/11 |

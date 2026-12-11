@@ -4,6 +4,7 @@
 #include "Core/Material.h"
 #include "Core/MaterialSystem.h"
 #include "Scene/FeatureComponents.h"
+#include "Scene/ParticleCurves.h"
 #include "Scene/Scene.h"
 
 #include <algorithm>
@@ -289,14 +290,14 @@ ParticlePass::BuildResult ParticlePass::buildInstances(FrameInfo& frameInfo,
                 continue;
 
             const float t = std::clamp(particle.age / particle.lifetime, 0.0f, 1.0f);
-            glm::vec4 color = glm::mix(emitter.startColor, emitter.endColor, t);
+            // B15：渐变开着就走 4 停靠点采样，否则保持原来的起止色插值。
+            glm::vec4 color = scene::particleColorAt(emitter, t);
             // 出生后的极短淡入，避免粒子在相机前突然弹出来。
             color.a *= std::min(t / 0.08f, 1.0f);
             if (color.a <= 0.001f)
                 continue;
 
-            const float size = glm::mix(emitter.startSize, emitter.endSize, t) *
-                               particle.sizeScale;
+            const float size = scene::particleSizeAt(emitter, t) * particle.sizeScale;
             if (size <= 0.0001f)
                 continue;
 

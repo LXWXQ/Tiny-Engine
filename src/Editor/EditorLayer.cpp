@@ -19,6 +19,7 @@
 #include "Editor/panels/PresetPanel.h"
 #include "Editor/panels/LightingPanel.h"
 #include "Editor/panels/MaterialPanel.h"
+#include "Editor/panels/ParticlePanel.h"
 #include "Editor/EditorSceneQuery.h"
 
 #include "Scene/Scene.h"
@@ -109,6 +110,8 @@ void EditorLayer::createDefaultPanels()
     // 避免和 Inspector 抢默认布局。
     registerPanel<LightingPanel>();
     registerPanel<MaterialPanel>();
+    // B15：粒子曲线面板。默认隐藏（构造里 visible=false），从「视图」菜单打开。
+    registerPanel<ParticlePanel>();
 
 }
 
@@ -737,6 +740,8 @@ void EditorLayer::drawMenuBar()
             if (ImGui::MenuItem("渲染设置", nullptr, &panel->visible) && panel->visible)
                 focusRenderPanel = true;
         }
+        if (auto* panel = findPanel("Particle"))
+            ImGui::MenuItem("粒子曲线", nullptr, &panel->visible);
         ImGui::Separator();
         drawCameraBookmarkMenu();
         ImGui::Separator();
