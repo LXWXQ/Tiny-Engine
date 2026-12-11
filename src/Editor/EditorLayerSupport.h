@@ -228,6 +228,7 @@ enum class ShortcutAction
     CloseShortcutSheet,
     FocusConsoleSearch,
     ToggleMode,
+    OpenCommandPalette,
 };
 
 struct ShortcutEntry
@@ -262,6 +263,7 @@ inline const ShortcutEntry kShortcutEntries[] =
     { "视图", ImGuiKey_Escape, false, false, ShortcutAction::CloseShortcutSheet, "关闭速查表" },
     { "视图", ImGuiKey_F, true, false, ShortcutAction::FocusConsoleSearch, "跳到 Console 的日志搜索框" },
     { "模式", ImGuiKey_F8, false, false, ShortcutAction::ToggleMode, "编辑 / 运行模式切换（运行模式：左键挖、右键放）" },
+    { "视图", ImGuiKey_K, true, false, ShortcutAction::OpenCommandPalette, "命令面板（Ctrl+K，输入框里也响应）" },
 };
 
 constexpr size_t kShortcutEntryCount = sizeof(kShortcutEntries) / sizeof(kShortcutEntries[0]);

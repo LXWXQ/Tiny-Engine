@@ -5,6 +5,7 @@
 #include "Render/PreviewSphere.h"
 #include "Editor/PresetLibrary.h"
 #include "Editor/panels/AssetBrowserPanel.h"
+#include "Editor/panels/CommandPalettePanel.h"
 #include "Core/CliCatalog.h"
 #include "Core/CVar.h"
 #include "Core/CVarConsole.h"
@@ -427,6 +428,14 @@ if (arg == "--viewext-selftest")
         {
             std::string report;
             const bool ok = scene::particleCurveSelfTest(report);
+            std::fputs(report.c_str(), ok ? stdout : stderr);
+            return ok ? 0 : 1;
+        }
+        // B24：命令面板的纯逻辑自检（模糊匹配 / 排序 / 最近使用 / 执行）。
+        if (arg == "--command-palette-selftest")
+        {
+            std::string report;
+            const bool ok = editor::PaletteModel::selfTest(report);
             std::fputs(report.c_str(), ok ? stdout : stderr);
             return ok ? 0 : 1;
         }

@@ -14,6 +14,7 @@
 #include "Editor/panels/HistoryPanel.h"
 #include "Editor/panels/RenderSettingsPanel.h"
 #include "Editor/panels/CliReferencePanel.h"
+#include "Editor/panels/CommandPalettePanel.h"
 #include "Editor/EditorSceneQuery.h"
 
 #include "Scene/Scene.h"
@@ -2771,6 +2772,69 @@ bool EditorLayer::selfTestWithScene()
 
         // 清掉示例，避免后面的截图/测试带着一个 3x3 体素世界。
         newScene(false);
+    }
+
+    // B24：命令面板必须覆盖面板表里的每一块面板 —— 卡片验收是"任意面板按钮都能在
+    // 命令面板里找到并等价执行"，面板这一层最容易漏，所以按名字对一遍；效果 / CVar /
+    // 场景操作只断言"条数非零 / 不少于 10"，具体条数随注册表增长，不写死。
+    if (commandPalette == nullptr)
+    {
+        std::cerr << "[Editor] command palette selfTest FAIL: panel not registered\n";
+        return false;
+    }
+    rebuildCommandPalette();
+    {
+        const PaletteModel& model = commandPalette->model();
+        size_t panelCommands = 0;
+        size_t effectCommands = 0;
+        size_t cvarCommands = 0;
+        size_t sceneCommands = 0;
+        for (const PaletteCommand& command : model.commands())
+        {
+            if (command.category == "Panel")
+                ++panelCommands;
+            else if (command.category == "Effect")
+                ++effectCommands;
+            else if (command.category == "CVar")
+                ++cvarCommands;
+            else if (command.category == "Scene")
+                ++sceneCommands;
+        }
+
+        size_t missing = 0;
+        for (const auto& panel : panels)
+        {
+            if (!panel)
+                continue;
+            const std::string id = std::string("panel.") + panel->name();
+            const auto hit = std::find_if(model.commands().begin(), model.commands().end(),
+                                          [&id](const PaletteCommand& command)
+                                          { return command.id == id; });
+            if (hit == model.commands().end())
+            {
+                std::cerr << "[Editor] command palette missing panel command: " << panel->name()
+                          << "\n";
+                ++missing;
+            }
+        }
+
+        // 空搜索必须给出完整列表；搜 "panel" 必须能筛到面板项。
+        const auto all = model.query("");
+        const auto panelsOnly = model.query("panel");
+        if (missing != 0 || panelCommands != panels.size() || effectCommands == 0 ||
+            cvarCommands == 0 || sceneCommands < 10 || all.size() != model.size() ||
+            panelsOnly.size() < panelCommands)
+        {
+            std::cerr << "[Editor] command palette selfTest FAIL: panels=" << panelCommands
+                      << "/" << panels.size() << " effects=" << effectCommands
+                      << " cvars=" << cvarCommands << " scene=" << sceneCommands
+                      << " all=" << all.size() << "/" << model.size()
+                      << " panelHits=" << panelsOnly.size() << std::endl;
+            return false;
+        }
+        std::cout << "[Editor] command palette selfTest PASS | panels=" << panelCommands
+                  << " effects=" << effectCommands << " cvars=" << cvarCommands
+                  << " scene=" << sceneCommands << " total=" << model.size() << std::endl;
     }
 
     state.dismissToast();

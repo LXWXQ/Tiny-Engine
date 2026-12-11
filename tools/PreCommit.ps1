@@ -73,6 +73,7 @@ $engineSteps = @(
     (New-Step -Name "bookmark-replay" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "BookmarkCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config) -Description "replayed camera bookmark reproduces the saved frame (B6, delta <= 1)"),
     (New-Step -Name "stats-plot" -File $exe -Arguments @("--stats-plot-selftest") -Description "GPU pass curve ring buffer: wraparound / average / peak / CSV (B7)"),
     (New-Step -Name "particle-curve" -File $exe -Arguments @("--particle-curve-selftest") -Description "particle gradient stops + size curve + 31 property round trip (B15)"),
+(New-Step -Name "command-palette" -File $exe -Arguments @("--command-palette-selftest") -Description "command palette: fuzzy ranking / recents ordering / exec side effects (B24)"),
     (New-Step -Name "stats-plot-csv" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "StatsPlotCheck.ps1"), "-BuildDir", $BuildDir, "-Config", $Config, "-Frames", "120") -Description "curve CSV agrees with gpu_timing.csv within 0.2 ms (B7)")
 )
 

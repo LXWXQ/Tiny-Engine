@@ -35,6 +35,8 @@ struct EditorPreferences
     int gizmoSpace = 0;                            // 0=World 1=Local，与 GizmoSpace 枚举顺序一致
 
     std::vector<std::string> recentScenes;         // 队首最新
+    // B24：命令面板的最近使用（稳定 id，队首最新）。同样属于"用户习惯"，不进版本库。
+    std::vector<std::string> recentCommands;
     static constexpr size_t kMaxRecentScenes = 8;
 
     // last scene path

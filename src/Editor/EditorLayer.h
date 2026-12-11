@@ -33,6 +33,8 @@
 namespace editor
 {
 
+class CommandPalettePanel;
+
 class EditorLayer
 {
 public:
@@ -109,6 +111,9 @@ private:
     bool focusRenderPanel = false;
 
     void handleShortcuts();
+
+    // B24：把面板开关 / 效果开关 / CVar / 场景操作汇总成命令表（打开面板时重建）。
+    void rebuildCommandPalette();
 
     // ---- E4：文档安全（未保存确认 + 标题） ----
     void requestDocumentAction(EditorState::PendingDocumentAction action);
@@ -195,6 +200,8 @@ private:
     void stopPlay();
 
     EditorState state;
+    // B24：命令面板（面板表里的一员，Ctrl+K 打开）。
+    CommandPalettePanel* commandPalette = nullptr;
     std::vector<std::unique_ptr<EditorPanel>> panels;
     std::unordered_map<std::string, EditorPanel*> panelsByName;
 

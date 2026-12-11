@@ -35,6 +35,7 @@ std::string toJson(const EditorPreferences& prefs)
     root["gizmoSnap"] = snap;
     root["gizmoSpace"] = prefs.gizmoSpace;
     root["recentScenes"] = prefs.recentScenes;
+    root["recentCommands"] = prefs.recentCommands;
     root["lastScenePath"] = prefs.lastScenePath;
     return root.dump(2);
 }
@@ -105,6 +106,15 @@ bool fromJson(const std::string& text, EditorPreferences& out, std::string& erro
         {
             if (entry->is_string())
                 out.pushRecent(entry->get<std::string>());
+        }
+    }
+    if (const auto recent = root.find("recentCommands"); recent != root.end() && recent->is_array())
+    {
+        out.recentCommands.clear();
+        for (const auto& entry : *recent)
+        {
+            if (entry.is_string() && out.recentCommands.size() < 8)
+                out.recentCommands.push_back(entry.get<std::string>());
         }
     }
     return true;

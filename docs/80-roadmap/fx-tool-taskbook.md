@@ -582,9 +582,9 @@ updated: 2026-12-09
 | 数据通路 | 命令表由 `ToolRegistry` 汇总；模糊搜索 + 最近使用 |
 | 验收判据 | 任意面板按钮都能在命令面板里找到并等价执行 |
 | 金标用例 | 随注册表自动生成 |
-| 依赖 | ToolRegistry |
+| 依赖 | ToolRegistry（不存在，改为从面板表 / `EffectRegistry` / `cvar::Registry` 现汇） |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | 已完成（Ctrl+K + 模糊搜索 + 最近使用；`--command-palette-selftest` PASS，编辑器侧 180 条） |
 
 
 
@@ -709,7 +709,7 @@ updated: 2026-12-09
 | B8 | W4 | 已完成 | — | 模板 + 生成器 + 编辑器入口；缩略图 3/5（TD-36） |
 | B7 | W4 | ✅ | 决策 193 | `--stats-plot-selftest` 17 项；`StatsPlotCheck.ps1` 逐点对拍 `max\|diff\|` 0.000004 ms；金标 11/11 PASS |
 | B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |
-| B24 | W4 | 待开工 | — | — |
+| B24 | W4 | ✅ | 决策 200 | 命令表 180 条（面板 15 / 效果 22 / CVar 129 / 场景 14）；`--command-palette-selftest` PASS；编辑器自检逐面板核对；速查表 entries=21 conflicts=0 |
 | G1 | W5 | 待开工 | — | — |
 | G2 | W5 | 待开工 | — | — |
 | G3 | W5 | 待开工 | — | — |

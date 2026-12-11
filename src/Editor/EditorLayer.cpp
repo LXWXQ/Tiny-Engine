@@ -21,6 +21,8 @@
 #include "Editor/panels/MaterialPanel.h"
 #include "Editor/panels/ParticlePanel.h"
 #include "Editor/panels/ProbePanel.h"
+#include "Editor/panels/CommandPalettePanel.h"
+#include "Render/EffectRegistry.h"
 #include "Editor/EditorSceneQuery.h"
 
 #include "Scene/Scene.h"
@@ -80,6 +82,7 @@ void EditorLayer::initialize(const EngineServices& services, const std::string& 
 
     // 必须等面板建好之后再套：applyPreferences() 按名字找面板，先套等于没有面板可套。
     applyPreferences();
+    rebuildCommandPalette();
 
     // 恢复上次退出时的场景；没有记录或文件缺失时回退到默认场景。
     restoreInitialScene(defaultScenePath);
@@ -114,6 +117,9 @@ void EditorLayer::createDefaultPanels()
     // B15：粒子曲线面板。默认隐藏（构造里 visible=false），从「视图」菜单打开。
     registerPanel<ParticlePanel>();
     registerPanel<ProbePanel>();
+    // B24：命令面板。默认隐藏（构造里 visible=false），Ctrl+K 或「视图」菜单打开。
+    commandPalette = registerPanel<CommandPalettePanel>();
+    commandPalette->onExecuted = [this]() { preferencesDirty = true; };
 
 }
 
@@ -213,6 +219,17 @@ void EditorLayer::beginFrame(float dt, bool viewportHovered)
 void EditorLayer::handleShortcuts()
 {
     ImGuiIO& io = ImGui::GetIO();
+
+    // B24：Ctrl+K 打开命令面板。放在 WantTextInput 之前 —— 正在输入时也该能用它跳走。
+    if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_K, false) &&
+        commandPalette != nullptr)
+    {
+        rebuildCommandPalette();
+        commandPalette->visible = true;
+        commandPalette->requestOpen();
+        return;
+    }
+
     if (io.WantTextInput)
         return;      // 正在输入文字，快捷键全部让路
 
@@ -299,6 +316,16 @@ void EditorLayer::handleShortcuts()
             setEditorMode(state.isRuntime() ? EditorState::EditorMode::Edit
                                              : EditorState::EditorMode::Runtime);
             return;
+        case ShortcutAction::OpenCommandPalette:
+            // B24：Ctrl+K 的正常入口在 handleShortcuts 的开头（输入框里也要响应），
+            // 这里保留一支等价实现，让速查表里这一行不是"文档摆设"。
+            if (commandPalette != nullptr)
+            {
+                rebuildCommandPalette();
+                commandPalette->visible = true;
+                commandPalette->requestOpen();
+            }
+            break;
         case ShortcutAction::FocusConsoleSearch:
             if (EditorPanel* console = findPanel("Console"); console != nullptr)
             {
@@ -744,6 +771,8 @@ void EditorLayer::drawMenuBar()
         }
         if (auto* panel = findPanel("Particle"))
             ImGui::MenuItem("粒子曲线", nullptr, &panel->visible);
+        if (auto* panel = findPanel("Command Palette"))
+            ImGui::MenuItem("命令面板", "Ctrl+K", &panel->visible);
         if (auto* panel = findPanel("Reflection Probes"))
             ImGui::MenuItem("反射探头", nullptr, &panel->visible);
         ImGui::Separator();
@@ -1591,6 +1620,10 @@ void EditorLayer::applyPreferences()
     state.gizmo.snapScale = preferences.gizmoSnapScale;
 
     state.recentScenes = preferences.recentScenes;
+
+    // B24：命令面板的最近使用也要跨会话恢复。
+    if (commandPalette != nullptr)
+        commandPalette->model().setRecents(preferences.recentCommands);
 }
 
 void EditorLayer::syncPreferencesFromState()
@@ -1640,6 +1673,17 @@ void EditorLayer::syncPreferencesFromState()
     syncFloat(preferences.gizmoSnapTranslate, state.gizmo.snapTranslate);
     syncFloat(preferences.gizmoSnapRotateDegrees, state.gizmo.snapRotateDegrees);
     syncFloat(preferences.gizmoSnapScale, state.gizmo.snapScale);
+
+    // B24：最近使用命令。只在面板存在时同步，退出流程里面板可能已经没了。
+    if (commandPalette != nullptr)
+    {
+        const std::vector<std::string>& recents = commandPalette->model().recents();
+        if (preferences.recentCommands != recents)
+        {
+            preferences.recentCommands = recents;
+            changed = true;
+        }
+    }
 
     if (preferences.lastScenePath != state.documentPath)
     {
@@ -1711,5 +1755,158 @@ void EditorLayer::updateWindowTitle()
 // 为什么单独一个函数：CreateEntityCommand 会真的读盘 + 上传顶点缓冲，
 // 必须有 Device / commandPool / 材质系统。静态 selfTest() 只能测纯数据结构。
 // ---------------------------------------------------------------------------
+
+void EditorLayer::rebuildCommandPalette()
+{
+    if (commandPalette == nullptr)
+        return;
+
+    PaletteModel& model = commandPalette->model();
+    const std::vector<std::string> recents = model.recents();
+    model.clear();
+
+    // 1) 面板开关：直接遍历面板表 —— 加面板不用回来改这里。
+    for (auto& panel : panels)
+    {
+        if (!panel)
+            continue;
+        EditorPanel* raw = panel.get();
+        PaletteCommand command;
+        command.category = "Panel";
+        command.id = "panel." + std::string(raw->name());
+        command.label = std::string("Panel: ") + raw->name();
+        command.detail = raw->visible ? "visible" : "hidden";
+        command.run = [raw, this]() { raw->visible = !raw->visible; };
+        model.add(std::move(command));
+    }
+
+    // 2) 效果开关：以 B20 注册表为准，onValue/offValue 就是 --set 用的字面量。
+    for (const tiny::EffectDescriptor& effect : tiny::EffectRegistry::instance().all())
+    {
+        if (effect.cvar.empty())
+            continue;
+        PaletteCommand command;
+        command.category = "Effect";
+        command.id = "effect." + effect.id;
+        command.label = std::string("Effect: ") + effect.label;
+        command.detail = effect.cvar;
+        const std::string cvarName = effect.cvar;
+        const std::string onValue = effect.onValue;
+        const std::string offValue = effect.offValue;
+        command.run = [cvarName, onValue, offValue]() {
+            tiny::cvar::Registry& registry = tiny::cvar::Registry::instance();
+            const tiny::cvar::Entry* entry = registry.find(cvarName);
+            const bool isOn = (entry != nullptr && entry->type == tiny::cvar::Type::Bool)
+                                  ? entry->boolValue
+                                  : registry.getString(cvarName) == onValue;
+            std::string error;
+            registry.set(cvarName, isOn ? offValue : onValue, error);
+        };
+        model.add(std::move(command));
+    }
+
+    // 3) CVar：布尔项执行 = 取反；数值/字符串项执行 = 还原注册默认值。
+    auto formatValue = [](const tiny::cvar::Entry& entry, bool useDefault) -> std::string {
+        switch (entry.type)
+        {
+        case tiny::cvar::Type::Bool:
+            return (useDefault ? entry.defaultBool : entry.boolValue) ? "true" : "false";
+        case tiny::cvar::Type::Int:
+            return std::to_string(useDefault ? entry.defaultInt : entry.intValue);
+        case tiny::cvar::Type::Float:
+        {
+            char buffer[32] = {};
+            std::snprintf(buffer, sizeof(buffer), "%g",
+                          useDefault ? entry.defaultFloat : entry.floatValue);
+            return buffer;
+        }
+        case tiny::cvar::Type::String:
+            return useDefault ? entry.defaultString : entry.stringValue;
+        }
+        return {};
+    };
+
+    for (const tiny::cvar::Entry* entry : tiny::cvar::Registry::instance().sortedEntries())
+    {
+        if (entry == nullptr || entry->name.empty())
+            continue;
+        PaletteCommand command;
+        command.category = "CVar";
+        command.id = "cvar." + entry->name;
+        command.label = entry->name;
+        const std::string current = formatValue(*entry, false);
+        command.detail = std::string(tiny::cvar::Registry::typeName(entry->type)) + " = " + current;
+        const std::string name = entry->name;
+        const bool isBool = entry->type == tiny::cvar::Type::Bool;
+        const std::string defaultValue = formatValue(*entry, true);
+        command.run = [name, isBool, defaultValue]() {
+            tiny::cvar::Registry& registry = tiny::cvar::Registry::instance();
+            std::string error;
+            if (isBool)
+                registry.set(name, registry.getBool(name) ? "false" : "true", error);
+            else
+                registry.set(name, defaultValue, error);
+        };
+        model.add(std::move(command));
+    }
+
+    // 4) 场景操作：与菜单/快捷键等价（同一批成员函数），不重复实现逻辑。
+    auto addSceneCommand = [&model](const char* id, const char* label, const char* detail,
+                                    std::function<void()> run) {
+        PaletteCommand command;
+        command.category = "Scene";
+        command.id = std::string("scene.") + id;
+        command.label = label;
+        command.detail = detail;
+        command.run = std::move(run);
+        model.add(std::move(command));
+    };
+
+    addSceneCommand("new", "New Scene", "replace document", [this]() {
+        requestDocumentAction(EditorState::PendingDocumentAction::New);
+    });
+    addSceneCommand("open", "Open Scene...", "file dialog", [this]() {
+        requestDocumentAction(EditorState::PendingDocumentAction::Open);
+    });
+    addSceneCommand("save", "Save Scene", "Ctrl+S", [this]() { saveScene(); });
+    addSceneCommand("saveas", "Save Scene As...", "Ctrl+Shift+S", [this]() { saveSceneAs(); });
+    addSceneCommand("undo", "Undo", "Ctrl+Z", [this]() {
+        if (state.commands.canUndo())
+        {
+            state.commands.undo();
+            state.markDirty();
+        }
+    });
+    addSceneCommand("redo", "Redo", "Ctrl+Shift+Z", [this]() {
+        if (state.commands.canRedo())
+        {
+            state.commands.redo();
+            state.markDirty();
+        }
+    });
+    addSceneCommand("selectall", "Select All", "Ctrl+A", [this]() { selectAllEntities(state); });
+    addSceneCommand("duplicate", "Duplicate Selection", "Ctrl+D", [this]() { duplicateSelection(state); });
+    addSceneCommand("delete", "Delete Selection", "Del", [this]() { deleteSelection(state); });
+    addSceneCommand("focus", "Focus Selection", "F", [this]() { focusSelection(state); });
+    addSceneCommand("play", "Play / Pause", "toggle play", [this]() {
+        if (state.playState == PlayState::Playing)
+            pausePlay();
+        else if (state.playState == PlayState::Paused)
+            resumePlay();
+        else
+            enterPlay();
+    });
+    addSceneCommand("stop", "Stop Play", "restore snapshot", [this]() { stopPlay(); });
+    addSceneCommand("runtime", "Toggle Runtime Mode", "first person", [this]() {
+        if (state.toggleEditorMode)
+            state.toggleEditorMode();
+    });
+    addSceneCommand("resetlayout", "Reset Layout", "dock windows", [this]() {
+        layoutNeedsReset = true;
+        forceDockLayoutReset = true;
+    });
+
+    model.setRecents(recents);
+}
 
 } // namespace editor

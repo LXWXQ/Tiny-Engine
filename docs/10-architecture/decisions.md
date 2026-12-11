@@ -8055,3 +8055,17 @@ B8 的五套模板（空白/展示/地形/水面/室内）没有手写 JSON。`-
   的探针场景加载 `[Validation] errors=0 warnings=0` 并出图。
 - **代价**：阶段 1 里放探头、改半径/强度**不改变画面**（捕获与采样都没接），
   面板顶部与卡状态都明写；B18 状态记为「进行中（阶段 1/3）」。
+
+### 决策 200：命令面板的命令表从「真实注册表」汇总，不引入 ToolRegistry
+
+**背景**：卡片写"命令表由 `ToolRegistry` 汇总"，但代码里并不存在 `ToolRegistry`（只有两份文档提到它）。
+
+**决定**：命令面板直接从四类现成来源汇总：面板表（`EditorLayer::panels`）、`EffectRegistry::all()`、`cvar::Registry::sortedEntries()`、`EditorLayer` 自己的场景操作。不新建 `ToolRegistry` 中间层。
+
+**理由**：
+- 面板按 `EditorPanel::name()` 生成 `panel.<name>` 命令，`--editor --selftest` 里逐面板核对，漏一个就 FAIL（实测 `panels=15`）；
+- 效果命令复用注册表里的 `cvar/onValue/offValue`，"等价执行"不是抄一遍参数，而是同一条 CVar；
+- CVar 命令直接走 `cvar::Registry::set()`，和 `--set` 是同一条赋值路径；
+- 场景操作是 `EditorLayer` 成员函数，包一层 lambda 即可。
+
+**代价**：面板 / 效果 / CVar 增删后要重建命令表（`rebuildCommandPalette()` 在初始化与 Ctrl+K 各调一次，180 条重建 <1 ms）。**Ctrl+K 的处理放在 `io.WantTextInput` 早退之前**，否则在搜索框里打字时按 Ctrl+K 无效。
