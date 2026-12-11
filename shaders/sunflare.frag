@@ -35,7 +35,8 @@ layout(push_constant) uniform SunPush
     vec4 cloudShadowLayer;   // x=云层中线高度
 } push;
 
-const float kSkyDepth = 0.9999;
+// tech-debt #36：与 godray.frag 保持同一个常数（远平面 1.0，留 1e-6 浮点余量）。
+const float kSkyDepth = 1.0 - 1e-6;
 
 // TD-35：沿视线在云层中线上的透射率。太阳钻进云里时，日盘/光晕/鬼影都要跟着暗下去 ——
 // 深度缓冲里没有云（云不写深度），所以只能查 A27 那张世界空间的覆盖度图。

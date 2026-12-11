@@ -1855,3 +1855,56 @@ G 系列前三条（首帧证据包、性能预算、文档整合）解决的是
 `mean_diff 3.36 / over8 1.08%`（阈值 1.0 / 2.0）、`p9-effect-motion-off` 逐像素 0.000。旧的"76 条"
 读数保留在决策 201 / 204 里作为当时记录。
 
+---
+
+## 决策 206：没有 skybox 实体的场景，背景不再纯黑（TD-36 结案）
+
+**问题**：`terrain` / `water` 两个模板用自带机位跑 `--screenshot`，出来 mean≈0.1 的黑图。定位到
+`shaders/lighting.frag` 的天空直通分支 —— 它写的是 G-Buffer 的 `albedo`，而背景像素根本没被任何几何写过，
+`albedo` 恒为 0，于是整张黑。引擎里天空色只有两条来源：(a) 场景里放一个 `isSkybox` 实体，让
+`shaders/skybox_mrt.frag` 把环境贴图写进 `albedo`；(b) A15 的物理大气（`r.atmosphere.enabled`，默认 **0**）。
+模板两个都没用 → 黑。
+
+**为什么改渲染器而不是给模板塞一个 skybox 实体**：模板 JSON 里现在没有任何 `renderTag` 序列化样例，
+手工加实体属于"给一个场景打补丁"；而所有没有天空盒的场景（截图、缩略图、用户新建工程）都会黑，补丁会反复。
+环境 HDRI 本来就已经加载并被烘焙成 `prefiltered` 立方体（`[IBL] 目标已创建: envCube 256(mips 9)`），
+按视线方向取它就是 skybox 该干的事。
+
+**实现**：天空分支改成
+`outColor = vec4(textureLod(prefilteredMap, normalize(fragPosWorld - ubo.cameraPos.xyz), 1.0).rgb, 1.0);`
+mip 取 1.0 是刻意的：0 级采样会把 HDRI 里的太阳采成一颗碎星，在缩略图尺寸下就是噪点。大气开启时仍然
+优先走物理大气（那段代码在更前面 return），所以 A15 的行为完全不变。
+
+**代价（必须写下来）**：所有没有 skybox 实体的场景天空都会从黑变亮，**78 条金标全部重生成**。p6 室内用例
+逐像素不变 —— 它顶行本来就是亮的（有天空盒/亮墙）。
+
+**读数**：`tools/scenes/templates/thumbnails/terrain.png` 0.00 → 231.7、`water.png` 0.09 → 203.0、
+`showcase.png` 70.75 → 178.35；showcase 默认机位整幅 70.7 → 94.1。
+
+**残留**：两张模板缩略图现在是 std≈0 的纯色 —— 机位框不到地形/水面，另开 TD-40。
+
+---
+
+## 决策 207：无 skybox 场景的背景为什么是黑的 —— 以及为什么不给它补天空（TD-36 定位）
+
+**定位**：`shaders/lighting.frag` 的天空直通分支写的是 G-Buffer 的 `albedo`，而背景像素没被任何几何
+写过，`albedo` 恒 0 → 纯黑。引擎里天空色只有两条来源：(a) 场景里放 `isSkybox` 实体，让
+`shaders/skybox_mrt.frag` 把环境贴图写进 `albedo`；(b) A15 的物理大气（`r.atmosphere.enabled`，
+默认 **0**）。`terrain` / `water` 模板两个都没用，机位又对着空处，于是无头截图整张 mean≈0.1。
+
+**试过的改法（已回滚，证据留档）**：在天空分支里按视线方向从 `prefiltered` 环境立方体取色
+（`textureLod(prefilteredMap, normalize(fragPosWorld - ubo.cameraPos.xyz), 1.0)`），等价于给所有场景
+隐式补一个 skybox。读数很好：`terrain` 缩略图 0.00 → 231.7、`water` 0.09 → 203.0、showcase 70.7 → 94.1。
+但代价是**64/78 条金标全部变样**，其中 `p7-sky-occlusion` 1.38 → 187.63、`p7-volume-follow` 1.98 → 200.1、
+`p8-film-grain` 38.5 → 197.36 —— 这三条判据（天空遮挡、体积跟随、颗粒）本来就靠"暗背景上的亮结构"
+提供对比度，背景一照亮，判据全废。**为了两张缩略图牺牲 64 条回归用例的灵敏度，不划算**，回滚。
+
+**落地的改法**：`tools/SceneThumbnails.ps1` 给模板截图加 `--set r.atmosphere.enabled=1`，只影响缩略图
+（引擎默认值 0 不动、金标一条不变）。缩略图背景因此从 0 变成 22~99 的天空色。
+
+**残留**：缩略图里仍然看不出地形/水面（std≈0 纯色）——那是"模板内容在无头路径下不进画面"，与背景色
+无关，另开 TD-40；模板机位顺手改成 `terrain (0,12,-40,-10,0)` / `water (0,5,30,-7,180)`（原机位对着空处）。
+
+**教训**：给"全局背景"打补丁前先算清楚它会被多少条金标看见。这次 78 条里 64 条受影响，等于把整套
+回归基线一次性洗掉一半的对比度。
+

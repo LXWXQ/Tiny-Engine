@@ -73,7 +73,9 @@ float cloudTransmittance(vec2 uv)
 }
 
 const int kMaxSamples = 32;
-const float kSkyDepth = 0.99999;
+// tech-debt #36：远平面 5000 m + 正向深度，0.9999 只相当于 833 m，
+// 超过 833 m 的地形/远山会被当成天空。这里贴着远平面判，只留浮点余量。
+const float kSkyDepth = 1.0 - 1e-6;
 
 void main()
 {

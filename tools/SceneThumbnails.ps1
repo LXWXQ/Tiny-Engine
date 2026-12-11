@@ -50,7 +50,10 @@ foreach ($id in $Only) {
     $args = @('--scene', "tools/scenes/templates/$id.scene.json", '--hidden',
               '--selftest', ($Frame + 10).ToString(),
               '--screenshot', $rel, '--screenshot-frame', $Frame.ToString(),
-              '--set', 'r.ui.panels=false', '--camera', $camera)
+              '--set', 'r.ui.panels=false',
+              # TD-36: 模板场景没有 skybox 实体，天空像素的 albedo 恒为 0 → 背景纯黑。
+              # 缩略图这里开物理大气（A15），让缩略图有天空；引擎默认值不动。
+              '--set', 'r.atmosphere.enabled=1', '--camera', $camera)
     $proc = Start-Process -FilePath $exe -WorkingDirectory $repo -ArgumentList $args -PassThru -WindowStyle Hidden
     $null = $proc.WaitForExit(120000)
     if (-not $proc.HasExited) { $proc.Kill(); Write-Warning "$id capture timed out" }
