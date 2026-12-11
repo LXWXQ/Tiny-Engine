@@ -48,6 +48,7 @@ updated: 2026-12-08
 | TD-30 | arena 按固定槽位（2048 顶点 / 12288 索引）切分，chunk 实际只用约 1620 / 8544，浪费近三成 | 空槽里的剩余空间无法复用；半径 12 的 625 块需要 384 槽 × 136 KB ≈ 51 MB，而实际几何约 36 MB | 改成按实际尺寸的首次适配 + 空闲区间合并（bump allocator）：顶点 1.1M / 索引 5.9M 两块大缓冲，`Slice` 记录 base + count，`release()` 前后合并；实测半径 2 的 25 块只用 25 次分配，飞行 600 帧 `arenaAllocs` 在 305~323 之间回落 | — |
 | TD-32 | 场景 JSON 的自定义材质名与 `baseColorFactor` / `metallicFactor` 不参与渲染（原 §2 #27） | — | 根因不是着色器：`FirstApp::initMaterials()` 末尾无条件把「子网格无材质槽位」的实体（全部 OBJ 模型）换成 hero 头盔材质并重写 `materialSetIndex`，冲掉 `SceneDescription` 已按 JSON 建好的材质；改为 `if (materialComp.material && !isPlaceholderMaterial(*materialComp.material)) continue;`（配套 `src/Core/Material.h` 的 `isPlaceholderMaterial`） | 决策 167：`[MaterialDump] RedProbe slot=0 name=M_RedProbe`，探针红像素 0 → 2709；showcase 六球变成可区分材质 |
 | TD-35 | 云不写深度，神光与日盘吃不到云遮挡（A18 的「太阳在云后 ≥30%」做不到） | — | 云影覆盖度下沉到消费方：`r.cloud.shadow.occlusion` 只关 `GodRayPass` / `SunFlarePass`，不再连带清零地面云影；两处哑元绑定 + 两处 VUID 见决策 179 | 决策 179 |
+| TD-36 | 无头截图对面数/可见性依赖较重的模板全黑：`terrain.scene.json`、`water.scene.json` 用自带相机跑 `--screenshot` 输出 mean≈0.1（空白/展示/室内正常出图） | B8 缩略图只有三张真图；模板"打开即出图"这条判据在无头侧无法自证 | 补缩略图、或以后动 Terrain/Water 的可见性剔除时 | — |
 
 > TD-28 证据：`[Scene] ECS component selfTest PASS | components=27 | systems=8` 覆盖 scope 约束、settings 同步、capture/clear/reset；编辑器自检覆盖 v4 存读往返；全套 77 项 ALL PASS，日志 `build/validation/20261110-140504`；DocCheck PASS（documents=68 lines=12275）。
 ## 1.1 M1 迁移改造（2026-11-13 ~ 11-17）

@@ -1,5 +1,6 @@
 #include "Editor/EditorLayer.h"
 #include "Editor/SceneSerializer.h"
+#include "Editor/SceneTemplates.h"
 #include "Editor/Commands.h"
 #include "Audio/AudioService.h"
 #include "Scene/RenderInterpolation.h"
@@ -189,6 +190,34 @@ bool EditorLayer::newScene(bool announce)
     state.pendingExampleId.clear();
     if (announce)
         state.notifySuccess("新建空场景");
+    return true;
+}
+
+bool EditorLayer::newSceneFromTemplate(const std::string& templateId)
+{
+    if (!state.documentWritable())
+    {
+        state.notify(LogEntry::Level::Warning, "播放中不能新建场景：先按 F7 停止");
+        return false;
+    }
+
+    if (!state.services.scene)
+        return false;
+
+    std::string error;
+    if (!editor::buildSceneFromTemplate(*state.services.scene, templateId, error))
+    {
+        state.notify(LogEntry::Level::Error, "[Editor] 模板新建失败：" + error);
+        return false;
+    }
+
+    state.selection.clear();
+    state.commands.clear();
+    state.documentPath.clear();
+    state.documentDirty = true;
+    state.pendingExampleId.clear();
+    const editor::SceneTemplateInfo* info = editor::findSceneTemplate(templateId);
+    state.notifySuccess(std::string("从模板新建：") + (info != nullptr ? info->label : templateId));
     return true;
 }
 

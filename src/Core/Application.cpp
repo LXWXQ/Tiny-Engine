@@ -72,6 +72,7 @@
 #include "Scene/Components.h"
 #include "Scene/SkyCamera.h"
 #include "Editor/SceneSerializer.h"
+#include "Editor/SceneTemplates.h"
 #include <cmath>
 #include <unordered_map>
 
@@ -369,6 +370,21 @@ scene->init(*vulkanDevice, renderer->getCommandPool(), *descriptorManager,
 		// 于是场景文件里关掉水/云/雾完全没用，只有 --set 才管用。这里按组件重新推导一次。
 		scene->syncSceneSettings();
 	}
+	// B8：--write-scene-templates 用引擎自己的场景 API 摆五套新建模板，写完就关窗。
+	// 放在配置/场景组件都就位之后：模板里存的是「载入后立刻就是引擎权威值」的组件，
+	// 生成时若早于这两步，模板会把 engine.json 的旧值固化成场景值（决策 170 的同一个坑）。
+	if (diagnosticsOptions.writeSceneTemplates)
+	{
+		std::string templateError;
+		const int written = editor::writeSceneTemplates(*scene, "tools/scenes/templates", templateError);
+		std::cout << "[Template] 已写出 " << written << " 套模板";
+		if (!templateError.empty())
+			std::cout << "（最后一个错误：" << templateError << "）";
+		std::cout << "\n";
+		if (window != nullptr)
+			glfwSetWindowShouldClose(window, GLFW_TRUE);
+	}
+
 	// B-03: --terrain-test enables the GPU-vs-CPU selection parity mirror.
 	scene->getSettings().terrainGpuSelectionSelfTest = diagnosticsOptions.terrainTest;
 	if (hasCamera)

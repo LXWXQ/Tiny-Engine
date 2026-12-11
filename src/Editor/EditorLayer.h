@@ -169,6 +169,8 @@ private:
     entt::entity createCharacterFromUi();
 
     bool newScene(bool announce = true);
+    // B8：用 tools/scenes/templates/ 下的一套模板替换当前文档内容。
+    bool newSceneFromTemplate(const std::string& templateId);
     // 帮助 → 示例：一键加载预设场景。pendingExampleId 让未保存确认之后仍记得选的是哪个示例。
     void requestExample(const char* id);
     bool loadExample(const std::string& id);

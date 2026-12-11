@@ -82,6 +82,8 @@ bool statsRegistry = false;
     // R1 B20：--dump-effects 把效果注册表整表打出来（id / 组件 / CVar / Pass / 预算 / 金标名）。
     // 金标自动生成与 PreCommit 的 effect 步骤都读这一份，避免三处手写。
     bool dumpEffects = false;
+    // B8：--write-scene-templates 用场景 API 重新生成五套新建模板后退出。
+    bool writeSceneTemplates = false;
     // P8-3：--viewext-list 打印扩展注册表（扩展、订阅、钩子计数）。
     bool viewExtensionList = false;
     // P8-3：--viewext-trace 挂一个只记账的调试扩展，验证 6 个钩子与注册期插入真的在跑。

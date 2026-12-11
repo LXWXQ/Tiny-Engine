@@ -1,4 +1,5 @@
 #include "Editor/EditorLayer.h"
+#include "Editor/SceneTemplates.h"
 #include "Editor/SceneSerializer.h"
 #include "Editor/Commands.h"
 #include "Audio/AudioService.h"
@@ -586,6 +587,17 @@ void EditorLayer::drawMenuBar()
         const bool writable = state.documentWritable();
         if (ImGui::MenuItem("新建场景", "Ctrl+N", false, writable))
             requestDocumentAction(EditorState::PendingDocumentAction::New);
+        if (ImGui::BeginMenu("从模板新建", writable))
+        {
+            for (const editor::SceneTemplateInfo& info : editor::sceneTemplateCatalog())
+            {
+                if (ImGui::MenuItem(info.label, nullptr, false, writable))
+                    newSceneFromTemplate(info.id);
+                if (ImGui::IsItemHovered() && info.hint != nullptr)
+                    ImGui::SetTooltip("%s", info.hint);
+            }
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("打开场景...", "Ctrl+O", false, writable))
             requestDocumentAction(EditorState::PendingDocumentAction::Open);
         if (ImGui::BeginMenu("最近打开", writable && !state.recentScenes.empty()))

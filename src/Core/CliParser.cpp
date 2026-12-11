@@ -360,6 +360,11 @@ if (arg == "--viewext-selftest")
             diagOptions.statsPlotCsvPath = argv[++i];
             continue;
         }
+        if (arg == "--write-scene-templates")
+        {
+            diagOptions.writeSceneTemplates = true;
+            continue;
+        }
         if (arg == "--dump-effects")
         {
             diagOptions.dumpEffects = true;

@@ -7963,3 +7963,15 @@ multiscatter，共 `kLutBytes = 49184`），走 **set=1 binding=4** 的 storage 
 - `collectPaintDelta` 原来要求 `before.paint.size() == after.paint.size() == cells`，可第一次落笔时 `before.paint` 是空的（从没画过）→ 尺寸校验直接失败。现在把空 paint 当"全 0"。
 
 **代价**：paint 不写盘（`terrainSculpt` JSON 仍只存 indices/heights），重开场景画笔颜色就没了；颜色写死 `kTerrainPaintColor`，没有面板入口。
+
+### 决策 197：场景模板由引擎 API 生成、场景 JSON 是唯一事实源，缩略图走独立脚本
+
+B8 的五套模板（空白/展示/地形/水面/室内）没有手写 JSON。`--write-scene-templates` 用 `Scene` 自己的 API（`clearEntities` / `resetSceneComponentsFromSettings` / `createTerrainEntity` / `createMeshEntity` / `emplace<LightComponent>`）摆好场景，再由 `SceneSerializer::captureDescription` 落盘。
+
+理由三条：
+1. 手写组件记录格式会随 `ComponentRegistry` 漂移 —— 加一个字段，模板就静默变成"缺字段"的旧格式。
+2. 编辑器"文件 → 从模板新建"走 `editor::buildSceneFromTemplate`，和生成器共用同一批 `buildXxx` 函数 —— 模板永远是"引擎能载入的样子"，不存在"JSON 对了但加载器不认"。
+3. 相机的真值在 JSON 里是弧度，缩略图脚本 `tools/SceneThumbnails.ps1` 读同一份 Camera 实体换算成 CLI 的 `--camera x,y,z,pitchDeg,yawDeg` —— 模板相机与缩略图相机不会分叉。
+
+代价：无头截图对地形/水面这两套模板目前是全黑（见 TD-36），缩略图先只有空白/展示/室内三张真图。
+
