@@ -49,6 +49,9 @@ public:
     /// 纯内存自检：JSON 往返 + kind 校验 + slug 规则，不碰文件和 Vulkan。
     static bool selfTest(std::string& report);
 
+    /// B21: scan on-disk preset assets; every kind=scene/components file must load non-empty records.
+    static bool scanDirectory(const std::filesystem::path& directory, std::string& report);
+
 private:
     static std::string slugify(const std::string& label);
 

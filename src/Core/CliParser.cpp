@@ -440,6 +440,84 @@ if (arg == "--viewext-selftest")
             std::cout << "[presets] " << report << std::endl;
             return ok ? 0 : 1;
         }
+        if (arg == "--preset-scan")
+        {
+            const std::filesystem::path dir =
+                std::filesystem::path(tiny::assetpath::resourceRoot()) / ".." / "config" / "presets";
+            std::string report;
+            const bool ok = editor::PresetLibrary::scanDirectory(dir, report);
+            std::cout << "[preset-scan] " << dir.lexically_normal().string() << "\n" << report;
+            return ok ? 0 : 1;
+        }
+        if (arg == "--preset-apply-check" && i + 3 < argc)
+        {
+            const std::string scenePath = argv[i + 1];
+            const std::string presetPath = argv[i + 2];
+            const std::string outJson = argv[i + 3];
+            scene::SceneDescription description;
+            std::string error;
+            if (!editor::SceneSerializer::loadFromFile(scenePath, description, error))
+            {
+                std::cerr << "[preset-apply] cannot load scene " << scenePath << ": " << error << "\n";
+                return 1;
+            }
+            const std::filesystem::path presetFile(presetPath);
+            editor::PresetLibrary library(presetFile.parent_path());
+            library.rescan(error);
+            const editor::PresetEntry* target = nullptr;
+            for (const editor::PresetEntry& entry : library.entries())
+            {
+                if (std::filesystem::path(entry.path).filename() == presetFile.filename())
+                {
+                    target = &entry;
+                    break;
+                }
+            }
+            if (target == nullptr)
+            {
+                std::cerr << "[preset-apply] preset not in library: " << presetPath << "\n";
+                return 1;
+            }
+
+            std::vector<scene::ComponentRecord> records;
+            if (!library.loadScenePreset(*target, records, error))
+            {
+                std::cerr << "[preset-apply] cannot load preset: " << error << "\n";
+                return 1;
+            }
+
+            int applied = 0;
+            int skipped = 0;
+            for (const scene::ComponentRecord& record : records)
+            {
+                int found = -1;
+                for (int n = 0; n < static_cast<int>(description.sceneComponents.size()); ++n)
+                {
+                    if (description.sceneComponents[static_cast<size_t>(n)].type == record.type)
+                    {
+                        found = n;
+                        break;
+                    }
+                }
+                if (found < 0)
+                {
+                    ++skipped;
+                    continue;
+                }
+                description.sceneComponents[static_cast<size_t>(found)] = record;
+                ++applied;
+            }
+
+            if (!editor::SceneSerializer::saveToFile(description, outJson, error))
+            {
+                std::cerr << "[preset-apply] cannot save " << outJson << ": " << error << "\n";
+                return 1;
+            }
+            std::cout << "[preset-apply] " << target->label << "  applied=" << applied
+                << " skipped=" << skipped << " records=" << records.size()
+                << " -> " << outJson << "\n";
+            return 0;
+        }
         if (arg == "--dump-component-set-selftest")
         {
             std::string report;

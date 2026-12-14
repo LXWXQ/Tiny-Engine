@@ -113,13 +113,13 @@ updated: 2026-12-09
 | 字段 | 内容 |
 |---|---|
 | 目标 | 把 A2 光照预设、B3 效果预设、材质预设统一成 Preset 资产并在浏览器里选 |
-| 落点 | 新 `src/Editor/panels/PresetPanel.{h,cpp}`、`config/presets/*.json` |
+| 落点 | `src/Editor/PresetLibrary.{h,cpp}` + `src/Editor/panels/PresetPanel.{h,cpp}` + `config/presets/scene-*.json`（7 条资产） |
 | 数据通路 | Preset = `{id,kind,components:[ComponentRecord]}`；应用时逐组件 `applyComponentRecord`（撤销栈一组一条） |
 | 验收判据 | 切换预设 ≤ 2 次点击；应用后 `.scene.json` 写回可复现 |
 | 金标用例 | B19 |
 | 依赖 | 无 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 2026-12-14（决策 175 / 214） |
 
 #### A17 景深 DOF
 
@@ -267,6 +267,7 @@ updated: 2026-12-09
 | 读数 | `--dump-preview-selftest`：`red=(r 100.5 b 86.0) blue=(r 78.6 b 107.7)`（红/蓝料像素分离）、`mirror=81.89 > rough=79.38`、`roughness_shift=-2.51`；`PreCommit` 的 `preview-sphere` 步 PASS |
 | 未覆盖 | 只吃标量参数，不采样 albedo/normal/MR 贴图；面板交互截图覆盖不到（tech-debt #33） |
 
+**读数（2026-12-14）**：`--preset-scan` → `presets=7 scene=7 components=0 records=84 failures=0`；`--preset-apply-check … scene-lighting-night.json` → `applied=12 skipped=0`，写回 JSON 里 `sun.intensity 20.0→0.8`、`exposure 1.019→2.200`、`sun.color (0.861,0.63,0.167)→(0.55,0.68,1.0)`；`scene-effects-clean` 只改雾/泛光开关不动太阳；编辑器实拍 `.tmp/editor-presets3.png` 面板列出 7 条并可直接 Apply；PreCommit 新增 `preset-scan` 步，Standard 25/25 PASS。
 
 #### B5 组件预设与复制粘贴
 
@@ -690,7 +691,7 @@ updated: 2026-12-09
 | B19 | W0 | ✅ | 决策 172 | `EffectPanelBase.h` |
 | B20 | W0 | ✅ | 决策 172 | `EffectRegistry` + `-AutoEffectCases` |
 | B23 | W0 | ✅ | 决策 173 | `StatsPanel` + `<Pass>.cpuMs` |
-| B21 | W0 | ✅ | 决策 175 | `config/presets/` + `PresetPanel`（`--dump-presets-selftest`） |
+| B21 | W0 | ✅ | 决策 175 / 214 | `config/presets/scene-*.json`（7 条）+ `PresetPanel` + `--preset-scan` / `--preset-apply-check` |
 | A17 | W1 | ✅ | 决策 183 | TAA 之后在 Present 做（`PresentPush` 116→128 B、`DofCoc/DofScene` 32 点 Vogel 盘、`r.dof.*`） |
 | A18 | W1 | ✅ | 决策 176/177 | `GodRayPass` + `shaders/godray.frag`（`r.godray.*`） |
 | A19 | W1 | ✅ | 决策 182 | 整帧径向扭曲在 Present（`PresentPush` 88→116 B、`r.distort.*`、`shaders/present*.frag` 的 `DistortUV`） |

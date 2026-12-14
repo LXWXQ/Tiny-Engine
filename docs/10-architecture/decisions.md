@@ -2208,3 +2208,49 @@ mean_diff 1.00 max 1 over8 0.000%`（地形区 ±1 LSB 量化抖动）。
    表现是**门禁在某一步挂死 5 分钟**——比报错难查得多。
 2. 缩略图自检要同时排除「空图」和「满图」（轮廓覆盖率 12.7%），只测「确定性」会放过全黑图。
 3. 缓存描述符按资源对象指针复用，别按路径字符串——路径相同不代表纹理对象相同。
+
+## 决策 214：预设库有了真资产（B21 收尾）
+
+**背景**：B21 的代码（`PresetLibrary` + `PresetPanel` + `config/presets/`）在决策 175 就落地了，
+但库里**一条资产都没有**——面板打开是空的，只能现场「存一条再应用」，任务书写的是
+「把 A2 光照预设、B3 效果预设、材质预设统一成 Preset 资产并在浏览器里选」。另外面板构造用
+`std::filesystem::current_path()` 拼 `config/presets`，换个工作目录启动就扫到空目录（和 TD #34
+的收藏路径是同一个坑）。
+
+**方案**：
+- 以 `tools/scenes/showcase/showcase.scene.json` 的 `sceneComponents`（12 个 settings 组件）为模板，
+  逐组件改属性值生成 7 条 `kind = scene` 资产：
+  `scene-lighting-{noon, golden-hour, night, overcast}.json`、
+  `scene-effects-{cinematic, clean, misty}.json`（正午 / 金色时刻 / 夜间 / 阴天 / 电影感 / 干净通道 / 晨雾）。
+  只写 `{version, kind, label, components}`，与 `saveScenePreset` 写出的格式逐字段一致，所以
+  「面板里存一条」和「仓库里放一条」是同一种文件。
+- `PresetLibrary::scanDirectory(dir, report)`（新增）：扫盘 → 逐文件按 kind 读回记录，
+  `kind=scene|components` 必须能读回**非空**记录，`unknown kind`、读失败、空记录都算失败，
+  最后打印 `presets=N scene=N components=N records=N failures=N`。`--preset-scan` 走早退分支，
+  `tools/PreCommit.ps1` 新增 `preset-scan` 步（25 步）。
+- `--preset-apply-check <scene> <preset> <outJson>`：把预设记录按 `type` 覆盖进
+  `SceneDescription.sceneComponents` 再 `saveToFile`，用来证明「应用后写回可复现」。
+  这一步只能在 description 层做——`Scene::buildFromDescription` 需要已初始化的 GPU 资源，
+  headless 早退路径里直接 `Scene scene;` 会报 `scene is not initialized`。
+- 面板：路径改 `<assetpath::resourceRoot()>/../config/presets` 并 `lexically_normal()`；
+  `visible` 默认打开、首次出现给 380×460（`config/imgui.ini` 里它原来是 `Collapsed=1`）。
+
+**读数**：
+- `--preset-scan` → `presets=7 scene=7 components=0 records=84 failures=0`。
+- `--preset-apply-check tools/scenes/showcase/showcase.scene.json config/presets/scene-lighting-night.json .tmp/presetcheck/night.json`
+  → `applied=12 skipped=0 records=12`；导出 JSON 与基线逐字段对比：
+  `scene.sun.intensity 20.0 → 0.8`、`scene.sun.color (0.861,0.630,0.167) → (0.55,0.68,1.0)`、
+  `scene.environment.exposure 1.019 → 2.200`、`lightDirection (-0.58,-0.58,0.58) → (-0.35,-0.55,0.75)`。
+- `scene-effects-clean` 只动效果组件：`sun`/`exposure` 保持 20.0 / 1.019 不变、`scene.fog.enabled`
+  `true → false`，`applied=12 skipped=0`——证明「只覆盖设置实体上已存在的组件」这条路径成立。
+- 编辑器实拍 `.tmp/editor-presets3.png`：面板列出 `7 preset(s)`（夜间 / 干净通道 / 晨雾 / 正午 /
+  电影感 / 金色时刻 / 阴天，全部 `[scene]`），下面 `Apply to scene settings`、`Save current scene settings`。
+- `PreCommit -Mode Standard` 25/25 PASS（16.2 s）。
+
+**教训**：
+1. 「功能写完」和「功能有内容」是两件事。B21 的卡在决策 175 就打了 ✅，但库是空的——
+   验收判据里「切换预设 ≤ 2 次点击」在有资产之前根本无从验证。
+2. 早退自检要跟构建目标对齐：PreCommit 跑 `build-ninja/Release`，只重建 Debug 时新参数会以
+   `unknown argument: --preset-scan` 的形式挂在某一步，看不到「忘了 Release 构建」这句话。
+3. 面板默认隐藏 + `imgui.ini` 里留着 `Collapsed=1`，等于把新旧两处状态叠起来：
+   面板「可见」但只有一条 16 px 的标题栏，截图里就像是空的。

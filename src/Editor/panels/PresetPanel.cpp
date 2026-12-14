@@ -1,5 +1,7 @@
 #include "Editor/panels/PresetPanel.h"
 
+#include "Core/AssetPath.h"
+
 #include "Editor/Commands.h"
 #include "Editor/EditorState.h"
 #include "Scene/Scene.h"
@@ -13,9 +15,9 @@ namespace editor
 {
 
 PresetPanel::PresetPanel()
-    : library(std::filesystem::current_path() / "config" / "presets")
+    : library((std::filesystem::path(tiny::assetpath::resourceRoot()) / ".." / "config" / "presets").lexically_normal())
 {
-    visible = false;
+    visible = true;  // B21: presets are content now, keep the panel docked like Assets.
     std::strncpy(labelBuffer, "My preset", sizeof(labelBuffer) - 1);
 }
 
@@ -59,6 +61,8 @@ void PresetPanel::applySelected(EditorState& state)
 
 void PresetPanel::draw(EditorState& state)
 {
+    // B21: 面板首次出现时给个能看清七条资产的尺寸（布局文件里没有它的记录时会退化成一条细缝）。
+    ImGui::SetNextWindowSize(ImVec2(380.0f, 460.0f), ImGuiCond_FirstUseEver);
     ImGui::Begin(name(), &visible);
 
     ImGui::TextDisabled("Library: %s", library.directory().string().c_str());

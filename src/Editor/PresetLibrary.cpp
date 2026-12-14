@@ -425,4 +425,60 @@ bool componentSetSelfTest(std::string& report)
     return ok;
 }
 
+
+bool PresetLibrary::scanDirectory(const std::filesystem::path& directory, std::string& report)
+{
+    std::ostringstream out;
+    PresetLibrary library(directory);
+    std::string error;
+    library.rescan(error);
+    if (!error.empty())
+    {
+        report = "rescan: " + error;
+        return false;
+    }
+
+    int scenes = 0;
+    int components = 0;
+    int recordsTotal = 0;
+    int failures = 0;
+    for (const PresetEntry& entry : library.entries())
+    {
+        std::vector<scene::ComponentRecord> records;
+        std::string loadError;
+        bool ok = false;
+        if (entry.kind == "scene")
+        {
+            ok = library.loadScenePreset(entry, records, loadError);
+            ++scenes;
+        }
+        else if (entry.kind == "components")
+        {
+            ok = library.loadComponentPreset(entry, records, loadError);
+            ++components;
+        }
+        else
+        {
+            loadError = "unknown kind '" + entry.kind + "'";
+        }
+
+        if (!ok || records.empty())
+        {
+            ++failures;
+            out << "  FAIL [" << entry.kind << "] " << entry.path << "  "
+                << (loadError.empty() ? std::string("no components") : loadError) << "\n";
+            continue;
+        }
+        recordsTotal += static_cast<int>(records.size());
+        out << "  ok   [" << entry.kind << "] " << records.size() << " component(s)  "
+            << entry.label << "\n";
+    }
+
+    out << "presets=" << library.entries().size() << " scene=" << scenes
+        << " components=" << components << " records=" << recordsTotal
+        << " failures=" << failures << "\n";
+    report = out.str();
+    return failures == 0 && scenes > 0;
+}
+
 } // namespace editor

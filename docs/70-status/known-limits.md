@@ -199,6 +199,17 @@ updated: 2026-12-09
 - 环境是写死的天空/地面渐变（当 IBL 替身），不跟随场景的 IBL/Skybox；同一材质在预览球和场景里不应期待同色。
 - 着色走 CPU（128²，参数变化才重算），不是帧内 Pass；升级入口是 `MaterialPreviewSphere::renderPixels()`。
 - 预览出现在 `MaterialPanel` 里，需要先选中带材质的实体；`--selftest` 截图覆盖不到这条交互（tech-debt #33）。
+## 预设库资产（B21）覆盖范围
+
+- 仓库里只有 `kind = scene` 的 7 条资产（光照 4 / 效果 3）。**材质预设**仍走 B10 的组件粘贴流程，
+  没有做成 `kind = materials` 的资产文件。
+- 预设只覆盖「场景设置实体上已经存在」的组件（`applySelected` 里 `hasComponent` 不过就跳过），
+  所以一条光照预设在只剩 `scene.sun` 的场景里只会改太阳，不会把雾/云塞回来。
+- `PresetLibrary::rescan` 只扫 `config/presets/` **这一层**，不递归：`config/presets/particles/*.json`
+  是天气系统的粒子预设（`kind = particle`），不归预设面板管，也不会出现在列表里。
+- 面板路径按 `<资源根>/../config/presets` 解析，从任意工作目录启动都指向同一份；但资产本身
+  仍以「仓库内相对路径」组织，移动仓库需要一起动。
+
 ## 资产缩略图（B22）覆盖范围
 
 - 只解析 **OBJ**（`tinyobj`，自动三角化）与 **glTF/GLB**（`tinygltf`，贴图解码被跳过，只用几何 + 平板着色）；
