@@ -402,3 +402,11 @@ $frames = @($timing | ForEach-Object { [int]$_.frame } | Sort-Object -Unique)   
 修法不是在断言上打补丁，而是让 B17 自检用**自己的地形**：`scene.createTerrainEntity(config, "B17 brush terrain", (0, 0, -200))`，跑完 5 笔 + 全撤全重做，再 `destroyEntity` 收掉，别把多出来的实体/网格留给后面的计数断言。
 
 **顺带一条**：`smoothstep` 让 Smooth 在中段比 Linear 更"鼓"（归一化距离 0.25 即 `t = 0.75` 时 Smooth = 0.84 > Linear = 0.75），所以 falloff 的单调断言要写 `Constant > Smooth > Linear > Sharp`，按直觉写 `Linear > Smooth` 会自己绊自己。
+
+### 4.20 金标探针场景（TD-41）：`--camera` 是弧度，`Frame` 决定自动曝光
+
+**现象一：新金标拍出来是一整张纯色（mean 116.67，全帧方差为 0），而 `-Update`/`-Diff` 两次都"通过"。** 相机参数写成了 `0,120,-900,-3.4,0` —— 想表达"下俯 3.4 度"，但 `--camera` 的 pitch/yaw 是**弧度**，`-3.4` rad 约等于 -195°，机位直接转到背后仰视天空，画面里只有大气，与地形无关。因为两次拍的都是同一张天空，diff 自然是 0.000、PASS —— 纯色金标是"永远不会失败"的假靶子。修法：`-0.06`（= -3.4°）。判据：金标 baseline 必须肉眼看过，且 AN 帧内要有可辨识结构（本次为低角度日盘 + 远山剪影）。
+
+**现象二：同一套参数，手工 `TinyEngine.exe --selftest 40 --screenshot-frame 30` 拍出来 mean 81，金标却 mean 236 且 53% 像素削顶。** 差别在帧号：`Golden.ps1` 的 `Frame` 决定 `--screenshot-frame`，而自动曝光按帧累积收敛（`r.exposure.smooth`），行 25 帧时曝光还没压下来。金标里要么钉死 `Frame`，要么用 `r.exposure.bias` 把亮度按比例压下去（本次 `bias = 0.1`，削顶像素从 53% 降到 0.18%）。
+
+**顺带两条**：①`-Only` 只认**完整**用例名，传 `p7`（前缀）会得到 `cases=0` 却仍然 `RESULT: PASS`，别被它骗；②`Golden.ps1` 的用例数组末尾元素**不能带逗号**（`@(..., }, )` 是 PowerShell 语法错），插入新用例时先给前一条补逗号、让新条目收尾。

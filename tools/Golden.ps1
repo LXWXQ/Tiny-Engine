@@ -85,7 +85,8 @@ $cases = [ordered]@{
         @{ Name = "p7-visibility-x"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=1"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p7-sky-occlusion"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.skyOcclusion=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p7-visibility-scene"; Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,4.2,0,210"; Extra = @("--set", "r.p7.visibilitySlice=2", "--set", "r.p7.volumeSource=1"); MaxMean = 1.0; MaxOver8 = 0.5 },
-        @{ Name = "p7-volume-follow";   Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,8,0,210"; Extra = @("--set", "r.p7.skyOcclusion=true", "--set", "r.p7.volumeSource=1", "--set", "r.p7.volumeFollow=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
+        @{ Name = "p7-volume-follow";   Scene = "tools\scenes\probe\m141-temporal-accum.scene.json"; Camera = "0,1,8,0,210"; Extra = @("--set", "r.p7.skyOcclusion=true", "--set", "r.p7.volumeSource=1", "--set", "r.p7.volumeFollow=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p7-far-geometry";   Scene = "tools\scenes\probe\p7-far-geometry.scene.json"; Camera = "0,120,-900,-0.06,0"; Extra = @("--set", "r.atmosphere.enabled=1", "--set", "r.atmosphere.sunScale=20", "--set", "r.godray.intensity=4", "--set", "r.godray.weight=0.5", "--set", "r.exposure.bias=0.1"); Frame = 25; MaxMean = 0.05; MaxOver8 = 0.05 } # TD-41: far geometry beyond 833 m + sun, locks the kSkyDepth classification
     )
     # M1 (scene-fx-editor-plan): showcase scene + light presets + color grading + light toggle.
     "p9" = @(
