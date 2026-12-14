@@ -344,35 +344,8 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
     if (visibility.empty())
         return;
 
-    const VkDeviceSize bytes = static_cast<VkDeviceSize>(visibility.size()) * sizeof(float);
-    if (volumeBytes != 0 && bytes != volumeBytes)
-        destroyVolumeBuffers();
-    if (volumeBuffers[frameSlot] == VK_NULL_HANDLE)
-    {
-        VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-        bufferInfo.size = bytes;
-        bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-        VmaAllocationCreateInfo allocInfo{};
-        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                          VMA_ALLOCATION_CREATE_MAPPED_BIT;
-        VmaAllocationInfo info{};
-        if (vmaCreateBuffer(device.getVmaAllocator(), &bufferInfo, &allocInfo,
-                            &volumeBuffers[frameSlot], &volumeAllocations[frameSlot], &info) != VK_SUCCESS)
-        {
-            std::fprintf(stderr, "[p7] visibility volume buffer creation failed\n");
-            return;
-        }
-        volumeMapped[frameSlot] = info.pMappedData;
-        volumeBytes = bytes;
-    }
-    if (volumeMapped[frameSlot] == nullptr)
+    if (!uploadVisibilityToDevice(visibility))
         return;
-
-    std::memcpy(volumeMapped[frameSlot], visibility.data(), static_cast<size_t>(bytes));
-    vmaFlushAllocation(device.getVmaAllocator(), volumeAllocations[frameSlot], 0, bytes);
 
     volumeResolutionValue = kBakeResolution;
     volumeCenter = center;
@@ -400,17 +373,91 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
 
 void SkyOcclusionDebugExtension::destroyVolumeBuffers()
 {
-    for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
+    if (volumeDeviceBuffer != VK_NULL_HANDLE)
     {
-        if (volumeBuffers[slot] == VK_NULL_HANDLE)
-            continue;
-        vmaDestroyBuffer(device.getVmaAllocator(), volumeBuffers[slot], volumeAllocations[slot]);
-        volumeBuffers[slot] = VK_NULL_HANDLE;
-        volumeAllocations[slot] = VK_NULL_HANDLE;
-        volumeMapped[slot] = nullptr;
+        vmaDestroyBuffer(device.getVmaAllocator(), volumeDeviceBuffer, volumeDeviceAllocation);
+        volumeDeviceBuffer = VK_NULL_HANDLE;
+        volumeDeviceAllocation = VK_NULL_HANDLE;
+    }
+    if (volumeStagingBuffer != VK_NULL_HANDLE)
+    {
+        vmaDestroyBuffer(device.getVmaAllocator(), volumeStagingBuffer, volumeStagingAllocation);
+        volumeStagingBuffer = VK_NULL_HANDLE;
+        volumeStagingAllocation = VK_NULL_HANDLE;
+        volumeStagingMapped = nullptr;
     }
     volumeBytes = 0;
     baked = false;
+}
+
+// P7-2 余项（决策 211）：staging → device-local 的一次性拷贝。体积重定心才重烘，
+// 所以这里用「分配临时命令缓冲 + 提交 + 等空闲」的简单写法，不进每帧热路径。
+bool SkyOcclusionDebugExtension::uploadVisibilityToDevice(const std::vector<float>& visibility)
+{
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(visibility.size()) * sizeof(float);
+    if (!ensureBakePool())
+        return false;
+    if (bytes != volumeBytes)
+        destroyVolumeBuffers();
+    if (volumeDeviceBuffer == VK_NULL_HANDLE)
+    {
+        VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bufferInfo.size = bytes;
+        bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo allocInfo{};
+        allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        if (vmaCreateBuffer(device.getVmaAllocator(), &bufferInfo, &allocInfo,
+                            &volumeDeviceBuffer, &volumeDeviceAllocation, nullptr) != VK_SUCCESS)
+        {
+            std::fprintf(stderr, "[p7] visibility volume device buffer creation failed\n");
+            return false;
+        }
+
+        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VmaAllocationCreateInfo stagingInfo{};
+        stagingInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        stagingInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                            VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo stagingAllocInfo{};
+        if (vmaCreateBuffer(device.getVmaAllocator(), &bufferInfo, &stagingInfo,
+                            &volumeStagingBuffer, &volumeStagingAllocation, &stagingAllocInfo) != VK_SUCCESS)
+        {
+            std::fprintf(stderr, "[p7] visibility volume staging buffer creation failed\n");
+            destroyVolumeBuffers();
+            return false;
+        }
+        volumeStagingMapped = stagingAllocInfo.pMappedData;
+        volumeBytes = bytes;
+    }
+    if (volumeStagingMapped == nullptr)
+        return false;
+
+    std::memcpy(volumeStagingMapped, visibility.data(), static_cast<size_t>(bytes));
+    vmaFlushAllocation(device.getVmaAllocator(), volumeStagingAllocation, 0, bytes);
+
+    VkCommandBufferAllocateInfo cmdAllocInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    cmdAllocInfo.commandPool = bakePool;
+    cmdAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmdAllocInfo.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device.getDevice(), &cmdAllocInfo, &cmd) != VK_SUCCESS)
+        return false;
+    VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &beginInfo);
+    VkBufferCopy region{ 0, 0, bytes };
+    vkCmdCopyBuffer(cmd, volumeStagingBuffer, volumeDeviceBuffer, 1, &region);
+    vkEndCommandBuffer(cmd);
+
+    VkSubmitInfo submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &cmd;
+    const VkResult result = vkQueueSubmit(device.getGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+    if (result == VK_SUCCESS)
+        vkQueueWaitIdle(device.getGraphicsQueue());
+    vkFreeCommandBuffers(device.getDevice(), bakePool, 1, &cmd);
+    return result == VK_SUCCESS;
 }
 
 void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& cameraPosition, uint32_t frameSlot)
@@ -426,7 +473,7 @@ void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& c
 
     const int32_t interval = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeFollowInterval"));
     ++framesSinceRebake;
-    const bool slotEmpty = volumeBuffers[frameSlot] == VK_NULL_HANDLE;
+    const bool slotEmpty = volumeDeviceBuffer == VK_NULL_HANDLE;
     // 中心要和「真正烘过的中心」比，不能和 field.origin() 比 —— 后者是体积的包围盒角点，
     // 拿它做距离判断会每帧都判成「飘走了」（第一版就是这么错的：39 帧 39 次重烘）。
     // 决策 164 修正：中心不能放在相机眼睛上 —— 天光可见度的消费点在相机前方，
@@ -602,7 +649,7 @@ void SkyOcclusionDebugExtension::insertPass(RenderGraph& graph, RenderGraphBlack
     if (!created)
         createResources(viewportExtent);
     const uint32_t frame = graph.frameSlot();
-    if (!baked || frame >= kFramesInFlight || volumeBuffers[frame] == VK_NULL_HANDLE)
+    if (!baked || frame >= kFramesInFlight || volumeDeviceBuffer == VK_NULL_HANDLE)
         return;
     if (slice <= 0)
         return;   // 体积已备好给光照采样用，本帧不插调试图。
@@ -610,7 +657,7 @@ void SkyOcclusionDebugExtension::insertPass(RenderGraph& graph, RenderGraphBlack
     if (frame >= kFramesInFlight || !targets[frame].valid())
         return;
 
-    VkDescriptorBufferInfo bufferInfo{ volumeBuffers[frame], 0, volumeBytes };
+    VkDescriptorBufferInfo bufferInfo{ volumeDeviceBuffer, 0, volumeBytes };
     VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     write.dstBinding = 0;
     write.descriptorCount = 1;

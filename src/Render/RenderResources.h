@@ -118,7 +118,8 @@ struct RenderResources
     //
     // 缓冲区由 SkyOcclusionDebugExtension 持有（谁烘烤谁持有），这里只放句柄与参数；
     // 每帧由 Application 填好，LightingPass 用它写自己的描述符集（set 1）并推 32 B 常量。
-    // skyVisibilityBuffer 为 VK_NULL_HANDLE 时 lighting.frag 的 enable 位为 0，行为与旧版一致。
+    // 决策 211：这是设备本地缓冲（常驻 GPU），所有帧槽共用同一块。
+    // VK_NULL_HANDLE 时 lighting.frag 的 enable 位为 0，行为与旧版一致。
     VkBuffer skyVisibilityBuffer = VK_NULL_HANDLE;
     glm::vec4 skyVisibilityOriginAndVoxelSize{ 0.0f };
     int32_t skyVisibilityResolution = 0;

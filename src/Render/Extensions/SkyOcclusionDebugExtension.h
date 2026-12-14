@@ -47,9 +47,11 @@ public:
     // 决策 162：光照消费那一步要用到同一份体积 —— 这里只暴露只读句柄，
     // 缓冲区归属仍在本扩展（谁烘烤谁持有），光照侧只写描述符。
     // 决策 164：体积按 frame slot 各持一份，读的人要按本帧槽位取。
+    // P7-2 余项：体积常驻设备本地内存，所有帧槽共用同一块（frameSlot 只为保持调用点不变）。
     VkBuffer visibilityBuffer(uint32_t frameSlot) const
     {
-        return (baked && frameSlot < kFramesInFlight) ? volumeBuffers[frameSlot] : VK_NULL_HANDLE;
+        (void)frameSlot;
+        return baked ? volumeDeviceBuffer : VK_NULL_HANDLE;
     }
     glm::vec3 visibilityOrigin() const { return origin; }
     float visibilityVoxelSize() const { return voxelSize; }
@@ -74,7 +76,6 @@ private:
     // 与 DistanceField::build 逐字对齐，否则积分结果对不上 CPU 参考。
     bool buildGpu(const std::vector<glm::vec3>& triangles, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
                   std::vector<float>& values, glm::vec3& outOrigin, float& outVoxelSize);
-    void destroyVolumeBuffers();
     void insertPass(RenderGraph& graph, RenderGraphBlackboard& blackboard);
 
     Device& device;
@@ -87,9 +88,18 @@ private:
     Scene* scene_ = nullptr;
     bool baked = false;
 
-    std::array<VkBuffer, kFramesInFlight> volumeBuffers{};
-    std::array<VmaAllocation, kFramesInFlight> volumeAllocations{};
-    std::array<void*, kFramesInFlight> volumeMapped{};
+    // P7-2 余项（决策 211）：可见度体积常驻 GPU。此前是 4 个 HOST_VISIBLE 逐帧槽缓冲
+    // （各 442 KB @48³ float），光照每像素三线性采样直接读 BAR 内存 —— 那是「主机内存当
+    // 纹理用」。现在烘焙结果先写进 host-visible staging，再用一次性拷贝搬进 device-local
+    // 缓冲，四个帧槽共用同一块；重烘只在体积重定心时发生，所以拷贝成本可忽略。
+    void destroyVolumeBuffers();
+    bool uploadVisibilityToDevice(const std::vector<float>& visibility);
+
+    VkBuffer volumeDeviceBuffer = VK_NULL_HANDLE;
+    VmaAllocation volumeDeviceAllocation = VK_NULL_HANDLE;
+    VkBuffer volumeStagingBuffer = VK_NULL_HANDLE;
+    VmaAllocation volumeStagingAllocation = VK_NULL_HANDLE;
+    void* volumeStagingMapped = nullptr;
     VkDeviceSize volumeBytes = 0;
     // 决策 164：积分搬到 GPU（复用决策 160 的计算管线）。CPU 积分在 48³、12 方向 × 24 步上
     // 实测 79.65 ms，跟随相机根本跑不动；GPU 同一口径是毫秒级。

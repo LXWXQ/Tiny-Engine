@@ -2057,3 +2057,39 @@ p7-volume-follow    PASS  mean_diff=6.60  diff_px=38911  (1.876%)
    同一份代码在 0.075~0.168 之间摆动，导致 `PreCommit -Mode Standard` 的 `effect-budget`
    一步时红时绿（本次连跑两次 FAIL、直接跑一次 PASS）。现在改成**中位数**（典型帧成本），
    连跑三次稳定 PASS；基线文件按同一口径 `-Update` 重录，数值变化在 0.01 ms 量级。
+
+### 211. P7-2 余项：可见度体积常驻 GPU —— 顺带修掉「逐槽开关遮挡」的闪烁源（2026-12-14）
+
+**背景**：决策 164/165 把天空可见度积分搬上 GPU 后，体积仍然放在**主机可见内存**：
+`kFramesInFlight` 个 `HOST_VISIBLE` 缓冲（各 442 KB @ 48³ float），光照 shader 每像素
+三线性采样直接读 BAR 内存；`RenderResources.skyVisibilityBuffer` 每帧指向当帧槽。
+烘烤注释里写着"不回读的常驻 GPU 体积留给下一步"，这就是那一步的落地部分。
+
+**改法**（`src/Render/Extensions/SkyOcclusionDebugExtension.*`）：
+- 新增 `volumeDeviceBuffer`（`VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE`，
+  `STORAGE_BUFFER | TRANSFER_DST`）与一次性 `volumeStagingBuffer`（host-visible + mapped，
+  `TRANSFER_SRC`）；四个帧槽**共用**同一块设备本地缓冲。
+- `bakeVolume()` 末尾改为 `uploadVisibilityToDevice()`：写 staging → `vmaFlushAllocation`
+  → 在 `bakePool` 上分配一次性命令缓冲、`vkCmdCopyBuffer` → `vkQueueSubmit` + `vkQueueWaitIdle`。
+  重烘只在体积重定心时发生，所以这条同步路径不在每帧热路径上。
+- `visibilityBuffer(frameSlot)` 直接返回 `volumeDeviceBuffer`（签名保留，调用点不动），
+  切片调试卷与光照消费都读同一块。
+
+**顺带修掉的行为问题（比性能更值钱）**：旧实现里只有**烘过的槽**才有缓冲，
+`visibilityBuffer(slot)` 对其余槽返回 `VK_NULL_HANDLE` → `lighting.frag` 当帧
+`skyVisibilityParams.y = 0`，整帧**关掉**天空遮挡。也就是遮挡在"开/关/开/关"之间逐帧交替，
+TAA 会把这种交替糊成间歇闪烁。改成共用一块之后所有帧槽口径一致。
+
+**验证**：
+- `p7-sky-occlusion` / `p7-visibility-x` / `p7-visibility-scene` 三条**零像素漂移**（`mean_diff=0.00`），
+  说明设备本地缓冲与原来的主机可见缓冲采样结果在已烘槽上完全一致。
+- `p7-volume-follow` 有真实差异（`over8 0.637%`、bbox `(1331,553)-(1592,809)`，头盔区域），
+  正是上面那条"其它槽不再关遮挡"的直接后果；按新口径重录基线后 `mean_diff=0.00`。
+- 全量金标 78/78 PASS；`PreCommit -Mode Standard` 23/23 PASS。
+
+**性能读数（诚实版）**：`--gpu-timing` 下 `Lighting` 中位数 0.0935 → 0.0968 ms，**没有变快**。
+原因是这个场景的 `Lighting` 总共才 0.09 ms，而旧实现在未烘槽上整帧跳过采样 ——
+比较口径本身就不公平。这次改动的收益在别处：BAR 内存不再被当纹理读、常驻占用从
+4×442 KB 降到 442 KB（+442 KB staging）、逐槽口径统一。烘烤侧真正的大头仍是
+SDF 构建（48³ 实测 `build≈78 ms`，`gpuField->values()` 整卷回读一次）与积分回读
+（`integrate≈2~5 ms`），这两项需要"GPU 内直连"才能继续压，留作后续。
