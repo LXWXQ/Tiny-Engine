@@ -1,4 +1,5 @@
 #include "Application.h"
+#include "Render/AssetThumbnailCache.h"
 #include "CVar.h"
 
 // Win32 文件对话框（编辑器 Open/Save 用）。

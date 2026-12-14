@@ -49,7 +49,7 @@ private:
     char filter[64] = { 0 };
     // B22：网格视图 + 收藏夹。收藏存 config/asset-favorites.json，
     // 让「我常用的那三个模型」不用每次翻目录。
-    bool gridView = false;
+    bool gridView = true;   // B22：默认网格视图（缩略图只在网格里出现）
     bool favoritesOnly = false;
     bool favoritesLoaded = false;
     std::vector<std::string> favorites;

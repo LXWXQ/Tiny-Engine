@@ -1,5 +1,9 @@
 #include "Core/CliParser.h"
+#include <chrono>
+#include <filesystem>
 #include "Render/DistanceField.h"
+#include "Render/AssetThumbnailCache.h"
+#include "Core/AssetPath.h"
 
 #include "Render/EffectRegistry.h"
 #include "Render/PreviewSphere.h"
@@ -386,6 +390,48 @@ if (arg == "--viewext-selftest")
             const bool ok = editor::AssetBrowserPanel::favoritesSelfTest(report);
             std::cout << "[assets] " << report << std::endl;
             return ok ? 0 : 1;
+        }
+
+        if (arg == "--thumbnail-selftest")
+        {
+            std::string report;
+            const bool ok = ::AssetThumbnailCache::selfTest(report);
+            std::cout << "[thumbnail] selftest\n" << report;
+            return ok ? 0 : 1;
+        }
+        if (arg == "--thumbnail-dump")
+        {
+            const std::filesystem::path resources = tiny::assetpath::resourceRoot();
+            const std::filesystem::path outDir = resources.parent_path() / ".cache" / "thumbs-dump";
+            int written = 0;
+            int failed = 0;
+            for (const char* sub : { "Models", "Texture", "Textures" })
+            {
+                std::error_code ec;
+                const std::filesystem::path dir = resources / sub;
+                if (!std::filesystem::exists(dir, ec))
+                    continue;
+                for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+                {
+                    if (!entry.is_regular_file(ec))
+                        continue;
+                    const std::string path = entry.path().string();
+                    const uint64_t bytes = static_cast<uint64_t>(entry.file_size(ec));
+                    const std::string key = ::AssetThumbnailCache::cacheKey(path, bytes, 0);
+                    const std::filesystem::path png = outDir /
+                        (entry.path().stem().string() + "-" + key.substr(0, 8) + ".png");
+                    const auto start = std::chrono::steady_clock::now();
+                    const bool ok = ::AssetThumbnailCache::generateToFile(path, png);
+                    const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - start).count();
+                    std::cout << "[thumbnail-dump] " << (ok ? "ok  " : "FAIL") << " "
+                        << ms << " ms  " << entry.path().filename().string() << "\n";
+                    ok ? ++written : ++failed;
+                }
+            }
+            std::cout << "[thumbnail-dump] written=" << written << " failed=" << failed
+                << " -> " << outDir.string() << "\n";
+            return failed == 0 ? 0 : 1;
         }
         if (arg == "--dump-presets-selftest")
         {

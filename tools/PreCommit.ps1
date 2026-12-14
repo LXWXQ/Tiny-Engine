@@ -61,6 +61,7 @@ $engineSteps = @(
     (New-Step -Name "presets" -File $exe -Arguments @("--dump-presets-selftest") -Description "preset library round trip (R4 B21)"),
     (New-Step -Name "component-set" -File $exe -Arguments @("--dump-component-set-selftest") -Description "component set paste + single undo (R4 B5)"),
     (New-Step -Name "assets" -File $exe -Arguments @("--dump-assets-selftest") -Description "asset favorites + grid layout (R4 B22)"),
+(New-Step -Name "thumbnails" -File $exe -Arguments @("--thumbnail-selftest") -Description "asset thumbnail cache: key sensitivity / letterbox / silhouette / per-frame cost (R4 B22)"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
     (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),
     (New-Step -Name "distfield" -File $exe -Arguments @("--distance-field-selftest") -Description "distance-field bake + sample (decision 156)"),

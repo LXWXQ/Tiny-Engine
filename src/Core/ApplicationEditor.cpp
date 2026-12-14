@@ -32,6 +32,7 @@
 #include "RHI/QueueStats.h"
 #include "Core/CliCatalog.h"
 #include "Core/AssetPath.h"
+#include "Render/AssetThumbnailCache.h"
 #include "Core/AppEvents.h"
 #include "Core/EventBus.h"
 #include "RHI/ShaderReload.h"
@@ -322,6 +323,28 @@ void FirstApp::initEditor()
 		return (ImTextureID)(uintptr_t)materialPreviewImGuiSet;
 	};
 
+    // B22：资产缩略图。CPU 着色 + 纹理上传都在缓存层里，这里只负责把 Texture*
+    // 注册成 ImGui 句柄；按 Texture* 复用，同一个资产换文件后拿到的是新纹理。
+    services.assetThumbnail = [this](const std::string& absolutePath) -> ImTextureID
+    {
+        if (assetThumbnailCache == nullptr)
+            assetThumbnailCache = std::make_unique<AssetThumbnailCache>(*vulkanDevice,
+                                                                       renderer->getCommandPool());
+        Texture* texture = assetThumbnailCache->textureFor(absolutePath);
+        if (texture == nullptr)
+            return (ImTextureID)0;
+
+        const auto found = assetThumbnailImGuiSets.find(texture);
+        if (found != assetThumbnailImGuiSets.end())
+            return (ImTextureID)(uintptr_t)found->second;
+
+        const VkDescriptorSet set = ImGui_ImplVulkan_AddTexture(texture->getSampler(),
+                                                                texture->getView(),
+                                                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        assetThumbnailImGuiSets.emplace(texture, set);
+        return (ImTextureID)(uintptr_t)set;
+    };
+
     editorLayer = std::make_unique<editor::EditorLayer>();
     editorLayer->initialize(services, std::string(TINY_RESOURCE_DIR) + "Scenes/main.scene.json");
     if (diagnosticsOptions.runtimeMode)
@@ -355,6 +378,15 @@ void FirstApp::shutdownEditor()
 
     // 编辑器只持有引用，销毁它不会带走 GPU 资源。
     // 在 ~FirstApp 最前面调用，保证它不会晚于 Scene / ImGuiSystem 析构。
+    // B22：缩略图的 ImGui 句柄必须先摘掉，缓存析构时纹理才不会被 ImGui 继续引用。
+    for (const auto& entry : assetThumbnailImGuiSets)
+    {
+        if (entry.second != VK_NULL_HANDLE)
+            ImGui_ImplVulkan_RemoveTexture(entry.second);
+    }
+    assetThumbnailImGuiSets.clear();
+    assetThumbnailCache.reset();
+
     editorLayer.reset();
 }
 

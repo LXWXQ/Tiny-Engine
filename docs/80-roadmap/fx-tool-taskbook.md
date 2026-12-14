@@ -92,7 +92,8 @@ updated: 2026-12-09
 | 金标用例 | B19 |
 | 依赖 | 无 |
 | 预估 | 3 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅（2026-12-14 结案。实现早于本卡结案：注册表、`-AutoEffectCases`、`CheckEffectGoldens.ps1` 与 PreCommit 两步都已存在，这一轮只做实测与补账） |
+| 读数 | 注册表 26 条（`--dump-effects-selftest` → `PASS | effects=26`；`--dump-effects` 26 行、全部带 CVar） → `Golden.ps1 -ListCases` 自动展开 **52** 条 `p9-effect-<id>-on/off`（总数 80 条金标里的 52 条）；`CheckEffectGoldens.ps1 -BuildDir build-ninja -Config Release` → `PASS | effects=26 cases=52 missing=0`；`PreCommit.ps1` 的 `effects` 与 `effect-golden` 两步已在 23 步里全绿 |
 
 #### B23 场景统计与效果预算面板
 
@@ -407,7 +408,9 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅（2026-12-14 结案。实现早于本卡结案：决策 191 落地，这一轮只做实测与补账） |
+| 读数 | 探针 `tools/scenes/showcase/a5-fog.scene.json`（相机 `0,120,-14,8,45`，帧 60）：`r.fog.heightFalloff` 0 → 0.09 时 `mean\|d\|=52.78`、覆盖 60.87%、max 129；`r.fog.anisotropy` 0 → 0.90 时 `mean\|d\|=33.71`、覆盖 58.55%、max 122；默认值（`showcase` 组件里 heightFalloff=0 / anisotropy=0，`FrameInfo.h` 默认 0）下全量金标 80/80 无差 |
+| 偏离 | 卡片写在「盒形体积雾」上加，实际勘察发现盒形雾**早就有** `heightFalloff` 与 HG 相函数，真正的缺口是全场景**距离雾**（`shaders/lighting.frag`）—— 落点因此改判（决策 191）。两个坑：① 雾色在无天空盒场景里接近 0，只乘相位时画面逐字节不变（空金标同型）；② `toSun` 不能取 `-lightDirection`，取反后全画面压暗。另：`--camera` 是 `x,y,z,pitch,yaw` 且 pitch 正值向下 |
 
 
 #### A6 镜头效果组合
@@ -565,13 +568,14 @@ updated: 2026-12-09
 |---|---|
 | 目标 | 浏览器网格视图 + 收藏夹 |
 | 落点 | `src/Editor/panels/AssetBrowserPanel.cpp` |
-| 数据通路 | 缩略图离屏渲染一次缓存到 `.cache/thumbs` |
-| 验收判据 | 网格视图下 100 个资产滚动 ≥ 60 FPS |
+| 数据通路 | `src/Render/AssetThumbnailCache.{h,cpp}`：OBJ/glTF/图片在 CPU 渲成 64² + 磁盘缓存 `.cache/thumbs/<key>.png`（决策 213） |
+| 验收判据 | 100 瓦片每帧查表 < 1 ms；轮廓覆盖率既不为 0 也不为 100%；100 个模型缩略图 < 60 ms |
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | B16 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 状态 | ✅ 2026-12-14（决策 213） |
 
+**读数（2026-12-14）**：`--thumbnail-selftest` → 缓存键敏感、纹理 16,384 B 确定性、立方体轮廓覆盖率 12.7197%、100 个模型缩略图 31–38 ms、100 瓦片每帧查表 0.41–0.49 ms；`--thumbnail-dump` 13 个真实资产 0 失败（`Quad-Sphere` 30.3 ms / `teapot` 6.0 / `Readme.md` 1.2）；编辑器实拍 `.tmp/editor-assets2.png` 缩略图剪影可辨；PreCommit 新增 `thumbnails` 步，Standard 24/24 PASS。
 
 #### B24 命令面板
 
@@ -715,7 +719,7 @@ updated: 2026-12-09
 | B6 | W4 | ✅ 已完成 | 决策 192 | 相机书签：`--bookmark/-save/-list` + 编辑器「视图 → 相机书签」，回放与 `--camera` 截图 `max_diff = 0` |
 | B8 | W4 | 已完成 | — | 模板 + 生成器 + 编辑器入口；缩略图 5/5（内容见 TD-40） |
 | B7 | W4 | ✅ | 决策 193 | `--stats-plot-selftest` 17 项；`StatsPlotCheck.ps1` 逐点对拍 `max\|diff\|` 0.000004 ms；金标 11/11 PASS |
-| B22 | W4 | ✅ | 决策 175 | `AssetBrowserPanel` 网格 + 收藏（偏离：无真缩略图，TD-34） |
+| B22 | W4 | ✅ | 决策 175 / 213 | `AssetBrowserPanel` 网格 + 收藏 + `AssetThumbnailCache`（`--thumbnail-selftest` / `--thumbnail-dump`） |
 | B24 | W4 | ✅ | 决策 200 | 命令表 180 条（面板 15 / 效果 22 / CVar 129 / 场景 14）；`--command-palette-selftest` PASS；编辑器自检逐面板核对；速查表 entries=21 conflicts=0 |
 | G1 | W5 | 已完成 | 78/78 | 2026-12-11 |
 | G2 | W5 | 已完成 | 15 Pass / 25% | 2026-12-11 |

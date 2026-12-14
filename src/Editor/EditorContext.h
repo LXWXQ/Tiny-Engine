@@ -181,6 +181,10 @@ struct EngineServices
     // B16：材质预览球。返回可直接交给 ImGui::Image 的纹理句柄，0 表示还没有可用预览。
     std::function<ImTextureID(const Material* material)> materialPreview;
 
+    // B22：资产缩略图。缓存层只产出 Texture*，ImGui 句柄由引擎侧注册后按资产路径回传。
+    // 返回 0 表示这张资产暂时没有可用缩略图，面板回退到原来的文字按钮。
+    std::function<ImTextureID(const std::string&)> assetThumbnail;
+
     // 窗口标题。编辑器要把"文档名 + 未保存标记"显示出来，但它不拥有 GLFW 窗口，
     // 所以只能请引擎代劳。
     std::function<void(const std::string& title)> setWindowTitle;

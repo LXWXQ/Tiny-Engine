@@ -27,6 +27,7 @@ namespace tiny::viewext { class SkyOcclusionDebugExtension; }
 #include "Scene/Scene.h"
 #include "Editor/EditorLayer.h"
 #include <memory>
+#include <unordered_map>
 #include <chrono>
 #include <array>
 
@@ -48,6 +49,7 @@ class ParticlePass;
 class ReflectionPass;
 class SSRPass;
 class SunFlarePass;
+class AssetThumbnailCache;
 
 class FirstApp
 {
@@ -199,6 +201,8 @@ private:
 	std::unique_ptr<Device> vulkanDevice;
 	std::unique_ptr<MaterialPreviewSphere> materialPreviewSphere;   // B16：材质预览球
 	VkDescriptorSet materialPreviewImGuiSet = VK_NULL_HANDLE;       // B16：ImGui 注册的预览纹理
+	std::unique_ptr<AssetThumbnailCache> assetThumbnailCache;              // B22：资产缩略图缓存
+	std::unordered_map<const void*, VkDescriptorSet> assetThumbnailImGuiSets; // B22：按 Texture* 复用的句柄
 	std::unique_ptr<Swapchain> vulkanSwapchain;
 	std::unique_ptr<Renderer> renderer;
 	std::array<std::unique_ptr<GBuffer>, kFramesInFlight> gBuffers;

@@ -2166,3 +2166,45 @@ mean_diff 1.00 max 1 over8 0.000%`（地形区 ±1 LSB 量化抖动）。
 **教训**：共享同一张图的多个消费方，对"覆盖范围/分辨率"的需求可能相差一个数量级。给图加新消费方
 时第一件事是算清楚它需要多大范围，而不是复用现成的映射参数——复用时"能采样到"和"采到的是不是对的
 那个点"是两回事。
+
+## 决策 213：资产缩略图真的渲染出来（TD #34 结案）
+
+**背景**：任务书 B22 写的是「缩略图离屏渲染一次缓存到 `.cache/thumbs`」，决策 175 落地时缩成了
+**纯文字按钮网格**——能浏览、能收藏，但看不出模型长什么样；收藏文件还用 `std::filesystem::current_path()`
+拼路径，编辑器换个工作目录启动就「看起来丢了收藏」。TD #34 记了这两条。
+
+**方案**（`src/Render/AssetThumbnailCache.{h,cpp}`，全局类，不依赖 ImGui 也不进 Editor 层）：
+- 按扩展名分派：图片走 `stbi_load_from_memory` → 最近邻缩放 + 宽高比 letterbox → 64² RGBA（16 KB）；
+  `obj` 走 `tinyobj::LoadObj(..., triangulate = true)`；`gltf/glb` 走 `tinygltf`，并用
+  `SetImageLoader` 返回 `true` 跳过贴图解码（只要几何）。
+- 模型用固定 3/4 视角 `forward = (-0.55, 0.42, -0.72)` 正交投影 + z-buffer + 平板着色
+  `0.20 + 0.72 * ndl + 0.16 * rim`、albedo `(0.66, 0.70, 0.78)`；其它扩展名（`md` 之类）按扩展名哈希出
+  色块——「未知资产也有可辨识的块」比灰方块强。
+- 缓存键 `cacheKey(绝对路径, 文件字节数, 写时间 ticks)` → FNV-1a → 16 位十六进制；落盘
+  `<资源根>/../.cache/thumbs/<key>.png`，命中直接读 PNG。键含字节数和写时间，改文件自然失效。
+- GPU 侧只有一个 `Texture`；`ImGui_ImplVulkan_AddTexture` 的描述符在 `ApplicationEditor.cpp` 按
+  **`Texture*` 复用**（不是按路径字符串缓存——换文件后是新纹理，按路径缓存会拿到已删的描述符）。
+- 面板瓦片从「文字按钮」改成「64² `ImageButton` + 一行截断名字（`truncateToWidth` 逐字回退加 `...`）+
+  星标」，`gridView` 默认开；收藏路径改 `<assetpath::resourceRoot()>/../config/asset-favorites.json`。
+
+**读数**（`--thumbnail-selftest`，PreCommit 新步骤 `thumbnails`）：
+- 缓存键对路径/大小/写时间敏感；纹理缩略图 `size = 16384` 字节且两跑逐像素一致；
+- 立方体轮廓覆盖率 **12.7197%**——既不是 0（空图）也不是 100%（背景没画）：这一条才是「渲染真的发生了」；
+- 占位块 `json != txt`；100 个模型缩略图 **31–38 ms**（含解析）；100 个瓦片每帧查表 **0.41–0.49 ms**（预算 16.6 ms）。
+
+**真实资产**（`--thumbnail-dump`，13 个 `Resources/` 下的文件，0 失败）：`Quad-Sphere` 30.3 ms、
+`sphere` 25.1、`square_green.png` 24.9、`albedo.jpg` 24.3、`normal.jpg` 22.2、`roughness.jpg` 14.1、
+`metallic.jpg` 8.5、`teapot` 6.0、`debug_cube` 1.8、`plane` 1.3、`environment.hdr` 1.3、
+`environment_indoor.hdr` 1.2、`Readme.md` 1.2。编辑器实拍 `.tmp/editor-assets2.png` 里
+`Character.glb` / `DamagedHelmet.obj` 的剪影可辨。
+
+**迁移注意**：`--thumbnail-selftest` 与 `--thumbnail-dump` 是**早退参数**，照 `--dump-assets-selftest`
+写在 `src/Core/CliParser.cpp` 的解析表之前，因此**既不在解析表、也不进 `CliCatalog.cpp`**
+（`--cli-parser-selftest` 的 parity 只比表内项）。
+
+**教训**：
+1. 自检必须有自己的早退分支。最初把自检挂进 `runHeadlessSelfTest()`，只有
+   `--thumbnail-selftest --selftest N` 才跑；PreCommit 单给前者时引擎正常开窗跑主循环，
+   表现是**门禁在某一步挂死 5 分钟**——比报错难查得多。
+2. 缩略图自检要同时排除「空图」和「满图」（轮廓覆盖率 12.7%），只测「确定性」会放过全黑图。
+3. 缓存描述符按资源对象指针复用，别按路径字符串——路径相同不代表纹理对象相同。

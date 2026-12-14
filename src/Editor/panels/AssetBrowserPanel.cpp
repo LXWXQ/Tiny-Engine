@@ -5,6 +5,7 @@
 #include <glm/glm.hpp>
 #include "AssetPaths.h"
 
+#include "Core/AssetPath.h"
 #include <imgui.h>
 
 #include <algorithm>
@@ -25,6 +26,17 @@ namespace editor
 
 namespace
 {
+// 瓦片宽度内截断名字：长路径文件名会把网格撑歪（Character/Character.glb 这种）。
+std::string truncateToWidth(const std::string& text, float width)
+{
+    if (ImGui::CalcTextSize(text.c_str()).x <= width)
+        return text;
+    std::string out = text;
+    while (!out.empty() && ImGui::CalcTextSize((out + "...").c_str()).x > width)
+        out.pop_back();
+    return out + "...";
+}
+
 std::string toLower(std::string s)
 {
     std::transform(s.begin(), s.end(), s.begin(),
@@ -181,7 +193,25 @@ void AssetBrowserPanel::draw(EditorState& state)
                 ImGui::SameLine();
             ++gridColumn;
 
-            if (ImGui::Button(asset.displayName.c_str(), ImVec2(gridTileWidth, 84.0f)))
+            // B22：有缩略图就画图片瓦片（名字在下方单独一行），否则回退文字按钮。
+            const ImTextureID thumb = state.services.assetThumbnail != nullptr
+                ? state.services.assetThumbnail(asset.absolutePath) : (ImTextureID)0;
+            bool tileClicked = false;
+            if (thumb != (ImTextureID)0)
+            {
+                tileClicked = ImGui::ImageButton("##tile", thumb, ImVec2(gridTileWidth, 72.0f));
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s (drag to viewport)", asset.absolutePath.c_str());
+                ImGui::TextUnformatted(truncateToWidth(asset.displayName, gridTileWidth).c_str());
+            }
+            else if (ImGui::Button(asset.displayName.c_str(), ImVec2(gridTileWidth, 84.0f)))
+            {
+                tileClicked = true;
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s (drag to viewport)", asset.absolutePath.c_str());
+            }
+
+            if (tileClicked)
             {
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                     spawnAtCamera(state, asset);
@@ -189,8 +219,6 @@ void AssetBrowserPanel::draw(EditorState& state)
                     state.pushLog(LogEntry::Level::Info,
                         "[Assets] double-click to add: " + asset.displayName);
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s (drag to viewport)", asset.absolutePath.c_str());
 
             if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
             {
@@ -304,6 +332,11 @@ namespace
 {
 std::filesystem::path favoritesPath()
 {
+    // B22（tech-debt #34）：收藏是仓库级配置，不能跟着当前工作目录跑。
+    // 资源根是 `<repo>/Resources`，它的上一级才是仓库根。
+    const std::string root = tiny::assetpath::resourceRoot();
+    if (!root.empty())
+        return std::filesystem::path(root).parent_path() / "config" / "asset-favorites.json";
     return std::filesystem::current_path() / "config" / "asset-favorites.json";
 }
 
