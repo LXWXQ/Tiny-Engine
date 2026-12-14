@@ -409,6 +409,56 @@ if (arg == "--viewext-selftest")
             return ok ? 0 : 1;
         }
 
+        // TD#10: the two scene-JSON selftests existed but nothing called them, so the
+        // sculpt/paint round trip had no coverage at all. They are pure JSON logic
+        // (no device), which is why they can live in the early-exit CLI path.
+        // TD#10: 存档往返的成品口径 —— 用正式 API 读一遍再写一遍，确认雕刻/材质
+        // 差分真的过了序列化这一层（selftest 只测 JSON 不变量，这里测整份文档）。
+        if (arg == "--scene-roundtrip-check")
+        {
+            if (i + 2 >= argc)
+            {
+                std::cerr << "用法: --scene-roundtrip-check <in.scene.json> <out.scene.json>" << std::endl;
+                return 2;
+            }
+            const std::string scenePath = argv[++i];
+            const std::string outPath = argv[++i];
+            scene::SceneDescription description;
+            std::string error;
+            if (!editor::SceneSerializer::loadFromFile(scenePath, description, error))
+            {
+                std::cerr << "[scene-roundtrip] load failed: " << error << std::endl;
+                return 1;
+            }
+            std::size_t paintCells = 0;
+            std::size_t sculptCells = 0;
+            for (const scene::EntityDescription& entity : description.entities)
+            {
+                paintCells += entity.terrainPaint.size();
+                sculptCells += entity.terrainSculpt.size();
+            }
+            if (!editor::SceneSerializer::saveToFile(description, outPath, error))
+            {
+                std::cerr << "[scene-roundtrip] save failed: " << error << std::endl;
+                return 1;
+            }
+            std::cout << "[scene-roundtrip] entities=" << description.entities.size()
+                      << " sculptCells=" << sculptCells
+                      << " paintCells=" << paintCells
+                      << " -> " << outPath << std::endl;
+            return paintCells > 0 ? 0 : 1;
+        }
+        if (arg == "--scene-json-selftest")
+        {
+            const bool materialOk = editor::SceneSerializer::materialJsonSelfTest();
+            const bool terrainOk = editor::SceneSerializer::terrainSculptJsonSelfTest();
+            const bool ok = materialOk && terrainOk;
+            std::cout << "[scene-json] " << (ok ? "PASS" : "FAIL")
+                      << " material=" << (materialOk ? "ok" : "fail")
+                      << " terrainPaint=" << (terrainOk ? "ok" : "fail") << std::endl;
+            return ok ? 0 : 1;
+        }
+
         if (arg == "--thumbnail-dump")
         {
             const std::filesystem::path resources = tiny::assetpath::resourceRoot();

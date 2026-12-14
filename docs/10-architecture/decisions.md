@@ -2328,3 +2328,16 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 **坑**：1) `--camera` 的 pitch 正负与直觉相反（`src/Core/Application.cpp:404` 的 `setEuler`），+1.3 是俯视海床，-1.3 才是抬头看天；2) 场景里 Camera 实体的 translation 不参与取景（`ubo.cameraPos` 来自 `src/Core/ApplicationRender.cpp:377`），定机位只能靠 `--camera`；3) 水面场景无地形时自动水下判定不成立，必须 `--set r.water.underwater=1`；4) 早退参数别和 `--cvar-save` 裸跑（会开 GUI 卡死），核对 CVar 用 `--cvar-list`；5) CPU 镜像的梯度漏乘 `amp` 会差 1/amp ≈ 7.14 倍，被自检抓到。
 
 **边界与下一步**：present 里的折射是屏幕空间近似，几何不真的弯折。要让折射第一次可见，需要 `WaterPass` 支持从下方出水面（Snell 窗 48.6 度半角 + 半透明表面）并给天空像素写「远处」worldPos；TD#38 保持开放。`r.water.refract` 默认 1.0：算术正确、今天无命中像素、等水面通透后自动生效。
+
+## 决策 218：雕刻与材质差分能完整过一道存档（tech-debt #10 结案）
+
+**做法**：`src/Scene/SceneDescription.h:77` 给实体加 `terrain::TerrainSculptDelta terrainPaint;`（下标→权重），与高度差量 `terrainSculpt` 分键存。写入侧 `Scene::captureDescription` 把 `terrainComp->paintEdits` 展开成 `indices/paint`；读出侧 `Scene::buildFromDescription` 逐条校验（`index >= cells`、权重非有限或越界 → `clearEntities()` 并返回 false），`field->paint.assign(cells, 0.0f)` 后同时写 `field->paint[index]` 与 `terrainComponent.paintEdits[index]`；重建块的判据改成 `!e.terrainSculpt.empty() || !e.terrainPaint.empty()`。`src/Editor/SceneSerializer.cpp` 读写 `terrainPaint{indices,weights}`，空差分不写键。
+
+**为什么分键**：高度与材质是两套笔刷的产物，独立后「只雕不刷」的存档不会平白多出 `terrainPaint` 键（自检 `empty-omitted=ok` 守这一条）。
+
+**验证**：`--scene-json-selftest` → `[scene-json] PASS material=ok terrainPaint=ok`（内含 `[Material] jsonSelfTest PASS | cases=5`、`[Terrain] sculptJsonSelfTest PASS | cases=3 round-trip=ok paint=ok empty-omitted=ok`）；`--scene-roundtrip-check tools/scenes/fixtures/td10-terrain-paint.scene.json .tmp/scene-roundtrip.scene.json` → `[scene-roundtrip] entities=2 sculptCells=3 paintCells=2`，回写文件里 `sculpt{indices:[10,11,300],heights:[0.4,0.45,0.2]}` 与 `paint{indices:[12,13],weights:[0.5,1.0]}` 都在，非地形实体不带这两个键；引擎实跑同一夹具打出 `restored paintEdits=2 paintedCells=2`。`PreCommit` 新增 `scene-json` / `scene-roundtrip` 两步 → `steps=29 passed=29`。
+
+**坑**：1) 改带隐式析构的公共结构体后增量构建不可信 —— 这次两小时排障的崩溃（`0xc0000005`、fault offset `0x748cf`、任何 `EntityDescription` 析构即崩）根因是过期 `.obj` 被 COMDAT 折叠，`--clean-first` 全量重建即消失；2) `SceneSerializer::saveToFile` 的第二个参数是**路径**，不是输出字符串缓冲；3) PowerShell 把原生输出接 `Select-Object -First` 会提前掐断管道，`$LASTEXITCODE` 变成 `-1`，判退出码前要先全量捕获。
+
+**边界**：材质差分只存权重覆盖，没有法线/颜色通道；流送 chunk 的雕刻仍不落盘（`docs/70-status/tech-debt.md` #9 后续行保留该条）。
+

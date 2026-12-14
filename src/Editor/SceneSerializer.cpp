@@ -349,6 +349,25 @@ scene::SceneDescription fromJson(const json& root)
             }
         }
 
+        // TD#10：绘材质权重和高度差分一起进存档。形状复用 TerrainSculptDelta，
+        // 但用独立的键，只刷材质的笔刷就不用重写高度。
+        if (e.contains("terrainPaint") && e["terrainPaint"].is_object())
+        {
+            const json& paint = e["terrainPaint"];
+            const auto indices = paint.value("indices", json::array());
+            const auto weights = paint.value("weights", json::array());
+            if (indices.is_array() && weights.is_array() && indices.size() == weights.size())
+            {
+                entity.terrainPaint.indices.reserve(indices.size());
+                entity.terrainPaint.paint.reserve(weights.size());
+                for (std::size_t i = 0; i < indices.size(); ++i)
+                {
+                    entity.terrainPaint.indices.push_back(indices[i].get<uint32_t>());
+                    entity.terrainPaint.paint.push_back(weights[i].get<float>());
+                }
+            }
+        }
+
         if (e.contains("material") && e["material"].is_object())
         {
             const json& m = e["material"];
@@ -462,6 +481,15 @@ json toJson(const scene::SceneDescription& description)
                 sculpt["indices"] = e.terrainSculpt.indices;
                 sculpt["heights"] = e.terrainSculpt.heights;
                 j["terrainSculpt"] = std::move(sculpt);
+            }
+
+            // TD#10：材质权重属于地形数据，不跟着运行期状态走。
+            if (!e.terrainPaint.empty())
+            {
+                json paint;
+                paint["indices"] = e.terrainPaint.indices;
+                paint["weights"] = e.terrainPaint.paint;
+                j["terrainPaint"] = std::move(paint);
             }
         }
         if (e.isTerrainWorld)
@@ -885,6 +913,9 @@ bool SceneSerializer::terrainSculptJsonSelfTest()
         terrainEntity.isTerrain = true;
         terrainEntity.terrainSculpt.indices = { 3u, 17u, 400u };
         terrainEntity.terrainSculpt.heights = { 0.125f, 0.75f, 0.5f };
+        // TD#10：只刷材质的笔刷有自己的差分（刷过的格子通常不是雕过的格子）。
+        terrainEntity.terrainPaint.indices = { 5u, 18u };
+        terrainEntity.terrainPaint.paint = { 0.25f, 1.0f };
         input.entities.push_back(terrainEntity);
         input.entities.push_back(scene::EntityDescription{});   // 没有雕刻的普通实体
     }
@@ -903,8 +934,16 @@ bool SceneSerializer::terrainSculptJsonSelfTest()
         for (std::size_t i = 0; sameHeights && i < in.heights.size(); ++i)
             sameHeights = out.heights[i] == in.heights[i];
         ok &= expect(sameHeights, "sculpt heights must survive round trip");
+        const auto& inPaint = input.entities[0].terrainPaint;
+        const auto& outPaint = output.entities[0].terrainPaint;
+        ok &= expect(outPaint.indices == inPaint.indices, "paint indices must survive round trip");
+        ok &= expect(outPaint.paint == inPaint.paint, "paint weights must survive round trip");
+        ok &= expect(outPaint.indices != out.indices,
+                     "paint and sculpt deltas must stay separate");
         ok &= expect(output.entities[1].terrainSculpt.empty(),
                      "entity without sculpt must stay empty");
+        ok &= expect(output.entities[1].terrainPaint.empty(),
+                     "entity without paint must stay empty");
     }
 
     // 空差分不写盘：文档里不应该出现 terrainSculpt 键。
@@ -916,10 +955,12 @@ bool SceneSerializer::terrainSculptJsonSelfTest()
         const json document = toJson(plain);
         ok &= expect(!document["entities"][0].contains("terrainSculpt"),
                      "empty sculpt delta must not be serialized");
+        ok &= expect(!document["entities"][0].contains("terrainPaint"),
+                     "empty paint delta must not be serialized");
     }
 
     if (ok)
-        std::cout << "[Terrain] sculptJsonSelfTest PASS | cases=2 round-trip=ok empty-omitted=ok\n";
+        std::cout << "[Terrain] sculptJsonSelfTest PASS | cases=3 round-trip=ok paint=ok empty-omitted=ok\n";
     return ok;
 }
 

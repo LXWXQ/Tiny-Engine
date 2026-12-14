@@ -86,7 +86,7 @@ updated: 2026-12-08
 | 7 | `LightingPass` 兼任"导入交换链" | 职责不对称 | 清理窗口期 |
 | 8 | 地形 LOD 全部预生成并常驻显存；B-04 只把单 chunk 顶点/索引组装迁到 GPU（流送 chunk 均为 1×1，仍走 GPU mesh；仅单实体 chunkGrid>1 回退 CPU builder） | 大世界显存仍随层级线性增长；GPU mesh 尚未覆盖多 chunk/流送合批 | 大世界/多 chunk GPU 合批时 |
 | 9 | 流送 chunk 的 Model 已只剩元数据（F2-f），但选择/撤销仍以 manager 为单位；GPU selection 已按 entity 输出 indirect count，B-07 笔刷可局部重建单个 chunk | chunk 数量增加后 model bind/上传开销上升；chunk 编辑撤销粒度不足 | 多 chunk 编辑/撤销需求时 |
-| 10 | 地形雕刻只改运行期 HeightField/Model，不写场景 JSON；CharacterControllerComponent 已序列化但 Play 快照不保存雕刻 | 保存重载/Play 停止会丢失雕刻成果；编辑器无法持久化地形修改 | 后续/地形编辑持久化需求 |
+| 10 | ~~地形雕刻只改运行期 HeightField/Model，不写场景 JSON；CharacterControllerComponent 已序列化但 Play 快照不保存雕刻~~ **已关闭（决策 218，2026-12-14）**：`SceneDescription` 新增 `terrainPaint`（下标→权重），与 `terrainSculpt` 分键写盘；`captureDescription` / `buildFromDescription` 双向搬运并逐条校验，Play 停止的重建也走同一条判据。`--scene-json-selftest` 与夹具 `--scene-roundtrip-check` 进 PreCommit（steps=29 passed=29）。仍开放的是流送 chunk 的雕刻（见 #9 后续行） | 保存重载/Play 停止不再丢雕刻与材质笔刷 | 已关闭 |
 | 11 | 地形材质最多 4 个 Set2 set，但渲染按实体顺序遇到变化即重绑，未按材质集排序/合批 | 交替材质会增加 descriptor switch，材质集切换次数不设上限 | 多材质 chunk profiling 时 |
 | 12 | 合并缓冲的源数据要 CPU 侧完整顶点/索引副本（`Model::cpuVertices/cpuIndices`），Sponza 约 11MB；地形模型不留 | CPU 内存随可批模型总量线性增长 | 资产规模上去、或改走 GPU 回读重建时 |
 | 13 | 外部实例与 ECS 实体共用 `(模型, 子网格)` 分组，同一子网格上不同材质的外部实例会归到同一组、只用第一条记录的材质槽 | 外部实例若同一网格多材质会串色 | 外部实例生产方接入前（当前粒子走独立 Pass，体素走专用 arena） |

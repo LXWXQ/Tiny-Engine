@@ -1,0 +1,601 @@
+{
+  "entities": [
+    {
+      "name": "Terrain",
+      "parent": -1,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "terrain": {
+        "baseHeight": 0.0,
+        "chunkGridX": 2,
+        "chunkGridZ": 2,
+        "detailFrequency": 2.369999885559082,
+        "detailWeight": 0.25,
+        "edgeFalloff": 0.0,
+        "heightCurve": 1.0,
+        "heightScale": 3.0,
+        "islandRadius": 0.800000011920929,
+        "islandWeight": 0.0,
+        "lacunarity": 2.0,
+        "localColorRange": true,
+        "lodDistanceScale": 1.0,
+        "lodLevelCount": 3,
+        "materialDetailStrength": 0.6499999761581421,
+        "materialSetIndex": 0,
+        "noiseFrequency": 0.00800000037997961,
+        "octaveCount": 4,
+        "persistence": 0.5,
+        "resolutionX": 257,
+        "resolutionZ": 257,
+        "ridgeSharpness": 1.0,
+        "ridgeWeight": 0.0,
+        "sampleOriginX": 0.0,
+        "sampleOriginZ": 0.0,
+        "seed": 12345,
+        "sizeX": 200.0,
+        "sizeZ": 200.0,
+        "skirtsEnabled": true,
+        "surfaceStyle": 0,
+        "uvTiling": 1.0,
+        "version": 5
+      },
+      "translation": [
+        0.0,
+        -2.0,
+        0.0
+      ],
+      "terrainSculpt": {
+        "indices": [
+          10,
+          11,
+          300
+        ],
+        "heights": [
+          0.4,
+          0.45,
+          0.2
+        ]
+      },
+      "terrainPaint": {
+        "indices": [
+          12,
+          13
+        ],
+        "weights": [
+          0.5,
+          1.0
+        ]
+      }
+    },
+    {
+      "camera": true,
+      "name": "Camera",
+      "parent": -1,
+      "rotation": [
+        -0.17453,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "translation": [
+        0.0,
+        12.0,
+        -40.0
+      ]
+    }
+  ],
+  "sceneComponents": [
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "exposure",
+          "type": "float",
+          "value": 1.0190000534057617
+        },
+        {
+          "name": "renderScale",
+          "type": "float",
+          "value": 1.0
+        },
+        {
+          "name": "lightDirection",
+          "type": "vec3",
+          "value": [
+            -0.5773502588272095,
+            -0.5773502588272095,
+            0.5773502588272095
+          ]
+        },
+        {
+          "name": "lightColor",
+          "type": "color",
+          "value": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "name": "lightIntensity",
+          "type": "float",
+          "value": 1.0
+        }
+      ],
+      "type": "scene.environment"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "distance",
+          "type": "float",
+          "value": 90.0
+        },
+        {
+          "name": "strength",
+          "type": "float",
+          "value": 0.6499999761581421
+        },
+        {
+          "name": "filterMode",
+          "type": "int",
+          "value": 0
+        }
+      ],
+      "type": "scene.shadows"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "name": "threshold",
+          "type": "float",
+          "value": 2.200000047683716
+        },
+        {
+          "name": "knee",
+          "type": "float",
+          "value": 0.5
+        },
+        {
+          "name": "intensity",
+          "type": "float",
+          "value": 0.11999999731779099
+        }
+      ],
+      "type": "scene.bloom"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "radius",
+          "type": "float",
+          "value": 0.33000001311302185
+        },
+        {
+          "name": "bias",
+          "type": "float",
+          "value": 0.04699999839067459
+        },
+        {
+          "name": "kernelSize",
+          "type": "int",
+          "value": 16
+        }
+      ],
+      "type": "scene.ssao"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "maxDistance",
+          "type": "float",
+          "value": 200.0
+        }
+      ],
+      "type": "scene.ssr"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "name": "strength",
+          "type": "float",
+          "value": 1.0
+        },
+        {
+          "name": "maxRadius",
+          "type": "float",
+          "value": 0.03500000014901161
+        }
+      ],
+      "type": "scene.motionBlur"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "blend",
+          "type": "float",
+          "value": 0.8999999761581421
+        },
+        {
+          "name": "jitterScale",
+          "type": "float",
+          "value": 1.0
+        }
+      ],
+      "type": "scene.taa"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "name": "level",
+          "type": "float",
+          "value": 2.0
+        },
+        {
+          "name": "waveStrength",
+          "type": "float",
+          "value": 1.0
+        },
+        {
+          "name": "waveSpeed",
+          "type": "float",
+          "value": 1.0
+        },
+        {
+          "name": "planarReflection",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "underwater",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "bendScale",
+          "type": "float",
+          "value": 1.0
+        },
+        {
+          "name": "causticStrength",
+          "type": "float",
+          "value": 0.6000000238418579
+        }
+      ],
+      "type": "scene.water"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "start",
+          "type": "float",
+          "value": 80.0
+        },
+        {
+          "name": "density",
+          "type": "float",
+          "value": 0.00044999999227002263
+        },
+        {
+          "name": "heightFalloff",
+          "type": "float",
+          "value": 0.0
+        },
+        {
+          "name": "anisotropy",
+          "type": "float",
+          "value": 0.0
+        }
+      ],
+      "type": "scene.fog"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "name": "coverage",
+          "type": "float",
+          "value": 0.44999998807907104
+        },
+        {
+          "name": "density",
+          "type": "float",
+          "value": 0.8999999761581421
+        },
+        {
+          "name": "baseHeight",
+          "type": "float",
+          "value": 120.0
+        },
+        {
+          "name": "thickness",
+          "type": "float",
+          "value": 90.0
+        },
+        {
+          "name": "speed",
+          "type": "float",
+          "value": 4.0
+        },
+        {
+          "name": "absorption",
+          "type": "float",
+          "value": 0.8999999761581421
+        },
+        {
+          "name": "ambient",
+          "type": "float",
+          "value": 0.3499999940395355
+        },
+        {
+          "name": "steps",
+          "type": "int",
+          "value": 48
+        },
+        {
+          "name": "color",
+          "type": "color",
+          "value": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ],
+      "type": "scene.clouds"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "intensity",
+          "type": "float",
+          "value": 20.0
+        },
+        {
+          "name": "angularRadius",
+          "type": "float",
+          "value": 2.0
+        },
+        {
+          "name": "glow",
+          "type": "float",
+          "value": 0.0
+        },
+        {
+          "name": "flareIntensity",
+          "type": "float",
+          "value": 4.0
+        },
+        {
+          "name": "flareGhosts",
+          "type": "int",
+          "value": 8
+        },
+        {
+          "name": "occlusion",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "name": "color",
+          "type": "color",
+          "value": [
+            0.8607594966888428,
+            0.6295286417007446,
+            0.16706722974777222,
+            1.0
+          ]
+        }
+      ],
+      "type": "scene.sun"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "name": "type",
+          "type": "int",
+          "value": 0
+        },
+        {
+          "name": "intensity",
+          "type": "float",
+          "value": 1.0
+        },
+        {
+          "name": "windSpeed",
+          "type": "float",
+          "value": 3.0
+        },
+        {
+          "name": "wetness",
+          "type": "float",
+          "value": 0.0
+        },
+        {
+          "name": "lightningRate",
+          "type": "float",
+          "value": 0.0
+        },
+        {
+          "name": "lightningStrength",
+          "type": "float",
+          "value": 0.0
+        },
+        {
+          "name": "rainColor",
+          "type": "color",
+          "value": [
+            0.7200000286102295,
+            0.7799999713897705,
+            0.8999999761581421,
+            1.0
+          ]
+        },
+        {
+          "name": "snowColor",
+          "type": "color",
+          "value": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ],
+      "type": "scene.weather"
+    },
+    {
+      "properties": [
+        {
+          "name": "enabled",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "name": "grassDensity",
+          "type": "float",
+          "value": 0.800000011920929
+        },
+        {
+          "name": "grassDistance",
+          "type": "float",
+          "value": 50.0
+        },
+        {
+          "name": "grassHeight",
+          "type": "float",
+          "value": 0.550000011920929
+        },
+        {
+          "name": "treeDensity",
+          "type": "float",
+          "value": 1.2000000476837158
+        },
+        {
+          "name": "treeDistance",
+          "type": "float",
+          "value": 120.0
+        },
+        {
+          "name": "treeHeight",
+          "type": "float",
+          "value": 7.0
+        },
+        {
+          "name": "windStrength",
+          "type": "float",
+          "value": 0.6000000238418579
+        },
+        {
+          "name": "seed",
+          "type": "int",
+          "value": 1337
+        },
+        {
+          "name": "grassColor",
+          "type": "color",
+          "value": [
+            0.23999999463558197,
+            0.36000001430511475,
+            0.10000000149011612,
+            1.0
+          ]
+        },
+        {
+          "name": "treeColor",
+          "type": "color",
+          "value": [
+            0.11999999731779099,
+            0.23999999463558197,
+            0.07999999821186066,
+            1.0
+          ]
+        },
+        {
+          "name": "trunkColor",
+          "type": "color",
+          "value": [
+            0.2199999988079071,
+            0.14000000059604645,
+            0.07999999821186066,
+            1.0
+          ]
+        }
+      ],
+      "type": "scene.vegetation"
+    }
+  ],
+  "version": 4
+}

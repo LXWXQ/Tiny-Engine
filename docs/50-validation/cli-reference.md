@@ -181,6 +181,8 @@ updated: 2026-12-04
 | `--cvar-console-selftest` | 命令源的纯逻辑自检（25 条） | 会先 `clear()` 注册表，只在早退路径里用 |
 | `--water-refract-selftest` | 水下折射算术的 CPU 镜像自检（垂直 / 30 度 / 临界角两侧 / 波面倾斜 / 梯度） | 早退参数，`exit 0` = PASS；GPU 侧今天没有可验证像素，见决策 217 |
 | `--cli-parser-selftest` | 命令行表驱动的纯逻辑自检（262 条：表项名字/成员指针/两表不重名/条目数/每个表项都在帮助表里） | `PreCommit` 会跑；改表后先跑它 |
+| `--scene-json-selftest` | 场景存档的纯 JSON 自检：材质差分 + 地形雕刻/材质差分往返 | 早退参数，`exit 0` = PASS；`PreCommit` 步骤 `scene-json` |
+| `--scene-roundtrip-check <in> <out>` | 用正式 `SceneSerializer` 读一份场景再写一份，打印 `entities/sculptCells/paintCells` | `paintCells` 为 0 当失败；`PreCommit` 步骤 `scene-roundtrip` 跑夹具 `tools/scenes/fixtures/td10-terrain-paint.scene.json` |
 
 旧参数与 CVar 的对应（决策 152：这些开关现在只是一个别名，写进同一张注册表）：
 

@@ -74,6 +74,9 @@ struct EntityDescription
     // B4：手动地形（isTerrain）的雕刻差分；按生成态为基准，只存改过的格子。
     terrain::TerrainSculptDelta terrainSculpt;
 
+    // TD#10：绘材质的权重（下标 → 权重）。单独存一份，只刷材质的笔刷就不用重写高度。
+    terrain::TerrainSculptDelta terrainPaint;
+
     bool isTerrainWorld = false;
     terrain::TerrainConfig terrainWorldConfig;
     int32_t terrainLoadRadius = 1;

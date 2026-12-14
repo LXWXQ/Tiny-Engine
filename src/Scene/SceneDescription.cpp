@@ -147,6 +147,17 @@ scene::SceneDescription Scene::captureDescription(entt::entity root) const
                     e.terrainSculpt.heights.push_back(height);
                 }
             }
+            // TD#10：绘材质权重跟高度差分一起进存档，否则重载后材质被抹平。
+            if (!terrainComp->paintEdits.empty())
+            {
+                e.terrainPaint.indices.reserve(terrainComp->paintEdits.size());
+                e.terrainPaint.paint.reserve(terrainComp->paintEdits.size());
+                for (const auto& [index, weight] : terrainComp->paintEdits)
+                {
+                    e.terrainPaint.indices.push_back(index);
+                    e.terrainPaint.paint.push_back(weight);
+                }
+            }
         }
         if (const auto* character = registry.try_get<CharacterControllerComponent>(entity))
         {
@@ -689,16 +700,48 @@ bool Scene::buildFromDescription(const scene::SceneDescription& description, std
             terrainComponent.generated = true;
             terrainComponent.meshGeneratedOnGpu = meshGeneratedOnGpu;
             terrainComponent.cpuHeightField = std::move(heightField);
+            // TD#10：绘材质权重和高度差分一起盖回去，存档重载与 Play 停止快照
+            // 都不会再把刷过的材质丢掉。
+            if (!e.terrainPaint.empty())
+            {
+                const auto& field = terrainComponent.cpuHeightField;
+                const std::size_t cells = static_cast<std::size_t>(field->width) * field->height;
+                if (e.terrainPaint.indices.size() != e.terrainPaint.paint.size())
+                {
+                    errorMessage = "terrainPaint: indices/weights length mismatch";
+                    clearEntities();
+                    return false;
+                }
+                field->paint.assign(cells, 0.0f);
+                for (std::size_t edit = 0; edit < e.terrainPaint.indices.size(); ++edit)
+                {
+                    const uint32_t index = e.terrainPaint.indices[edit];
+                    const float weight = e.terrainPaint.paint[edit];
+                    if (index >= cells || !std::isfinite(weight) || weight < 0.0f || weight > 1.0f)
+                    {
+                        errorMessage = "terrainPaint: index or weight out of range";
+                        clearEntities();
+                        return false;
+                    }
+                    field->paint[index] = weight;
+                    terrainComponent.paintEdits[index] = weight;
+                }
+
+            }
             terrainComponent.generationBackend =
                 (terrainComponent.cpuHeightField->generatedOnGpu
                     ? (meshGeneratedOnGpu ? "GPU height + GPU mesh" : "GPU height")
                     : (meshGeneratedOnGpu ? "GPU mesh" : "CPU fallback"));
-            if (!e.terrainSculpt.empty())
+            if (!e.terrainSculpt.empty() || !e.terrainPaint.empty())
             {
                 // B4：高度场先盖差分，再按盖完的高度场重建网格，否则网格和碰撞对不上。
+                // TD#10：只刷过材质（没有高度差量）时也要重建，材质权重挂在高度场上。
                 std::string deltaError;
-                if (!terrain::applySculptDelta(*terrainComponent.cpuHeightField, e.terrainSculpt,
-                                               deltaError) ||
+                bool rebuilt = true;
+                if (!e.terrainSculpt.empty())
+                    rebuilt = terrain::applySculptDelta(*terrainComponent.cpuHeightField,
+                                                        e.terrainSculpt, deltaError);
+                if (!rebuilt ||
                     !buildTerrainModelFromHeightField(e.terrainConfig, terrainComponent.cpuHeightField,
                                                       terrainModel, vertexCount, indexCount,
                                                       generationMs, errorMessage,
