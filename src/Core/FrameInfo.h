@@ -384,9 +384,13 @@ struct EngineSettings
 
 	// A27 云影投射：把云层积分成俯视覆盖度图（CloudShadowPass），lighting.frag 沿太阳方向
 	// 投影采样它来压暗直射日光。worldSize 是图覆盖的世界边长（米），strength=0 等于关掉。
+	// TD-35：这张图同时被 godray/sunflare 用来判断「太阳在不在云后」，所以覆盖范围必须
+	// 够到相机->太阳视线与云层中线的交点：主机位在云下 100 m、太阳高度角 10 度时交点约 570 m，
+	// 但 1 度时约 5.7 km。8192 m（半边长 4096 m）覆盖了 3 度以上；纹素 16 m（512 分辨率），
+	// 对云影这种本身就是几十米级软边的东西够用。
 	bool  cloudShadowEnabled = true;
 	float cloudShadowStrength = 0.75f;
-	float cloudShadowWorldSize = 1024.0f;
+	float cloudShadowWorldSize = 8192.0f;
 	int   cloudShadowSteps = 12;
 	float cloudShadowExtinction = 0.030f;
 	glm::vec4 cloudColor{ 1.0f, 1.0f, 1.0f, 1.0f };

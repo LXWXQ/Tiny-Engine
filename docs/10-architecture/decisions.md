@@ -2129,3 +2129,40 @@ SDF 构建（48³ 实测 `build≈78 ms`，`gpuField->values()` 整卷回读一�
 - 不回归：关掉跟随时仍按原点烘装配体（`center=(0.00, 0.00, 0.00)`）；`p7-sky-occlusion` /
   `p7-visibility-x` / `p7-visibility-scene` 逐像素零漂移；`p7-volume-follow` 按新中心重录后 0 漂移；
   全量 78/78 PASS。
+
+## 决策 209：云影图的世界覆盖边长 1024 m → 8192 m（TD-35 结案）
+
+**背景**：云影图（`CloudShadowPass`，512² 俯视覆盖度）本来只服务一个消费方——地面云影，1024 m
+够用，因为地面云影只在相机附近看得见。TD-35 之后它多了第二个消费方：`shaders/godray.frag` 与
+`shaders/sunflare.frag` 用它在"相机 → 太阳方向的视线与云层中线平面的交点"处判断太阳有没有被云挡住。
+射线打多远取决于太阳高度角：云层中线在头顶 650 m 时，10° 是 3.7 km，3° 是 12 km，1° 是 37 km。
+而 `CloudPass::ShadowMappingOf` 的半边长只有 512 m，越界直接 `return 1.0`（当没云）——**太阳高度角
+低于约 5° 时这个功能实际上从不生效**，而那正是神光最该出现的时刻。
+
+**方案**：`src/Core/FrameInfo.h` 的 `cloudShadowWorldSize` 默认 1024 → 8192（半边长 4096 m，
+覆盖 3° 以上的交点距离）。纹素由 2 m 变 16 m：云影本身就是几十米级的软边，`shaders/cloudshadow.frag`
+里还有一次 5 tap 柔化，16 m 够用；图尺寸仍是 512²，采样成本不变。
+
+**实测**（探针 `tools/scenes/probe/p7-cloud-sun-occlusion.scene.json`：云 base 600 / thickness 100
+→ 中线 650，相机 y=80，太阳仰角 12° → 交点 2.7 km。T = 神光/日盘区域 occlusion on/off 的亮度比）：
+
+| 覆盖边长 | 交点 2.7 km 处的 T（strength 1.0） |
+|---|---|
+| 1024 m | 1.000（两帧逐像素完全相同，drop 0.0%） |
+| 8192 m | r=8: 0.698（-30.2%）/ r=16: 0.641（-35.9%）/ r=32: 0.597（-40.3%） |
+
+默认 `strength = 0.75` 时 drop 只有 22–27%，达不到 A18 的"太阳在云后 ≥30%"判据；要满足判据得把
+`r.cloud.shadow.strength` 调到 1.0（云被当更厚处理，与"云是半透明的"观感之间是取舍）。
+
+**迁移注意**：`config/engine.json` 里若留有旧引擎保存的 `engineSettings.clouds.shadowWorldSize`，
+它会覆盖新的默认值（`EngineConfig` 的读取优先于结构体默认）。老配置要删掉该键或手动改成 8192。
+本仓库的 `config/engine.json` 每次引擎退出都会被重写，而 `tools/Golden.ps1` 每轮跑完会 `git checkout`
+还原它，所以默认值最终只以 `FrameInfo.h` 为准。
+
+**回归**：新增金标 `p7-cloud-sun-occlusion`（`MaxMean 0.10 / MaxOver8 0.1`）。把默认值临时改回
+1024 重编复测 → `FAIL mean 1.9770 > 0.0500`，证明这条用例真的锁住了射程；改回 8192 → `PASS
+mean_diff 1.00 max 1 over8 0.000%`（地形区 ±1 LSB 量化抖动）。
+
+**教训**：共享同一张图的多个消费方，对"覆盖范围/分辨率"的需求可能相差一个数量级。给图加新消费方
+时第一件事是算清楚它需要多大范围，而不是复用现成的映射参数——复用时"能采样到"和"采到的是不是对的
+那个点"是两回事。

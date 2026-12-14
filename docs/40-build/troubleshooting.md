@@ -410,3 +410,24 @@ $frames = @($timing | ForEach-Object { [int]$_.frame } | Sort-Object -Unique)   
 **现象二：同一套参数，手工 `TinyEngine.exe --selftest 40 --screenshot-frame 30` 拍出来 mean 81，金标却 mean 236 且 53% 像素削顶。** 差别在帧号：`Golden.ps1` 的 `Frame` 决定 `--screenshot-frame`，而自动曝光按帧累积收敛（`r.exposure.smooth`），行 25 帧时曝光还没压下来。金标里要么钉死 `Frame`，要么用 `r.exposure.bias` 把亮度按比例压下去（本次 `bias = 0.1`，削顶像素从 53% 降到 0.18%）。
 
 **顺带两条**：①`-Only` 只认**完整**用例名，传 `p7`（前缀）会得到 `cases=0` 却仍然 `RESULT: PASS`，别被它骗；②`Golden.ps1` 的用例数组末尾元素**不能带逗号**（`@(..., }, )` 是 PowerShell 语法错），插入新用例时先给前一条补逗号、让新条目收尾。
+
+### 4.21 太阳高度角低时云挡不住太阳（神光/日盘不衰减）
+
+症状：云层明明在相机和太阳之间，`r.godray.intensity` 调得再高，日盘和光柱的亮度与关闭
+`r.cloud.shadow.occlusion` 时逐像素相同。
+
+原因在"覆盖范围"而不是"开关"：`shaders/godray.frag` / `shaders/sunflare.frag` 判断太阳是否被遮，
+用的是"相机 → 太阳方向射线与云层中线平面的交点"处的云影覆盖度。交点距离 = 云层中线高度差 ÷ tan(太阳仰角)。
+云层中线在头顶 650 m 时，仰角 12° → 2.7 km、3° → 12 km、1° → 37 km。云影图的覆盖边长由
+`cloudShadowWorldSize`（`src/Core/FrameInfo.h`，默认 8192 m，半边长 4096 m）决定，越界就当成没云。
+
+排查顺序：
+
+1. 算交点距离：`horiz = (cloudBaseHeight + cloudThickness * 0.5 - cameraY) / tan(仰角)`，看它是否超过
+   `cloudShadowWorldSize / 2`；
+2. 确认运行时真的不是旧值：`config/engine.json` 里旧的 `engineSettings.clouds.shadowWorldSize`
+   会覆盖结构体默认（决策 209）——删掉该键，或改成 8192；
+3. `r.cloud.shadow.occlusion=true` 且 `r.cloud.shadow.strength` 足够大：默认 0.75 时 drop 约 22–27%，
+   要到"≥30%"需要 1.0；
+4. 探针场景 `tools/scenes/probe/p7-cloud-sun-occlusion.scene.json` + 金标 `p7-cloud-sun-occlusion`
+   已经把这个射程钉死，改小覆盖边长会直接 `FAIL`。
