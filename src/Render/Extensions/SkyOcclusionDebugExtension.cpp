@@ -226,10 +226,10 @@ bool SkyOcclusionDebugExtension::buildGpu(const std::vector<glm::vec3>& triangle
     return true;
 }
 
-void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t frameSlot)
+bool SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t frameSlot)
 {
     if (frameSlot >= kFramesInFlight)
-        return;
+        return false;
     const float bakeStart = nowMillis();
     float collectMs = 0.0f;
     float buildMs = 0.0f;
@@ -241,7 +241,7 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
     // 决策 164 修正：场景源模式下如果场景还没注入，宁可本帧不烘，也不要偷偷退回装配体 ——
     // 那会烘出一份「不是这个场景」的体积，而且体积和体素尺寸都会静默换掉（0.1330 -> 0.2979）。
     if (source >= 1 && scene_ == nullptr)
-        return;
+        return false;
 
     std::vector<glm::vec3> assembly = makeAssembly();
     glm::vec3 boundsMin(-4.0f, -0.5f, -4.0f);
@@ -265,6 +265,12 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
         }
         else
         {
+            // TD #24：跟随模式里收集不到三角形是很正常的一帧（相机暂时在空处），
+            // 此时退回装配体会烘出一份「不是这个场景、也不是这个中心」的体积。
+            // 直接跳过本轮，保留上一份体积。
+            const bool followMode = tiny::cvar::Registry::instance().getBool("r.p7.volumeFollow");
+            if (followMode)
+                return false;
             std::fprintf(stderr, "[p7] scene volume source failed (%s); falling back to assembly\n", sourceError.c_str());
         }
         collectMs = nowMillis() - collectStart;
@@ -286,7 +292,7 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
         if (!cpuOk)
         {
             std::fprintf(stderr, "[p7] visibility volume build failed: %s\n", buildError.c_str());
-            return;
+            return false;
         }
     }
     const std::vector<float>& distanceValues = buildGpuOk ? gpuValues : field.values();
@@ -342,10 +348,10 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
                                    kBakeMaxDistance, 24, visibility);
     integrateMs = nowMillis() - integrateStart;
     if (visibility.empty())
-        return;
+        return false;
 
     if (!uploadVisibilityToDevice(visibility))
-        return;
+        return false;
 
     volumeResolutionValue = kBakeResolution;
     volumeCenter = center;
@@ -360,15 +366,16 @@ void SkyOcclusionDebugExtension::bakeVolume(const glm::vec3& center, uint32_t fr
         minValue = std::fmin(minValue, value);
         maxValue = std::fmax(maxValue, value);
     }
-    std::printf("[p7] visibility volume | slot=%u center=(%.2f, %.2f, %.2f) bboxOrigin=(%.2f, %.2f, %.2f) resolution=%d voxel=%.4f triangles=%d visibility=[%.3f, %.3f] bake=%.2f ms (collect=%.2f build=%.2f integrate=%.2f path=%s gpuBake=%.2f cpuBuild=%.2f)\n",
+    std::printf("[p7] visibility volume | slot=%u bboxOrigin=(%.2f, %.2f, %.2f) center=(%.2f, %.2f, %.2f) resolution=%d voxel=%.4f triangles=%d visibility=[%.3f, %.3f] bake=%.2f ms (collect=%.2f build=%.2f integrate=%.2f path=%s gpuBake=%.2f cpuBuild=%.2f)\n",
         static_cast<unsigned>(frameSlot),
         static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z),
-        static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z),
+        static_cast<double>(center.x), static_cast<double>(center.y), static_cast<double>(center.z),
         volumeResolutionValue, static_cast<double>(voxelSize), static_cast<int32_t>(assembly.size() / 3),
         static_cast<double>(minValue), static_cast<double>(maxValue),
         static_cast<double>(nowMillis() - bakeStart), static_cast<double>(collectMs), static_cast<double>(buildMs), static_cast<double>(integrateMs),
         gpuOk ? (buildGpuOk ? "gpu/gpu" : "gpu/cpu") : (buildGpuOk ? "cpu/gpu" : "cpu/cpu"),
         static_cast<double>(lastGpuBakeMs), static_cast<double>(cpuBuildMs));
+    return true;
 }
 
 void SkyOcclusionDebugExtension::destroyVolumeBuffers()
@@ -467,8 +474,18 @@ void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& c
         return;
 
     const int32_t source = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeSource"));
-    const bool follow = tiny::cvar::Registry::instance().getBool("r.p7.volumeFollow") &&
-                        source >= 1 && scene_ != nullptr;
+    const bool followRequested = tiny::cvar::Registry::instance().getBool("r.p7.volumeFollow") &&
+                                 source >= 1;
+    // TD #24 补：跟随要求场景源，但场景指针要等注入。没有这一步时，注入前的第一帧
+    // 会先按装配体烘一份 (0,0,0) 体积，之后相机再怎么动都换不掉它（探不到几何就跳过）。
+    if (followRequested && scene_ == nullptr)
+        return;
+    const bool follow = followRequested && scene_ != nullptr;
+    // TD #24：跟随模式下启动帧的相机还在原点，探不到几何 → 退回装配体体积并 baked=true，
+    // 之后 desired 恒等于 volumeCenter，drifted 永远为假，「跟随」一次都不会发生。
+    // 宁可等相机就绪，也不要用错中心烘一份假体积。
+    if (follow && glm::length(cameraPosition) < 1e-3f)
+        return;
     const float radius = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.p7.volumeRadius"));
 
     const int32_t interval = static_cast<int32_t>(tiny::cvar::Registry::instance().getInt("r.p7.volumeFollowInterval"));
@@ -481,6 +498,8 @@ void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& c
     // （实测 outside=15452，于是静默退回装配体体积）。改成「眼睛 + 前方 × 半径 × 比例」，
     // 球心落在真正被着色的一片几何上。
     glm::vec3 desired(0.0f);
+    glm::vec3 probeCentroid(0.0f);
+    bool probeOk = false;
     if (follow && scene_ != nullptr)
     {
         // 决策 164 修正二：不要从视图矩阵里解「前向」—— 行/列、yaw 约定、符号各错一次，
@@ -494,12 +513,28 @@ void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& c
         {
             SceneTriangleSoup probe;
             std::string probeError;
-            if (collectSceneTriangles(*scene_, cameraPosition, radius * 1.5f, kProbeTriangles, probe, probeError))
+            // TD #24：探针半径原本是 radius * 1.5（6 m 体积 → 9 m），showcase 那类场景里
+            // 被着色的几何常常在相机前方十几米，探针什么都看不到，就退回原中心 ⇒ 跟随停摆。
+            // 给一个 24 m 的下限，至少能「看见」场景里真正的几何。
+            float probeRadius = glm::max(radius * 1.5f, 24.0f);
+            bool probeFound = collectSceneTriangles(*scene_, cameraPosition, probeRadius,
+                                                    kProbeTriangles, probe, probeError);
+            if (!probeFound)
+            {
+                // 相机退到 30 m 开外看整个场景时，24 m 的探针也可能空手 —— 再放宽到 200 m，
+                // 至少能找到「这个场景里有什么」，否则跟随模式下体积干脆不建，天空遮挡静默失效。
+                probeRadius = glm::max(probeRadius, 200.0f);
+                probeFound = collectSceneTriangles(*scene_, cameraPosition, probeRadius,
+                                                  kProbeTriangles, probe, probeError);
+            }
+            if (probeFound)
             {
                 glm::vec3 mean(0.0f);
                 for (const glm::vec3& vertex : probe.triangles)
                     mean += vertex;
                 mean /= static_cast<float>(probe.triangles.size());
+                probeCentroid = mean;
+                probeOk = true;
                 const glm::vec3 toGeometry = mean - cameraPosition;
                 const float distanceToGeometry = glm::length(toGeometry);
                 if (distanceToGeometry > 1e-4f)
@@ -512,14 +547,18 @@ void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& c
                     desired = cameraPosition;
                 }
             }
-            else if (baked)
+            else
             {
-                desired = volumeCenter;   // 探不到几何（相机在看空处）：别乱搬，保持原中心
+                // TD #24：原来这里是「探不到几何就保持原中心」，但探不到恰恰说明相机已经
+                // 离开那片几何了 —— desired 恒等于 volumeCenter ⇒ drifted 恒假 ⇒ 跟随停摆。
+                // 改成朝相机挪：真的挪到空处，bakeVolume 会因为收不到三角形而跳过本轮，
+                // 体积保持上一份内容，等相机回到有几何的地方再重烘。
+                desired = cameraPosition;
             }
         }
     }
     const bool drifted = follow && baked &&
-                        glm::distance(desired, volumeCenter) > radius * kFollowThreshold;
+                        (!hasAttemptCenter || glm::distance(desired, lastAttemptCenter) > radius * kFollowThreshold);
     const bool throttled = interval > 0 && framesSinceRebake < static_cast<uint32_t>(interval);
     if (!slotEmpty && !(drifted && !throttled))
         return;
@@ -530,8 +569,19 @@ void SkyOcclusionDebugExtension::perFrameUpdate(Scene* scene, const glm::vec3& c
     }
     framesSinceRebake = 0;
     const glm::vec3 center = follow ? desired : glm::vec3(0.0f);
-    bakeVolume(center, frameSlot);
-    if (drifted)
+    // TD #24：先按「相机朝几何挪半个半径」的中心烘；如果那一片收不到三角形
+    // （相机在空中、或几何都在 lead 点之外），退到探到的几何质心再试一次 ——
+    // 否则跟随会在启动帧后就再无可用体积（天空遮挡静默失效）。
+    lastAttemptCenter = center;
+    hasAttemptCenter = true;
+    bool bakedNow = bakeVolume(center, frameSlot);
+    if (!bakedNow && follow && probeOk)
+        bakedNow = bakeVolume(probeCentroid, frameSlot);
+    if (!bakedNow && follow && !probeOk && !baked)
+        std::printf("[p7] follow bake pending | camera=(%.2f, %.2f, %.2f) radius=%.2f reason=no-geometry-nearby\n",
+            static_cast<double>(cameraPosition.x), static_cast<double>(cameraPosition.y),
+            static_cast<double>(cameraPosition.z), static_cast<double>(radius));
+    if (drifted && bakedNow)
         std::printf("[p7] volume recentered | center=(%.2f, %.2f, %.2f) radius=%.2f rebakes=%d\n",
             static_cast<double>(volumeCenter.x), static_cast<double>(volumeCenter.y),
             static_cast<double>(volumeCenter.z), static_cast<double>(radius), recenterCount);
@@ -600,7 +650,12 @@ void SkyOcclusionDebugExtension::createResources(VkExtent2D viewport)
         targets[frame] = renderGraph.createTexture(desc);
     }
 
-    bakeVolume(glm::vec3(0.0f), 0);
+    // TD #24：跟随模式下不要在这里先按装配体烘一份 (0,0,0) —— 那一份一旦烘成就再也换不掉
+    // （探不到几何的那些帧会跳过烘焙），跟随等于永久钉死在原点。
+    const bool followRequested = tiny::cvar::Registry::instance().getBool("r.p7.volumeFollow") &&
+                                 tiny::cvar::Registry::instance().getInt("r.p7.volumeSource") >= 1;
+    if (!followRequested)
+        bakeVolume(glm::vec3(0.0f), 0);
     created = true;
     std::printf("[p7] visibility slice resources created | %ux%u\n", viewport.width, viewport.height);
 }

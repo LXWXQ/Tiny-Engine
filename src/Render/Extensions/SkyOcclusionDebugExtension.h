@@ -68,7 +68,8 @@ public:
 private:
     void createResources(VkExtent2D viewport);
     void destroyResources();
-    void bakeVolume(const glm::vec3& center, uint32_t frameSlot);
+    // TD #24：返回是否真的烘成（收不到三角形时为 false，调用方可以换一个中心重试）。
+    bool bakeVolume(const glm::vec3& center, uint32_t frameSlot);
     bool ensureBakePool();
     bool integrateGpu(const std::vector<float>& values, int32_t resolution, const glm::vec3& origin,
                       float voxelSize, std::vector<float>& visibility);
@@ -122,6 +123,11 @@ private:
     float voxelSize = 0.0f;
     int32_t recenterCount = 0;
     glm::vec3 volumeCenter{ 0.0f };   // 决策 164：体积中心（跟随模式下由几何质心决定）
+    // TD #24：上一次「真正尝试过的中心」。跟随的漂移判断必须和它比，不能只和 volumeCenter 比 ——
+    // 走兜底分支时实际烘在几何质心上，而 desired 仍指向相机前方，两边永远差着一段距离，
+    // 结果每帧都判成「飘走了」：实测 120 帧里 14 次重烘（每次 80~300 ms），全是同一个中心。
+    glm::vec3 lastAttemptCenter{ 0.0f };
+    bool hasAttemptCenter = false;
     uint32_t framesSinceRebake = 0;
 };
 

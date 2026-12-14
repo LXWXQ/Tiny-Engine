@@ -2093,3 +2093,39 @@ TAA 会把这种交替糊成间歇闪烁。改成共用一块之后所有帧槽�
 4×442 KB 降到 442 KB（+442 KB staging）、逐槽口径统一。烘烤侧真正的大头仍是
 SDF 构建（48³ 实测 `build≈78 ms`，`gpuField->values()` 整卷回读一次）与积分回读
 （`integrate≈2~5 ms`），这两项需要"GPU 内直连"才能继续压，留作后续。
+
+### 212. TD #24：让 `r.p7.volumeFollow` 真的跟随（此前一次都不会重烘）（2026-12-14）
+
+**症状**：`--set r.p7.volumeFollow=true --set r.p7.volumeSource=1 --camera-pan 1 --selftest 240`
+在 showcase 上 `volume recentered` **一次都没有**（改前实测 `bakes=1 recentered=0`）。跟随体积实际
+钉死在启动帧那份「装配体」体积上，`p7-volume-follow` 金标因此是空洞的。
+
+**四个叠加的成因**（缺一个都不会「永远不动」）：
+1. `createResources()` 末尾无条件 `bakeVolume(glm::vec3(0.0f), 0)` —— 跟随还没生效就先按装配体
+   烘了一份原点体积。
+2. 启动帧 `cameraPosition` 仍是 `(0,0,0)`，`collectSceneTriangles(scene, (0,0,0), radius*1.5, ...)`
+   探不到几何 → `desired` 退回 `volumeCenter`。
+3. 探针半径是 `radius * 1.5`（6 m 体积 → 9 m），showcase 这类场景被着色的几何常在相机前方十几米，
+   探针长期空手，于是长期走 (2) 的兜底 ⇒ `drifted` 恒假。
+4. `bakeVolume` 在收集不到三角形时静默退回装配体，于是「烘成功但烘的不是这片几何」也不会报错。
+
+**改法**（`src/Render/Extensions/SkyOcclusionDebugExtension.cpp`）：
+- `createResources()`：`r.p7.volumeFollow && r.p7.volumeSource >= 1` 时不烘原点体积。
+- `perFrameUpdate()`：跟随要求场景源但场景未注入时直接返回；相机仍在原点（`|cam| < 1e-3`）时直接返回。
+- 探针半径加下限 `max(radius * 1.5, 24)`，空手再放宽到 200 m，并把探到的几何质心记为 `probeCentroid`。
+- 探不到几何时 `desired = cameraPosition`（原来是钉死 `volumeCenter`）。
+- `bakeVolume` 改回 `bool`：跟随模式下收集不到三角形就 `return false`（不再退回装配体）；
+  调用方先按 lead 中心试，失败再按 `probeCentroid` 试一次。
+- 防抖动：新增 `lastAttemptCenter/hasAttemptCenter`，漂移判断和**上次真正尝试过的中心**比 ——
+  只和 `volumeCenter` 比的话，兜底烘在质心上而 `desired` 指向相机前方，两边永远差一截，
+  实测「120 帧 14 次重烘、每次 80~300 ms、中心完全一样」。
+
+**验证（三条判据）**：
+- 跟随不再钉死：同一场景三个相机 → 中心随相机走
+  （`0,3.6,-14,0,0` → `(9.00, 5.59, 6.00)`；`-18,6,4,0,180` → `(-15.03, 5.64, 4.26)`；
+  `20,10,-30,0,0` 远处机位 → 退到场景质心 `(9.00, 5.59, 6.00)`，不再烘装配体）。
+- 抖动消失：`--camera-pan 20 --selftest 240` → `bakes=1 recentered=0`（改前同一命令 `bakes=2 recentered=1`，
+  中间版本曾 `bakes=15 recentered=14`）。
+- 不回归：关掉跟随时仍按原点烘装配体（`center=(0.00, 0.00, 0.00)`）；`p7-sky-occlusion` /
+  `p7-visibility-x` / `p7-visibility-scene` 逐像素零漂移；`p7-volume-follow` 按新中心重录后 0 漂移；
+  全量 78/78 PASS。
