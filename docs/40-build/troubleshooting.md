@@ -65,6 +65,11 @@ updated: 2026-12-09
 - **修法**：检查 `~FirstApp` 的显式销毁顺序，见
   [resource-lifetime](../10-architecture/resource-lifetime.md) §3。
 - **定位**：`-DTINY_VMA_LEAK_CHECK=ON` 重新构建，日志会打印未释放分配的名字。
+- **第四条来源（2026-12-14，决策 210）**：视图扩展（`viewExtensions`）持有的分配。注册表是
+  `FirstApp` 的**成员**，比 `vulkanDevice` 活得久，`~FirstApp` 的销毁序列里原本没有它 ——
+  现在由 `IViewExtension::shutdown()` + `ExtensionRegistry::shutdown()` 在最前面收尾。
+  另一个陷阱是扩展析构里用 `unique_ptr::release()` 代替释放资源：那样对象不析构，
+  VMA 分配永远不归还，退出时就是这条断言（p7 组 4 条金标一直是 `CAPTURE-FAIL` 的原因）。
 
 ### 3.3 `[Config] config selfTest FAIL: cannot create temp directory`
 

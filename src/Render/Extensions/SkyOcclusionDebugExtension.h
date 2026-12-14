@@ -36,6 +36,8 @@ public:
     const char* name() const override { return "p7-visibility-slice"; }
 
     void init(ExtensionRegistry& registry);
+    // 设备销毁前释放体积缓冲 / 管线 / 描述符池（见 ViewExtension.h 的 shutdown 注释）。
+    void shutdown() override;
     void setupView(ViewInfo& view) override;
 
     bool parameters(std::string& report) const;

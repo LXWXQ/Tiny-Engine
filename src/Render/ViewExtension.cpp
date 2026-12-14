@@ -64,6 +64,12 @@ void ExtensionRegistry::add(std::unique_ptr<IViewExtension> extension)
     sortExtensions();
 }
 
+void ExtensionRegistry::shutdown()
+{
+    for (auto& extension : extensions)
+        extension->shutdown();
+}
+
 void ExtensionRegistry::clear()
 {
     extensions.clear();

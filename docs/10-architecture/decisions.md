@@ -1982,3 +1982,78 @@ P4-6 的 VSM 3×3 固定核），但 VSM 那条是**固定半径**：无论遮�
 **教训**：`--light-stress` 只在 `lightSources.empty()` 时铺灯。showcase / 室内场景自带 5 盏灯，
 压测会**静默不生效**（日志里 `applied=5`），必须先换成无灯场景再量 —— 否则量到的是"抽 1 盏灯打 5 盏灯"
 的假数据，看起来"改动没生效"。
+
+### 210. P7 组 4 条金标为什么一直是 CAPTURE-FAIL：视图扩展的两处收尾泄漏（2026-12-14）
+
+**背景**：`p7-visibility-x` / `p7-sky-occlusion` / `p7-visibility-scene` / `p7-volume-follow`
+四条金标（都跑 `tools\scenes\probe\m141-temporal-accum.scene.json`）自决策 165 起一直是
+`CAPTURE-FAIL exit=1`，被当成"既有问题"绕过。日志其实显示**运行完全成功**
+（`[Diag] screenshot written`、`validation errors=0 warnings=0`、`[SelfTest] 40 frames`），
+断言出现在**销毁阶段**：
+
+```
+Assertion failed: m_pMetadata->IsEmpty() && "Some allocations were not freed before
+destruction of this memory block!", file ...\vk_mem_alloc.h, line 11033
+```
+
+**根因一：`viewExtensions` 根本没进销毁顺序**。`~FirstApp()` 已经显式排好了
+`renderPipeline.clearAll()` → `imguiSystem.reset()` → `vulkanSwapchain.reset()` → 全局 UBO →
+`descriptorManager->cleanup()` → `scene->cleanup()` → `renderGraph.reset()`，
+但扩展注册表是**成员**，它的析构发生在函数体之后、`vulkanDevice` 之后 ——
+扩展持有的 VMA 分配于是在 allocator 销毁之后才去释放。`IViewExtension` 原本也没有
+"设备还活着时放资源"的钩子。
+
+**根因二：`release()` 不是释放**。`SkyOcclusionDebugExtension` 的析构里写的是
+`(void)gpuField.release(); (void)gpuIntegrator.release(); (void)pipeline.release();`
+（决策 170 的补丁，为了不在已销毁的设备上碰 Vulkan）。`release()` 只是把指针丢掉，
+对象不析构，`DistanceFieldGpu` / `SkyOcclusion` 里的 `vmaCreateBuffer` 分配因此**永远不释放**；
+烘烤用的 `bakePool` 命令池也从来没 `vkDestroyCommandPool` 过。
+
+**修法**：
+- `src/Render/ViewExtension.h`：`class IViewExtension` 新增 `virtual void shutdown() {}`（默认空，
+  只给持有 GPU 资源的扩展用）；`ExtensionRegistry` 新增 `void shutdown();`
+- `src/Render/ViewExtension.cpp`：`ExtensionRegistry::shutdown()` 遍历调 `extension->shutdown()`，
+  `clear()` 保持原样（清容器）。
+- `src/Core/Application.cpp`：在 `	renderPipeline.clearAll();` **之前**插入
+  `viewExtensions.shutdown(); viewExtensions.clear();`
+- `SkyOcclusionDebugExtension::shutdown()`：`destroyResources()` 之后 `gpuIntegrator.reset();
+  gpuField.reset(); pipeline.reset();` + `vkDestroyCommandPool(device.getDevice(), bakePool, ...)`
+  —— 对象在这里真正析构，VMA 分配在设备还活着时归还。
+
+**定位过程**（值得复用）：同场景同机位、`--selftest 20`、60 s 超时、只查 stderr 有没有
+`Assertion`：
+
+| 变体 | 参数 | 结果 |
+|---|---|---|
+| `a_base` | `r.p7.skyOcclusion=true` + `volumeSource=1` + `volumeFollow=true` | ASSERT |
+| `b_noskyocc` | 只把 `skyOcclusion` 关掉 | clean |
+| `c_novol` | `skyOcclusion=true` + `volumeSource=0` | ASSERT |
+| `d_plain` | 不加任何 p7 参数 | clean |
+
+→ 泄漏只跟 **`r.p7.skyOcclusion`（光照消费可见度体积）** 这条路径相关，与 `volumeSource` 无关；
+根因一修完后仍然 ASSERT，正是靠这张表把第二处泄漏定到 `gpuField`/`gpuIntegrator` 上。
+
+**验证**：修完 4 条用例全部 PASS，且不再卡死（各 10~12 s 正常退出）：
+
+```
+p7-visibility-x     PASS  mean_diff=0.00  diff_px=0      (0.000%)
+p7-sky-occlusion    PASS  mean_diff=2.95  diff_px=65831  (3.175%)
+p7-visibility-scene PASS  mean_diff=0.00  diff_px=0      (0.000%)
+p7-volume-follow    PASS  mean_diff=6.60  diff_px=38911  (1.876%)
+```
+
+注意：这四条此前从未真正比对过像素（`CAPTURE-FAIL` 直接跳过 diff），所以它们的
+基线一直是"录了但从没校验过"的状态；本次**没有**重录基线，现有基线一次通过。
+
+**教训**：
+1. `unique_ptr::release()` 是放弃所有权，不是释放资源 —— 拿它当"析构时不碰设备"的解法，
+   等于把泄漏换成断言。
+2. 生命周期有"成员比设备活得久"的结构时，必须有显式的 `shutdown()` 钩子，并在
+   `~FirstApp` 的销毁序列里排在最前面。
+3. `Golden.ps1` 没有超时，断言弹框会让进程**看起来卡死**；定位这类问题要用
+   `Start-Process` + `WaitForExit(<ms>)` 自己跑，才能拿到退出码与 stderr。
+4. **附带修掉的假红灯**：`tools/EffectBudgetCheck.ps1` 原来按**均值**聚合逐 Pass 的
+   `--gpu-timing` 读数。`Present` 是双峰的（走后期分流约 0.39 ms / 直接拷贝约 0.075 ms），
+   同一份代码在 0.075~0.168 之间摆动，导致 `PreCommit -Mode Standard` 的 `effect-budget`
+   一步时红时绿（本次连跑两次 FAIL、直接跑一次 PASS）。现在改成**中位数**（典型帧成本），
+   连跑三次稳定 PASS；基线文件按同一口径 `-Update` 重录，数值变化在 0.01 ms 量级。

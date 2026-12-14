@@ -123,6 +123,24 @@ SkyOcclusionDebugExtension::~SkyOcclusionDebugExtension()
     (void)gpuField.release();
 }
 
+void SkyOcclusionDebugExtension::shutdown()
+{
+    // 析构里不能碰 Vulkan（那时 allocator 已经没了），只能在这里放。
+    destroyResources();
+    // 这三个对象的析构会走 vmaDestroyBuffer / vkDestroy*，而析构函数里为了不碰已死的
+    // 设备只能 release()（只丢指针、不删对象）。所以真正的释放点必须在这里 ——
+    // 漏了就是 p7 组 4 条 CAPTURE-FAIL 的第二处泄漏。
+    gpuIntegrator.reset();
+    gpuField.reset();
+    pipeline.reset();
+    if (bakePool != VK_NULL_HANDLE)
+    {
+        // 烘烤用的命令池也从来没被销毁过。
+        vkDestroyCommandPool(device.getDevice(), bakePool, nullptr);
+        bakePool = VK_NULL_HANDLE;
+    }
+}
+
 void SkyOcclusionDebugExtension::init(ExtensionRegistry& registry)
 {
     registry.subscribePostProcess(name(), Stage::BeforePresent,

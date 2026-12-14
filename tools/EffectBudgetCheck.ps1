@@ -4,8 +4,8 @@ G2: per-effect GPU budget table and regression gate.
 
 .DESCRIPTION
 One engine run with --gpu-timing yields the per-frame GPU milliseconds of every pass.
-The script aggregates the mean per pass (frames after -SkipFrames), maps each pass to the
-effects it serves, writes docs/50-validation/effect-budgets.md together with a baseline
+The script aggregates the median per pass (frames after -SkipFrames; median, not mean, because
+some passes are bimodal), maps each pass to the effects it serves, writes docs/50-validation/effect-budgets.md together with a baseline
 json, and (without -Update) fails when a pass is slower than baseline * -Tolerance.
 
 Budget values come from src/Render/EffectRegistry.cpp (budgetMs) and are targets for
@@ -129,9 +129,14 @@ foreach ($name in $passInfo.Keys) {
     if (-not $byPass.ContainsKey($name)) { continue }
     $vals = $byPass[$name]
     if ($vals.Count -eq 0) { continue }
-    $sum = 0.0
-    foreach ($v in $vals) { $sum += $v }
-    $measured[$name] = [math]::Round($sum / $vals.Count, 3)
+    # 中位数而不是均值：Present 这类 Pass 是双峰的（走后期分流 vs 直接拷贝），
+    # 少量重帧就能把均值从 0.075 抬到 0.168，同一份代码时红时绿。中位数 = 典型帧成本。
+    $sorted = [double[]]$vals.ToArray()
+    [Array]::Sort($sorted)
+    $n = $sorted.Count
+    $median = if (($n % 2) -eq 1) { $sorted[[int](($n - 1) / 2)] }
+              else { ($sorted[[int]($n / 2) - 1] + $sorted[[int]($n / 2)]) / 2.0 }
+    $measured[$name] = [math]::Round($median, 3)
 }
 if ($measured.Count -lt 5) {
     Write-Host "[effect-budget] matched only $($measured.Count) known passes"
@@ -142,7 +147,7 @@ if ($Update) {
     $baseline = [ordered]@{}
     foreach ($name in $measured.Keys) { $baseline[$name] = $measured[$name] }
     $json = [ordered]@{
-        note      = "G2 per-pass GPU budget baseline (ms, 1080p / showcase / camera 0,3.6,-14,12,135, mean after frame 30)"
+        note      = "G2 per-pass GPU budget baseline (ms, 1080p / showcase / camera 0,3.6,-14,12,135, median after frame 30)"
         generated = (Get-Date -Format "yyyy-MM-dd HH:mm")
         config    = $Config
         tolerance = $Tolerance

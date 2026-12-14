@@ -87,6 +87,11 @@ public:
     virtual void prePostProcess(RenderGraph& graph, RenderGraphBlackboard& board) { (void)graph; (void)board; }
     virtual void endFrame() {}
 
+    // 设备销毁前的最后机会：放掉自己持有的 VMA 分配 / 管线 / 描述符池。
+    // 扩展由 FirstApp 的 viewExtensions 持有，而那个成员比 vulkanDevice 活得久 ——
+    // 不在设备还活着的时候放掉，VMA 的析构会撞上「Some allocations were not freed」。
+    virtual void shutdown() {}
+
     // 小的先跑（与 UE 的 GetPriority 一致）。
     virtual int priority() const { return 0; }
 };
@@ -119,6 +124,8 @@ public:
     // ---- 扩展生命周期 ----
     void add(std::unique_ptr<IViewExtension> extension);
     void clear();
+    // 先让每个扩展 shutdown()，再清空（顺序反了就等于没放）。
+    void shutdown();
     std::size_t count() const { return extensions.size(); }
     IViewExtension* find(const std::string& name) const;
     std::string listReport() const;

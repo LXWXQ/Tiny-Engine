@@ -5,27 +5,27 @@ type: validation
 scope: 空
 read-when: 怀疑某个效果变慢、或改动 Pass 提交顺序 / 分辨率缩放之后
 size: ~24 行
-updated: 2026-12-11
+updated: 2026-12-14
 ---
 
 # 逐效果 GPU 预算表
 
-> 由 `tools\EffectBudgetCheck.ps1 -Update` 生成（2026-12-11 16:13，Release）。
+> 由 `tools\EffectBudgetCheck.ps1 -Update` 生成（2026-12-14 11:38，Debug）。
 > 预算取自 `src/Render/EffectRegistry.cpp` 的 `budgetMs`：**目标值**，不是硬上限；
 > 门禁比对的是「实测 vs 基线」的 25%，机器差异由基线吸收。
 
 | 效果 | Pass | 预算 ms | 实测 ms | 实测/预算 |
 |---|---|---|---|---|
-| atmosphere, decals | Lighting | 1.80 | 0.430 | 24% |
+| atmosphere, decals | Lighting | 1.80 | 0.456 | 25% |
 | ssao, contact | SSAO | 0.25 | 0.061 | 24% |
-| ssao | SSAOBlur | 0.25 | 0.223 | 89% |
-| ssgi | SSGI | 1.50 | 2.497 | 166% |
-| sun | SunFlare | 0.12 | 0.055 | 46% |
-| taa | TAA | 0.20 | 0.405 | 203% |
+| ssao | SSAOBlur | 0.25 | 0.217 | 87% |
+| ssgi | SSGI | 1.50 | 2.440 | 163% |
+| sun | SunFlare | 0.12 | 0.050 | 42% |
+| taa | TAA | 0.20 | 0.392 | 196% |
 | vignette, lenschroma, lensdirt | Present | 0.60 | 0.076 | 13% |
 | - | PresentTransition | 0.10 | 0.000 | 0% |
-| - | Geometry | 3.00 | 0.406 | 14% |
-| - | Shadow | 2.00 | 0.017 | 1% |
+| - | Geometry | 3.00 | 0.395 | 13% |
+| - | Shadow | 2.00 | 0.016 | 1% |
 | - | Vegetation | 0.80 | 0.001 | 0% |
 | rain, snow, embers, smoke, lightning | Particle | 0.35 | 0.001 | 0% |
 | - | Glass | 0.30 | 0.001 | 0% |

@@ -38,6 +38,8 @@ public:
 
     // 把 BeforePresent 订阅挂到注册表（由 Application 在扩展创建后调用）。
     void init(ExtensionRegistry& registry);
+    // 设备销毁前放掉采样器 / 描述符池 / 管线布局 / 管线本体（决策 210）。
+    void shutdown() override;
 
     const char* name() const override { return "film-grain"; }
 

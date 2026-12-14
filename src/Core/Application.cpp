@@ -1719,6 +1719,12 @@ FirstApp::~FirstApp()
 		std::cout << "[Config] 自检模式：跳过退出自动保存，避免污染用户配置\n";
 
 	// 1) Pass 持有 GPU 资源（各自的 UBO / 采样器 / 管线），必须最先销毁。
+	// 0) 视图扩展持有自己的 VMA 分配（P7 可见度体积等），而 viewExtensions 这个成员
+	//    比 vulkanDevice 活得久 —— 必须先让它们放掉，否则 VMA 析构会抛
+	//    「Some allocations were not freed」（p7 组 4 条 CAPTURE-FAIL 的根因）。
+	viewExtensions.shutdown();
+	viewExtensions.clear();
+
 	renderPipeline.clearAll();
 
 	// 2) 依赖窗口的东西：ImGui 的 GLFW 后端持有窗口指针，

@@ -50,6 +50,13 @@ FilmGrainExtension::~FilmGrainExtension()
     // 那条路径由 insertPass 里的 destroyResources() 负责，那时设备还活着。
 }
 
+void FilmGrainExtension::shutdown()
+{
+    // 析构里只 release() 不释放（那时设备已经没了）；真正的释放点在这里。
+    destroyResources();
+    pipeline.reset();
+}
+
 void FilmGrainExtension::init(ExtensionRegistry& registry)
 {
     registry.subscribePostProcess(name(), Stage::BeforePresent,

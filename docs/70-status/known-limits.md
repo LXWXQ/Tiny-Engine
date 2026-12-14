@@ -171,9 +171,11 @@ updated: 2026-12-09
   FNV-1a，不是密码学哈希。
 - **物理/碰撞**：手写扫掠盒而非刚体引擎；模型只用世界 AABB；角色互不阻挡；玻璃算实心。
 - **整体搬到没有源码树的机器**：shader / 纹理 / glTF / 配置都能靠 `assetpath::resolve()`
-  回溯到新位置（`--print-assets` 可核对三个根），但退出时仍会撞既有的 VMA teardown 断言
-  （`vk_mem_alloc.h:10975 Some allocations were not freed`）。这与路径解析无关，
-  是资源销毁顺序的历史问题；修它要单独一次改动（见 [decisions](../10-architecture/decisions.md) 决策 37）。
+  回溯到新位置（`--print-assets` 可核对三个根）。退出时的 VMA teardown 断言已修掉主要来源：
+  视图扩展（`viewExtensions`）持有的分配过去不在 `~FirstApp` 的销毁序列里，现在由
+  `IViewExtension::shutdown()` 收尾（[decisions](../10-architecture/decisions.md) 决策 210，
+  `p7-visibility-*` 四条金标因此不再 `CAPTURE-FAIL`）。若再撞这条断言，按
+  [troubleshooting](../40-build/troubleshooting.md) §3.2 的四条来源排查。
 
 ## 后处理体积（A4）覆盖范围
 
