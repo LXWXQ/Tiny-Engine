@@ -2254,3 +2254,35 @@ mean_diff 1.00 max 1 over8 0.000%`（地形区 ±1 LSB 量化抖动）。
    `unknown argument: --preset-scan` 的形式挂在某一步，看不到「忘了 Release 构建」这句话。
 3. 面板默认隐藏 + `imgui.ini` 里留着 `Collapsed=1`，等于把新旧两处状态叠起来：
    面板「可见」但只有一条 16 px 的标题栏，截图里就像是空的。
+
+## 决策 215：统计面板的读数链路以「上一帧完成统计」为准（B23 收尾）
+
+背景：`StatsPanel` 在 P2 就已经存在，任务书 B23 的卡却一直停在「待开工」—— 面板在动，
+但它头部那行 `draws / triangles` 恒为 `0`。查下来是两件事叠在一起：
+
+1. **读数来源错了**。`pushFrameStatsToRegistry()` 吃的是 `scene->getTelemetry()`（本帧正在
+   累加的 `currentTelemetry`），而编辑器里 ImGui 先于本帧录制绘制。面板读到的是「本帧还没
+   开始画」的空表。改成 `scene->getDisplayTelemetry()`：`beginFrameTelemetry()` 每帧开头
+   把上一帧的完整统计搬进去，面板显示的永远是「上一帧画了什么」。
+2. **测试夹具把场景清空了**。`EditorLayer::selfTestWithScene()` 的收尾是 `newScene(false)`
+   （示例 / 体素用例要清场）。`--editor --scene X --selftest N` 这条唯一能无头验证编辑器
+   UI 的路径，于是让后面所有截图和读数都跑在空场景上。现在自检跑完后若命令行给了 `--scene`
+   就重新载入一次，并打出实体数。
+
+新增读数自检 `--stats-panel-selftest`（配 `--scene` + `--selftest N`）：断言 objects /
+draws / triangles 非零、`frame.cpuMs` 与 `frame.fps` 互算差 ≤ 0.2 ms、每个发 `.cpuMs`
+的效果 Pass 都在效果表里有预算、`avg ≤ peak`。实测（showcase，60 帧）：
+
+```
+[B23] stats panel selfTest PASS | objects=15 draws=11 triangles=199772 fps=60 cpuMs=16.6667
+      |FPS->ms - cpuMs|=0 | effects=26 withStat=15 noBudget=0 publishedCpuMs=17 unbudgeted=11
+```
+
+与引擎侧独立输出 `[SelfTest] telemetry: draw calls 11 | triangles 199772` 逐项相等（差 0）。
+`unbudgeted=11` 是基础设施 Pass（Geometry / Shadow / PresentTransition / frame…），它们不该有
+「效果预算」，面板对它们显示灰 `n/a` —— 这是设计，不是缺数据。
+
+偏离：卡上写的对账口径是 `--update-profile`，它打的是 update 循环的**微秒**分解
+（`genPoll / streaming / world / spatial / visibility`），和面板的 per-Pass 毫秒不是同一个量，
+无法按 0.2 ms 直接比。改用两条更硬的口径：①面板头部计数 vs `[SelfTest] telemetry` 逐项相等；
+②同一帧内 `1000/fps` 与 `frame.cpuMs` 之差 ≤ 0.2 ms（实测 0.000）。

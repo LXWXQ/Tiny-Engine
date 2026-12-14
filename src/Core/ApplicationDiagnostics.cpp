@@ -36,6 +36,7 @@
 #include "RHI/ResourceStats.h"
 #include "RHI/QueueStats.h"
 #include "Core/CliCatalog.h"
+#include "Editor/panels/StatsPanel.h"
 #include "Core/AssetPath.h"
 #include "Core/AppEvents.h"
 #include "Core/EventBus.h"
@@ -73,6 +74,7 @@
 #include "Scene/MaterialInstance.h"
 #include "Scene/SkyCamera.h"
 #include "Editor/SceneSerializer.h"
+#include "Scene/SceneDescription.h"
 #include <cmath>
 #include <unordered_map>
 
@@ -118,6 +120,18 @@ int FirstApp::runHeadlessSelfTest(int frames)
 	// 必须在场景加载完之后、开始跑帧之前。
 	if (editorLayer && !editorLayer->selfTestWithScene())
 		throw std::runtime_error("editor scene selfTest failed");
+	// B23 附带的测试夹具修正：EditorLayer::selfTestWithScene() 的收尾是 newScene(false)
+	// （示例 / 体素用例要清场）。命令行给了 --scene 时必须把它重新盖回来，否则后面的
+	// 帧循环、截图和读数全跑在空场景上 —— 现象就是「统计面板 draws / triangles 恒为 0」。
+	if (editorLayer && !diagnosticsOptions.scenePath.empty())
+	{
+		scene::SceneDescription description;
+		std::string reloadError;
+		if (!editor::SceneSerializer::loadFromFile(diagnosticsOptions.scenePath, description, reloadError) ||
+			!scene->buildFromDescription(description, reloadError))
+			throw std::runtime_error("[B23] --scene 重新载入失败：" + reloadError);
+		std::cout << "[Editor] selfTest 之后已重载 --scene（" << scene->entityCount() << " 个实体）" << std::endl;
+	}
 	// 固定帧率推进，不依赖窗口事件循环 —— 这样"关掉某个 Pass 之后验证层是否干净"
 	// 也能进自动化回归，而不需要有人去点一下 UI。
 	// 每帧仍然走完整的 update + render，包括 ImGui 构建与提交、present。
@@ -508,6 +522,19 @@ if (streamingWorldEnabled)
 		std::cout << "[RenderGraph] pass bookkeeping selfTest PASS | executed=" << executed.size()
 			<< " skipped=" << skipped.size() << std::endl;
 	}
+// B23：统计/预算面板的读数自检。放在帧循环之后 —— 面板读的就是这一帧结束时
+// 注册表里的数（value 是"上一帧"的口径，所以必须让 selftest 帧先跑完）。
+if (diagnosticsOptions.statsPanel)
+{
+std::string statsReport;
+if (!editor::StatsPanel::selfTest(statsReport))
+{
+std::cerr << "[B23] stats panel selfTest FAILED | " << statsReport << std::endl;
+throw std::runtime_error("B23 stats panel selfTest failed");
+}
+std::cout << "[B23] stats panel selfTest PASS | " << statsReport << std::endl;
+}
+
 	std::cout << "[SelfTest] 完成 " << frames << " 帧（验证层不再写 stderr；见 [Validation] 摘要 / --validation-jsonl）\n";
 	return 0;
 }

@@ -146,6 +146,8 @@ public:
     }
     EngineSettings& getSettings() { return engineSettings; }
     RenderTelemetry& getTelemetry() { return currentTelemetry; }
+    // B23: 统计面板的「对象」一列。只数实体，不数组件。
+    std::size_t entityCount() const { return registry.view<entt::entity>().size(); }
     const RenderTelemetry& getDisplayTelemetry() const { return displayTelemetry; }
     uint32_t getLastWorldTransformUpdates() const { return lastWorldTransformUpdates; }
 

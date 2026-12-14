@@ -111,6 +111,7 @@ const DiagFlagRow kDiagFlags[] = {
     { "--parallel-prepare", &diag::Options::parallelPrepare },
     { "--stats-rendergraph", &diag::Options::statsRenderGraph },
     { "--stats-frame", &diag::Options::statsFrame },
+    { "--stats-panel-selftest", &diag::Options::statsPanel },
     { "--stats-shadow-timing", &diag::Options::statsShadowTiming },
     { "--page-alloc-selftest", &diag::Options::pageAllocSelftest },
     { "--no-pipeline-cache", &diag::Options::noPipelineCache },
@@ -1142,7 +1143,7 @@ bool tableSelfTest(std::string& report)
         check(inUsage(row.name), "诊断布尔表项必须出现在帮助表里");
     }
     check(sizeof(kLocalFlags) / sizeof(kLocalFlags[0]) == 29u, "本地布尔表条目数应为 29");
-    check(sizeof(kDiagFlags) / sizeof(kDiagFlags[0]) == 36u, "诊断布尔表条目数应为 36");
+    check(sizeof(kDiagFlags) / sizeof(kDiagFlags[0]) == 37u, "诊断布尔表条目数应为 37");
     out << "[cli] flags=" << (sizeof(kLocalFlags) / sizeof(kLocalFlags[0]))
         << " diag=" << (sizeof(kDiagFlags) / sizeof(kDiagFlags[0])) << "\n";
     out << "[cli] " << (failures == 0 ? "PASS" : "FAIL") << " | checks=" << checks

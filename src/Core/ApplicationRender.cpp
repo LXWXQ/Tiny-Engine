@@ -103,10 +103,12 @@ using tiny::appdetail::kViewportSettleFrames;
 namespace
 {
 
-    void pushFrameStatsToRegistry(const RenderTelemetry& telemetry, float dt)
+    void pushFrameStatsToRegistry(const RenderTelemetry& telemetry, float dt, std::size_t objects)
     {
         tiny::stats::Registry& registry = tiny::stats::Registry::instance();
 
+        // B23: 数一下场景里有多少实体 —— 面板「对象」一列的唯一来源。
+        registry.observe("scene.objects", "场景", "count", static_cast<double>(objects), tiny::stats::Kind::Counter);
         registry.observe("draw.calls", "提交", "count", static_cast<double>(telemetry.drawCalls), tiny::stats::Kind::Counter);
         registry.observe("draw.triangles", "提交", "count", static_cast<double>(telemetry.triangles), tiny::stats::Kind::Counter);
         registry.observe("draw.vertices", "提交", "count", static_cast<double>(telemetry.vertices), tiny::stats::Kind::Counter);
@@ -1193,7 +1195,10 @@ renderer->endFrame(crossQueue.computeToGraphics, crossQueue.graphicsToCompute, r
 		hasPreviousViewProjection = true;
 
 		// P8-2：命令都提交完了，telemetry / framestats 的本帧计数才算齐。
-		pushFrameStatsToRegistry(scene->getTelemetry(), dt);
+		// B23: 发上一帧的完成统计（displayTelemetry），不是正在录制的 currentTelemetry。
+    // 编辑器里 UI 先于本帧录制绘制，读 currentTelemetry 永远是 0；
+    // 而 displayTelemetry 在 beginFrameTelemetry() 里已经被整帧写满。
+    pushFrameStatsToRegistry(scene->getDisplayTelemetry(), dt, scene->entityCount());
 		if (screenshotCapture.hasPendingCopy())
 		{
 			vkDeviceWaitIdle(vulkanDevice->getDevice());

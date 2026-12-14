@@ -64,6 +64,7 @@ $engineSteps = @(
     (New-Step -Name "assets" -File $exe -Arguments @("--dump-assets-selftest") -Description "asset favorites + grid layout (R4 B22)"),
 (New-Step -Name "thumbnails" -File $exe -Arguments @("--thumbnail-selftest") -Description "asset thumbnail cache: key sensitivity / letterbox / silhouette / per-frame cost (R4 B22)"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
+(New-Step -Name "stats-panel" -File $exe -Arguments @("--scene", "tools\scenes\showcase\showcase.scene.json", "--selftest", "20", "--stats-panel-selftest", "--hidden") -Description "stats panel readout: objects/draws/triangles + per-pass rows vs registry (B23)"),
     (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),
     (New-Step -Name "distfield" -File $exe -Arguments @("--distance-field-selftest") -Description "distance-field bake + sample (decision 156)"),
     (New-Step -Name "cli-parser" -File $exe -Arguments @("--cli-parser-selftest") -Description "CLI table-driven parse + help table parity (decision 152)"),

@@ -106,7 +106,9 @@ updated: 2026-12-09
 | 金标用例 | B20（读注册表的预算字段） |
 | 依赖 | 无 |
 | 预估 | 2 人日 |
-| 状态 | 待开工 |
+| 读数 | `--scene tools/scenes/showcase/showcase.scene.json --selftest 40 --stats-panel-selftest` → `objects=15 draws=11 triangles=199772 fps=60 cpuMs=16.6667 |FPS->ms-cpuMs|=0 effects=26 withStat=15 noBudget=0`；引擎侧 `[SelfTest] telemetry: draw calls 11 \| triangles 199772` 逐项相等 |
+| 偏离 | 卡上的 `--update-profile` 打的是 update 循环微秒分解，与面板 per-Pass 毫秒不同量，无法直接按 0.2 ms 对账 → 改为 ①计数 vs `[SelfTest] telemetry` 逐项相等 ②`1000/fps` vs `frame.cpuMs` 差 ≤ 0.2 ms（实测 0.000） |
+| 状态 | ✅ 2026-12-14（决策 215） |
 
 #### B21 预设库资产
 
@@ -690,7 +692,7 @@ updated: 2026-12-09
 |---|---|---|---|---|
 | B19 | W0 | ✅ | 决策 172 | `EffectPanelBase.h` |
 | B20 | W0 | ✅ | 决策 172 | `EffectRegistry` + `-AutoEffectCases` |
-| B23 | W0 | ✅ | 决策 173 | `StatsPanel` + `<Pass>.cpuMs` |
+| B23 | W0 | ✅ | 决策 173 / 215 | `StatsPanel` + `<Pass>.cpuMs`；读数链路改 `displayTelemetry` + `--stats-panel-selftest` |
 | B21 | W0 | ✅ | 决策 175 / 214 | `config/presets/scene-*.json`（7 条）+ `PresetPanel` + `--preset-scan` / `--preset-apply-check` |
 | A17 | W1 | ✅ | 决策 183 | TAA 之后在 Present 做（`PresentPush` 116→128 B、`DofCoc/DofScene` 32 点 Vogel 盘、`r.dof.*`） |
 | A18 | W1 | ✅ | 决策 176/177 | `GodRayPass` + `shaders/godray.frag`（`r.godray.*`） |

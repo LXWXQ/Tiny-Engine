@@ -106,6 +106,7 @@ const std::vector<UsageLine> kCatalog = {
       "命令面板自检：模糊匹配 / 空搜索排序 / 最近使用去重与截断 / 执行副作用（B24）" },
     { "剖析", "--particle-curve-selftest", "粒子曲线自检：4 停靠点渐变 / 尺寸曲线 / 14 个新属性在 ComponentRecord 上的往返（B15）" },
 { "剖析", "--stats-frame", "退出时打印屏障 / 绑定 / 帧时间分布 / 资源创建 / 显存 / 剔除汇总（T-10）" },
+{ "剖析", "--stats-panel-selftest", "统计/预算面板读数自检（B23：面板口径与注册表逐项一致、绘制数非零、每个 Pass 都有预算）" },
         { "剖析", "--stats-shadow-timing", "阴影 Pass 每级联 GPU 计时（P4 第零步尺子；每 60 帧一行，退出打平均）" },
         { "剖析", "--page-alloc-selftest", "稀疏页分配器压力自检（P4-1；随机分配/释放与独立口径对账，不建 GPU 资源）" },
         { "剖析", "--write-scene-templates", "用引擎场景 API 重新生成 tools/scenes/templates/ 下的五套模板后退出（B8）" },

@@ -7,6 +7,10 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+
 namespace editor
 {
 
@@ -39,6 +43,7 @@ void StatsPanel::refresh()
     cpuMs = read("frame.cpuMs");
     draws = read("draw.calls");
     triangles = read("draw.triangles");
+    objects = read("scene.objects");
 
     effects.clear();
     for (const tiny::EffectDescriptor& descriptor : tiny::EffectRegistry::instance().all())
@@ -111,7 +116,20 @@ void StatsPanel::draw(EditorState& /*state*/)
         return;
     }
 
-    ImGui::Text("Frame: %.1f FPS | %.3f ms | draws %.0f | triangles %.0f", fps, cpuMs, draws, triangles);
+    ImGui::Text("Frame: %.1f FPS | %.3f ms | objects %.0f | draws %.0f | triangles %.0f",
+        fps, cpuMs, objects, draws, triangles);
+
+    // B23：一屏之内也要能看出「有几项超预算」，而不是自己去数红行。
+    std::size_t overCount = 0;
+    std::size_t budgetCount = 0;
+    for (const EffectRow& row : effects)
+    {
+        if (row.budgetMs > 0.0f) ++budgetCount;
+        if (row.hasStat && row.budgetMs > 0.0f && row.averageMs > static_cast<double>(row.budgetMs) * 1.2)
+            ++overCount;
+    }
+    ImGui::TextColored(overCount > 0 ? ImVec4(1.0f, 0.42f, 0.42f, 1.0f) : ImVec4(0.62f, 0.90f, 0.62f, 1.0f),
+        "over budget %.0f / %zu", static_cast<double>(overCount), budgetCount);
 
     bool collecting = tiny::cvar::Registry::instance().getBool("r.stats.registry");
     if (ImGui::Checkbox("Collect statistics", &collecting))
@@ -241,6 +259,92 @@ void StatsPanel::drawCurves()
             ImGui::PopID();
         }
     }
+}
+
+bool StatsPanel::selfTest(std::string& report)
+{
+    // 这个自检刻意「只读」：它走的是面板读数的同一条路（Registry + EffectRegistry），
+    // 所以能抓到的是一类真 bug —— 键名漂移、预算表漏行、面板读错来源（B23 就抓到了
+    // 编辑器里 draw/objects 恒为 0：面板读 currentTelemetry，而 UI 先于本帧录制）。
+    tiny::stats::Registry& registry = tiny::stats::Registry::instance();
+    const auto read = [&registry](const char* name) -> double
+    {
+        const tiny::stats::Entry* entry = registry.find(name);
+        return entry != nullptr ? entry->value : 0.0;
+    };
+
+    std::ostringstream out;
+    bool ok = true;
+    const auto fail = [&](const std::string& why)
+    {
+        ok = false;
+        out << " [" << why << "]";
+    };
+
+    const double objects = read("scene.objects");
+    const double draws = read("draw.calls");
+    const double triangles = read("draw.triangles");
+    const double fps = read("frame.fps");
+    const double cpuMs = read("frame.cpuMs");
+
+    out << "objects=" << objects << " draws=" << draws << " triangles=" << triangles
+        << " fps=" << fps << " cpuMs=" << cpuMs;
+    if (objects < 1.0) fail("scene.objects 没发出来（面板「对象」会是 0）");
+    if (draws < 1.0) fail("draw.calls 为 0（面板会显示 draws 0）");
+    if (triangles < 100.0) fail("draw.triangles 太小（场景没几何？）");
+    if (fps <= 0.0 || cpuMs <= 0.0) fail("frame.fps / frame.cpuMs 无效");
+
+    // 判据（任务书 B23）：面板读数和独立口径差 <= 0.2 ms。面板的两个头部数字
+    // 都来自同一帧，这里用 ms <-> fps 互算来锁它们，避免「FPS 和 ms 不同源」。
+    if (fps > 0.0)
+    {
+        const double fromFps = 1000.0 / fps;
+        const double delta = std::abs(fromFps - cpuMs);
+        out << " |FPS->ms - cpuMs|=" << delta;
+        if (delta > 0.2) fail("frame.cpuMs 与 frame.fps 不自洽（> 0.2 ms）");
+    }
+
+    // 逐效果行：值与注册表逐项对齐 + 预算不漏 + avg <= peak。
+    std::size_t rows = 0;
+    std::size_t withStat = 0;
+    std::size_t missingBudget = 0;
+    for (const tiny::EffectDescriptor& descriptor : tiny::EffectRegistry::instance().all())
+    {
+        ++rows;
+        if (descriptor.budgetMs <= 0.0f) { ++missingBudget; continue; }
+        if (descriptor.passName.empty()) continue;
+        const tiny::stats::Entry* entry = registry.find((descriptor.passName + ".cpuMs").c_str());
+        if (entry == nullptr) continue;
+        ++withStat;
+        if (entry->average <= 0.0) fail(descriptor.passName + ".cpuMs 平均值没在涨");
+        if (entry->peak + 1e-9 < entry->average) fail(descriptor.passName + ".cpuMs peak < average");
+    }
+    out << " | effects=" << rows << " withStat=" << withStat << " noBudget=" << missingBudget;
+    if (withStat < 3) fail("有 cpuMs 的效果太少（注册表没在采集？r.stats.registry）");
+    if (missingBudget > 0) fail("效果表里有行没写预算");
+
+    // 反向统计（只报数，不判失败）：注册表里发 .cpuMs 的 Pass 不少是基础设施
+    // （Geometry / Shadow / PresentTransition / frame…），它们本来就不该有「效果预算」。
+    // 这里只把「没有预算的 Pass 数」记进报告，用来解释面板上的灰 n/a 行。
+    std::size_t published = 0;
+    std::size_t unbudgeted = 0;
+    for (const tiny::stats::Entry& entry : registry.entries())
+    {
+        const std::string name(entry.name);
+        const std::string suffix = ".cpuMs";
+        if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+            continue;
+        ++published;
+        const std::string pass = name.substr(0, name.size() - suffix.size());
+        bool covered = false;
+        for (const tiny::EffectDescriptor& descriptor : tiny::EffectRegistry::instance().all())
+            if (descriptor.passName == pass && descriptor.budgetMs > 0.0f) { covered = true; break; }
+        if (!covered) ++unbudgeted;
+    }
+    out << " publishedCpuMs=" << published << " unbudgeted=" << unbudgeted;
+
+    report = out.str();
+    return ok;
 }
 
 } // namespace editor

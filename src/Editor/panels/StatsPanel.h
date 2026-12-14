@@ -27,6 +27,9 @@ public:
     StatsPanel();
 
     const char* name() const override { return "Stats"; }
+    // B23：无 ImGui 的读数自检（喂给 --stats-panel-selftest）。只读注册表与效果表，
+    // 所以能直接跑在无头自检路径里 —— 面板本身不需要被构造。
+    static bool selfTest(std::string& report);
     void draw(EditorState& state) override;
 
 private:
@@ -64,6 +67,7 @@ private:
     double cpuMs = 0.0;
     double draws = 0.0;
     double triangles = 0.0;
+    double objects = 0.0;
 };
 
 } // namespace editor

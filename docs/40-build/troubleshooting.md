@@ -431,3 +431,21 @@ $frames = @($timing | ForEach-Object { [int]$_.frame } | Sort-Object -Unique)   
    要到"≥30%"需要 1.0；
 4. 探针场景 `tools/scenes/probe/p7-cloud-sun-occlusion.scene.json` + 金标 `p7-cloud-sun-occlusion`
    已经把这个射程钉死，改小覆盖边长会直接 `FAIL`。
+
+## 4.22 统计面板的 draws / triangles 一直是 0（编辑器里）
+
+症状：`--editor --scene tools/scenes/showcase/showcase.scene.json --selftest 60` 跑完，右侧
+Stats 面板显示 `objects 2 | draws 0 | triangles 0`，但引擎侧 `--selftest` 打的是
+`draw calls 11 | triangles 199772`；视口中央还挂着「场景是空的」提示卡。
+
+两个独立原因，任一都会造成这个现象：
+
+1. 面板读的是 `scene->getTelemetry()`（本帧正在累加的 `currentTelemetry`）。编辑器里 UI 先画、
+   录制后跑，所以永远读到空表。看 `Scene::beginFrameTelemetry()`：它把上一帧搬进
+   `displayTelemetry` 再清空 `currentTelemetry`。修法是发 `displayTelemetry`。
+2. `EditorLayer::selfTestWithScene()` 结尾 `newScene(false)` 把场景清了。用 `--scene` 起编辑器
+   自检时，场景在跑帧之前就已经被清空 —— 面板读到的 0 是「真的空场景」。修法：自检之后重载
+   `--scene`。
+
+怎么快速区分：看 `[SelfTest] telemetry:` 那行。它读 `currentTelemetry`，如果它也是 0，就是
+原因 2（场景真没了）；如果它有数、面板是 0，就是原因 1（读数来源错）。

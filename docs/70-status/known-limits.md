@@ -306,3 +306,14 @@ updated: 2026-12-09
 - **B15 粒子曲线**：渐变与尺寸曲线各只有 4 个定长停靠点（没有 N 点曲线编辑器），
   只覆盖颜色与尺寸，不影响速度/旋转；预设按 B21 的组件记录整条存取，
   因此粒子的 `texture` 属性也会一起写进预设 JSON。
+
+## 统计面板（B23）覆盖范围
+
+- 「对象」= 场景实体数（`Scene::entityCount()`），不是可见对象数 —— 被视锥剔除的实体照样计数，
+  要和 `draw.calls` 一起读才有意义。
+- per-Pass 那一列只覆盖**发 `.cpuMs` 的 Pass**。基础设施 Pass（Geometry / Shadow /
+  TerrainGpuSelection / SSAOBlur / Glass / Particle / PresentTransition / frame）没有效果预算，
+  面板显示灰 `n/a`；`over budget N / M` 的 M 只数有效果条目的行。
+- `avg ms` 是注册表的跨帧 EMA（α = 1/8），`peak ms` 是自 `reset()` 起最大值；两者都不代表
+  「最后一帧」。要看单帧请用 `--gpu-timing-csv`。
+- 编辑器里面板显示的是**上一帧**的完成统计（`displayTelemetry`），比视口落后一帧，这是有意为之。
