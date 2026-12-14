@@ -502,6 +502,13 @@ void FirstApp::registerEngineCVars()
 		"P7-3 接触硬化软阴影开关（0 关 1 开，默认关）");
 	registry.registerFloat("r.shadow.contactRadius", 24.0f, 1.0f, 48.0f,
 		"P7-3 接触硬化最大半影（纹素，也是 blocker 搜索半径）");
+	// P7-5：随机灯采样 + 时域重用。默认关 —— 开了会改光照噪声特性，金标要整批重基线。
+	registry.registerFloat("r.light.stochastic", 0.0f, 0.0f, 1.0f,
+		"P7-5 逐像素随机灯采样开关（0 关 1 开，默认关）");
+	registry.registerFloat("r.light.samples", 8.0f, 1.0f, 64.0f,
+		"P7-5 每像素抽几盏灯（配合 r.light.threshold）");
+	registry.registerFloat("r.light.threshold", 256.0f, 0.0f, 4096.0f,
+		"P7-5 触发阈值：簇内灯数超过它才采样（默认 256）");
 	registry.registerFloat("r.cloud.shadow.strength", -1.0, -1.0, 1.0,
 		"A27: 云影强度覆盖，-1 = 用场景/配置里的值");
 	registry.registerFloat("r.cloud.shadow.extinction", -1.0, -1.0, 4.0,

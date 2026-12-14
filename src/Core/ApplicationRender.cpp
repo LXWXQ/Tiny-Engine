@@ -890,6 +890,14 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			ubo.shadowFilterParams.w =
 			    static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.shadow.contactRadius"));
 
+			// P7-5：随机灯采样。阈值默认 256（计划要求「灯数 > 256 才启用」）；
+			// w 用帧序号做逐帧抖动种子，TAA 打开时时域累积把它平均掉。
+			ubo.stochasticLightParams = glm::vec4(
+			    tiny::cvar::Registry::instance().getFloat("r.light.stochastic") > 0.5f ? 1.0f : 0.0f,
+			    static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.light.samples")),
+			    static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.light.threshold")),
+			    static_cast<float>(++stochasticLightFrame % 64));
+
 			// P4-6：虚拟阴影图。只有建了图集、开关打开、且阴影本身没关时才把三级
 			// clipmap 搬进 UBO；否则 vsmParams.x = 0，着色器整条走 CSM（--no-vsm）。
 			const bool vsmActive = virtualShadowMap && virtualShadowMap->isAllocated()

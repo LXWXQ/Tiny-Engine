@@ -80,6 +80,11 @@ struct GlobalUbo
 	// 保持旧行为), y = Henyey-Greenstein 各向异性 g（0 = 各向同性）, z = 高度参考面
 	// （世界 y = 0，米，暂不暴露）, w 保留。接在 UBO 尾部，不动已有偏移。
 	alignas(16) glm::vec4 fogParams2{ 0.f, 0.f, 0.f, 0.f };
+
+	// P7-5：逐像素随机灯采样。x = 是否启用（0 = 遍历簇内全部灯）, y = 每像素抽几盏,
+	// z = 触发阈值（灯数超过它才采样，计划要求 256）, w = 帧序号（逐帧抖动，供 TAA 时域累积）。
+	// 接在 UBO 尾部：不动已有偏移，四个旧着色器只声明到自己需要的最后一个成员。
+	alignas(16) glm::vec4 stochasticLightParams{ 0.f, 8.f, 256.f, 0.f };
 };
 
 // ---------------------------------------------------------------------------
@@ -116,9 +121,11 @@ static_assert(offsetof(GlobalUbo, vsmParams) == 208 + 7 * sizeof(glm::mat4) + 9 
 	"GlobalUbo.vsmParams offset mismatch");
 static_assert(offsetof(GlobalUbo, debugFlags) == 208 + 7 * sizeof(glm::mat4) + 10 * sizeof(glm::vec4),
 	"GlobalUbo.debugFlags offset mismatch");
+static_assert(offsetof(GlobalUbo, stochasticLightParams) == 208 + 7 * sizeof(glm::mat4) + 12 * sizeof(glm::vec4),
+	"GlobalUbo.stochasticLightParams offset mismatch");
 static_assert(offsetof(GlobalUbo, fogParams2) == 208 + 7 * sizeof(glm::mat4) + 11 * sizeof(glm::vec4),
 	"GlobalUbo.fogParams2 offset mismatch");
-static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 12 * sizeof(glm::vec4),
+static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 13 * sizeof(glm::vec4),
 	"GlobalUbo size mismatch");
 
 struct SimplePushConstantData

@@ -35,6 +35,8 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
     vec4 debugFlags;     // B1：x > 0.5 = Unlit（只输出 albedo）
     // A5：x = 高度衰减(1/m), y = HG 各向异性 g, z = 高度参考面(世界 y), w 保留
     vec4 fogParams2;
+// P7-5 随机灯采样：x = 启用, y = 每像素抽几盏, z = 阈值, w = 帧序号
+vec4 stochasticLightParams;
 } ubo;
 
 // P2-6：灯数据从 UBO 搬进 storage buffer —— UBO 只剩 numLights，
@@ -782,20 +784,49 @@ void main() {
 
     // TM-13 / P2-6：两条路径共用同一个 CalcPointLight，只是灯来源不同 ——
     // 聚簇路径读簇内灯表（binding 18），逐灯路径读全量灯表（binding 19）。
+    // P7-5：灯数超过阈值时逐像素随机抽 M 盏、按 count/M 做能量补偿（无偏）；灯数没过阈值
+    // 时 M = count，和以前逐灯遍历完全一致。抖动用「随机起点 + 固定步长」而非纯随机，
+    // 同一簇内相邻像素抽到的灯集合相近，噪声比独立随机低（也更容易被 TAA 累积）。
+    const uint jitterSeed = uint(gl_FragCoord.x) * 1973u + uint(gl_FragCoord.y) * 9277u
+        + uint(ubo.stochasticLightParams.w) * 26699u;
+    const uint sampleLimit = uint(max(ubo.stochasticLightParams.y, 1.0));
+    const float lightThreshold = max(ubo.stochasticLightParams.z, 0.0);
+    // 门槛按「全场灯数」算而不是簇内灯数：簇内列表被 ClusteredLighting::kMaxLightsPerCluster
+    // 截断在 256，用簇内数量当门槛永远打不开（600 盏灯铺稀疏时每簇只有个位数）。
+    const bool stochasticOn =
+        ubo.stochasticLightParams.x > 0.5 && float(ubo.numLights) > lightThreshold;
+
     if (ubo.clusterParams.x > 0.5)
     {
         const uint cluster = ComputeClusterIndex(gl_FragCoord.xy, viewDepth);
         const uvec2 range = clusterRanges[cluster];
-        for (uint i = 0u; i < range.y; ++i)
+        uint picked = range.y;
+        if (stochasticOn && float(range.y) > lightThreshold)
+            picked = min(sampleLimit, range.y);
+        const float energy = picked > 0u ? float(range.y) / float(picked) : 0.0;
+        const uint stride = picked > 0u ? max(1u, range.y / picked) : 1u;
+        const uint rot = picked < range.y ? jitterSeed % range.y : 0u;
+        for (uint i = 0u; i < picked; ++i)
         {
-            const uint lightIndex = clusterIndices[range.x + i];
-            Lo += CalcPointLight(clusterLights[lightIndex], N, fragPosWorld, V, albedo, roughness, metallic, F0);
+            const uint slot = picked < range.y ? (rot + i * stride) % range.y : i;
+            const uint lightIndex = clusterIndices[range.x + slot];
+            Lo += energy * CalcPointLight(clusterLights[lightIndex], N, fragPosWorld, V, albedo, roughness, metallic, F0);
         }
     }
     else
     {
-        for (int i = 0; i < ubo.numLights; i++)
-            Lo += CalcPointLight(lights[i], N, fragPosWorld, V, albedo, roughness, metallic, F0);
+        const uint count = uint(max(ubo.numLights, 0));
+        uint picked = count;
+        if (stochasticOn && float(count) > lightThreshold)
+            picked = min(sampleLimit, count);
+        const float energy = picked > 0u ? float(count) / float(picked) : 0.0;
+        const uint stride = picked > 0u ? max(1u, count / picked) : 1u;
+        const uint rot = picked < count ? jitterSeed % count : 0u;
+        for (uint i = 0u; i < picked; ++i)
+        {
+            const uint slot = picked < count ? (rot + i * stride) % count : i;
+            Lo += energy * CalcPointLight(lights[slot], N, fragPosWorld, V, albedo, roughness, metallic, F0);
+        }
     }
 
     // ---------------- IBL（split-sum 近似）----------------

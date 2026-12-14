@@ -289,6 +289,9 @@ private:
 	std::chrono::high_resolution_clock::time_point currentTime;
 	std::chrono::high_resolution_clock::time_point lastPerfLog;
 	uint32_t framesSincePerfLog = 0;
+	// P7-5：随机灯采样的抖动种子。按渲染帧单调递增，取模 64 交给 TAA 时域累积；
+	// 用成员而不是时钟，保证同帧号的可复现性（金标与 A/B 对比都要它）。
+	uint64_t stochasticLightFrame = 0;
 	// P5-2 验收开关：TAAPass 在 initAll() 里创建，这里只记下来、创建后转发。
 	bool taaMatrixReprojection = false;
 	bool velocityProbe = false;

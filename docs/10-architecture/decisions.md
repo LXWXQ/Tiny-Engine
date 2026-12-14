@@ -1946,3 +1946,39 @@ P4-6 的 VSM 3×3 固定核），但 VSM 那条是**固定半径**：无论遮�
 
 **教训**：VSM 的纹素尺寸决定"半影换纹素"这条链的灵敏度。第 0 级 1.17 mm、第 3 级 15 cm，同一份公式
 在四级上的表现差两个数量级 —— 所以 0.15 这种换算率必须写成常量并在自检里钉住，不能靠"看起来差不多"。
+
+### 209. P7-5：逐像素随机灯采样 + 时域重用（2026-12-14）
+
+**问题**：P2-6 把灯数上限从 100 提到 1024 之后，`lighting.frag` 的灯循环变成真正的瓶颈 —— 每帧
+每像素要把簇内（或全场）灯全部算一遍，600 盏灯的 Debug 构建下实测 **41.9 ms/帧**。
+
+**方案**：灯数超过阈值时，逐像素只算 M 盏，按 `count/M` 做能量补偿（估计无偏）。抽法不是纯随机，
+而是**随机起点 + 固定步长**的分层抽样：同一簇内相邻像素抽到的灯集合相近，噪声比独立随机低，
+也更容易被时域累积吃掉。
+
+**落点**：
+- `shaders/lighting.frag`：两条灯循环（聚簇走 `clusterIndices`、逐灯走 `lights[]`）都改成"取 count →
+  算 picked → 能量补偿累加"。
+- `src/Core/FrameInfo.h`：UBO 尾部新增 `stochasticLightParams`（x = 启用、y = 每像素抽几盏、
+  z = 阈值、w = 帧序号），13 个 vec4 的 `sizeof` 断言同步更新。
+- `src/Core/ApplicationCVars.cpp`：`r.light.stochastic`（默认 0）、`r.light.samples`（默认 8，1~64）、
+  `r.light.threshold`（默认 256）。三个都用 float —— bool 型 CVar 走不了 `--set`（A25 的教训）。
+- `src/Core/ApplicationRender.cpp`：写 UBO；抖动种子用 `FirstApp::stochasticLightFrame`（成员，按渲染帧
+  递增后取模 64），不用时钟 —— 同帧号可复现，金标和 A/B 才能对齐。
+
+**关键发现（门槛写错了一次）**：第一版门槛是"簇内灯数 > 256"，实测 600 盏灯完全没有效果 —— 因为
+`ClusteredLighting::kMaxLightsPerCluster = 256`，簇内列表本就被截断在 256，那个条件永远是假。门槛改成
+**全场灯数**（`ubo.numLights > threshold`）后才打开，这也符合计划里"灯数 > 256 才启用"的原意。
+
+**读数**（`tools/scenes/templates/terrain.scene.json` + `--light-stress 600 --light-stress-radius 25`，
+机位 `0,20,60,12,180`，Debug 构建）：
+- 帧时间：500 帧 **20.96 s → 13.00 s**（41.9 → 26.0 ms/帧，**-38%**，约 15.9 ms/帧）。
+- 画面（第 200 帧，与"全遍历"基线比）：`samples=8` → `mean|d| 0.118 / 最大 6.0 / >4 的像素 117（0.01%）`；
+  `samples=1` → `0.129 / max 32`；`samples=64` → `0.091 / max 4.7`。误差随抽样数单调下降。
+- 时域重用：同样 `samples=1`，**TAA 开 `mean|d| 0.129`、TAA 关 0.276** —— 历史累积把误差减半，
+  这是"时域重用"这一半的直接证据。
+- 默认关：`r.light.stochastic = 0`，`Golden.ps1 -Diff` 78 条全部 PASS，零重录。
+
+**教训**：`--light-stress` 只在 `lightSources.empty()` 时铺灯。showcase / 室内场景自带 5 盏灯，
+压测会**静默不生效**（日志里 `applied=5`），必须先换成无灯场景再量 —— 否则量到的是"抽 1 盏灯打 5 盏灯"
+的假数据，看起来"改动没生效"。
