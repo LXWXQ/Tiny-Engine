@@ -96,6 +96,10 @@ layout(push_constant) uniform LightingExtrasPush
     vec4 nprParams;
 } extras;
 
+// P7-3：接触硬化软阴影的采样核（变半径 PCF + 页内 blocker 搜索）。
+#extension GL_GOOGLE_include_directive : require
+#include "shadow_sample.glsl"
+
 // A27：云影覆盖度图（俯视，512^2，R8 存透射率）。由 CloudShadowPass 每帧画一次。
 layout(set = 1, binding = 1) uniform sampler2D cloudShadowTex;
 
@@ -533,6 +537,13 @@ float SampleVirtualShadow(vec3 fragPosWorld, vec3 N, float NdotL) {
                                              ubo.vsmMatrices[level][2][2])), 1e-9);
     float worldBias = max(texelWorld * 1.5, texelWorld * 4.0 * (1.0 - NdotL));
     float depthRef = compare - worldBias / max(depthRange, 1e-3);
+
+    // P7-3 接触硬化：z 位开关打开后走变半径核；默认关，保持原来的 3x3 固定核。
+    const float chSeed = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    if (ubo.shadowFilterParams.z > 0.5) {
+        return ContactHardeningShadow(vsmDepthAtlas, atlasUV, texel, pageMin, pageMax, depthRef,
+                                      depthRange, texelWorld, max(ubo.shadowFilterParams.w, 1.0), chSeed);
+    }
 
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {

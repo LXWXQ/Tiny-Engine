@@ -329,6 +329,11 @@ file(MAKE_DIRECTORY ${OUTPUT_SHADER_DIR})
 target_include_directories(tiny_core PUBLIC "${OUTPUT_SHADER_DIR}")
 
 file(GLOB SHADER_FILES CONFIGURE_DEPENDS "${SHADER_DIR}/*.vert" "${SHADER_DIR}/*.frag" "${SHADER_DIR}/*.comp")
+
+# P7-3：`#include` 进来的 `.glsl` 片段不会被上面那条 glob 匹配到，改它们不会触发任何重编，
+# 跑出来的还是旧逻辑（改片段后画面不动，最容易误判成"改动没生效"）。把片段的修改时间也算进
+# 每条 shader 的依赖里：代价是改一次片段会重编全部 shader，几十个文件、几秒钟，值得。
+file(GLOB SHADER_INCLUDE_FILES CONFIGURE_DEPENDS "${SHADER_DIR}/*.glsl")
 foreach(SHADER_FILE ${SHADER_FILES})
     get_filename_component(FILE_NAME ${SHADER_FILE} NAME)
     set(SHADER_OUTPUT "${OUTPUT_SHADER_DIR}/${FILE_NAME}.spv")
@@ -352,7 +357,7 @@ foreach(SHADER_FILE ${SHADER_FILES})
         # 不再使用 SPIR-V 1.6 已弃用的 WorkgroupSize 内建（否则 best-practices 每次报 2 条 warning）。
         COMMAND ${GLSL_VALIDATOR} -V --target-env vulkan1.3 "${SHADER_FILE}" -o "${SHADER_OUTPUT}"
         ${SPIRV_VAL_STEP}
-        DEPENDS "${SHADER_FILE}"
+        DEPENDS "${SHADER_FILE}" ${SHADER_INCLUDE_FILES}
         COMMENT "自动编译并校验 Shader: ${FILE_NAME}"
         VERBATIM
     )

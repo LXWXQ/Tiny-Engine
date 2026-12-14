@@ -1336,6 +1336,14 @@ bool ShadowPass::cascadeVisible(const glm::mat4& lightViewProjection, const glm:
     return true;
 }
 
+float ShadowPass::contactPenumbraTexels(float worldGap, float texelWorld, float maxTexels) {
+    if (texelWorld <= 0.0f)
+        return maxTexels;
+    // 0.15 与 shaders/shadow_sample.glsl 里的换算率必须一致。
+    const float raw = std::max(worldGap, 0.0f) / texelWorld * 0.15f;
+    return std::clamp(raw, 1.0f, std::max(maxTexels, 1.0f));
+}
+
 bool ShadowPass::selfTest()
 {
     // 纯 CPU：拿一个真实形状的相机，验证级联数学本身。
@@ -1407,6 +1415,23 @@ bool ShadowPass::selfTest()
                   << " cull=" << cullHolds << std::endl;
         return false;
     }
+
+    // P7-3 接触硬化：两条性质必须成立 —— 接触处退化成 1 纹素、远处封顶，且随深度差单调不减。
+    // texelWorld 取第 0 级实测值（[VSM] clipmap 那行：texel=1.172mm）。
+    const float chTexelWorld = 0.001172f;
+    const float chCap = 24.0f;
+    const float chGap0 = contactPenumbraTexels(0.0f, chTexelWorld, chCap);
+    const float chGap1 = contactPenumbraTexels(0.02f, chTexelWorld, chCap);
+    const float chGap2 = contactPenumbraTexels(1.0f, chTexelWorld, chCap);
+    if (!(chGap0 <= 1.0001f && chGap1 >= chGap0 && chGap2 >= chGap1
+          && std::abs(chGap2 - chCap) < 1e-3f)) {
+        std::cerr << "[Shadow] contact hardening FAIL | gap 0/0.02/1.00 m -> " << chGap0 << " / "
+                  << chGap1 << " / " << chGap2 << " texel (cap " << chCap << ")" << std::endl;
+        return false;
+    }
+    std::cout << "[Shadow] contact hardening PASS | gap 0/0.02/1.00 m -> " << chGap0 << " / "
+              << chGap1 << " / " << chGap2 << " texel (cap " << chCap
+              << ", texel=1.17mm)" << std::endl;
 
     std::cout << "[Shadow] selfTest PASS | cascades=" << kCascadeCount
               << " lastSplit=" << cascades[kCascadeCount - 1].splitDistance

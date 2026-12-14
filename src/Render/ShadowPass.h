@@ -108,6 +108,10 @@ public:
     const Stats& getStats() const { return stats; }
 
     // 级联数学的自检：不建 Device，纯 CPU。
+    // P7-3：接触硬化核半径的 CPU 镜像（与 shaders/shadow_sample.glsl 的公式逐项对应）。
+    // 只给自检用 —— GPU 侧那份是 GLSL，读不到；两边一旦把常数改岔，这里的读数会先变红。
+    static float contactPenumbraTexels(float worldGap, float texelWorld, float maxTexels);
+
     static bool selfTest();
 
 private:

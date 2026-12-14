@@ -883,6 +883,12 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			// （布局仍是 SHADER_READ_ONLY，内容无意义），所以着色器要整条跳过 CSM
 			// 采样、直接用 VSM 的结果。y 是 shadowFilterParams 里一直空着的保留位。
 			ubo.shadowFilterParams.y = settings.csmEnabled ? 1.0f : 0.0f;
+			// P7-3 接触硬化软阴影：z = 开关（默认关，78 条金标不受影响），w = 最大半影（纹素）。
+			// 用 float 型 CVar：bool 型走不了 --set（A25/A27 的教训）。
+			ubo.shadowFilterParams.z =
+			    tiny::cvar::Registry::instance().getFloat("r.shadow.contact") > 0.5f ? 1.0f : 0.0f;
+			ubo.shadowFilterParams.w =
+			    static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.shadow.contactRadius"));
 
 			// P4-6：虚拟阴影图。只有建了图集、开关打开、且阴影本身没关时才把三级
 			// clipmap 搬进 UBO；否则 vsmParams.x = 0，着色器整条走 CSM（--no-vsm）。

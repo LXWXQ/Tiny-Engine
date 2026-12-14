@@ -497,6 +497,11 @@ void FirstApp::registerEngineCVars()
 		"A23: toon 档 NdotL 的色阶数（越大越接近 PBR）");
 	registry.registerFloat("r.npr.outline", 0.0, 0.0, 1.0,
 		"A23: 法线不连续处的描边强度（0 = 不画）");
+	// P7-3：接触硬化软阴影。用 float 而不是 bool —— bool 型 CVar 走不了 --set（A25 的教训）。
+	registry.registerFloat("r.shadow.contact", 0.0f, 0.0f, 1.0f,
+		"P7-3 接触硬化软阴影开关（0 关 1 开，默认关）");
+	registry.registerFloat("r.shadow.contactRadius", 24.0f, 1.0f, 48.0f,
+		"P7-3 接触硬化最大半影（纹素，也是 blocker 搜索半径）");
 	registry.registerFloat("r.cloud.shadow.strength", -1.0, -1.0, 1.0,
 		"A27: 云影强度覆盖，-1 = 用场景/配置里的值");
 	registry.registerFloat("r.cloud.shadow.extinction", -1.0, -1.0, 4.0,

@@ -87,7 +87,7 @@ P6 主线完成（含替换绘制、材质与贴图、剔除边界修复、资�
 | P4 虚拟阴影图 | **完成** | P4-1~P4-6 + P4-4b/4c/4d/4e：`src/Render/SparsePageAllocator.{h,cpp}`、`src/Render/VirtualShadowMap.{h,cpp}`、`shaders/lighting.frag` 走页表采样（CSM 保留回退）；「P4 验收②」「P4-4e VSM 接管方向光阴影」已记入 milestones | 无（texel 密度「≥ CSM 8 倍」这一条没有单列测量） |
 | P5 成像链 | **完成** | `GBuffer.h:31 Velocity = R16G16_SFLOAT`（P5-1）；`mrt.vert`/`mrt.frag` 算当前/上一帧裁剪位置；`shaders/taa.frag:71-75` 用 velocity 重投影、`:42-49` YCoCg、`:103`/`:178-179` 薄几何与去遮挡启发式（P5-3）；`shaders/present.frag:25` 运动模糊改读 velocity（P5-4）；`src/Render/TemporalUpscaler.h` 接缝 + `TAAPass.cpp:368 getInputs()`（P5-5） | 验收两条都已判定：第 1 条 `meanDiff 0.000~0.006 px`（决策 139/140），第 2 条 `lit_mean_std` 3.6511 → 1.8927 = -48.16%（决策 141，`tools/temporal_variance.py`）+ `--camera-pan 1` 的 1 像素/帧摇镜下累积帧与真值同帧对齐 (0,0)、差异不劣化于静止（决策 142） |
 | P6 meshlet 几何 | **主线完成（含替换绘制 + 材质贴图）** | 决策 91~138：`src/Render/MeshletCullPass.*`（GPU 剔除，`SceneGpuCull` 0.0824 ms，42,347 簇 3 层 / 12 趟）、`src/Render/MeshletRenderPath.*`（run 合并单命令，命令 8,066 → 1）、`src/Render/VisibilityBuffer.*`（P6-5 探针）；替换绘制验收（决策 116）：Geometry 0.6499 → 0.4516 ms（单物体 **-30.5%**）、0.6913 → 0.4862（+512 立方体 -29.7%），三角形提交 2,000,000 → 491,538、VS 调用 6,000,000 → 1,474,614；空场景对照 421,794 面 0.0828 ms vs plain 2M 面 0.6230 ms；材质接入（决策 117）：读 set 0 binding 10 材质因子表、法线用逐面导数，0.4465（单体 -31.2%）/ 0.4809（多体 -25.9%），画面与 plain 同色系、雾由延迟光照自动一致；贴图接入（决策 119）：set 1 bindless + set 2 剔除状态，0.4547（-30.4%）；资产 v2（决策 120）：法线 `int8×4` + UV `uint16×2` 进文件、父层包围球改保守球，0.4479（-30.9%）；LOD 标定（决策 121）：叶子簇屏幕半径 median 30.43 px，缺省阈值下 LOD 空转，抬到 192 省 63% 三角形但画面裂（切分器 `simplifyUnion()` 无边界锁定）；裂缝修复路径评估（决策 122）：边界锁定不可行（4:1 分组下父簇外边界 ≈ 2 × 子簇顶点数，锁定后父簇变壳，`p6-2m` 在 128 上限下 4,021/5,254 组回退，抬到格式极限 256/255 仍装不下），改走裙边或分组重构，剔除边界修复（决策 118）：黑带真因是 `kStateDead` 把「不可见」和「谱系已画过」混成一个位，父簇被判掉就连坐子层，收窄后 0.4530（单体 -30.2%）、`--meshlet-cull-selftest` 26 → 30 checks | ① `p6-2m.obj` 没有 `vt`，普通绘制采样单 texel，逐像素比对仍不可用（茶壶等有 `vt` 的资产才可对）；② UV 接缝未处理（焊接键仍只有位置）；③ LOD 只有 L0 可画：边界锁定不可行（决策 122），裙边两版无效（决策 123 量出粗层面积只剩 0.443× / 0.135×，是「缩水」不是「裂」），LOD 已可用（决策 125：QEM 简化让 L1 面积 0.647 → **1.000**，缺省阈值 128 对全 L0 仅差 0.56%、三角形 −24.6%）；剩余差异经普查（决策 126）只有 0.038%~0.093% 是单像素针孔，裙边要 +212%/+267% 三角形 ⇒ 判定不做边界缝合；④ HZB 没有生产者（按决策 109 退役）；⑤ 可见性缓冲未接进 G-Buffer；⑥ 替换体已补逐像素速度（决策 128：set 2 UBO 装上一帧 MVP），与 TAA 的 `previousProjectionView` 可能差一帧，逐簇臂速度仍为 0 |
-| P7 光照扩展 | **P7-1a/b 四步 + P7-2 六步已落地（决策 156~165）** | 距离体积 15 条判据、GPU 对账 0.132/0.47%、clipmap 移窗 1.22 ms、可见度 8 条判据、切片 + 光照消费、体积跟随（84.02 → 7.02 ms）、SDF 构建搬 GPU（build 28.5 → 15.6~24.9 ms，15 条金标） | P7-2 余项（体积常驻 GPU）+ P7-3~P7-5 |
+| P7 光照扩展 | **P7-1a/b 四步 + P7-2 六步已落地（决策 156~165）；P7-4 天光大气已由 A15 交付（决策 196，commit `595bf35`）** | 距离体积 15 条判据、GPU 对账 0.132/0.47%、clipmap 移窗 1.22 ms、可见度 8 条判据、切片 + 光照消费、体积跟随（84.02 → 7.02 ms）、SDF 构建搬 GPU（build 28.5 → 15.6~24.9 ms，15 条金标） | P7-2 余项（体积常驻 GPU）+ **P7-5**（前置 P2-6 已落地，灯缓冲 `LightBuffer` 进 set 0 binding 19、`kMaxPointLights = 1024`）；**P7-3 已完成**（决策 208，默认关） |
 | P8 工具与工程化 | **P8-1、P8-2、P8-3、P8-4 全部完成（决策 129/130/145/146/147/148/149/150/151/152）** | `src/Core/CVar.{h,cpp}`、`src/Core/LegacyFlags.{h,cpp}`、`src/Core/CliParser.{h,cpp}`、`src/RHI/StatRegistry.{h,cpp}`、`src/Render/ViewExtension.{h,cpp}`、`src/Render/Extensions/FilmGrainExtension.{h,cpp}`、`tools/Golden.ps1`、`tools/PrepareGoldenAssets.ps1`、`tools/PreCommit.ps1`（三档门禁）、`tools/RepoGuards.ps1`（三道静态守卫）、`.githooks/*`、`.github/workflows/static-gates.yml` | 未做：CI 只覆盖静态守卫（无 GPU）；金标与引擎自检仍只在本地 |
 
 **维护规则**：一个阶段合入结论时，**三处同时改** —— §0.4 本表、§3 对应 P 小节开头的 `状态（2026-12-01）` 行、
@@ -583,7 +583,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 | P2-3 | 脏区间上传：实例数据按 256 条一块，只上传变化的块 | 同上 | 复用 `ScratchArena` 做 staging |
 | P2-4 | 逐实例剔除：frustum + Hi-Z，输出压缩 `visibleIdList` + 每视图 indirect args | 扩展 `src/Render/SceneGpuBatch.*` | 主视图 / 阴影 / 反射各一份 |
 | P2-5 | 退役组级合并缓冲：`GroupRecord` 只保留「合并网格的索引区间」，剔除不再按组 | 同上 | 合并缓冲的收益在 draw call，不在剔除 |
-| P2-6 | 灯数据搬进 `lightBuffer`：`GlobalUbo.pointLights[100]` 改为「灯数 + 句柄」 | `src/Core/FrameInfo.h` + 光照 shader | 灯数上限解除 |
+| P2-6 | 灯数据搬进 `lightBuffer`：`GlobalUbo.pointLights[100]` 改为「灯数 + 句柄」 | `src/Core/FrameInfo.h` + 光照 shader | **已完成（2026-11-25 第十步）**：`LightBuffer` 进 set 0 binding 19，容量 `kMaxPointLights = 1024`（32 KiB/帧槽），灯数上限解除 |
 
 **验收**
 
@@ -727,9 +727,9 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 | P7-2 第六步 ✅ | 可见度体积的 SDF 构建搬上 GPU：`ensureBakePool()` + `buildGpu()`（origin/voxelSize 与 `DistanceField::build` 逐字一致），`r.p7.volumeBuild` 选路、失败回退 CPU，积分收成共用的 `integrateGpu`；build 27.85~31.33 → 15.56~24.92 ms（核 ~5.8 ms），逐体素 meanErr 0.0839 / signFlip 0.974%，金标 15/15（决策 165） | `src/Render/Extensions/SkyOcclusionDebugExtension.{h,cpp}`、`src/Core/ApplicationCVars.cpp` | **已达成**：`path=gpu/gpu` 四态日志；GPU 建场的 wall 含等帧内 GPU 工作，与 CPU 版差 6~13 ms |
 | P7-1b ◐ | GPU 烘烤第一步 ✅：`shaders/distance_field_bake.comp` + `DistanceFieldGpu`（暴力最近三角形 + 奇偶取符号，与 CPU 参考逐体素对账 0.132 误差 / 0.47% 符号差，决策 157）；待做：3 级 clipmap、页 8³ 增量重烤、复用 P4-1 页分配器、异步 | 同上文件扩展 | 消费者是 P7-2 |
 | P7-2 | 天空光遮蔽：距离场沿法线步进，与 SSAO 取 max | `shaders/lighting.frag` | 解决 SSAO 的屏幕外失效 |
-| P7-3 | 接触硬化软阴影：按距离场梯度估遮挡锥角 | `shaders/shadow_sample.glsl`（新增） | 与 P4 的页表采样并存 |
-| P7-4 | 天光大气：transmittance LUT + multiscatter LUT + raymarch | `shaders/sky_geometry.frag` 改造 | 现在是渐变 + 太阳盘 |
-| P7-5 | 灯数上限解除后的第二级优化：逐像素随机采样 N 盏灯 + 时域重用 | `shaders/lighting.frag` | 仅在灯数 > 256 时启用 |
+| P7-3 | 接触硬化软阴影：按距离场梯度估遮挡锥角 | `shaders/shadow_sample.glsl`（新增） | **已完成（决策 208）**：落在 VSM 页内（blocker 搜索 + 变半径 PCF），不是距离场梯度 —— 引擎的 SDF 在光照 shader 里没有绑定，先用页内深度差等价替代；开关 `r.shadow.contact`（默认 0）、上限 `r.shadow.contactRadius`（1~48 纹素）；自检读数 1 / 2.56 / 24 纹素 |
+| P7-4 | 天光大气：transmittance LUT + multiscatter LUT + raymarch | `shaders/sky_geometry.frag` 改造 | **已完成（A15，决策 196）**：落点从 `sky_geometry.frag` 改成 `shaders/lighting.frag` 的天空分支 —— `sky_geometry.frag` 只写 G-Buffer，真正决定天空颜色的是光照直通那段；LUT 由 `src/Render/Atmosphere.*` 生成，绑在 set 1 binding 4 |
+| P7-5 | 灯数上限解除后的第二级优化：逐像素随机采样 N 盏灯 + 时域重用 | `shaders/lighting.frag` | 仅在灯数 > 256 时启用；**前置 P2-6 已完成**，可从"未开工"转为可排期 |
 
 **验收**
 
