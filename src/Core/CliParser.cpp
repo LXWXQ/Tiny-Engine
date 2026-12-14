@@ -3,6 +3,7 @@
 #include <filesystem>
 #include "Render/DistanceField.h"
 #include "Render/AssetThumbnailCache.h"
+#include "Render/WaterRefraction.h"
 #include "Core/AssetPath.h"
 
 #include "Render/EffectRegistry.h"
@@ -400,6 +401,14 @@ if (arg == "--viewext-selftest")
             std::cout << "[thumbnail] selftest\n" << report;
             return ok ? 0 : 1;
         }
+        if (arg == "--water-refract-selftest")
+        {
+            std::string report;
+            const bool ok = tiny::waterrefract::selfTest(report);
+            std::cout << "[water-refract] selfTest " << (ok ? "PASS" : "FAIL") << report << std::endl;
+            return ok ? 0 : 1;
+        }
+
         if (arg == "--thumbnail-dump")
         {
             const std::filesystem::path resources = tiny::assetpath::resourceRoot();

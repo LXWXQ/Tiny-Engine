@@ -178,7 +178,13 @@ void PresentPass::updateLensParams(uint32_t frame)
         std::max(static_cast<float>(registry.getFloat("r.lens.chroma")), 0.0f),
         std::clamp(static_cast<float>(registry.getFloat("r.lens.dirt")), 0.0f, 1.0f),
         0.35f);
-    lens.params1 = glm::vec4(3.0f, 0.0f, 0.0f, 0.0f);
+    // TD#38：y = 水下折射强度，z = 水面波振幅（米）。Push 已满 128 B，
+    // 这两个水下参数没有独立槽位，挂在这里跟镜头参数共用同一个 UBO。
+    lens.params1 = glm::vec4(
+        3.0f,
+        std::clamp(static_cast<float>(registry.getFloat("r.water.refract")), 0.0f, 1.0f),
+        std::clamp(static_cast<float>(registry.getFloat("r.water.waveHeight")), 0.0f, 1.0f),
+        0.0f);
     if (lensMapped[frame] != nullptr)
         std::memcpy(lensMapped[frame], &lens, sizeof(lens));
 }

@@ -2316,3 +2316,15 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 顺带更正一行账：技术债 #32 里"`--update-profile` 只被解析、全仓无消费点"是错的 ——
 消费点在 `src/Scene/SceneTerrain.cpp:1431`，`--update-profile` 确实会打 `[Update] avg us`
 分段。这条只留时间源统一的部分。
+
+## 决策 217：水下折射搬进 present，但今天没有像素可验证（TD#38）
+
+**做法**：`PresentPush` 已满 128 B，两个新参数挂镜头 UBO 的 `lensParams1.y/z`（`src/Render/PresentPass.cpp:181`：y=`r.water.refract`、z=`r.water.waveHeight`）。两个 present shader 同步改 `ApplyUnderwater`：加入水面交点、波面法线折射、全内反射守卫（`dot(refr,refr)==0` 时保持原样）与波高驱动的焦散增强。
+
+**为什么今天看不见**（逐条件实测）：三条判据里 `lensParams1.y > 0.5`、`camPos.y < waterLevel` 全成立，但 `P.y > waterLevel` 几乎从不成立 —— 水面 pass 从下方是不透明深色，水上几何被挡住；天空像素的 `worldPosTex` 是 0。唯一三条同时成立的机位只有地平线掠射带（3.9%），而掠射带内全是全内反射，于是分支命中率 0%，`r.water.refract` on/off 逐像素相同（`identical=100%`）。
+
+**验证**：`--water-refract-selftest`（CPU 镜像 `src/Render/WaterRefraction.{h,cpp}`，PreCommit 新步骤 `water-refract`）→ `selfTest PASS vertical=ok 30deg=ok(41.7975) critical=ok(48.6066deg) slope=ok gradient=ok`；全量金标 `cases=80 passed=80 failed=0 elapsed=210.3s`。
+
+**坑**：1) `--camera` 的 pitch 正负与直觉相反（`src/Core/Application.cpp:404` 的 `setEuler`），+1.3 是俯视海床，-1.3 才是抬头看天；2) 场景里 Camera 实体的 translation 不参与取景（`ubo.cameraPos` 来自 `src/Core/ApplicationRender.cpp:377`），定机位只能靠 `--camera`；3) 水面场景无地形时自动水下判定不成立，必须 `--set r.water.underwater=1`；4) 早退参数别和 `--cvar-save` 裸跑（会开 GUI 卡死），核对 CVar 用 `--cvar-list`；5) CPU 镜像的梯度漏乘 `amp` 会差 1/amp ≈ 7.14 倍，被自检抓到。
+
+**边界与下一步**：present 里的折射是屏幕空间近似，几何不真的弯折。要让折射第一次可见，需要 `WaterPass` 支持从下方出水面（Snell 窗 48.6 度半角 + 半透明表面）并给天空像素写「远处」worldPos；TD#38 保持开放。`r.water.refract` 默认 1.0：算术正确、今天无命中像素、等水面通透后自动生效。

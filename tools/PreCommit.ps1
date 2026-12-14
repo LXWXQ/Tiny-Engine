@@ -63,6 +63,7 @@ $engineSteps = @(
     (New-Step -Name "component-set" -File $exe -Arguments @("--dump-component-set-selftest") -Description "component set paste + single undo (R4 B5)"),
     (New-Step -Name "assets" -File $exe -Arguments @("--dump-assets-selftest") -Description "asset favorites + grid layout (R4 B22)"),
 (New-Step -Name "thumbnails" -File $exe -Arguments @("--thumbnail-selftest") -Description "asset thumbnail cache: key sensitivity / letterbox / silhouette / per-frame cost (R4 B22)"),
+(New-Step -Name "water-refract" -File $exe -Arguments @("--water-refract-selftest") -Description "underwater refraction math: vertical / 30deg / critical angle / tilted normal / wave gradient (TD#38)"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
 (New-Step -Name "stats-panel" -File $exe -Arguments @("--scene", "tools\scenes\showcase\showcase.scene.json", "--selftest", "20", "--stats-panel-selftest", "--hidden") -Description "stats panel readout: objects/draws/triangles + per-pass rows vs registry (B23)"),
     (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),

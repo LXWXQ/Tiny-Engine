@@ -221,15 +221,43 @@ vec3 GradeHdr(vec3 hdrColor, vec2 uv)
     return pow(color, vec3(1.0 / pc.gamma));
 }
 
-// A22：水下——三段叠加：折射扰动 → 分通道吸收 → 焦散条纹。
-// 全部放在 GradeHdr 之后：水面几何已经把折射后的场景合成好了，
-// 这里只把整帧当作"穿过水介质"重新染一遍，不动光照通路（不改 Lighting 的 64 B push）。
+// A22：水下——三段叠加：折射 → 分通道吸收 → 焦散条纹。
+// TD#38（决策 217）：折射不再是整帧 UV 抖动，而是按水面波面算一次真正的折射。
+// 相机在水下、视线穿过水面看向水上物体时，光线在水面处折向空气侧，
+// 取样点落在折射后的方向上；波面法线来自解析波（与焦散共用同一张波面）。
+const float kWaterIor = 1.333;   // 水 → 空气
+
 float CausticPattern(vec2 p, float t)
 {
     // 两层错相的正弦网：交点收成亮线，就是经典的网状焦散。
     float a = sin(p.x + sin(p.y * 1.7 + t * 1.1) * 1.9 + t * 0.9);
     float b = sin(p.y * 1.13 + sin(p.x * 1.31 - t * 0.8) * 1.7 - t * 1.2);
     return pow(max((a + b) * 0.5, 0.0), 5.0);
+}
+
+// 解析波面：两列方向错相的正弦波。返回高度（米），grad 输出 xz 方向梯度。
+// amp 为单列振幅；焦散与折射都从这里取法线，所以两处的起伏天然一致。
+float WaterWaveHeight(vec2 xz, float t, float amp, out vec2 grad)
+{
+    vec2 k1 = vec2(0.63, 0.47);
+    vec2 k2 = vec2(-0.42, 0.78);
+    float w1 = dot(xz, k1) * 1.7 + t * 1.15;
+    float w2 = dot(xz, k2) * 2.9 - t * 1.55;
+    grad = k1 * (1.7 * cos(w1)) + k2 * (2.9 * 0.62 * cos(w2));
+    return amp * (sin(w1) + 0.62 * sin(w2));
+}
+
+// 世界坐标 → 屏幕 uv。投影矩阵的 Y 约定不硬编码：用当前像素已知的
+// （世界位置, uv）这一对反推一次，判定是否需要翻转。
+vec2 WorldToScreenUv(vec3 world, vec3 anchorWorld, vec2 anchorUv)
+{
+    vec4 clip = ubo.projectionView * vec4(world, 1.0);
+    vec2 uv = clip.xy / max(abs(clip.w), 1e-6) * 0.5 + 0.5;
+    vec4 refClip = ubo.projectionView * vec4(anchorWorld, 1.0);
+    vec2 refUv = refClip.xy / max(abs(refClip.w), 1e-6) * 0.5 + 0.5;
+    if (abs((1.0 - refUv.y) - anchorUv.y) < abs(refUv.y - anchorUv.y))
+        uv.y = 1.0 - uv.y;
+    return uv;
 }
 
 vec3 GradeSceneAt(vec2 uv)
@@ -239,31 +267,82 @@ vec3 GradeSceneAt(vec2 uv)
 
 vec3 ApplyUnderwater(vec3 color, vec2 uv)
 {
-    // 1) 折射扰动：两个频率错相的波纹，幅度按 bendScale 缩放。
-    vec2 wobble = vec2(
-        sin(uv.y * 42.0 + pc.waterTime * 1.7) + 0.5 * sin(uv.y * 91.0 - pc.waterTime * 2.3),
-        cos(uv.x * 37.0 - pc.waterTime * 1.3) + 0.5 * cos(uv.x * 83.0 + pc.waterTime * 1.9));
-    color = GradeSceneAt(clamp(uv + wobble * (0.0016 * pc.waterBendScale), vec2(0.0), vec2(1.0)));
+    vec4 worldSample = texture(worldPosTex, uv);
+    vec3 P = worldSample.xyz;
+
+    vec3 camPos = ubo.cameraPos.xyz;
+    float depthBelow = clamp(pc.waterLevel - P.y, 0.0, 20.0);
+
+    // lensParams1 = (脏镜头噪声尺度, r.water.refract, r.water.waveHeight, 保留)。
+    // Push 已满 128 B，所以这两个参数跟镜头参数一起走 32 B 的 UBO。
+    const float refractAmount = clamp(lens.lensParams1.y, 0.0, 1.0);
+    const float waveAmp = max(lens.lensParams1.z, 0.0);
+
+    // 1) 折射：只对「相机在水下、像素在水面之上」这条真实路径生效；
+    //    水下物体本身光线不再穿水面，不做偏移（这正是旧实现边缘拉扯的来源）。
+    if (refractAmount > 0.0 && camPos.y < pc.waterLevel && P.y > pc.waterLevel)
+    {
+        vec3 rd = normalize(P - camPos);
+        if (rd.y > 1e-4)
+        {
+            float tHit = (pc.waterLevel - camPos.y) / rd.y;
+            vec3 S = camPos + rd * tHit;
+            vec2 grad;
+            float h = WaterWaveHeight(S.xz, pc.waterTime, waveAmp, grad);
+            S.y = pc.waterLevel + h;
+            vec3 N = normalize(vec3(-grad.x * waveAmp, 1.0, -grad.y * waveAmp));
+            vec3 refr = refract(rd, -N, kWaterIor);
+            // dot(refr, refr) == 0 表示全内反射：水面像镜子，视线里没有水上世界，
+            // 保持原来的取样（不再往外拉）。
+            if (dot(refr, refr) > 0.0)
+            {
+                float remain = max(length(P - S), 0.5);
+                vec2 refractedUv = WorldToScreenUv(S + refr * remain, P, uv);
+                color = mix(color, GradeSceneAt(clamp(refractedUv, vec2(0.0), vec2(1.0))), refractAmount);
+            }
+        }
+    }
 
     // 2) 分通道吸收：按"水面到该像素"的垂直距离衰减，红光最快 → 整体偏青。
-    vec4 worldSample = texture(worldPosTex, uv);
-    float depthBelow = clamp(pc.waterLevel - worldSample.y, 0.0, 20.0);
     color *= exp(-depthBelow * vec3(0.36, 0.115, 0.062));
 
-    // 3) 焦散：只打朝上的表面，越深越散、越弱。
-    // 远处条纹已经细到一个像素以下，按屏幕空间导数淡掉，否则整片地面会起摩尔纹；
-    // 再叠一个距离淡出，避免 4km 外的地面被高频条纹糊满。
+    // 3) 焦散：只打朝上的表面，越深越散、越弱；强度由像素正上方最近的波面决定
+    //    （波峰聚焦更亮、波谷发散更暗），并真做一次遮挡判定。
+    //    远处条纹已经细到一个像素以下，按屏幕空间导数淡掉，否则整片地面会起摩尔纹。
     vec3 normal = texture(normalTex, uv).xyz;
     float facingUp = smoothstep(0.45, 0.9, normal.y);
-    float belowSurface = step(worldSample.y, pc.waterLevel);
-    vec2 causticUV = worldSample.xz * pc.waterCausticScale +
-        vec2(pc.waterTime * 0.35, pc.waterTime * -0.22);
+    float belowSurface = step(P.y, pc.waterLevel);
+    vec2 causticUV = P.xz * pc.waterCausticScale + vec2(pc.waterTime * 0.35, pc.waterTime * -0.22);
     float texelSpan = length(fwidth(causticUV));
     float caustic = CausticPattern(causticUV, pc.waterTime);
     caustic = mix(0.0, caustic, clamp(1.0 - texelSpan * 0.6, 0.0, 1.0));
-    float distanceFade = exp(-length(worldSample.xyz - ubo.cameraPos.xyz) * 0.0022);
+
+    float crestFocus = 1.0;
+    float occlusion = 1.0;
+    if (waveAmp > 0.0)
+    {
+        vec2 grad;
+        float h = WaterWaveHeight(P.xz, pc.waterTime, waveAmp, grad);
+        float crest = clamp(h / (2.0 * waveAmp) * 0.5 + 0.5, 0.0, 1.0);
+        crestFocus = mix(0.35, 1.5, crest);
+
+        // 遮挡：把像素正上方的波面点投到屏幕；那里若已有比波面更近的几何，
+        // 光在到水面之前就被挡住了，这块焦散不该亮。
+        vec3 S = vec3(P.x, pc.waterLevel + h, P.z);
+        vec2 uvS = WorldToScreenUv(S, P, uv);
+        if (all(greaterThan(uvS, vec2(0.0))) && all(lessThan(uvS, vec2(1.0))))
+        {
+            vec3 occ = texture(worldPosTex, uvS).xyz;
+            float dOcc = length(occ - camPos);
+            float dS = length(S - camPos);
+            if (occ.y > pc.waterLevel - 8.0 && dOcc < dS - 0.5)
+                occlusion = 0.0;
+        }
+    }
+
+    float distanceFade = exp(-length(P - camPos) * 0.0022);
     color += vec3(0.55, 0.9, 1.0) * caustic * pc.waterCaustic * facingUp * belowSurface
-        * exp(-depthBelow * 0.12) * distanceFade;
+        * exp(-depthBelow * 0.12) * distanceFade * crestFocus * occlusion;
     return color;
 }
 

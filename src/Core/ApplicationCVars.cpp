@@ -524,6 +524,12 @@ registry.registerFloat("r.water.bend", -1.0f, -1.0f, 3.0f,
 "A22: 水下折射扰动幅度（-1 = 跟 scene.water.bendScale）");
 registry.registerFloat("r.water.caustic", -1.0f, -1.0f, 2.0f,
 "A22: 水下焦散强度（-1 = 跟 scene.water.causticStrength）");
+// TD#38（决策 217）：真水下折射的两个参数。Push 常量已占满 128 B，
+// 这两个值跟镜头参数一起走 PresentPass 的 32 B UBO（lensParams1.y / .z）。
+registry.registerFloat("r.water.refract", 1.0f, 0.0f, 1.0f,
+"TD#38: 水下折射强度（0 = 关，视线不弯折；1 = 按水面波面折射）");
+registry.registerFloat("r.water.waveHeight", 0.14f, 0.0f, 1.0f,
+"TD#38: 水面波振幅（米），同时决定折射法线与焦散的波峰/波谷强度");
 registry.registerBool("r.cloud.shadow.occlusion", true,
 		"TD-35: 神光/日盘吃云遮挡（读同一张云影图；关掉 = A18 原始行为，用来 A/B）");
     registry.registerBool("r.p7.skyOcclusion", false, "P7-2 探针：光照采样天光可见度体积（缺省关，与旧版逐像素一致）");

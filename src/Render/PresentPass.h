@@ -91,7 +91,8 @@ private:
     struct LensUbo
     {
         glm::vec4 params0; // x=暗角强度 y=色差 z=脏镜头 w=暗角起始半径（按角归一）
-        glm::vec4 params1; // x=脏镜头噪声尺度
+        glm::vec4 params1; // x=脏镜头噪声尺度 y=水下折射强度(TD#38) z=水面波振幅(米,TD#38)
+                           // 这两个水下参数没有独立槽位：Push 已占满 128 B，只能挂在这里
     };
     static_assert(sizeof(LensUbo) == 32, "LensUbo 必须与 present*.frag 的块一致");
 
