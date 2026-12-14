@@ -476,7 +476,9 @@ updated: 2026-12-09
 | 金标用例 | 随注册表自动生成 |
 | 依赖 | 无 |
 | 预估 | 4 人日 |
-| 状态 | 待开工 |
+| 读数 | `--editor --selftest 5` → `[Editor] terrain brush B17 PASS \| strokes=5 records=5 heights=0 paint=69`、`[Terrain] brush B17 PASS \| modes=5 curves=4 paintCenter=0.7`；`--terrain-sculpt-test` → `sculptDeltaSelfTest PASS \| cases=5 ascending=ok apply=ok guards=ok`、`sculptJsonSelfTest PASS \| cases=2 round-trip=ok empty-omitted=ok` |
+| 落点 | `src/Terrain/TerrainBrush.{h,cpp}`（`applyTerrainBrush` + `TerrainBrushMode{Raise,Lower,Smooth,Flatten,Paint}` + `TerrainBrushFalloff{Smooth,Linear,Sharp,…}` 4 条曲线）、`src/Editor/TerrainBrush.{h,cpp}`（`TerrainBrushStroke` 把一次拖动收敛成一条 `TerrainBrushCommand`）、`InspectorPanel.cpp` 笔刷面板 |
+| 状态 | ✅ 2026-12-14（决策 196） |
 
 
 #### B18 光照/反射探头
