@@ -43,6 +43,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "Editor/EditorLayerSupport.h"
+#include "Core/FrameTiming.h"
 
 namespace editor
 {
@@ -1192,11 +1193,19 @@ void EditorLayer::drawStatusBar()
         }
 
         // ---- 右区：帧率 / 帧耗时 / 撤销深度 ----
+        // TD#32：和统计面板读同一条来源（注册表 EMA）。没有样本（首帧 / 统计被关）时
+        // 才回退到 ImGui 自己的平滑帧率，保证状态栏任何时候都有数。
         char right[128];
-        std::snprintf(right, sizeof right, "%.0f FPS · %.2f ms · 撤销 %d",
-                      static_cast<double>(io.Framerate),
-                      (io.Framerate > 0.0f) ? (1000.0f / io.Framerate) : 0.0f,
-                      static_cast<int>(state.commands.undoCount()));
+        const tiny::frametiming::Sample timing = tiny::frametiming::current();
+        if (timing.valid)
+            std::snprintf(right, sizeof right, "%.1f FPS · %.2f ms · 撤销 %d",
+                          timing.fps, timing.ms,
+                          static_cast<int>(state.commands.undoCount()));
+        else
+            std::snprintf(right, sizeof right, "%.0f FPS · %.2f ms · 撤销 %d",
+                          static_cast<double>(io.Framerate),
+                          (io.Framerate > 0.0f) ? (1000.0f / io.Framerate) : 0.0f,
+                          static_cast<int>(state.commands.undoCount()));
         const float textWidth = ImGui::CalcTextSize(right).x;
         const float targetX = ImGui::GetWindowWidth() - textWidth - 10.0f;
         if (targetX > ImGui::GetCursorPosX() + 8.0f)

@@ -2286,3 +2286,33 @@ draws / triangles 非零、`frame.cpuMs` 与 `frame.fps` 互算差 ≤ 0.2 ms、
 （`genPoll / streaming / world / spatial / visibility`），和面板的 per-Pass 毫秒不是同一个量，
 无法按 0.2 ms 直接比。改用两条更硬的口径：①面板头部计数 vs `[SelfTest] telemetry` 逐项相等；
 ②同一帧内 `1000/fps` 与 `frame.cpuMs` 之差 ≤ 0.2 ms（实测 0.000）。
+
+## 决策 216：帧时间只有一个来源（TD#32）
+
+编辑器里同一帧能读出两个帧率：状态栏取 ImGui 的 `io.Framerate`（约 60 帧窗口的平滑值），
+统计面板取注册表 `frame.fps`（渲染线程每帧写一次、面板按上一帧读）。空场景实测同时出现
+`60.0 FPS`（面板）与 `751 FPS`（状态栏）—— 两个数都不算错，但**无法判断哪个对**，验收时
+只能人工比对。
+
+现在加 `src/Core/FrameTiming.{h,cpp}` 作为唯一入口：`frametiming::current()` 返回帧耗时
+`frame.cpuMs` 的跨帧 EMA（α=1/8），FPS 由它除出来。状态栏、统计面板头部、自检全调它，
+两处数字不可能再分叉。注册表被关掉（`r.stats.registry=false`）时 `valid` 为假，各自回退到
+ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只有一份。
+
+关键取舍：**不能对 fps 和 ms 分别取 EMA**。`EMA(1/x) != 1/EMA(x)`，headless 无帧率上限时
+两者实测差到 2.39 ms（`fps=55.8475 cpuMs=15.5132` → 1000/fps = 17.90 ms），自检立刻报
+「不自洽」。所以帧耗时是唯一事实，FPS 是导出量。
+
+读数（showcase，Release headless，20 帧）：
+
+```
+[B23] stats panel selfTest PASS | objects=15 draws=11 triangles=151132 fps=64.4613 cpuMs=15.5132
+      |FPS->ms - cpuMs|=1.77636e-15 | effects=26 withStat=15 noBudget=0 publishedCpuMs=16 unbudgeted=10
+```
+
+改前是 `fps=60 cpuMs=16.6667`：看着更"整"只是因为 `dt` 被帧率上限夹住了，和状态栏实测的
+59.7 FPS · 16.58 ms 对不上。改后两处同源，剩下的差值只有面板 250 ms 的刷新节流。
+
+顺带更正一行账：技术债 #32 里"`--update-profile` 只被解析、全仓无消费点"是错的 ——
+消费点在 `src/Scene/SceneTerrain.cpp:1431`，`--update-profile` 确实会打 `[Update] avg us`
+分段。这条只留时间源统一的部分。

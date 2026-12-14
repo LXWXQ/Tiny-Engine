@@ -1,6 +1,7 @@
 #include "Editor/panels/StatsPanel.h"
 
 #include "Core/CVar.h"
+#include "Core/FrameTiming.h"
 #include "Editor/EditorState.h"
 #include "Render/EffectRegistry.h"
 #include "RHI/StatRegistry.h"
@@ -39,8 +40,11 @@ void StatsPanel::refresh()
         const tiny::stats::Entry* entry = registry.find(name);
         return entry != nullptr ? entry->value : 0.0;
     };
-    fps = read("frame.fps");
-    cpuMs = read("frame.cpuMs");
+    // TD#32：帧时间只有一条来源（注册表 EMA）。状态栏读的是同一个函数，
+    // 所以两处数字不可能再对不上；注册表关掉时才回退到「上一帧」的裸值。
+    const tiny::frametiming::Sample timing = tiny::frametiming::current();
+    fps = timing.valid ? timing.fps : read("frame.fps");
+    cpuMs = timing.valid ? timing.ms : read("frame.cpuMs");
     draws = read("draw.calls");
     triangles = read("draw.triangles");
     objects = read("scene.objects");
@@ -284,8 +288,10 @@ bool StatsPanel::selfTest(std::string& report)
     const double objects = read("scene.objects");
     const double draws = read("draw.calls");
     const double triangles = read("draw.triangles");
-    const double fps = read("frame.fps");
-    const double cpuMs = read("frame.cpuMs");
+    // TD#32：走和面板头部完全相同的读取路径，否则自检只是在重复实现一遍。
+    const tiny::frametiming::Sample timing = tiny::frametiming::current();
+    const double fps = timing.valid ? timing.fps : read("frame.fps");
+    const double cpuMs = timing.valid ? timing.ms : read("frame.cpuMs");
 
     out << "objects=" << objects << " draws=" << draws << " triangles=" << triangles
         << " fps=" << fps << " cpuMs=" << cpuMs;
@@ -296,6 +302,8 @@ bool StatsPanel::selfTest(std::string& report)
 
     // 判据（任务书 B23）：面板读数和独立口径差 <= 0.2 ms。面板的两个头部数字
     // 都来自同一帧，这里用 ms <-> fps 互算来锁它们，避免「FPS 和 ms 不同源」。
+    if (!timing.valid)
+        fail("frame timing 没有样本（状态栏/面板会各自回退，读数可能不一致）");
     if (fps > 0.0)
     {
         const double fromFps = 1000.0 / fps;
