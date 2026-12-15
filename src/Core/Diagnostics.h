@@ -99,6 +99,8 @@ bool statsPanel = false;
         bool pageAllocSelftest = false;
         // P2 收尾：可见 ID 列表的纯逻辑自检（容量策略 + 完整性判据；不建 GPU 资源）。
         bool visibleIdListSelftest = false;
+    // --hiz-selftest：Hi-Z 金字塔的布局/参考实现纯逻辑自检（nobuild GPU 资源）。
+    bool hizSelftest = false;
         // B22：资产缩略图缓存自检（纯 CPU：缓存键敏感度/letterbox/轮廓覆盖率/占位块/每帧查表预算）。
         // B22：把 Resources 里的真实模型/贴图渲染成缩略图 dump 到 .cache/thumbs-dump/；
         // 打印每个文件的耗时与缓存键后退出（纯 CPU，不建 GPU 资源）。

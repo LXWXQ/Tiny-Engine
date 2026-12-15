@@ -5,8 +5,8 @@
 // 可见实例被压成每组一段紧凑区间，命令的 firstInstance / instanceCount 换成这段区间。
 //
 // 一条 multidraw 仍然成立：实例缓冲本身不动，动的只有命令的实例区间与 remap 表。
-// Hi-Z 金字塔仍在建（SceneGpuBatch::buildHiZ），但组级遮挡剔除已随组级剔除一起退役：
-// 逐实例 Hi-Z 在决策 61 里量到 0 收益，所以这次不给它留消费者。
+// Hi-Z 金字塔已于决策 109 整条删除（组级与实例级遮挡都退役：决策 61 量到逐实例否决 0 次）；
+// 决策 224 复辟的 HizPyramid 只给 meshlet 簇剔除（cluster_cull.comp binding 2），本 shader 不采样 HZB。
 
 layout(local_size_x = 64) in;
 

@@ -54,6 +54,9 @@ void GeometryPass::init()
                                                       sceneGpuBatch->getInstanceSetLayout(),
                                                       sceneGpuBatch.get(),
                                                       terrainMeshArena);
+    // P6-3 复辟（2A）：Hi-Z 生产者的缓冲与管线段。尺寸跟深度附件走，
+    // 所以这里和 resize 都传 gBuffer 的 extent。
+    geometrySystem->initHizPyramid(gBuffers[0]->getExtent());
 }
 
 void GeometryPass::resize(VkExtent2D extent)
@@ -79,6 +82,7 @@ void GeometryPass::resize(VkExtent2D extent)
         update("GBuffer.Velocity", gBuffer.getVelocity(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, resources.gbVelocity[frame]);
         update("GBuffer.Depth",    gBuffer.getDepth(),    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, resources.gbDepth[frame]);
     }
+    geometrySystem->resizeHizPyramid(extent);
 }
 
 void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
@@ -127,6 +131,18 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     pass.execute([this, &frameInfo](VkCommandBuffer cmd)
     {
         geometrySystem->render(cmd, frameInfo);
+    });
+
+    // P6-3 复辟（2A，决策 191）：几何画完、从本帧深度附件建 Hi-Z 最大深度金字塔。
+    // 生产在这一帧的尾巴，消费在下一帧的簇剔除里 —— 同帧内没有比它更晚的深度。
+    // 读深度是 compute 采样，所以显式声明 COMPUTE 阶段的 SHADER_SAMPLED_READ；
+    // 布局转换由渲染图做（深度附件布局 -> SHADER_READ_ONLY_OPTIMAL）。
+    auto& hizPass = graph.addGraphicsPass("Hiz.Build");
+    hizPass.read(resources.gbDepth[frame], VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    hizPass.execute([this, &frameInfo, frame](VkCommandBuffer cmd)
+    {
+        geometrySystem->recordHizBuild(cmd, gBuffers[frame]->getDepth().view, frameInfo);
     });
 
     // F1-c（2026-12-01 退役）：几何画完重建 Hi-Z 金字塔的那一步已删掉。

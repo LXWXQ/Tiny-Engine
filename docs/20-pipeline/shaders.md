@@ -5,7 +5,7 @@ type: pipeline
 scope: shaders/, CMakeLists.txt 的 shader 编译段, tools/SpirvReflect.cpp
 read-when: 增删 shader、编译报错、改 GLSL 版本或编译选项；或处理 binding / 块布局不一致
 size: ~186 行
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # Shader 清单与编译管线
@@ -43,7 +43,8 @@ updated: 2026-11-19
 | `ibl_brdf_lut.frag` | frag | BRDF LUT |
 | `ibl_capture.vert` | vert | IBL 面渲染 |
 | `compute_probe.comp` | comp | D-5 compute 验收探针 |
-| `scene_cull.comp` | comp | F1 场景实例视锥与屏幕误差剔除，写组级 indirect command（Hi-Z 一级已于决策 109 删除） |
+| `scene_cull.comp` | comp | F1 场景实例级视锥与屏幕误差剔除：写组级 indirect command、逐实例 rank（binding 7）与压缩 visibleIdList（binding 8 / 9）；Hi-Z 一级已于决策 109 删除 |
+| `hiz_build.comp` | comp | P6-3 HZB 金字塔（决策 224 复辟）：mode 0 从深度附件取 level 0、mode 1 由上一级 2×2 取 max；`hzbLevelWidth/Height/Offset` 与 `cluster_cull.comp` 同构，最多 16 级 |
 | `terrain_height.comp` | comp | GPU 地形高度场：Perlin/fBm、ridge/detail、island/edge mask、height curve |
 | `terrain_lod.comp` | comp | B-03：chunk frustum cull、LOD 滞回/过渡状态、indirect command/count/stats/debug 输出；stateIndex 按 4-int slot 寻址 |
 | `terrain_mesh.comp` | comp | B-04：单 chunk 顶点/索引组装；11-float tight Vertex、B-02 transition band、可选裙边 |

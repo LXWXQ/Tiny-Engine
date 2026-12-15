@@ -13,6 +13,8 @@
 #include "Render/MeshletRenderPath.h"
 #include "Core/CVar.h"
 #include "Render/MeshletCullPass.h"
+#include "Render/HizPyramid.h"
+#include "Render/RenderResources.h"
 
 #include <algorithm>
 #include <cmath>
@@ -109,6 +111,11 @@ GeometrySystem::GeometrySystem(Device& device, VkFormat depthFormat,
 
 GeometrySystem::~GeometrySystem()
 {
+    if (hizPyramid != nullptr)
+    {
+        hizPyramid->shutdown();
+        hizPyramid.reset();
+    }
     destroyVoxelBatchResources();
     destroyTerrainChunkInstances();
     destroyTerrainGpuSelection();
@@ -888,8 +895,67 @@ glm::mat4 GeometrySystem::meshletModelMatrix(const FrameInfo& frameInfo) const
     return model;
 }
 
+void GeometrySystem::initHizPyramid(VkExtent2D extent)
+{
+    if (extent.width == 0u || extent.height == 0u)
+    {
+        return;
+    }
+    if (hizPyramid == nullptr)
+    {
+        hizPyramid = std::make_unique<tiny::hzb::HizPyramid>();
+    }
+    hizPyramid->init(vulkanDevice, extent);
+}
+
+void GeometrySystem::resizeHizPyramid(VkExtent2D extent)
+{
+    if (extent.width == 0u || extent.height == 0u)
+    {
+        return;
+    }
+    if (hizPyramid == nullptr)
+    {
+        // 还没建过（resize 早于 init 的异常顺序）：按同样的入口补建。
+        initHizPyramid(extent);
+        return;
+    }
+    hizPyramid->resize(extent);
+}
+
+bool GeometrySystem::hizReady() const
+{
+    return hizPyramid != nullptr && hizPyramid->ready();
+}
+
+bool GeometrySystem::verifyHizParity(std::string& report) const
+{
+    if (hizPyramid == nullptr)
+    {
+        report = "[hiz] gpu parity: pyramid not created\n";
+        return false;
+    }
+    return hizPyramid->verifyGpuReadback(report);
+}
+
+void GeometrySystem::recordHizBuild(VkCommandBuffer commandBuffer, VkImageView depthView,
+                                    FrameInfo& frameInfo)
+{
+    if (!hizEnabled || hizPyramid == nullptr || !hizPyramid->ready() || depthView == VK_NULL_HANDLE)
+    {
+        return;
+    }
+    // 键用未抖动的 projection * view（决策 139）：簇剔除读的就是这一份，
+    // 而几何绘制用的是抖过的 renderProjectionMatrix —— 两份矩阵抖动量每帧都变，
+    // 拿抖动矩阵当键会让 usableFor 永远失败。
+    const glm::mat4 projectionView = frameInfo.projectionMatrix * frameInfo.viewMatrix;
+    hizPyramid->recordBuild(commandBuffer, depthView, frameInfo.frameInFlightIndex,
+                            projectionView, frameInfo.frameNumber);
+}
+
 void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent)
 {
+    hizUsedInLastCull = false;
     if (!meshletGpuCullReady() || commandBuffer == VK_NULL_HANDLE || !meshletRenderPath || !meshletRenderPath->ready())
     {
         return;
@@ -911,6 +977,23 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     cullView.lodBias = 0u;
     cullView.lodBasePixels = (meshletLodBasePixels > 1.0f) ? meshletLodBasePixels : 128.0f;
     cullView.flags = tiny::meshlet::kCullViewFlagFrustum | tiny::meshlet::kCullViewFlagLod;
+
+    // P6-3 复辟（2B）：把上一帧的 Hi-Z 挂到这次剔除上。四个前置条件缺一不可：
+    //   * 开关没被 --no-meshlet-hiz / r.meshlet.hzb=false 关掉；
+    //   * 金字塔建好、且上一帧确实生产过；
+    //   * usableFor 通过（同相机投影视图、同尺寸、帧号紧邻上一帧）；
+    //   * 图形帧被提交侧串起来（默认的 g_singleFrameTargets 就是这条）——
+    //     否则上一帧的 compute 写和这一帧的 compute 读会在 GPU 上重叠，同步验证层会报 hazard。
+    const glm::mat4 cameraProjectionView = frameInfo.projectionMatrix * frameInfo.viewMatrix;
+    const bool hizBound = hizEnabled && hizPyramid != nullptr && g_singleFrameTargets
+                          && hizPyramid->usableFor(cameraProjectionView, frameInfo.frameNumber,
+                                                   viewportExtent.width, viewportExtent.height);
+    if (hizBound)
+    {
+        cullView.flags |= tiny::meshlet::kCullViewFlagHzb;
+        cullView.hzbTexelX = static_cast<float>(viewportExtent.width);
+        cullView.hzbTexelY = static_cast<float>(viewportExtent.height);
+    }
 
     // 决策 121 探针：LOD 选择器的输入分布（--meshlet-lod-debug，每 30 帧一次）。
     // 复刻 leafTarget()：pixelRadius = radius * 0.5 * viewportHeight * scaleY / clipW，
@@ -993,7 +1076,7 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
     inputs.indexBuffer = meshletRenderPath->indexBuffer();
     inputs.commandBuffer = meshletRenderPath->gpuIndirectCommands(frameInfo.frameInFlightIndex);
     inputs.counterBuffer = meshletRenderPath->gpuCounterBuffer(frameInfo.frameInFlightIndex);
-    inputs.hzbBuffer = VK_NULL_HANDLE;
+    inputs.hzbBuffer = hizBound ? hizPyramid->buffer() : VK_NULL_HANDLE;
     inputs.views = &cullView;
     inputs.viewCount = 1u;
     inputs.maxCommands = meshletRenderPath->indirectCommandCount();
@@ -1004,9 +1087,19 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
         inputs.indexBaseBuffer = meshletRenderPath->indexBaseBuffer();
         inputs.runCommands = true;
     }
+    if (hizBound)
+    {
+        // 上一帧生产的（compute 写）-> 这一帧簇剔除的读（compute 读）。
+        hizPyramid->recordConsumerReadBarrier(commandBuffer);
+    }
     if (!meshletCullPass->recordCull(inputs))
     {
         return;
+    }
+    hizUsedInLastCull = hizBound;
+    if (hizBound)
+    {
+        ++hizUsedFrames;
     }
     // recordCull 内部只做了 COMPUTE -> COMPUTE；画之前补一条到 DRAW_INDIRECT。
     VkMemoryBarrier indirectBarrier{};

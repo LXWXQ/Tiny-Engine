@@ -16,6 +16,7 @@ const Alias kAliases[] = {
     { "--no-async-split", "r.render.noAsyncSplit", "true", "T-07：退回单次提交，不给渲染图第二段图形命令缓冲" },
     { "--no-gpu-scene", "r.gpuscene.enabled", "false", "P2：关掉 GPU 场景，退回逐模型合并缓冲之外的路径" },
     { "--no-merged-buffers", "r.gpuscene.noMergedBuffers", "true", "P2 对照臂：逐模型独立缓冲（决策 108 的倍率基准）" },
+    { "--no-meshlet-hiz", "r.meshlet.hzb", "false", "P6-3 复辟：关掉 Hi-Z 金字塔生产与簇遮挡剔除（退回只用视锥 + LOD）" },
     { "--no-pass-cull", "r.render.passCull", "false", "T-05：Pass 剔除整体回退（缺省本就是关）" },
     { "--no-single-frame-targets", "r.render.noSingleFrameTargets", "true",
       "T-04b：关掉「同帧目标合成一张」，跨帧目标重叠两个帧槽" },

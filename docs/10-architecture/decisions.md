@@ -2416,3 +2416,38 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 **坑**：`tools/Golden.ps1` 是 **UTF-16 LE + BOM** 的脚本（PS 5.1 按 ANSI 读无 BOM 的 UTF-8 会把中文注释读串行 —— 实测 `powershell -File tools\Golden.ps1` 报 8 处 ParseError，"缺少右 }"）；`tools/RepoGuards.ps1` 的 BOM 守卫只比 UTF-8 BOM，抓不到「整份文件被转成 UTF-16/UTF-8」的漂移，本轮补了 `encoding drift` 判据（HEAD 与工作树的 UTF-16 BOM 状态不一致就失败）。改 `tools/*.ps1` 一律用能保留原编码的方式写盘，别用会重写编码的文本工具。
 
 **边界**：只采样 albedo / normal / metalRough 三张，emissive 与 AO 仍未接（预览是单球直视，AO 意义有限）；alphaMode / alphaCutoff 不进预览（预览球不透明）；UV 是球面等距映射而不是资产自带 UV —— 预览回答的是「贴图有没有接上、颜色与法线对不对」，不是最终场景着色（与决策 174 的「IBL 是写死渐变」同一条边界）。
+
+## 决策 223：P2-4 收口 —— visibleIdList（压缩可见 id + 每视图区间 + 1.25× 容量策略 + 审计判据）（2026-12-15）
+
+**背景**：`shaders/scene_cull.comp` 的模式 1 只写逐实例的 rank/remap，没有把可见实例压成一张 id 列表；「压缩 `visibleIdList`」在 `ue-borrowing-plan.md` 的 P2 进度句里长期挂着「未建」这一处 UE 形态缺口。压缩后的 id 列表是后续可见性缓冲与逐实例间接参数的输入。
+
+**做法**：
+- 新增 `src/Render/VisibleIdList.{h,cpp}`（`namespace tiny::gpubatch`）：`kVisibleIdMinCapacity = 512`、`kVisibleIdGrowNum = 5`、`kVisibleIdGrowDen = 4`、`kVisibleIdAlign = 64`；`nextVisibleIdCapacity(current, need)` 只增不减、按 1.25× 增长并向上对齐 64；`VisibleIdGroupSpan{firstInstance, instanceCount, visibleCount}`；`auditVisibleIdList(...)`（身份完整性 + 组区间不重叠 + 越界检查）；`visibleIdSelfTest()`（16 条纯 CPU 用例）。
+- `shaders/scene_cull.comp`：binding 7 = rank 暂存（从原 scratch 后半搬出，独立缓冲）、8 = visibleId 数组、9 = 每视图计数块（16 B：`count / capacity / atomicCount / mode`，`more.w` 传 `visibleIdCapacity`）；mode 1 写 rank，mode 2 写 visibleCount，mode 3 写 visibleIds，mode 4 写恒等 remap（恒等路径同时把 count 写满，供回退与对照）。
+- `src/Render/SceneGpuBatch.{h,cpp}`：`ViewResources` 的 `instanceRemap` 拆成 `visibleIds / rankScratch / visibleCount`；新增 `visibleIdCapacity`、`visibleIdSpans`（`std::array<std::vector<tiny::gpubatch::VisibleIdGroupSpan>, kFramesInFlight>`，`prepareView()` 在扩容之后拍快照）、`getVisibleIdList()`；`readStats()` 每帧审计（mode / capacity / count / atomicCount 逐项判定，失败累加 `visibleIdAuditFailures`），统计 `visibleIdFrames / visibleIdHighWater / visibleIdCountMismatch`；`logCullSummary()` 多打一行 `[SceneGpu] visible id list | frames=… cap=… highWater=… auditFailures=… (ok|FAIL)`。
+- CLI：`--visible-id-list-selftest`（`Diagnostics.h` / `CliParser.cpp` / `CliCatalog.cpp` / `ApplicationDiagnostics.cpp` 自检链）。
+- `shaders/mrt.vert` 注释改名（`instanceRemap` → visibleIdList / binding 8）。
+
+**读数**（Release）：`--selftest 2 --visible-id-list-selftest` → `[SceneGpu] visibleIdList selftest  visibleIdList selftest: 16 cases PASS`，`[Validation] errors=0 warnings=0`；`--selftest 20 --stats-frame --cube-field 1000` → `[SceneGpu] cull summary | frames=18 visibleRatio=0.01 | groups/frame=104.0 visible=1.0 culled=103.0 | instances/frame=896.0 submitted/frame=104.0 | hizCulled/frame=0.0 | flattenUs/frame=15.4 screenCulled/frame=0.0`，`[SceneGpu] visible id list | frames=18 cap=1152 highWater=896 auditFailures=0 (ok)`。默认 `--selftest 20 --stats-frame`（不加 cube-field）是 `highWater=0` —— 主视图没有可见实例，不是回归。
+
+**边界**：列表是「每视图一份 id 数组 + 每视图原子计数」，不是跨视图共享的持久 GPU 压缩写入；容量只在下一帧的 `ensureCapacity` 阶段上调（本帧计数超出 capacity 时由 shader 截断并在审计里记失败），`highWater` 是稳态读数而不是单帧峰值；`visibleIdSpans` 按 `frameInFlightIndex` 存放、`prepareView()` 每视图重写，只在同帧内有效。
+
+## 决策 224：P6-3 Hi-Z 复辟 —— 簇级遮挡剔除重新接入（几何后生产 + 下一帧消费 + 同相机门控）（2026-12-15）
+
+**背景**：决策 109 把 Hi-Z 整条链（`hiz_build.comp` / `hiz_downsample.comp` + `scene_cull.comp` 的 binding 4）删掉，理由是当时的消费者是零收益死链（决策 61 量到逐实例 Hi-Z 遮挡否决 0 / 790656 次）。但 `MeshletCullPass` 的 GPU 路径一直保留着 HZB binding（binding 2，`float hzb[]`）、`kCullViewFlagHzb` 与 `hzbTexelX / hzbTexelY` 契约 —— `GeometrySystem::recordMeshletCull` 里 `inputs.hzbBuffer` 长期传 `VK_NULL_HANDLE`，P6 未结项 ④「HZB 没有生产者」就是这一处。本次按「复辟」而非「重写」：消费端契约不动，补一个生产者。
+
+**做法**：
+- `shaders/hiz_build.comp`（新增，95 行，local_size 8×8）：binding 0 `sampler2D depthSource`（深度附件，`texelFetch`）、binding 1 `std430 buffer Hzb { float hzb[]; }`；push 为 4×uint：`hzbWidth / hzbHeight / level / mode`。`hzbLevelWidth / hzbLevelHeight / hzbLevelOffset` 与 `shaders/cluster_cull.comp` 的同名函数逐字同构（每级 `max(1, w/2)`，最多 16 级，偏移 = 前级面积累加）。mode 0 从深度附件取 level 0；mode 1 由上一级 2×2 取 max，越界钳位到 `min(sw-1, x*2+dx)`。全通道写 max 深度（近 0 远 1），与 `hzbCullsCluster` 的 `nearestDepth > occluder + kDepthBias` 同向。
+- `src/Render/HizPyramid.{h,cpp}`（新增）：16 级 max 深度金字塔；缓冲 `STORAGE_BUFFER | TRANSFER_SRC | TRANSFER_DST`，单 sampler + 每帧槽一套描述符集 + 一条 compute pipeline；`usableFor(projectionView, frameNumber, width, height)` = 历史有效 + 尺寸一致 + **帧号连续**（`last + 1 == frameNumber`）+ **P*V 逐位相同**；`recordBuild(...)` 逐级 dispatch 并在级间插 compute 写→读屏障；`recordConsumerReadBarrier(...)`；`buffer()` 返回 HZB 缓冲；`selfTest`（5 条 CPU 判据）；`verifyGpuReadback(...)`（读回 `hzb[]`，用读回的第 0 级重建参考金字塔并逐位比对）。
+- `src/Render/GeometrySystem.{h,cpp}`：`initHizPyramid(VkExtent2D)` / `resizeHizPyramid` / `setHizEnabled` / `hizEnabled` / `recordHizBuild` / `hizReady` / `verifyHizParity`；`recordMeshletCull` 新增 `hizBound = hizEnabled && hizPyramid != nullptr && g_singleFrameTargets && hizPyramid->usableFor(cameraProjectionView, frameInfo.frameNumber, w, h)`，命中才置 `kCullViewFlagHzb`、填 `hzbTexelX / hzbTexelY` 与 `inputs.hzbBuffer`，并在 `recordCull` 前调 `recordConsumerReadBarrier`；统计 `hizUsedInLastCull / hizUsedFrames`。
+- `src/Render/GeometryPass.cpp`：`init()` 建金字塔、`resize()` 跟着重建；新增渲染图 pass `Hiz.Build`（`addGraphicsPass`，排在 `Geometry` 之后），`pass.read(resources.gbDepth[frame], VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)`，`execute` 里调 `geometrySystem->recordHizBuild(cmd, gBuffers[frame]->getDepth().view, frameInfo)`。
+- 开关与量测：CVar `r.meshlet.hzb`（默认 true）、CLI `--no-meshlet-hiz`（`LegacyFlags.cpp` 别名 → `r.meshlet.hzb=false`，`CliCatalog.cpp` 帮助项）、`--hiz-selftest`；诊断行 `[meshlet] hiz | used frames N | last frame on|off | enabled on|off` 与 `[hiz] gpu parity | levels=… floats=… mismatch=… baseMin=… baseMax=… topLevelMax=…`。
+
+**读数**（Release）：
+- `--selftest 10 --meshlet-render build/meshlet/teapot.idx --meshlet-cull` → `[meshlet] hiz | used frames 9 | last frame on | enabled on`，`[hiz] gpu parity | levels=11 floats=2764655 mismatch=0 baseMin=0.996589 baseMax=1.000000 topLevelMax=1.000000`，`[RenderGraph] pass bookkeeping selfTest PASS | executed=18 skipped=0`（新增 1 条 pass），`[Validation] errors=0 warnings=0`。
+- 同命令加 `--no-meshlet-hiz` → `[meshlet] hiz | used frames 0 | last frame off | enabled off`，`[Validation] errors=0 warnings=0`。
+- `--selftest 2 --hiz-selftest` → `[hiz] selfTest: 5 checks, 0 failures`、`[hiz] PASS`。
+
+**边界**：① 金字塔是**上一帧**的（生产在 `Geometry` 之后，消费在下一帧的 `SceneGpuCull`）—— 相机一移动 `usableFor` 的 P*V 逐位比较就拒，`used frames` 会掉下来，这是设计内的门控而不是失效；② 帧可重叠（`g_singleFrameTargets` 关）时整条退化为 `VK_NULL_HANDLE`，剔除只剩视锥 + LOD；③ 生产的键用未抖动 `projectionMatrix × viewMatrix`（决策 139），深度附件来自抖动过的 `renderProjectionMatrix`，亚像素错位靠簇半径与 `kDepthBias = 1e-5` 吸收；④ 现有场景只有茶壶（5 个可见簇且互不遮挡），开/关 `--no-meshlet-hiz` 的可见簇数都是 5 ⇒ **遮挡收益未测**，要 200 万三角形级的遮挡场景才量得出来（这正是决策 109 当年判「零收益」的边界）；⑤ HZB 只服务 meshlet 簇剔除，`scene_cull.comp` 的实例级遮挡仍不接（决策 109 删掉的正是它，且实测否决为 0）。
+
+**坑**：① `--hiz-selftest` / `--visible-id-list-selftest` 都是**自检链**开关，必须配 `--selftest N` 才早退，单跑会进完整窗口循环直到超时；② MSVC 里类成员名 `buffer` 与成员函数 `buffer()` 撞名报 C3867 / C2365 / C2659，改叫 `hzbBuffer`；③ `tools/RepoGuards.ps1` 只扫相对 HEAD 有改动的文件，两条守卫本轮各抓到一次：往 CRLF 的 `src/Core/ApplicationDiagnostics.cpp` 插 LF 行 → `mixed eol`；用无 BOM 编码重写 HEAD 带 BOM 的 `src/Render/GeometrySystem.cpp` → `BOM drift`（补回 `EF BB BF` 后 `[guards] PASS | files=15`）；④ 读文件用 `ReadAllText` 会把 BOM 吃进字符串，再用无 BOM 编码写盘就丢 BOM —— 要么只读不写，要么写后按字节补 BOM，别两头都做。

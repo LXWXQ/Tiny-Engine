@@ -116,6 +116,7 @@ const DiagFlagRow kDiagFlags[] = {
     { "--stats-shadow-timing", &diag::Options::statsShadowTiming },
     { "--page-alloc-selftest", &diag::Options::pageAllocSelftest },
     { "--visible-id-list-selftest", &diag::Options::visibleIdListSelftest },
+    { "--hiz-selftest", &diag::Options::hizSelftest },
     { "--no-pipeline-cache", &diag::Options::noPipelineCache },
     { "--rt-pool", &diag::Options::renderTargetPool },
     { "--stats-queue", &diag::Options::statsQueue },

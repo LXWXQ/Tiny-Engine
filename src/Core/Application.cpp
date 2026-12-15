@@ -1318,6 +1318,9 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
             scene->getSettings().gpuSceneEnabled = cvarRegistry.getBool("r.gpuscene.enabled");
             scene->getSettings().gpuSceneForce = cvarRegistry.getBool("r.gpuscene.force");
             scene->getSettings().gpuMergedBuffers = !cvarRegistry.getBool("r.gpuscene.noMergedBuffers");
+            // P6-3 复辟（2A/2B）：Hi-Z 开关同样以注册表为唯一来源（装配前 GeometrySystem 还不存在）。
+            if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+                geometryPassPtr->getGeometrySystem()->setHizEnabled(cvarRegistry.getBool("r.meshlet.hzb"));
         }
     if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);

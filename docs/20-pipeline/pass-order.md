@@ -59,9 +59,9 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 
 `TerrainGpuSelection` 与 `SceneGpuCull` 都由 `GeometryPass::addToGraph()` 在 `Geometry` 之前注册（顺序固定为 Terrain -> SceneGpuCull -> Geometry）：两者写的 indirect command 会被 `Geometry` 的 `vkCmdDrawIndexedIndirect` 直接消费。
 体素 chunk 走同一份 arena VBO/IBO，但实例表与命令由 `GeometrySystem` 每帧按可见集合写进专用 host-visible 缓冲，整批一条 `vkCmdDrawIndexedIndirect`；这条路径不经过 `SceneGpuCull`，反射视图也不复用它，而是逐块 arena draw。
-`HiZBuild`：**已删除**（决策 109）。这条 pass 原本在几何之后建 Hi-Z 金字塔给剔除用，但 `scene_cull.comp` 从来没有采样过它，属于零消费者的死链。
+`Hiz.Build`：2026-12-15 复辟（决策 224）。排在 `Geometry` 之后（`addGraphicsPass`，compute 流水线），读 `gbDepth[frame]`（`COMPUTE_SHADER_BIT` + `SHADER_SAMPLED_READ`）建 16 级 max 深度金字塔，给**下一帧**的 `SceneGpuCull` 消费（相机 / 分辨率不变且帧号连续才挂）。旧 `HiZBuild`（决策 109 删除）的消费者是 `scene_cull.comp` 的实例级遮挡 —— 那条链没有复辟。
 渲染图里注册的 pass 名依次是：
-`Shadow`, `TerrainGpuSelection`, `SceneGpuCull`, `Geometry`, `Vegetation`, `SSAO`, `SSAOBlur`, `Lighting`, `Cloud`, `FogVolume`, `PlanarReflection.GBuffer`, `PlanarReflection.Lighting`, `SSR`, `Glass`, `Water`, `Particle`, `TAA`, `SunFlare`,
+`Shadow`, `TerrainGpuSelection`, `SceneGpuCull`, `Geometry`, `Hiz.Build`, `Vegetation`, `SSAO`, `SSAOBlur`, `Lighting`, `Cloud`, `FogVolume`, `PlanarReflection.GBuffer`, `PlanarReflection.Lighting`, `SSR`, `Glass`, `Water`, `Particle`, `TAA`, `SunFlare`,
 `Bloom.Bright`, `Bloom.Down0/1/2`, `Bloom.Up2/1/0`, `Present`,
 `PresentTransition`。
 

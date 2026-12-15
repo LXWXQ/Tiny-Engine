@@ -5,6 +5,7 @@
 #include "CVar.h"
 
 #include "Render/EffectRegistry.h"
+#include "Render/HizPyramid.h"
 #include "RHI/StatHistory.h"
 // Win32 文件对话框（编辑器 Open/Save 用）。
 // 放在引擎侧而不是编辑器层：编辑器不应依赖 windows.h。
@@ -173,7 +174,18 @@ int FirstApp::runHeadlessSelfTest(int frames)
 		}
 		std::cout << "[SceneGpu] visibleIdList selftest" << report;
 	}
-	// F6：级联阴影的数学自检（split 递增、角点落在裁剪体内、远处被剔除）。
+	// --hiz-selftest：Hi-Z 金字塔的布局与参考实现（与 cluster_cull.comp 的级别公式逐位对齐）。
+if (diagnosticsOptions.hizSelftest)
+{
+std::string report;
+if (!tiny::hzb::HizPyramid::selfTest(report))
+{
+std::cerr << report;
+throw std::runtime_error("HizPyramid selfTest failed");
+}
+std::cout << "[hiz] selfTest" << report;
+}
+// F6：级联阴影的数学自检（split 递增、角点落在裁剪体内、远处被剔除）。
 	if (!ShadowPass::selfTest())
 		throw std::runtime_error("ShadowPass selfTest failed");
 
@@ -452,6 +464,21 @@ std::cout << "[meshlet] draw commands " << meshletCommands
 << " | triangles " << meshletTriangles
 << " | vertex slots " << meshletVertexSlots
 << " | instances " << meshletInstances << std::endl;
+// P6-3 复辟（2B）：Hi-Z 有没有真的挂到簇剔除上（每帧都该是 on，除非刚改过相机/尺寸）。
+std::cout << "[meshlet] hiz | used frames " << geometryPassPtr->getGeometrySystem()->hizUsedFrames
+<< " | last frame " << (geometryPassPtr->getGeometrySystem()->hizUsedInLastCull ? "on" : "off")
+<< " | enabled " << (geometryPassPtr->getGeometrySystem()->hizEnabled ? "on" : "off") << std::endl;
+// P6-3 复辟（2A）真设备对账：把 GPU 写出的 hzb[] 读回 CPU，与参考金字塔逐位比对。
+if (geometryPassPtr->getGeometrySystem()->hizEnabled && geometryPassPtr->getGeometrySystem()->hizReady())
+{
+std::string hizParity;
+const bool hizParityOk = geometryPassPtr->getGeometrySystem()->verifyHizParity(hizParity);
+std::cout << hizParity;
+if (!hizParityOk)
+{
+throw std::runtime_error("Hi-Z GPU parity failed");
+}
+}
 }
 }
 

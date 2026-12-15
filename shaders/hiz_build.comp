@@ -1,0 +1,95 @@
+#version 450
+
+// 2A：Hi-Z 最大深度金字塔的生产者（消费者是 shaders/cluster_cull.comp 的 hzbCullsCluster）。
+//
+// 布局约定（与 cluster_cull.comp 的 hzbLevelWidth/Height/Offset/Count 逐字一致）：
+//   level 0      hzbWidth x hzbHeight，值是 NDC 深度（Vulkan [0,1]，近 0 远 1）
+//   level k+1    max(1, w/2) x max(1, h/2)，逐级 2x2 取最大值，最多 16 级
+//   level k 的起点 = 前面所有级纹素数之和
+// 两边的尺寸公式一旦漂移，rect 就会取到别的级的纹素（HizPyramid::selfTest 用 CPU
+// 参考逐位对账来卡这件事）。
+//
+// mode 0：level 0，从深度附件按纹素取 r 分量（texelFetch，不做归一化采样，免得边界插值
+//         把最大深度抹平）；
+// mode 1：level > 0，从上一级 2x2 取最大值。
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D depthSource;
+// mode 1 要回读上一级，所以这里不能是 writeonly。
+layout(std430, set = 0, binding = 1) buffer Hzb
+{
+    float hzb[];
+};
+
+layout(push_constant) uniform Push
+{
+    uint hzbWidth;   // level 0 的宽度（纹素）
+    uint hzbHeight;  // level 0 的高度（纹素）
+    uint level;      // 本次要写的级：0 = 从深度附件取，>0 = 从上一级降采样
+    uint mode;       // 0 = 深度附件，1 = 降采样
+} pc;
+
+uint levelWidth(uint level)
+{
+    uint w = max(1u, pc.hzbWidth);
+    for (uint i = 0u; i < level; ++i)
+    {
+        w = max(1u, w / 2u);
+    }
+    return w;
+}
+
+uint levelHeight(uint level)
+{
+    uint h = max(1u, pc.hzbHeight);
+    for (uint i = 0u; i < level; ++i)
+    {
+        h = max(1u, h / 2u);
+    }
+    return h;
+}
+
+uint levelOffset(uint level)
+{
+    uint offset = 0u;
+    for (uint i = 0u; i < level; ++i)
+    {
+        offset += levelWidth(i) * levelHeight(i);
+    }
+    return offset;
+}
+
+void main()
+{
+    const uint w = levelWidth(pc.level);
+    const uint h = levelHeight(pc.level);
+    const uvec2 texel = gl_GlobalInvocationID.xy;
+    if (texel.x >= w || texel.y >= h)
+    {
+        return;
+    }
+
+    float value = 0.0;
+    if (pc.mode == 0u)
+    {
+        value = texelFetch(depthSource, ivec2(texel), 0).r;
+    }
+    else
+    {
+        const uint sourceLevel = pc.level - 1u;
+        const uint sw = levelWidth(sourceLevel);
+        const uint sh = levelHeight(sourceLevel);
+        const uint sourceOffset = levelOffset(sourceLevel);
+        for (uint dy = 0u; dy < 2u; ++dy)
+        {
+            for (uint dx = 0u; dx < 2u; ++dx)
+            {
+                const uint sx = min(sw - 1u, texel.x * 2u + dx);
+                const uint sy = min(sh - 1u, texel.y * 2u + dy);
+                value = max(value, hzb[sourceOffset + sy * sw + sx]);
+            }
+        }
+    }
+    hzb[levelOffset(pc.level) + texel.y * w + texel.x] = value;
+}

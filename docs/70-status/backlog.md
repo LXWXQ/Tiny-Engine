@@ -49,7 +49,7 @@ updated: 2026-12-01
 | P8-1 CVar 注册表 | 已完成第一步（决策 129）：`src/Core/CVar.{h,cpp}` + `--set` / `--cvar-list` / `--cvar-selftest`，已迁 `r.meshlet.lodBase` / `cheapFrag` / `lodDebug`，`PassMedian -CVar` 统一转发；坏值 exit 2。| 1) 其余 meshlet 开关（per-cluster / full-index / replace）迁进来，删掉 5 个 `-Meshlet*` 专用参数；2) 控制台命令接同一张表；3) ini 持久化（写回 `config/engine.json` 的 `cvar` 段） |
 | P6 ④ 第十八步：meshlet 替换体逐像素速度 | 已完成（决策 128）：set 2 binding 1 的 UBO 64 → 128 B（法线矩阵 + 上一帧 MVP），VS 输出 `vCurrClip`/`vPrevClip`，FS 取半分辨率 NDC 差；运动场景逐像素速度场与相机速度场只差 0.008%，静态场景对基准图差 0.014%，Geometry 0.4214 → 0.4254（噪声内）。| 1) 上一帧 MVP 与 TAA 的 `previousProjectionView` 对齐（现在差一帧的隐患）；2) 阴影侧让 meshlet 自己投影（备查设计见下） |
 | P6 ④ 第十七步：Geometry 耗时归因 | 已完成（决策 127）。`--render-scale` 扫描拟合 `0.105 + 0.316·s²`；常量片元探针（`--meshlet-cheap-frag`）证明片元着色 ≈0（−0.01 ms）；三角形 −33% 只换 −4% 时间 ⇒ 像素吞吐受限、0.316 ms 是光栅 + 6 个 target 的附件写（≈39 G target-write/s，ROP 打满）| 1) G-Buffer 瘦身立项（Position 16 B 最肥、Normal 可换 R16G16 八面体），收益同时给 plain；2) 顶点侧 0.105：更大簇或 8 B 顶点；3) 不再优化 meshlet.frag |
-| P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 级无生产者、可见性缓冲未接 G-Buffer | 接 HZB 生产者或按决策拆链；决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
+| P6-4 收口 | `shaders/cluster_cull.comp` 已按簇无原子紧凑追加命令 + `vkCmdDrawIndexedIndirectCount`（「每簇一条」形态已成立）；HZB 已复辟（决策 224）、可见性缓冲未接 G-Buffer | 决定 P6-5 是否进 G-Buffer；按 Release 分母重排工作量 |
 | P6-1 v2 法线 | `clusters.idx` v2，`fileFlags` bit0 标记带法线段，法线段附在索引段之后 | 保留 v1 文件逐字节不变的判据，补 v2 读取与回归 |
 | P2 GPU 提交路径回归 | **提交侧已收口（决策 144）**：差距 +12.7%（1.2817 vs 1.1368 ms）定位在 fill 侧 —— 廉价片元探针让两臂各快 0.04 ms、差距反升到 +14.5%；无天空盒分辨率标定 1.0×/0.5×/0.25× 的差距为 +0.1158/+0.0312/−0.0030 ms，随像素数消失。八类假设（命令数、缓冲重建、剔除阈值、顶点数、着色器参数、深度序、片元着色、天空盒）全部否证 | **已结案（决策 221，2026-12-15）**：两个候选（管线切分 / 非一致 bindless 下标）都被实测否证 —— 全 early-Z 1.3065 vs 基线 1.3167（切分无代价）、全普通管线 1.6704（early-Z 值 0.354 ms）、材质槽全 0 1.3139；同时发现两臂提交的片元工作量不同（FS invocations 7.906M vs 6.549M、IA 203,296 vs 270,459、clipping 同为 136,252；逐模型臂无 Shadow 绘制），残留 0.155 ms 不可归因，不再作为待办 |
 | 几何管线 split（discard 拖累 early-Z） | 已完成（决策 110）：同一份 `mrt.frag` 编出 `mrt_earlyz.frag.spv`（无 discard + `early_fragment_tests`），`geometryOpaquePipeline` 逐子网格选；合并批按「不透明在前」排组并在组边界切两次 indirect。Release：默认臂 1.6291 → **1.2868 ms**、逐模型臂 1.3961 → **1.1426 ms**，画面 `mean 0.0116/255`、282 像素 >8 | 剩余 +12.6% 差距另行归因 |
@@ -69,7 +69,7 @@ updated: 2026-12-01
 
 - 剔除 pass 的串行压缩已解决（决策 106：4.3891 → 0.3313 ms），但几何阶段本身仍比 plain 路径慢（决策 106 结论 2），P6 的「−40%」取决于每簇固定开销能否压下去。
 - `[SelfTest] telemetry` 的 `triangles` 不含 GPU 命令表驱动的 meshlet 三角形（决策 104），拿它当分母会漏掉被剔除的那部分。
-- Hi-Z 金字塔没有生产者：`MeshletCullView` 不带深度内容，生产帧遮挡否决恒跳过，剔除只有视锥 + LOD 两级。
+- ~~Hi-Z 金字塔没有生产者~~ → 已复辟（决策 224）：`hiz_build.comp` + `HizPyramid` 在 `Geometry` 之后生产，`SceneGpuCull` 下一帧消费（同相机 / 连续帧 / 同尺寸才挂）；`GeometrySystem::recordMeshletCull` 命中时置 `kCullViewFlagHzb`、填 `hzbTexelX/Y` 与 `inputs.hzbBuffer`。遮挡收益仍未测。
 - 「与 P3 命令表同帧可切」未达成：P6 走自建命令表，`MeshDrawCommandList` 仍无 GPU 消费端。**裁定（2026-12-01）**：不删 —— 它是 P2 回归的候选修法（深度排序命令表 + 按材质切分），先按决策 108 的下一步验证，再决定要不要把它提升为唯一命令表。
 - draw 数判据需要同机同构建的 telemetry。
 - `kMergedBatchMinGroups` 以 `modelGroups.size()` 判断，模型分组变化时会误判；缺「组数 0 时必须走 CPU 路径且不许空帧」的回归（`src/Render/SceneGpuBatch.h:190` / `.cpp:194`）。
@@ -163,7 +163,7 @@ updated: 2026-12-01
 
 **回退开关**：无（这一步删代码，回退只能 revert 提交）。`--no-instance-cull` 的语义在本次改变：从「退回组级剔除」变成「完全不剔除」（模式 0 基线 + 模式 4 恒等 remap），提交量等于实例总数。
 
-**遗留**：无 —— Hi-Z 金字塔、遮挡剔除与 `hiz_build.comp`/`hiz_downsample.comp` 已于 2026-12-01 整条删除（决策 109）；`--no-hiz` 保留为兼容 no-op，剔除只剩「视锥 + 屏幕误差」两级。
+**遗留**：无 —— Hi-Z 金字塔、遮挡剔除与 `hiz_build.comp`/`hiz_downsample.comp` 已于 2026-12-01 整条删除（决策 109）；`--no-hiz` 保留为兼容 no-op，剔除只剩「视锥 + 屏幕误差」两级。**2026-12-15 复辟（决策 224）**：`hiz_build.comp` + `src/Render/HizPyramid.*` 重建 16 级 max HZB，消费者是 meshlet 簇剔除（`cluster_cull.comp` 的 binding 2 契约未动），新开关 `--no-meshlet-hiz` / CVar `r.meshlet.hzb`；`scene_cull.comp` 的实例级遮挡仍未接。
 
 ## P2 待办：实例记录的上一帧世界矩阵（P2-2 收尾）
 

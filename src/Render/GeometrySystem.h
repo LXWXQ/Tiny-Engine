@@ -15,6 +15,7 @@ class SceneGpuBatch;
 
 namespace tiny::meshletrender { class MeshletRenderPath; }
 namespace tiny::meshlet { class MeshletCullPass; }
+namespace tiny::hzb { class HizPyramid; }
 
 // 几何渲染逻辑：持有 3 条管线（标准物体 / 天空盒 / 网格）。
 // D-1(b) 起管线按「附件格式」创建（动态渲染），不再需要 VkRenderPass。
@@ -71,6 +72,23 @@ public:
     // 在 SceneGpuCull 那个无附件 pass 里调；随后 Geometry pass 里的 render() 只负责画。
     bool meshletGpuCullReady() const;
     void recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo& frameInfo, VkExtent2D viewportExtent);
+
+    // P6-3 复辟（2A/2B）：Hi-Z 最大深度金字塔。生产在 Geometry 之后（recordHizBuild），
+    // 消费挂在下一帧的簇剔除上（recordMeshletCull 把缓冲塞进 MeshletCullInputs::hzbBuffer）。
+    // 只有「相机投影视图和尺寸没变、帧号紧邻上一帧、图形帧被提交侧串起来」时才允许用，
+    // 否则上一帧的纹素和这一屏的遮挡关系对不上（详见 HizPyramid::usableFor）。
+    void initHizPyramid(VkExtent2D extent);
+    void resizeHizPyramid(VkExtent2D extent);
+    void setHizEnabled(bool enabled) { hizEnabled = enabled; }
+    bool hizEnabled = true;
+    // 每帧一次：从本帧深度附件重建整座金字塔（几何画完之后调用）。
+    void recordHizBuild(VkCommandBuffer commandBuffer, VkImageView depthView, FrameInfo& frameInfo);
+    bool hizReady() const;
+    // 真设备对账（自检用）：读回 GPU 写出的 hzb[] 与 CPU 参考逐位比对，见 HizPyramid::verifyGpuReadback。
+    bool verifyHizParity(std::string& report) const;
+    // 诊断：最近一次簇剔除有没有真的把 HZB 挂上；hizUsedFrames 是累计帧数。
+    bool hizUsedInLastCull = false;
+    uint64_t hizUsedFrames = 0u;
 
     // 决策 116：每帧第一次调用时把「被替换的那颗模型」找出来（按 meshlet 资产文件名匹配
     // Model::getSourcePath()），缓存它的世界矩阵，并让 SceneGpuBatch 把它排除出摊平批次。
@@ -142,6 +160,8 @@ private:
     std::unique_ptr<tiny::meshletrender::MeshletRenderPath> meshletRenderPath;
     // P6-3 装配第三步：GPU 簇剔除。只有装载成功且设备支持 drawIndirectCount 时才建。
     std::unique_ptr<tiny::meshlet::MeshletCullPass> meshletCullPass;
+    // P6-3 复辟（2A）：Hi-Z 生产者。只在 hizEnabled 且建好之后才跑生产/消费。
+    std::unique_ptr<tiny::hzb::HizPyramid> hizPyramid;
     bool meshletIndirectReady = false;
     // 单命令臂是否接好（展开表 + state[] 描述符都成功）：失败时 render() 退回逐簇命令表。
     bool meshletSingleCommandReady = false;

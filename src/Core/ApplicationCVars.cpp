@@ -313,6 +313,16 @@ void FirstApp::setMeshletCheapFrag(bool on)
     }
 }
 
+void FirstApp::setMeshletHiz(bool on)
+{
+    // 同 setMeshletCheapFrag：applyEngineCVars() 早于 GeometrySystem 存在，这里补一次转发；
+    // 装配完成后的注入块也会按注册表再落一次（Application.cpp）。
+    if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+    {
+        geometryPassPtr->getGeometrySystem()->setHizEnabled(on);
+    }
+}
+
 void FirstApp::setMeshletLodBasePixels(float pixels)
 {
     // 同 setMeshletLodDebug：构造期注入块可能早于 setter，这里补一次转发。
@@ -463,6 +473,8 @@ void FirstApp::registerEngineCVars()
                            "LOD 0 对应的屏幕半径（像素）；越大越早切到粗层，缺省 128，0 表示用缺省");
     registry.registerBool("r.meshlet.cheapFrag", false,
                           "几何耗时归因：meshlet 片元只写常量，用来隔离「片元着色」与「附件写」");
+    registry.registerBool("r.meshlet.hzb", true,
+                          "P6-3 复辟：几何后从深度附件重建 Hi-Z 最大深度金字塔，下一帧簇剔除拿它做遮挡");
     registry.registerBool("r.debug.velocityDiff", false,
         "决策 136：把速度图与矩阵重投影的差画成颜色（红=不一致，绿=有速度但一致，蓝=静止）");
 	registry.registerBool("r.debug.velocityRaw", false,
@@ -723,6 +735,7 @@ void FirstApp::applyEngineCVars()
     setMeshletReplace(registry.getBool("r.meshlet.replace"));
     setMeshletLodBasePixels(static_cast<float>(registry.getFloat("r.meshlet.lodBase")));
     setMeshletCheapFrag(registry.getBool("r.meshlet.cheapFrag"));
+    setMeshletHiz(registry.getBool("r.meshlet.hzb"));
     setMeshletLodDebug(registry.getBool("r.meshlet.lodDebug"));
     setVelocityDiffView(registry.getBool("r.debug.velocityDiff"));
 	setVelocityRawView(registry.getBool("r.debug.velocityRaw"));

@@ -5,7 +5,7 @@ type: architecture
 scope: src/Render/SceneGpuBatch.h, src/Render/SceneGpuBatch.cpp, shaders/scene_cull.comp, shaders/mrt.vert, shaders/mrt.frag, src/Render/GeometrySystem.cpp
 read-when: 改几何提交路径、加实例属性、调视锥/遮挡剔除、改合并缓冲、接粒子/体素等大批量实例、调试 indirect draw 或 set 3 描述符
 size: ~231 行
-updated: 2026-12-01
+updated: 2026-12-15
 ---
 
 # GPU 驱动提交：实例缓冲、compute 剔除与间接绘制
@@ -13,6 +13,8 @@ updated: 2026-12-01
 F1 第一刀。目标不是「现在就更快」，而是把「CPU 逐实体决定画什么」换成「CPU 摊平数据、GPU 决定画什么」。当前场景只有 103 个实例，两条路径性能在噪声内相当；收益要等实例数上去才出现。
 
 > **状态（2026-12-01）**：Hi-Z 金字塔（`hiz_build.comp` / `hiz_downsample.comp`）与遮挡剔除已经整条删除（决策 109）。现行剔除只有两级：6 平面视锥 + 屏幕误差。下文所有 Hi-Z 相关段落保留为当时的实现记录，不再对应代码。
+> **状态（2026-12-15）**：`scene_cull.comp` 已扩到 9 个 binding —— 逐实例剔除（决策 63/64）+ 压缩 `visibleIdList`（决策 223：binding 7 rank / 8 visibleIdList / 9 每视图计数块，push 第二段 `uvec4 more = (count, mode, 实例容量, visibleIdList 容量)`）。Hi-Z 金字塔已按决策 224 复辟（`hiz_build.comp` + `HizPyramid`，在 `Geometry` 之后生产），但**只给 meshlet 簇剔除用**，`scene_cull.comp` 仍不采样 HZB。
+
 
 ## 1. 边界
 
@@ -72,18 +74,25 @@ Graphics: merged  -> 绑合并 VBO/IBO + 一条 vkCmdDrawIndexedIndirect(groupCo
 
 | binding | 内容 |
 |---|---|
-| 0 | `GroupRecord groups[]`（boundsMin, boundsMax, draw, counts） |
+| 0 | `GroupRecord groups[]`（`uvec4 draw` + `uvec4 counts`，32 B/组） |
 | 1 | `uint commands[]`（组内 5 个 uint，位于 `groupIndex * 5`） |
-| 2 | `FrameData`（viewProjection + view + planes[6] + params） |
-| 3 | `uvec4 stats[2]` |
-| 4 | `sampler2D hizPyramid`（全 mip 链视图） |
+| 2 | `FrameData`（viewProjection + view + planes[6] + screen + params） |
+| 3 | `uvec4 stats[4]`（64 B，与 `SceneGpuBatch::Stats` 同口径） |
+| 5 | `InstanceRecord instances[]`（288 B/条，与 C++ 同构） |
+| 6 | `uvec4 cullGroups[]`（每组可见实例数 + remap 起点） |
+| 7 | `uint ranks[]`（名次草稿，`0xFFFFFFFF` = 不可见） |
+| 8 | `uint visibleIds[]`（压缩后的可见实例 id，按组连续；`mrt.vert` set 3 binding 1 读它） |
+| 9 | `uvec4 visibleCount`（x = 列表可见数，y = 容量，z = 模式 1 的原子计数，w = 写 x 的模式） |
 
-push constant 是 `uvec4 params = (groupCount, hizWidth, hizHeight, mipLevels)`。
+push constant 是两段 `uvec4`：`params = (groupCount, Hi-Z 宽, Hi-Z 高, Hi-Z 层数)`（后三项自决策 109 起不读）与 `more = (count, mode, 实例容量, visibleIdList 容量)`；`mode` 0 = 组剔除基线命令、1 = 实例视锥 + 领名次、2 = 组前缀和（写 `visibleCount.x`）、3 = 写紧凑索引（写 `visibleIds[]`）、4 = 恒等索引回退。
 
-剔除分两步：
-1. **视锥**：组并集世界 AABB 的 8 个角点变换后逐平面测 `dot(n, c) + d < -r`（半径取 AABB 外接球）。
-2. **Hi-Z 遮挡**（`params.z != 0` 时才做）：8 角点投影求屏幕矩形与最近线性深度；按 `level = clamp(ceil(log2(max(rectPx))), 0, mips-1)` 选级，取矩形 4 角的 `textureLod` 最大值当「该区域最远已渲染深度」；`nearest > farthest + 0.05` 判定被遮挡。角点里有 `clip.w <= 1e-5`（跨近平面）直接不剔除，避免误杀。
+剔除全部按**实例**做（决策 63/64），组只是命令粒度：
+1. **视锥**：实例世界 AABB（局部 AABB 经 `model` 变换）对 6 个未归一化平面测 `distance + radius < 0`（`radius = |p.x|*hx + |p.y|*hy + |p.z|*hz`，与 C++ `instanceInFrustum` 同一套算式）。
+2. **屏幕误差**：投影后包围球半径小于阈值像素的实例直接丢弃（`frame.screen` 给阈值、视口高度与投影 `[1][1]`）。
+3. **紧凑化**：可见实例按组领号（模式 1 写 `ranks[]`、组内 `atomicAdd`）、组前缀和（模式 2 写 `cullGroups[].y` 与 `visibleCount.x`）、写 `visibleIds[]`（模式 3）—— 三者由 CPU 侧 `SceneGpuBatch::prepareView()` 依次 dispatch；实例级剔除关闭时走模式 4 写恒等索引。
+4. **回读审计**：`readStats()` 每帧核对 `visibleCount`（count / capacity / atomicCount / mode）与 `visibleIdSpans`，失败累加 `visibleIdAuditFailures`，`logCullSummary()` 打 `[SceneGpu] visible id list` 一行。
 
+HZB 遮挡（binding 4 的 `hzPyramid`）已于决策 109 删除；决策 224 复辟的 `HizPyramid` 只给 `cluster_cull.comp` 用，本 shader 不采样深度。
 被剔除的组把 5 个 uint 清零；可见的组写 `(indexCount, instanceCount, firstIndex, vertexOffset, firstInstance)`。
 
 `mrt.vert` / `mrt.frag` 的 `gpuScene` 分支：非 0 时从实例缓冲取 `model`/`normal` 覆盖 push 的矩阵，片元用 `flat fragInstanceIndex` 取 flags/misc/uvTransform 覆盖材质参数（地形分支仍读 push）。

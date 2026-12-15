@@ -103,6 +103,8 @@ public:
     // 把注册表里的当前值推给具体子系统（应用期调用，必须在装载资产之前）。
     void applyEngineCVars();
     void setMeshletCheapFrag(bool on);
+    // P6-3 复辟（2A/2B）：Hi-Z 金字塔生产 + 簇遮挡剔除的开关（--no-meshlet-hiz / r.meshlet.hzb）。
+    void setMeshletHiz(bool on);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。

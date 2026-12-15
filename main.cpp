@@ -19,6 +19,7 @@
 #include "src/Render/Meshlet.h"
 #include "src/Render/MeshletAsset.h"
 #include "src/Render/VisibilityBuffer.h"
+#include "src/Render/HizPyramid.h"
 #include "src/Render/MeshDrawCommandList.h"
 #include "src/Render/MeshletCullPass.h"
 #include "src/Render/MeshletRenderPath.h"
@@ -262,6 +263,21 @@ int main(int argc, char** argv)
             return EXIT_SUCCESS;
         }
         std::cerr << "[visibility-buffer] FAIL" << std::endl;
+        return 1;
+    }
+
+    // P6-3 复辟自检：Hi-Z 金字塔的布局/参考实现/随机矩形（纯 CPU，退出码就是判据）。
+    if (diagOptions.hizSelftest)
+    {
+        std::string hizReport;
+        const bool hizOk = tiny::hzb::HizPyramid::selfTest(hizReport);
+        if (!hizReport.empty()) { std::cout << hizReport << std::endl; }
+        if (hizOk)
+        {
+            std::cout << "[hiz] PASS" << std::endl;
+            return EXIT_SUCCESS;
+        }
+        std::cerr << "[hiz] FAIL" << std::endl;
         return 1;
     }
 
