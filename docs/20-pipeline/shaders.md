@@ -4,7 +4,7 @@ title: Shader 清单与编译管线
 type: pipeline
 scope: shaders/, CMakeLists.txt 的 shader 编译段, tools/SpirvReflect.cpp
 read-when: 增删 shader、编译报错、改 GLSL 版本或编译选项；或处理 binding / 块布局不一致
-size: ~186 行
+size: ~201 行
 updated: 2026-12-15
 ---
 
@@ -58,8 +58,8 @@ updated: 2026-12-15
 | `exposure_reduce.comp` | comp | F6-02 自动曝光第一步：全屏 HDR 平均对数亮度统计 |
 | `film_grain.frag` | frag | P8-3 验收特性：胶片颗粒（决策 148） |
 | `godray.frag` | frag | A18 屏幕空间体积光（depth-driven god rays） |
-| `meshlet.vert` / `meshlet.frag` | vert/frag | P6-3 簇几何：`TINY_CLUSTER_STATE` 变体读 `state[]` 逐簇绘制（决策 111/115/117/119/120），按槽位写满 Position/Normal/Albedo/PBR/Velocity 五个附件 |
-| `meshlet_visibility.comp` | comp | P6-5 可见性缓冲：由逐像素 draw record 写 R32_UINT 可见性缓冲（当前是探针，尚无运行期调用点） |
+| `meshlet.vert` / `meshlet.frag` | vert/frag | P6-3 簇几何：`TINY_CLUSTER_STATE` 变体读 `state[]` 逐簇绘制（决策 111/115/117/119/120），按槽位写满 Position/Normal/Albedo/PBR/Velocity 五个附件；2026-12-15（决策 228）VS 经 location 5 传簇号，FS 用 set 2 binding 2 的 `indexBase` 求簇内三角形号、经 set 2 binding 3 的 R32_UINT `imageStore` 写可见性图（push 第 31 个 float `visibilityWrite` 管开关） |
+| `meshlet_visibility.comp` | comp | P6-5 可见性缓冲的 compute 探针（尚无运行期调用点）；运行期写图由 `meshlet.frag` 直接做（决策 228） |
 | `shadow_gpu.vert` | vert | P2 第十四步：阴影的 GPU 批量路径 |
 | `sky_geometry.vert` / `sky_geometry.frag` | vert/frag | D3b 3D 天空盒几何：worldPos 由 push.modelMatrix 决定，只写 G-Buffer，光照交给 LightingPass |
 | `sky_visibility_slice.frag` | frag | 决策 161（P7-2 第二步）：可见度体积的轴对齐切片全屏图 |

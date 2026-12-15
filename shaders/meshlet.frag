@@ -22,6 +22,8 @@ layout(location = 2) in vec2 vUv;
 // 决策 128：与 mrt.vert 的 fragCurrClip / fragPrevClip 同一套数据，片元里做差出速度。
 layout(location = 3) in vec4 vCurrClip;
 layout(location = 4) in vec4 vPrevClip;
+// P6-5（可见性缓冲）：簇号由顶点阶段的 flat 输出带过来。
+layout(location = 5) flat in uint vCluster;
 
 // 决策 119：set 1 = 渲染器的材质贴图集（与 mrt.frag 的 4 个 bindless 数组同一布局），
 // 剔除状态因此挪到 set 2（见 meshlet.vert）。normalMaps 这一步不用（mrt.frag 里也关着）。
@@ -36,6 +38,13 @@ layout(set = 0, binding = 10) readonly buffer MaterialFactorBlock {
     vec4 factors[];
 } materialFactors;
 
+// P6-5（可见性缓冲接线）：set 2 binding 2 = 每簇第一段索引的起点（MeshletRenderPath 的 indexBase 表），
+// binding 3 = R32_UINT 可见性图（VisibilityBuffer）。簇内三角形号 = 全局原始号 - 该簇起点。
+layout(std430, set = 2, binding = 2) readonly buffer ClusterIndexBase {
+    uint indexBase[];
+} clusterIndexBase;
+layout(set = 2, binding = 3, r32ui) uniform writeonly uimage2D visibilityImage;
+
 layout(push_constant) uniform PushConstants
 {
     mat4 viewProjection;
@@ -44,6 +53,8 @@ layout(push_constant) uniform PushConstants
     vec4 positionBias;
     // x = 材质槽位，y > 0.5 表示槽位有效；无效时退回 tint 探针着色。
     vec2 material;
+    // P6-5：> 0.5 时片元把 (簇号, 簇内三角形号) 写进可见性图；<= 0.5 一个像素都不碰。
+    float visibilityWrite;
 } pc;
 
 layout(location = 0) out vec4 outPosition;
@@ -102,4 +113,19 @@ void main()
         outVelocity = (vCurrClip.xy / vCurrClip.w - vPrevClip.xy / vPrevClip.w) * 0.5;
     else
         outVelocity = vec2(0.0);
+
+    // P6-5：可见性缓冲（与 VisibilityBuffer.h 的编码一致，决策 101）——
+    // 最高位 present，簇号 15 位，簇内三角形号 16 位。空像素保持 0（清屏由调用方负责）。
+    if (pc.visibilityWrite > 0.5)
+    {
+        const uint kVisPresentBit = 1u << 31u;
+        const uint clusterTriangleBase = clusterIndexBase.indexBase[vCluster] / 3u;
+        const uint globalPrimitive = uint(gl_PrimitiveID);
+        // run 合并臂的 firstIndex 可能不为 0：此时按「全局原始号」口径减簇起点，越界统一夹到 0。
+        const uint localTriangle = (globalPrimitive >= clusterTriangleBase)
+            ? min(globalPrimitive - clusterTriangleBase, 124u)
+            : 0u;
+        const uint encoded = kVisPresentBit | ((vCluster & 0x7FFFu) << 16u) | (localTriangle & 0xFFFFu);
+        imageStore(visibilityImage, ivec2(gl_FragCoord.xy), uvec4(encoded, 0u, 0u, 0u));
+    }
 }

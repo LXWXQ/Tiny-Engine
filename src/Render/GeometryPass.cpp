@@ -57,6 +57,19 @@ void GeometryPass::init()
     // P6-3 复辟（2A）：Hi-Z 生产者的缓冲与管线段。尺寸跟深度附件走，
     // 所以这里和 resize 都传 gBuffer 的 extent。
     geometrySystem->initHizPyramid(gBuffers[0]->getExtent());
+
+    // P6-5 ⑤：可见性图接进 G-Buffer —— 单张 R32_UINT，所有帧槽共用（与 Hi-Z 同口径）。
+    // 片元 imageStore 写它（set 2 binding 3），诊断/自检路径读回。
+    geometrySystem->initVisibilityBuffer(gBuffers[0]->getExtent());
+    {
+        RenderGraph::TextureDesc desc;
+        desc.name = "Visibility.Buffer";
+        desc.format = VK_FORMAT_R32_UINT;
+        desc.extent = gBuffers[0]->getExtent();
+        desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        resources.visBuffer = renderGraph.importTexture(desc, geometrySystem->visibilityImage(),
+                                                        geometrySystem->visibilityView(), VK_IMAGE_LAYOUT_UNDEFINED);
+    }
 }
 
 void GeometryPass::resize(VkExtent2D extent)
@@ -83,6 +96,17 @@ void GeometryPass::resize(VkExtent2D extent)
         update("GBuffer.Depth",    gBuffer.getDepth(),    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, resources.gbDepth[frame]);
     }
     geometrySystem->resizeHizPyramid(extent);
+    // P6-5 ⑤：可见性图跟着交换链尺寸重建，再更新渲染图里的导入。
+    geometrySystem->resizeVisibilityBuffer(extent);
+    {
+        RenderGraph::TextureDesc desc;
+        desc.name = "Visibility.Buffer";
+        desc.format = VK_FORMAT_R32_UINT;
+        desc.extent = extent;
+        desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        renderGraph.updateImportedTexture(resources.visBuffer, desc, geometrySystem->visibilityImage(),
+                                          geometrySystem->visibilityView(), VK_IMAGE_LAYOUT_UNDEFINED);
+    }
 }
 
 void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
@@ -127,6 +151,10 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     pass.writeDepth(resources.gbDepth[frame],    VK_ATTACHMENT_LOAD_OP_CLEAR, clearDepth);
     // P2 探针：给 Geometry pass 套流水线统计查询（只有 --set r.probe.pipelineStats=true 时才真的发查询）。
     pass.setProfileStats(true);
+    // P6-5 ⑤：可见性图是本 pass 的片元 imageStore 目标 —— 布局 GENERAL，
+    // 访问是 FRAGMENT 阶段的 SHADER_STORAGE_WRITE（读回由诊断路径自己做，不经过渲染图）。
+    pass.writeStorage(resources.visBuffer, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
     pass.execute([this, &frameInfo](VkCommandBuffer cmd)
     {

@@ -103,6 +103,12 @@ namespace tiny::meshletrender
         // （决策 117 把 set 0 让给全局描述符集，决策 119 把 set 1 让给材质贴图集）。
         // stateCount 必须 >= clusterCount()，否则 VS 会越界读。失败返回 false 并写 error。
         bool bindClusterState(VkBuffer stateBuffer, uint32_t stateCount, std::string& error);
+
+        // P6-5：set 2 binding 3 指向 R32_UINT 可见性图（imageView 必须 VK_IMAGE_LAYOUT_GENERAL）。
+        bool bindVisibilityView(VkImageView view, std::string& error);
+        // 片元写可见性图的开关（push 第 31 个 float）；关着时片元不碰 binding 3。
+        void setVisibilityWrite(bool on) { visibilityWrite_ = on; }
+        bool visibilityWrite() const { return visibilityWrite_; }
         // 决策 120：资产 v2 的法线是物体空间 int8，VS 用这个矩阵（世界矩阵的逆转置）转成世界法线。
         void setNormalMatrix(const float matrix[16]);
         // 决策 128：上一帧的 projection * view * model，喂给 set 2 binding 1 的第二块矩阵，速度用。
@@ -131,6 +137,7 @@ namespace tiny::meshletrender
     private:
         bool singleCommandEnabled_ = false;
     bool cheapFragEnabled_ = false;
+        bool visibilityWrite_ = false;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

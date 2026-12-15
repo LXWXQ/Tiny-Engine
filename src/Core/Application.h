@@ -105,6 +105,8 @@ public:
     void setMeshletCheapFrag(bool on);
     // P6-3 复辟（2A/2B）：Hi-Z 金字塔生产 + 簇遮挡剔除的开关（--no-meshlet-hiz / r.meshlet.hzb）。
     void setMeshletHiz(bool on);
+    // P6-5 ⑤：可见性缓冲接进 G-Buffer（r.meshlet.visibility / --meshlet-visibility）。
+    void setMeshletVisibility(bool on);
     // P6-3 装配：打开后 GeometrySystem 每帧多画一条整批簇的间接命令；assetPath 为空则不装载。
     void setMeshletRender(bool enabled, const std::string& assetPath);
 	// F6：关掉级联阴影（排查 / 对比截图用）。

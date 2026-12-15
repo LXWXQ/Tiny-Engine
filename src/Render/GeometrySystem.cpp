@@ -15,10 +15,12 @@
 #include "Render/MeshletCullPass.h"
 #include "Render/HizPyramid.h"
 #include "Render/RenderResources.h"
+#include "Render/VisibilityBuffer.h"
+
+#include <sstream>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cctype>
 #include <cstring>
 #include <glm/gtc/type_ptr.hpp>
@@ -111,6 +113,7 @@ GeometrySystem::GeometrySystem(Device& device, VkFormat depthFormat,
 
 GeometrySystem::~GeometrySystem()
 {
+    shutdownVisibilityBuffer();
     if (hizPyramid != nullptr)
     {
         hizPyramid->shutdown();
@@ -686,6 +689,15 @@ bool GeometrySystem::loadMeshletRenderAsset(const char* path, std::string& error
         return false;
     }
     meshletRenderPath = std::move(renderPath);
+    // P6-5 ⑤：簇表在 initVisibilityBuffer 之后才装载，每簇材质表要按资产里的簇数重排一次，
+    // 否则 resolvePixels 拿到的 clusterCount 是 0，所有像素都会被判成 unknown cluster。
+    visibilityClusterMaterials.assign(meshletRenderPath->clusterCount(), 0u);
+    // P6-5 ⑤：可见性图已经建好的话，立刻把 set 2 binding 3 挂上；没建就等 initVisibilityBuffer 再来挂。
+    if (visibilityBuffer != nullptr && visibilityBuffer->ready())
+    {
+        std::string bindError;
+        visibilityBound = meshletRenderPath->bindVisibilityView(visibilityBuffer->view(), bindError);
+    }
     // 决策 127：几何耗时归因探针 —— 片元只写常量，量「片元着色」与「光栅/附件写」的比例。
     meshletRenderPath->setCheapFragEnabled(meshletCheapFrag);
 
@@ -927,6 +939,220 @@ bool GeometrySystem::hizReady() const
 {
     return hizPyramid != nullptr && hizPyramid->ready();
 }
+
+void GeometrySystem::initVisibilityBuffer(VkExtent2D extent)
+{
+    if (extent.width == 0u || extent.height == 0u)
+    {
+        return;
+    }
+    if (visibilityBuffer == nullptr)
+    {
+        visibilityBuffer = std::make_unique<tiny::visbuf::VisibilityBuffer>();
+    }
+    tiny::visbuf::VisibilityBufferDesc desc;
+    desc.width = extent.width;
+    desc.height = extent.height;
+    if (!visibilityBuffer->init(vulkanDevice.getDevice(), vulkanDevice.getPhysicalDevice(), desc))
+    {
+        return;
+    }
+    // 诊断读回用的一次性命令池（--stats-frame / 自检才会用到）。
+    if (visibilityReadbackPool == VK_NULL_HANDLE)
+    {
+        const QueueFamilyIndices families = vulkanDevice.findPhysicalQueueFamilies();
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        poolInfo.queueFamilyIndex = families.graphicsFamily.has_value() ? *families.graphicsFamily : 0u;
+        vkCreateCommandPool(vulkanDevice.getDevice(), &poolInfo, nullptr, &visibilityReadbackPool);
+    }
+    // 每簇 -> 材质表（P6-5 冻结接缝）。当前材质号一律 0：可见性统计不看材质号。
+    const uint32_t clusterCount = (meshletRenderPath != nullptr) ? meshletRenderPath->clusterCount() : 0u;
+    visibilityClusterMaterials.assign(clusterCount, 0u);
+    visibilityBound = false;
+    if (meshletRenderPath != nullptr && meshletRenderPath->ready())
+    {
+        std::string bindError;
+        visibilityBound = meshletRenderPath->bindVisibilityView(visibilityBuffer->view(), bindError);
+    }
+}
+
+void GeometrySystem::resizeVisibilityBuffer(VkExtent2D extent)
+{
+    if (extent.width == 0u || extent.height == 0u)
+    {
+        return;
+    }
+    if (visibilityBuffer == nullptr)
+    {
+        initVisibilityBuffer(extent);
+        return;
+    }
+    visibilityBuffer->shutdown();
+    visibilityBound = false;
+    initVisibilityBuffer(extent);
+}
+
+void GeometrySystem::shutdownVisibilityBuffer()
+{
+    if (visibilityBuffer != nullptr)
+    {
+        visibilityBuffer->shutdown();
+        visibilityBuffer.reset();
+    }
+    visibilityBound = false;
+    visibilityClusterMaterials.clear();
+    if (visibilityReadbackPool != VK_NULL_HANDLE)
+    {
+        vkDestroyCommandPool(vulkanDevice.getDevice(), visibilityReadbackPool, nullptr);
+        visibilityReadbackPool = VK_NULL_HANDLE;
+    }
+}
+
+bool GeometrySystem::visibilityReady() const
+{
+    return visibilityBound && visibilityBuffer != nullptr && visibilityBuffer->ready();
+}
+
+VkImage GeometrySystem::visibilityImage() const
+{
+    return (visibilityBuffer != nullptr) ? visibilityBuffer->image() : VK_NULL_HANDLE;
+}
+
+VkImageView GeometrySystem::visibilityView() const
+{
+    return (visibilityBuffer != nullptr) ? visibilityBuffer->view() : VK_NULL_HANDLE;
+}
+bool GeometrySystem::readVisibilityStats(std::string& report)
+{
+    if (visibilityBuffer == nullptr || !visibilityBuffer->ready() || visibilityBuffer->image() == VK_NULL_HANDLE ||
+        visibilityReadbackPool == VK_NULL_HANDLE)
+    {
+        report = "[visbuf] visibility buffer not ready\n";
+        return false;
+    }
+    const VkDevice device = vulkanDevice.getDevice();
+    const VkQueue queue = vulkanDevice.getGraphicsQueue();
+    const tiny::visbuf::VisibilityBufferDesc desc = visibilityBuffer->desc();
+    const uint32_t pixelCount = desc.width * desc.height;
+    const VkDeviceSize byteSize = static_cast<VkDeviceSize>(pixelCount) * sizeof(uint32_t);
+
+    // staging：VMA host-visible 缓冲（与地形 GPU 选择缓冲同一套路）。
+    VkBuffer staging = VK_NULL_HANDLE;
+    VmaAllocation stagingAllocation = VK_NULL_HANDLE;
+    VmaAllocationInfo stagingInfo{};
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = byteSize;
+    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    if (vmaCreateBuffer(vulkanDevice.getVmaAllocator(), &bufferInfo, &allocInfo, &staging, &stagingAllocation,
+                        &stagingInfo) != VK_SUCCESS)
+    {
+        report = "[visbuf] staging buffer creation failed\n";
+        return false;
+    }
+
+    VkCommandBufferAllocateInfo cmdAllocate{};
+    cmdAllocate.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cmdAllocate.commandPool = visibilityReadbackPool;
+    cmdAllocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmdAllocate.commandBufferCount = 1u;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device, &cmdAllocate, &cmd) != VK_SUCCESS)
+    {
+        vmaDestroyBuffer(vulkanDevice.getVmaAllocator(), staging, stagingAllocation);
+        report = "[visbuf] vkAllocateCommandBuffers failed\n";
+        return false;
+    }
+
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &beginInfo);
+
+    // 图由 Geometry pass 的 writeStorage 声明成 GENERAL；这里从 GENERAL 出去再转回 GENERAL，
+    // 渲染图那边的布局认知始终一致（不走 VisibilityBuffer::readback —— 它从 UNDEFINED 起算，
+    // 会跟渲染图记的 GENERAL 打架，验证层直接报布局不匹配）。
+    VkImageMemoryBarrier toTransfer{};
+    toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toTransfer.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toTransfer.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.image = visibilityBuffer->image();
+    toTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0u,
+                         0u, nullptr, 0u, nullptr, 1u, &toTransfer);
+
+    VkBufferImageCopy region{};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1u;
+    region.imageExtent = VkExtent3D{desc.width, desc.height, 1u};
+    vkCmdCopyImageToBuffer(cmd, visibilityBuffer->image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging, 1u, &region);
+
+    VkImageMemoryBarrier backToGeneral = toTransfer;
+    backToGeneral.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    backToGeneral.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    backToGeneral.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    backToGeneral.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0u,
+                         0u, nullptr, 0u, nullptr, 1u, &backToGeneral);
+
+    VkMemoryBarrier hostBarrier{};
+    hostBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    hostBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    hostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0u, 1u, &hostBarrier,
+                         0u, nullptr, 0u, nullptr);
+    vkEndCommandBuffer(cmd);
+
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1u;
+    submitInfo.pCommandBuffers = &cmd;
+    const bool submitted = vkQueueSubmit(queue, 1u, &submitInfo, VK_NULL_HANDLE) == VK_SUCCESS &&
+                           vkQueueWaitIdle(queue) == VK_SUCCESS;
+    vkFreeCommandBuffers(device, visibilityReadbackPool, 1u, &cmd);
+
+    std::vector<uint32_t> pixels(pixelCount, 0u);
+    const bool mapped = submitted && stagingInfo.pMappedData != nullptr;
+    if (mapped)
+    {
+        std::memcpy(pixels.data(), stagingInfo.pMappedData, static_cast<size_t>(byteSize));
+    }
+    vmaDestroyBuffer(vulkanDevice.getVmaAllocator(), staging, stagingAllocation);
+    if (!mapped)
+    {
+        report = "[visbuf] readback submit or map failed\n";
+        return false;
+    }
+
+    tiny::visbuf::VisibilityMaterialTable table;
+    table.clusterMaterials = visibilityClusterMaterials.empty() ? nullptr : visibilityClusterMaterials.data();
+    table.clusterCount = static_cast<uint32_t>(visibilityClusterMaterials.size());
+    table.requireKnownClusters = false;
+    tiny::visbuf::VisibilityStats stats;
+    std::string error;
+    if (!tiny::visbuf::resolvePixels(pixels.data(), pixelCount, table, stats, error))
+    {
+        report = "[visbuf] resolvePixels failed: " + error + "\n";
+        return false;
+    }
+    std::ostringstream out;
+    out << "[visbuf] pixels " << stats.pixels << " | written " << stats.written << " | empty " << stats.empty
+        << " | clusters " << stats.uniqueClusters << " | triangles " << stats.uniqueTriangles
+        << " | unknown clusters " << stats.unknownClusters << " | frames " << visibilityFrames << "\n";
+    report = out.str();
+    return true;
+}
+
 
 bool GeometrySystem::verifyHizParity(std::string& report) const
 {
@@ -2047,6 +2273,15 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
     // 因此对既有帧没有任何影响。反射视图不画（只有主视图有装配好的资产）。
     if (meshletRenderEnabled && !reflection && meshletRenderPath && meshletRenderPath->ready())
     {
+        // P6-5 ⑤：可见性图挂上了且开关开着，片元才 imageStore（push 第 31 个 float）。
+        const bool visibilityWrite =
+            visibilityEnabled && visibilityBound && visibilityBuffer != nullptr && visibilityBuffer->ready();
+        meshletRenderPath->setVisibilityWrite(visibilityWrite);
+        visibilityUsedInLastFrame = visibilityWrite;
+        if (visibilityWrite)
+        {
+            ++visibilityFrames;
+        }
         // 决策 116：摆位统一由 meshletModelMatrix 给 —— 替换绘制时是被替换实体的世界矩阵，
         // 否则是「相机正前方 50 单位、占视口高度 80%」的预览姿态。剔除侧用的是同一个函数，
         // 两处再也不会漂移。

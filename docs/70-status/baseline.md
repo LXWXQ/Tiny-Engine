@@ -545,7 +545,7 @@ LOD 过渡（相机沿视线等比推远，TinyEngine / 120 帧 / 中位）：
 - 截图：`build-ninja\passtime\arm120-shots\replace-v2.png`、`replace-v2-deriv.png`、`plain.png`、`teapot-empty.png`。
 - 向后兼容：`teapot.idx` / `t_recheck.idx`（`fileFlags = 0`，v1）在 v2 二进制下 `--meshlet-render-selftest` 仍 9 checks / 0 failures。
 - 自测：`--meshlet-selftest` 9,861 / 0、`--meshlet-cull-selftest` 30 checks、`--meshlet-render-selftest`（p6-2m 与 teapot_v2）9 checks / 0。
-- 未结：UV 接缝（焊接键仍只有位置，一个顶点只留第一个角的 UV）、LOD 第三层 32x 之外选不中、阴影/可见性缓冲未接 meshlet。
+- 未结：UV 接缝（焊接键仍只有位置，一个顶点只留第一个角的 UV）、LOD 第三层 32x 之外选不中、阴影未接 meshlet（可见性缓冲 2026-12-15 已接，决策 228）。
 
 ### ④ 第十一步：LOD 阈值标定 —— 缺省 64 是在空转，抬上去却会裂（2026-12-02，决策 121）
 

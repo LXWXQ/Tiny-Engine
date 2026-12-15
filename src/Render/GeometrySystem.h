@@ -16,6 +16,7 @@ class SceneGpuBatch;
 namespace tiny::meshletrender { class MeshletRenderPath; }
 namespace tiny::meshlet { class MeshletCullPass; }
 namespace tiny::hzb { class HizPyramid; }
+namespace tiny::visbuf { class VisibilityBuffer; }
 
 // 几何渲染逻辑：持有 3 条管线（标准物体 / 天空盒 / 网格）。
 // D-1(b) 起管线按「附件格式」创建（动态渲染），不再需要 VkRenderPass。
@@ -90,6 +91,24 @@ public:
     bool hizUsedInLastCull = false;
     uint64_t hizUsedFrames = 0u;
 
+    // P6-5 ⑤：可见性缓冲（R32_UINT 的 (簇号, 簇内三角形号) 对）接进 G-Buffer。
+    // 写：meshlet.frag 的 imageStore（set 2 binding 3）；读：readVisibilityStats（诊断/自检）。
+    // 与 hizPyramid 同口径：单张、所有帧槽共用（簇剔除/几何本来就在串行提交上跑）。
+    void initVisibilityBuffer(VkExtent2D extent);
+    void resizeVisibilityBuffer(VkExtent2D extent);
+    void shutdownVisibilityBuffer();
+    void setVisibilityEnabled(bool on) { visibilityEnabled = on; }
+    bool visibilityEnabled = false;
+    bool visibilityReady() const;
+    // 可见性图的裸句柄（GeometryPass 导入渲染图时用；未建好时是 VK_NULL_HANDLE）。
+    VkImage visibilityImage() const;
+    VkImageView visibilityView() const;
+    // 真图读回 + resolvePixels（CPU 参考）：成功时往 report 写一行 [visbuf] 统计。
+    bool readVisibilityStats(std::string& report);
+    // 诊断：最近一次 meshlet 绘制有没有开可见性写入；visibilityFrames 是累计帧数。
+    bool visibilityUsedInLastFrame = false;
+    uint64_t visibilityFrames = 0u;
+
     // 决策 116：每帧第一次调用时把「被替换的那颗模型」找出来（按 meshlet 资产文件名匹配
     // Model::getSourcePath()），缓存它的世界矩阵，并让 SceneGpuBatch 把它排除出摊平批次。
     // 必须在几何摊平之前调用（GeometryPass::addToGraph 开头），否则第一帧会画两遍。
@@ -162,6 +181,11 @@ private:
     std::unique_ptr<tiny::meshlet::MeshletCullPass> meshletCullPass;
     // P6-3 复辟（2A）：Hi-Z 生产者。只在 hizEnabled 且建好之后才跑生产/消费。
     std::unique_ptr<tiny::hzb::HizPyramid> hizPyramid;
+    // P6-5 ⑤：可见性图 + 读回命令池 + cluster -> material 表 + binding 3 是否挂上。
+    std::unique_ptr<tiny::visbuf::VisibilityBuffer> visibilityBuffer;
+    VkCommandPool visibilityReadbackPool = VK_NULL_HANDLE;
+    std::vector<uint32_t> visibilityClusterMaterials;
+    bool visibilityBound = false;
     bool meshletIndirectReady = false;
     // 单命令臂是否接好（展开表 + state[] 描述符都成功）：失败时 render() 退回逐簇命令表。
     bool meshletSingleCommandReady = false;

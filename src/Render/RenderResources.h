@@ -85,6 +85,10 @@ struct RenderResources
     // PresentPass 用的采样器不属于渲染图（渲染图只管图像），由使用方持有
     VkSampler hdrSampler = VK_NULL_HANDLE;
 
+    // P6-5 ⑤：可见性图（R32_UINT，(簇号, 簇内三角形号) 对）。单张、所有帧槽共用（与 Hi-Z 同口径）：
+    // Geometry 的 meshlet 片元 imageStore 写它，诊断/自检路径读回。
+    RenderGraph::TextureHandle visBuffer;
+
     // ---- 跨帧常驻（Application 里导入一次，之后只读）----
     RenderGraph::TextureHandle environment;   // 等距柱状 HDR（天空盒）
     RenderGraph::TextureHandle irradiance;    // IBL 漫反射

@@ -27,6 +27,8 @@ layout(location = 2) out vec2 vUv;
 // 决策 128：velocity 在片元里按「本帧 / 上一帧」的裁剪位置做差，与 mrt.frag:559 同口径。
 layout(location = 3) out vec4 vCurrClip;
 layout(location = 4) out vec4 vPrevClip;
+// P6-5（可见性缓冲）：把簇号带到片元阶段，与 gl_PrimitiveID 一起拼成可见性像素。
+layout(location = 5) flat out uint vCluster;
 
 #ifdef TINY_CLUSTER_STATE
 // 决策 111 探针（④ 全索引单命令）：本变体的顶点表已经按簇展开，每个顶点带自己的
@@ -51,10 +53,12 @@ void main()
     vPrevClip = vec4(0.0);
 #ifdef TINY_CLUSTER_STATE
     const uint inCluster = inPacked.w;
+    vCluster = inCluster;
     const vec3 inPosition = pc.positionBias.xyz + vec3(inPacked.xyz) * pc.positionScale.xyz;
     vUv = inUv;
 #else
     vUv = vec2(0.0);
+    vCluster = 0u;
 #endif
     vWorldPosition = inPosition;
     // v1 的 clusters.idx 还没有法线段，先用常量法线：等 P6-1v2 把法线带进来再换成逐顶点法线。

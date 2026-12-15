@@ -41,6 +41,7 @@ const std::vector<UsageLine> kCatalog = {
     { "渲染", "--no-merged-buffers", "不合并静态网格缓冲（P8-1：等价 --set r.gpuscene.noMergedBuffers=true）" },
     { "渲染", "--no-hiz", "兼容开关：Hi-Z 遮挡剔除已退役（决策 109）" },
     { "剖析", "--no-meshlet-hiz", "P6-3 复辟：关掉 meshlet 簇剔除的 Hi-Z 遮挡（不建金字塔也不消费），用来量遮挡剔除的收益；等价于 --set r.meshlet.hzb=false" },
+    { "剖析", "--meshlet-visibility", "P6-5 ⑤：打开 meshlet 片元写可见性图（R32_UINT 的 (簇号,簇内三角形号)），等价于 --set r.meshlet.visibility=true" },
     { "渲染", "--no-shadows", "关掉方向光级联阴影（排查 / 对比用）" },
     { "渲染", "--no-shadow-batch", "阴影退回 CPU 逐模型提交，不复用合并网格的剔除结果（P4-5 回退 / A-B）" },
     { "渲染", "--no-terrain-batch", "关掉地形合批（逐 chunk 绘制）" },

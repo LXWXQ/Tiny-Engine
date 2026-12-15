@@ -479,6 +479,17 @@ if (!hizParityOk)
 throw std::runtime_error("Hi-Z GPU parity failed");
 }
 }
+// P6-5 ⑤：可见性图接进 G-Buffer 之后，读回真图 + resolvePixels（CPU 参考）出一条统计。
+if (geometryPassPtr->getGeometrySystem()->visibilityEnabled && geometryPassPtr->getGeometrySystem()->visibilityReady())
+{
+std::string visbufReport;
+const bool visbufOk = geometryPassPtr->getGeometrySystem()->readVisibilityStats(visbufReport);
+std::cout << visbufReport;
+if (!visbufOk)
+{
+throw std::runtime_error("visibility buffer readback failed");
+}
+}
 }
 }
 

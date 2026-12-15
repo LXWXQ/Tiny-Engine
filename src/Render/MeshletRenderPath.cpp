@@ -96,6 +96,47 @@ namespace tiny::meshletrender
         uint32_t indexCount = 0u;
         uint32_t vertexCount = 0u;
 
+        // P6-5：set 2 binding 2/3 —— indexBase 表与 R32_UINT 可见性图。
+        // 没有 indexBase 臂（未走 device-local）时 binding 2 指向这块 16 字节占位；
+        // binding 3 声明成 PARTIALLY_BOUND，没绑真图时就不写，着色器也不去碰（push 开关关着）。
+        Buffer dummyIndexBase;
+        VkImageView visibilityView = VK_NULL_HANDLE;
+
+        void writeVisibilityBindings()
+        {
+            if (stateSet == VK_NULL_HANDLE)
+            {
+                return;
+            }
+            // binding 2 永远写：占位表 16 字节全 0，越界也只会算出 0 号三角形。
+            VkDescriptorBufferInfo indexInfo{(indexBase.buffer != VK_NULL_HANDLE) ? indexBase.buffer : dummyIndexBase.buffer,
+                                             0u, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet writes[2]{};
+            uint32_t writeCount = 0u;
+            writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[writeCount].dstSet = stateSet;
+            writes[writeCount].dstBinding = 2u;
+            writes[writeCount].descriptorCount = 1u;
+            writes[writeCount].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[writeCount].pBufferInfo = &indexInfo;
+            // imageInfo 必须活在 vkUpdateDescriptorSets 调用之前（放在 if 里会悬垂）。
+            VkDescriptorImageInfo imageInfo{};
+            ++writeCount;
+            if (visibilityView != VK_NULL_HANDLE)
+            {
+                imageInfo.imageView = visibilityView;
+                imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                writes[writeCount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[writeCount].dstSet = stateSet;
+                writes[writeCount].dstBinding = 3u;
+                writes[writeCount].descriptorCount = 1u;
+                writes[writeCount].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                writes[writeCount].pImageInfo = &imageInfo;
+                ++writeCount;
+            }
+            vkUpdateDescriptorSets(device, writeCount, writes, 0u, nullptr);
+        }
+
         bool buildPipelines(bool wireframe, std::string& error);
 
         // 决策 219：切档后热重建三条管线（多边形模式不是动态状态）。
@@ -160,6 +201,7 @@ namespace tiny::meshletrender
             destroyBuffer(device, singleVertices);
             destroyBuffer(device, singleIndices);
             destroyBuffer(device, indexBase);
+            destroyBuffer(device, dummyIndexBase);
             destroyBuffer(device, dummyMaterial);
             if (materialSetPool != VK_NULL_HANDLE)
             {
@@ -208,6 +250,7 @@ namespace tiny::meshletrender
             stateSetLayout = VK_NULL_HANDLE;
             stateSet = VK_NULL_HANDLE;
             stateBuffer = VK_NULL_HANDLE;
+            visibilityView = VK_NULL_HANDLE;
             globalSetLayout = VK_NULL_HANDLE;
             ownsGlobalSetLayout = false;
             dummyGlobalSet = VK_NULL_HANDLE;
@@ -552,10 +595,30 @@ namespace tiny::meshletrender
             normalBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             normalBinding.descriptorCount = 1u;
             normalBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-            const VkDescriptorSetLayoutBinding stateBindings[2] = {stateBinding, normalBinding};
+            // P6-5：binding 2 = 每簇索引起点（片元用 globalPrimitive - 起点/3 算簇内三角形号），
+            // binding 3 = R32_UINT 可见性图（片元 imageStore 写入）。
+            VkDescriptorSetLayoutBinding indexBaseBinding{};
+            indexBaseBinding.binding = 2u;
+            indexBaseBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            indexBaseBinding.descriptorCount = 1u;
+            indexBaseBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            VkDescriptorSetLayoutBinding visibilityBinding{};
+            visibilityBinding.binding = 3u;
+            visibilityBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            visibilityBinding.descriptorCount = 1u;
+            visibilityBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            const VkDescriptorSetLayoutBinding stateBindings[4] = {stateBinding, normalBinding, indexBaseBinding,
+                                                                   visibilityBinding};
+            // binding 3 允许不写：没绑可见性图时它保持未初始化，着色器也不会碰（push 开关关着）。
+            const VkDescriptorBindingFlags stateBindingFlags[4] = {0u, 0u, 0u, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT};
+            VkDescriptorSetLayoutBindingFlagsCreateInfo setLayoutFlags{};
+            setLayoutFlags.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+            setLayoutFlags.bindingCount = 4u;
+            setLayoutFlags.pBindingFlags = stateBindingFlags;
             VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
             setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            setLayoutInfo.bindingCount = 2u;
+            setLayoutInfo.pNext = &setLayoutFlags;
+            setLayoutInfo.bindingCount = 4u;
             setLayoutInfo.pBindings = stateBindings;
             if (vkCreateDescriptorSetLayout(device, &setLayoutInfo, nullptr, &impl->stateSetLayout) != VK_SUCCESS)
             {
@@ -563,15 +626,17 @@ namespace tiny::meshletrender
                 impl->destroy();
                 return false;
             }
-            VkDescriptorPoolSize poolSizes[2]{};
+            VkDescriptorPoolSize poolSizes[3]{};
             poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            poolSizes[0].descriptorCount = 2u;
+            poolSizes[0].descriptorCount = 6u;
             poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             poolSizes[1].descriptorCount = 2u;
+            poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            poolSizes[2].descriptorCount = 2u;
             VkDescriptorPoolCreateInfo poolInfo{};
             poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             poolInfo.maxSets = 2u;
-            poolInfo.poolSizeCount = 2u;
+            poolInfo.poolSizeCount = 3u;
             poolInfo.pPoolSizes = poolSizes;
             if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &impl->stateSetPool) != VK_SUCCESS)
             {
@@ -590,6 +655,16 @@ namespace tiny::meshletrender
                 impl->destroy();
                 return false;
             }
+            // P6-5：可见性接线的默认占位。binding 2 先指一块 16 字节全零表（indexBase 存在时改指它），
+            // binding 3 留空（PARTIALLY_BOUND），等 GeometrySystem 调 bindVisibilityView 才写。
+            if (!createHostBuffer(device, physicalDevice, 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                  impl->dummyIndexBase, error))
+            {
+                impl->destroy();
+                return false;
+            }
+            std::memset(impl->dummyIndexBase.mapped, 0, 16u);
+            impl->writeVisibilityBindings();
 
             // 决策 128：set 2 binding 1 现在装两块矩阵（法线 + 上一帧 MVP），共 128 B。
             if (!createHostBuffer(device, physicalDevice, static_cast<VkDeviceSize>(sizeof(float) * 32u),
@@ -724,7 +799,7 @@ namespace tiny::meshletrender
         pushRange.offset = 0u;
         // 决策 115：mat4 + tint + 位置量化的 scale/bias 两组 vec4 = 112 字节。
         // 决策 117：材质槽位 + 有效位两个 float 接在量化参数后面，共 30 个。
-        pushRange.size = 30u * sizeof(float);
+        pushRange.size = 31u * sizeof(float);
 
         VkPipelineLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -1107,7 +1182,7 @@ namespace tiny::meshletrender
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
 
-        float push[30];
+        float push[31];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
@@ -1117,6 +1192,8 @@ namespace tiny::meshletrender
         // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
         push[28] = static_cast<float>(materialId);
         push[29] = materialValid ? 1.0f : 0.0f;
+        // P6-5：第 31 个 float = 可见性写入开关（> 0.5 时片元写可见性图）。
+        push[30] = visibilityWrite_ ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -1143,7 +1220,7 @@ namespace tiny::meshletrender
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->vertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->indices.buffer, 0u, VK_INDEX_TYPE_UINT16);
 
-        float push[30];
+        float push[31];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
@@ -1153,6 +1230,8 @@ namespace tiny::meshletrender
         // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
         push[28] = static_cast<float>(materialId);
         push[29] = materialValid ? 1.0f : 0.0f;
+        // P6-5：第 31 个 float = 可见性写入开关（> 0.5 时片元写可见性图）。
+        push[30] = visibilityWrite_ ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -1201,6 +1280,8 @@ namespace tiny::meshletrender
         writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[1].pBufferInfo = &normalInfo;
         vkUpdateDescriptorSets(impl_->device, 2u, writes, 0u, nullptr);
+        // P6-5：binding 2/3 跟着重建一次（indexBase 可能刚就位）。
+        impl_->writeVisibilityBindings();
         error.clear();
         return true;
     }
@@ -1255,7 +1336,7 @@ namespace tiny::meshletrender
         // 所以这一臂一条索引都不搬。
         vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
 
-        float push[30];
+        float push[31];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
@@ -1265,6 +1346,8 @@ namespace tiny::meshletrender
         // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
         push[28] = static_cast<float>(materialId);
         push[29] = materialValid ? 1.0f : 0.0f;
+        // P6-5：第 31 个 float = 可见性写入开关（> 0.5 时片元写可见性图）。
+        push[30] = visibilityWrite_ ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
@@ -1291,7 +1374,7 @@ namespace tiny::meshletrender
         vkCmdBindVertexBuffers(commandBuffer, 0u, 1u, &impl_->singleVertices.buffer, &offset);
         vkCmdBindIndexBuffer(commandBuffer, impl_->singleIndices.buffer, 0u, VK_INDEX_TYPE_UINT32);
 
-        float push[30];
+        float push[31];
         std::memcpy(push, viewProjection, 16u * sizeof(float));
         std::memcpy(push + 16u, tint, 4u * sizeof(float));
         std::memcpy(push + 20u, impl_->positionScale, 3u * sizeof(float));
@@ -1301,10 +1384,30 @@ namespace tiny::meshletrender
         // 决策 117：材质槽位 + 有效位。无效时片元着色器退回 tint（探针着色臂）。
         push[28] = static_cast<float>(materialId);
         push[29] = materialValid ? 1.0f : 0.0f;
+        // P6-5：第 31 个 float = 可见性写入开关（> 0.5 时片元写可见性图）。
+        push[30] = visibilityWrite_ ? 1.0f : 0.0f;
         vkCmdPushConstants(commandBuffer, impl_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0u, sizeof(push), push);
 
         // 一条命令画全表：可见性由 VS 读 state[] 决定，不可见簇的三角形已经是退化点。
         vkCmdDrawIndexed(commandBuffer, impl_->singleIndexCount, 1u, 0u, 0, 0u);
+    }
+
+    bool MeshletRenderPath::bindVisibilityView(VkImageView view, std::string& error)
+    {
+        if (!impl_ || impl_->device == VK_NULL_HANDLE)
+        {
+            setError(error, "meshlet render: bindVisibilityView called before init");
+            return false;
+        }
+        if (view == VK_NULL_HANDLE)
+        {
+            setError(error, "meshlet render: bindVisibilityView needs an image view");
+            return false;
+        }
+        impl_->visibilityView = view;
+        impl_->writeVisibilityBindings();
+        error.clear();
+        return true;
     }
 } // namespace tiny::meshletrender

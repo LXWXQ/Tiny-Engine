@@ -1322,6 +1322,9 @@ geometryPassPtr->getSceneGpuBatch()->setForceRebuildEvery(diagnosticsOptions.reb
             // P6-3 复辟（2A/2B）：Hi-Z 开关同样以注册表为唯一来源（装配前 GeometrySystem 还不存在）。
             if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
                 geometryPassPtr->getGeometrySystem()->setHizEnabled(cvarRegistry.getBool("r.meshlet.hzb"));
+            // P6-5 ⑤：可见性缓冲写入开关同样以注册表为唯一来源。
+            if (geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
+                geometryPassPtr->getGeometrySystem()->setVisibilityEnabled(cvarRegistry.getBool("r.meshlet.visibility"));
         }
     if (meshletCullRequested && geometryPassPtr != nullptr && geometryPassPtr->getGeometrySystem() != nullptr)
             geometryPassPtr->getGeometrySystem()->setMeshletCullEnabled(true);

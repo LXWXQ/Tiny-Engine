@@ -755,6 +755,7 @@ P2 的三条验收要「visible/submitted ≤ 0.6」「摊平 CPU 时间 −70%�
 - `src/Render/VisibilityBuffer.{h,cpp}`（50 KB）+ `shaders/meshlet_visibility.comp`：15 位簇索引 + 16 位三角形索引 + bit31 present，空像素写 0。
 - `--visibility-buffer-selftest`：15 checks、0 failures（CPU resolve + GPU round trip，含「resolve 失败时统计字节不变」的哨兵检查）。
 - 位宽改过一次：12 位在 teapot / sphere 上永远正确，只有规模化资产才暴露（与 P6-2 同一类错误）。
+- 2026-12-15 接进 G-Buffer（决策 228）：`meshlet.frag` 在 Geometry pass 里 imageStore 写图（set 2 binding 3），`--meshlet-visibility` / `r.meshlet.visibility` 开，诊断行 `[visbuf]`；`meshlet_visibility.comp` 那条 compute 探针仍未接。
 
 ## P6-3 装配：茶壶第一次在帧里出现（2026-12-01，决策 102/103）
 
@@ -963,7 +964,7 @@ GPU frame 4.3942 / 3.5671 ms 在噪声内，0.06 ms 在这一档噪声（±10%�
   三个自测全绿；`p6-2m.idx` 41.99 MB → 63.63 MB。
 - 几何读数 0.4479 vs plain 0.6482（**−30.9%**）、`SceneGpuCull` 0.0852，比 v1 版本（0.4547 / 0.0857）不掉速。
 - 父层包围球改成「子层顶点并集」的保守球，`--verify` 的包含判据换成逐顶点检查；决策 118 的连坐根因在格式层被堵死。
-- 未结：UV 接缝未处理、LOD 第三层选不中、阴影与可见性缓冲仍未接 meshlet。
+- 未结：UV 接缝未处理、LOD 第三层选不中、阴影未接 meshlet（可见性缓冲 2026-12-15 已接，决策 228）。
 
 ## ④ 第十一步：LOD 阈值标定 —— 缺省 64 在空转，抬到 192 省 63% 三角形但会裂（2026-12-02，决策 121）
 

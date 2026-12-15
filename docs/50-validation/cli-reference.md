@@ -162,6 +162,7 @@ updated: 2026-12-15
 | `--meshlet-render-asset <clusters.idx>` | 只给资产路径，不打开绘制（配合其它开关用） | 0 |
 | `--meshlet-render-selftest [clusters.idx]` | 整批簇绘制自检（资源、管线、线框/实体热重建、离屏像素覆盖），11 条 | 0 |
 | `--meshlet-instances <n>` | **成本模型探针，不是特性**：把每条 meshlet 命令的 `instanceCount` 设成 n，同簇数下每簇顶点工作翻 n 倍，用来分辨「每命令固定成本」与「每顶点成本」。> 1 时画面是错的（同一簇叠 n 遍） | 1；见决策 107 |
+| `--meshlet-visibility` | P6-5 ⑤：meshlet 片元把 (簇号, 簇内三角形号) imageStore 进单张 R32_UINT 可见性图（等价 `--set r.meshlet.visibility=true`，决策 228）；需配 `--meshlet-render`，诊断多一行 `[visbuf]` | 0；只写图，不解析材质 |
 | `--visibility-buffer-selftest` | 可见性缓冲（15 位簇 + 16 位三角形 + present 位）自检，15 条 | 0 |
 | `--draw-command-list-selftest` | 绘制命令表（稳定桶排序 + sortKey + 切换统计）自检，50 条；**目前只有数据层，没有运行时消费者** | 0 |
 ## 3.2 CVar：名字入口、控制台命令与 ini（决策 129/130/145/151/152）
