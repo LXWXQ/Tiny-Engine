@@ -2375,3 +2375,27 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 3) `Rnear` 的门槛最初取「临界角 - 0.5 度」= 0.467，物理上本来就不到 0.5 —— 自检取样角度改成临界角 - 0.2 度（0.615）才对得上阈值。
 
 **边界**：折射仍是屏幕空间采样 —— 几何不弯折（不做二次光栅），只对「相机在水下且像素在水上」这条路径做 Snell 弯折，水下物体本身不受影响；天空/无 G-Buffer 像素用 10 km 远点近似，没有真正的无穷远。`--set r.atmosphere.enabled=0` 的场景（无天空）里折射不产生可见变化 —— 金标因此固定带 `r.atmosphere.enabled=1`。
+
+## 决策 221：P2 每片元回归结案 —— 两个候选都被实测否证，臂间比较本身也不干净（2026-12-15）
+
+**背景**：决策 108/110/143/144 留下的唯一未结案项是「GPU 合并提交臂比 CPU 逐模型臂慢 12~17%」；决策 144 把它定位到 fill 侧，并留下两个待验候选：① 决策 110 的两管线切分（early-Z 臂）本身有代价；② 合并臂的 nonuniform bindless 材质/纹理下标。用户指示「选① 把 P2 那两个候选实测掉」。
+
+**做法**（三个探针 CVar，缺省关、不改行为）：`r.probe.geometryPipeline`（0=默认两段切分 / 1=全 early-Z / 2=全普通管线，在 `src/Render/GeometrySystem.cpp:1892` 附近覆写 `opaqueGroups`）；`r.probe.uniformMaterial`（`src/Render/SceneGpuBatch.cpp:1219` 与 `SceneGpuBatch.cpp:1361` 把 `record.flags.x` 钉成 0）；`r.probe.pipelineStats`（新增 `src/RHI/PassQueryStats.{h,cpp}`，`src/RHI/Device.cpp:455` 打开 `pipelineStatisticsQuery`，`src/RHI/RenderGraph.h:260` 新增 `Pass::setProfileStats`，`src/Render/GeometryPass.cpp:125` 打开，打印 `[PassQueryStats] IA/VS/clipping/FS invocations`）。
+
+**读数**（Release，`--selftest 40 --stats-frame --camera "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765"`，default 场景）：
+
+| 臂 | Geometry ms | FS invocations | IA primitives |
+|---|---|---|---|
+| 合并臂基线 | 1.3167 | 7.906M | 203,296 |
+| 合并臂全 early-Z（探针 1） | 1.3065 | 7.870M | 203,296 |
+| 合并臂全普通管线（探针 2） | 1.6704 | 9.660M | 203,296 |
+| 合并臂材质槽全 0 | 1.3139 | — | — |
+| 逐模型臂（`r.gpuscene.noMergedBuffers=true`） | 1.1612 | 6.549M | 270,459 |
+
+⇒ ① 被否证：切分没代价（1.3065 vs 1.3167，噪声内），而关掉 early-Z 要贵 **0.354 ms** —— 决策 110 的 early-Z 管线是收益不是成本。② 被否证：材质槽全 0 与基线相同（1.3139 vs 1.3167）。两个候选都不是那 0.15 ms 的来源。
+
+**真正的发现**：两臂提交的片元工作量不同。IA 顶点 609,888 / 三角形 203,296（合并臂）对 811,377 / 270,459（逐模型臂），而二者 clipping primitives 相同（136,252）；同时合并臂 FS invocations 反而多 **20.7%**（7.906M vs 6.549M），且逐模型臂的 Shadow pass 是 0.0000 ms（`--no-merged-buffers` 连带不画阴影）。`r.gpuscene.depthSort=1` 与 `r.probe.geometryPipeline=1` 都不改变 FS 调用量（7.839M / 7.870M）⇒ 不是绘制顺序造成的。
+
+**结论与边界**：决策 108 的「+17.5% / +12.7%」不能继续当作「合并提交路径更慢」的证据 —— 它同时混入了「剔除掉的实例集合不同」与「少一个 Shadow pass」两个差异，残留 0.155 ms 不可归因。P2 的提交侧此前已收口（决策 110/143/144），此项从此不再作为待办挂在 roadmap/backlog 上；探针 CVar 与 `PassQueryStats` 保留（默认关），留给将来重开读数。合并臂对同一批裁剪三角形为什么发更多片元，未定根因，不在本轮范围。
+
+**坑**：`src/RHI/PipelineStats.h` 早已存在（管线缓存统计用，`namespace tiny::pipelinestats`）—— 新文件必须先查重，改名 `PassQueryStats` 才避免覆盖受版本管理的文件；`--no-merged-buffers` 对照臂从来不画阴影，做 A/B 前先比较两条 pass 表的每一行。

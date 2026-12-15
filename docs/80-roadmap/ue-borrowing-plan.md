@@ -73,7 +73,7 @@ SPIR-V 反射生成 `reflect.h`（TM-12）、80 项回归。
 
 ### 0.4 进度总表（2026-12-01 复核）
 
-一句话：**P0~P8 全部落地；P2 仍留着一处未结案的「每片元」回归，其余各节均已达标。** P3 补齐命令表骨架 + 状态缓存与脏区追踪，P6 主线完成（含替换绘制、材质与贴图、剔除边界修复、资产 v2 的法线与 UV），P7 十步全部完成（距离场、可见度体积、接触硬化、天光大气、随机灯采样；决策 156~165、196、208~212），P8 四项全完成（调试视图接线、统计叠层、金标体系、阶段预算）。
+一句话：**P0~P8 全部落地；P2 的「每片元」回归已结案（决策 221：两个候选否证，且臂间比较不干净），P2 只余「压缩 `visibleIdList` 未建」这一处 UE 形态缺口，其余各节均已达标。** P3 补齐命令表骨架 + 状态缓存与脏区追踪，P6 主线完成（含替换绘制、材质与贴图、剔除边界修复、资产 v2 的法线与 UV），P7 十步全部完成（距离场、可见度体积、接触硬化、天光大气、随机灯采样；决策 156~165、196、208~212），P8 四项全完成（调试视图接线、统计叠层、金标体系、阶段预算）。
 
 本节只记「是否达标 + 证据落点 + 未结项」；
 逐次实测数字在 [baseline](../70-status/baseline.md) 与 [milestones](../70-status/milestones.md)，
@@ -83,7 +83,7 @@ SPIR-V 反射生成 `reflect.h`（TM-12）、80 项回归。
 |---|---|---|---|
 | P0 度量基线 | **完成** | `tools/bench.ps1` 三场景一命令出表；`src/RHI/FrameStats.*`（帧时间分布 / 资源创建 / 显存 / `visibleRatio` / `countBarrierCall` / `countBarrierSkippedSameState` / `countPipelineBind`）；输出 `build/bench/<ts>/baseline.md` + `latest.txt` | 无（判据已从「波动 <2%」改成「同批次 A/B 比例」，波动降级为警告） |
 | P1 帧图 RDG 化 | **完成** | T-01/T-03/T-04/T-05/T-06/T-07 全落地：`src/RHI/RenderGraph.cpp:384 cullDeadPasses()`、`RenderGraphBarrier.cpp:128` 六元组分桶批量屏障、`src/RHI/RenderTargetPool.{h,cpp}`、Blackboard、`FramePlan` 三提交点 `G0 -> C0 -> G1`（`--no-async-split` 回退） | P1-4/P1-5 默认关（稳态本就 0 新建、当前没有「输出无人读」的 Pass）；门槛「barrier 条数 -25%」没有同批次 A/B 数字入册 |
-| P2 持久 GPUScene | **部分完成** | `src/Render/GpuScene.{h,cpp}`（T-08 骨架，编号跨帧稳定，`--no-gpu-scene-persist` 整条回退）；`SceneGpuBatch.cpp:765 ensureMergedMesh` 按 FNV 签名缓存；`SceneGpuBatch.h:48 previousModel`（P2-2 收尾，喂 P5-1）；`scene_cull.comp` 写逐视图 indirect | ① 决策 108 的每片元回归未结（GPU 提交臂 1.6363 ms vs CPU 逐模型臂 1.3930 ms = +17.5%；`--voxel-world 1` 同内容同像素 +27%；render-scale 0.25 与正对墙机位差距消失）；剩余两个候选未验证：`mrt.frag` 的 `discard` 破坏 early-Z、非一致材质/纹理索引。② UE 形态的压缩 `visibleIdList` 未建立，剔除仍按组/批，没有逐实例 id 列表 |
+| P2 持久 GPUScene | **部分完成** | `src/Render/GpuScene.{h,cpp}`（T-08 骨架，编号跨帧稳定，`--no-gpu-scene-persist` 整条回退）；`SceneGpuBatch.cpp:765 ensureMergedMesh` 按 FNV 签名缓存；`SceneGpuBatch.h:48 previousModel`（P2-2 收尾，喂 P5-1）；`scene_cull.comp` 写逐视图 indirect | ① 决策 108 的每片元回归**已结案（决策 221）**：两个候选都否证（管线切分无代价；全普通管线 1.6704 vs 基线 1.3167 ⇒ early-Z 是收益；材质槽全 0 无差），且两臂提交的片元工作量不同（FS 7.906M vs 6.549M、IA 203,296 vs 270,459、逐模型臂无 Shadow 绘制）⇒ 残留 0.155 ms 不可归因。② UE 形态的压缩 `visibleIdList` 未建立，剔除仍按组/批，没有逐实例 id 列表 |
 | P3 绘制命令与 PSO | **完成（两项按实测判定为不适用/无收益）** | `MeshDrawCommandList` POD + 桶排序 + `StateCache`（`bindCalls/frame=14.0 issued=10.0` ⇒ −28.5%，但中位帧 3.62 vs 3.62 ms，收益在噪声内）；P3-3 不适用（`LightingPass` 是 1 条全屏 draw，`unmanaged=0.0`）；P3-4 不做（32 条图形管线 / 27 种状态 / **完全相同 0 条** / 建管线 8.0 ms ⇒ 缓存命中率恒为 0）；首帧 hitch 已量（cube 1.57×、default 2.78×，均 <3×） | 触发条件：`PipelineStats` 报出「完全相同的管线」非 0 时再做 PSO 缓存；首帧 2.78× 只剩 8% 余量，压的目标是首帧一次性开销 |
 | P4 虚拟阴影图 | **完成** | P4-1~P4-6 + P4-4b/4c/4d/4e：`src/Render/SparsePageAllocator.{h,cpp}`、`src/Render/VirtualShadowMap.{h,cpp}`、`shaders/lighting.frag` 走页表采样（CSM 保留回退）；「P4 验收②」「P4-4e VSM 接管方向光阴影」已记入 milestones | 无（texel 密度「≥ CSM 8 倍」这一条没有单列测量） |
 | P5 成像链 | **完成** | `GBuffer.h:31 Velocity = R16G16_SFLOAT`（P5-1）；`mrt.vert`/`mrt.frag` 算当前/上一帧裁剪位置；`shaders/taa.frag:71-75` 用 velocity 重投影、`:42-49` YCoCg、`:103`/`:178-179` 薄几何与去遮挡启发式（P5-3）；`shaders/present.frag:25` 运动模糊改读 velocity（P5-4）；`src/Render/TemporalUpscaler.h` 接缝 + `TAAPass.cpp:368 getInputs()`（P5-5） | 验收两条都已判定：第 1 条 `meanDiff 0.000~0.006 px`（决策 139/140），第 2 条 `lit_mean_std` 3.6511 → 1.8927 = -48.16%（决策 141，`tools/temporal_variance.py`）+ `--camera-pan 1` 的 1 像素/帧摇镜下累积帧与真值同帧对齐 (0,0)、差异不劣化于静止（决策 142） |
@@ -572,7 +572,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P2 持久 GPUScene（12 人日）
 
 **目标**：场景对象在 GPU 上有稳定编号，剔除粒度从「组」变成「实例」，
-**状态（2026-12-01）**：**部分完成**。`primitiveBuffer`/`instanceBuffer` 骨架在位（T-08，`--no-gpu-scene-persist` 可整条回退），上一帧世界矩阵已给 P5-1 用，逐视图 indirect 由 `scene_cull.comp` 写。未结项：决策 108 的 +17.5%（`--voxel-world 1` 同内容 +27%）是**每片元**成本，两个候选（`mrt.frag` 的 `discard` 破坏 early-Z、非一致材质/纹理索引）未验证；压缩可见 ID 列表（`visibleIdList`）未建。
+**状态（2026-12-15）**：**部分完成**。`primitiveBuffer`/`instanceBuffer` 骨架在位（T-08，`--no-gpu-scene-persist` 可整条回退），上一帧世界矩阵已给 P5-1 用，逐视图 indirect 由 `scene_cull.comp` 写。决策 108 的每片元回归**已结案（决策 221）**：两个候选（管线切分、非一致 bindless 下标）都被实测否证，且发现两臂提交的片元工作量不同（FS 7.906M vs 6.549M、IA 203,296 vs 270,459、逐模型臂无 Shadow 绘制），残留 0.155 ms 不可归因。唯一未结项：压缩可见 ID 列表（`visibleIdList`）未建，剔除仍按组/批。
 并把「每帧摊平」改成「脏区间上传」。
 
 **任务**
@@ -805,7 +805,7 @@ P4 -> P5 -> P7 是次关键路径，共 50 人日，可与主路径部分重叠�
 | 阶段 | 主指标 | 门槛 | 附加指标 | 实测（2026-12-01） |
 |---|---|---|---|---|
 | P1 | 512 灯场景 FPS | ≥ 65.37 | barrier 条数 -25%；`--no-bloom` 时图内 Pass 数 -7 | 分桶屏障已落地（T-03，`--stats-frame` 三数逐位不变）；FPS 与 -25% 两条未单独跑，见 §0.4 |
-| P2 | `visible/submitted` | ≤ 0.6 | 摊平 CPU 时间 -70%；draw calls 不增 | `visibleRatio 0.61`（default，104 draws / 270,459 tri）已达标；摊平三处尺子建好、`--gpu-scene-persist` 可用于 A/B；+17.5% 回归未结（决策 108） |
+| P2 | `visible/submitted` | ≤ 0.6 | 摊平 CPU 时间 -70%；draw calls 不增 | `visibleRatio 0.61`（default，104 draws / 270,459 tri）已达标；摊平三处尺子建好、`--gpu-scene-persist` 可用于 A/B；+17.5% 回归**已结案（决策 221）**：两个候选否证（切分无代价、early-Z 值 0.354 ms、材质槽全 0 无差），两臂提交工作量不同（FS 7.906M vs 6.549M、IA 203,296 vs 270,459、逐模型臂无 Shadow） |
 | P3 | 状态切换次数 | -40% | 最长帧 ≤ 中位帧 3 倍 | **-28.5%**（`bindCalls/frame=14.0 → issued=10.0`，冗余 4.0）；首帧 hitch **1.57×（cube）/ 2.78×（default）**，均 PASS；中位帧 3.62 vs 3.62 ms（`--no-pipeline-cache`）⇒ 帧时间收益 0% |
 | P4 | 近处阴影 texel 密度 | ≥ CSM 的 8 倍 | 静态场景阴影 GPU 时间 -60% | VSM 已接管方向光阴影，阴影 Pass 时间与验收②记入 milestones；密度倍数未单列 |
 | P5 | velocity 误差 | < 0.5 像素 | 静态区域时域方差 -30% | 第二条两半都已判定：①固定机位 + 抖动下 `lit_mean_std` 3.6511 → 1.8927 = **-48.16%**（判据 30%，决策 141，对照臂十张截图逐字节相同）；②`--camera-pan 1` 的 1.04 像素/帧摇镜下，累积帧与无历史真值同帧对齐 **(0,0)**、与上一帧 (1,0)，同帧差异 7.105% 不高于静止的 7.626%（`over8` 1.722% vs 1.878%）⇒ 无可见鬼影（决策 142）。第一条已判定（决策 139/140）：`p6-2m` 预览/替换/plain 三条臂 `meanDiff 0.000~0.006 px`、`>0.5px 0.00%`、`vel≈matrix≈0.128 px`；替换臂补上抖动投影（`FrameInfo::renderProjectionMatrix`）后 `0.128 → 0.000 px`。决策 136~138 的「天空未定义速度 / 0.476 px 底噪 / `skybox` 实体不写 G-Buffer」全部随决策 139 撤回 —— 那是 `--scene` 静默回退 + 资产被清空造成的测量假象 |
@@ -1016,6 +1016,7 @@ P2 的三条验收（`visible/submitted ≤ 0.6`、摊平 CPU 时间 −70%、dr
 
 **P2 第十三步（2026-11-26，反射视图自己的剔除）**：`SceneGpuBatch` 长出视图层 —— `kMaxViews = 2`（主视图 / 平面反射），`ViewResources` 各自一套命令、帧数据、统计、组计数与 remap，实例与组表两视图共享且只由主视图上传。`prepare` / `recordDraw` 变 view 0 的薄包装，新增 `prepareView` / `recordDrawView`；反射的 compute 剔除放在独立的无附件 pass（`PlanarReflection.Cull`），因为 compute dispatch 不能进动态渲染（塞进 G-Buffer pass 实测 12 帧 96 条 `VUID-vkCmdDispatch-renderpass` / `VUID-vkCmdPipelineBarrier-shaderTileImageColorReadAccess-08718`）。门槛沿用主视图的 `useGpuPath && hasInstances`，小场景反射继续 CPU 逐实体。读水：`reflection view | groups=103 instances=503 cull=on`；与 HEAD 的 CPU 反射逐像素对比 1920×1080 只差 347 像素（HUD 外 8 个、差值 1/255）。Debug 六组干净，全量回归 **96 项** ALL PASS（`build/validation/20261126-102435`）。**遗留**：阴影视图（A2 下半）未接；反射视图的统计不回读。**坑**：`config/engine.json` 会被写回相机，跑回归前要还原，否则 `terrain-render` 会因相机沉到水下缺 marker。
 **P2 第十四步（2026-11-26，阴影视图自己的剔除）**：`SceneGpuBatch::kMaxViews` 从 2 扩到 5（主视图 / 平面反射 / 三个级联），`prepareView` 多一个 `screenSpaceTest` 形参（级联不做屏率剔除），合并网格的间接绘制抽成公开的 `drawMergedIndirect`；`ShadowPass` 新增 `shaders/shadow_gpu.vert`（set 3 的实例表 + remap，push 只留光空间矩阵）与第二条管线，三个级联在渲染通道之前各派发一次四段 dispatch，渲染里每级联一条 indirect，静态网格不再重复 CPU 提交，地形/体素/动态物体继续走逐模型路径。验收：Debug 四组干净；阴影 A/B 第 40 帧 77,254 像素不同、δ≥8 仅 2,681（0.13%，全在阴影边缘，属于 `lightViewProjection * model` 从 CPU 挪进顶点着色器的纹素级舍入）；全量回归 **96 项** ALL PASS（`build/validation/20261126-111338`）。**坑**：一条管线不能同时服务两条路径（`ShadowPass::init` 时拿不到实例布局 → `VUID-VkGraphicsPipelineCreateInfo-layout-07988`）；合并网格重建要按帧槽退役旧缓冲，否则同帧命令引用已销毁的 `VkBuffer`。**遗留**：阴影视图用上一帧的结构表，每帧重建的场景滞后一帧。
+**P2 收口（2026-12-15，决策 221）**：决策 144 留下的两个候选实测完毕 —— ① 两管线切分无代价（全 early-Z 1.3065 vs 基线 1.3167 ms），但全普通管线 1.6704 ms ⇒ early-Z 管线值 0.354 ms；② 实例材质槽全 0 无差（1.3139 ms）。新增 `r.probe.pipelineStats`（`src/RHI/PassQueryStats.{h,cpp}`）拿到流水线统计：合并臂 FS invocations 7.906M vs 逐模型臂 6.549M（+20.7%）、IA 三角形 203,296 vs 270,459，而 clipping primitives 同为 136,252；逐模型臂 Shadow pass 为 0.0000 ms ⇒ 两臂不是干净 A/B，残留 0.155 ms 不可归因。P2 只余压缩 `visibleIdList` 未建。
 **P5-1（2026-11-26，运动矢量进 G-Buffer）**：`GBufferFormat::Velocity`（RG16F）成为第 6 张 G-Buffer 附件，单位是 UV 增量；`mrt.vert` 用 `previousProjectionView × previousModel` 与当前投影各算一个裁剪位置，`mrt.frag` 相减后写 `location = 4`；天空盒、网格、几何天空、植被显式写 0（它们不产生屏幕空间运动）。`GeometrySystem` / `VegetationPass` 的管线扩到 5 个颜色附件，反射通道的 G-Buffer 同步补齐（共用管线，少一张就报 `VUID-vkCmdDrawIndexed-Indirect-colorAttachmentCount-06179`）。`GlobalUbo` 在 `mrt.vert` 里必须补 `numLights` / `exposure` 两个标量，否则 `previousProjectionView` 落在 128 而不是 C++ 的 144。Debug 三组干净；本步没有消费者，画面不变，`velocity` 与 CPU 投影的「< 0.5 像素」判据留到 P5-2（TAA 改读它）一并验。
 全量回归 **96 项** ALL PASS（stderr 全 0，`build/validation/20261126-114143`）；DocCheck PASS（documents=82 lines=18906）。
 

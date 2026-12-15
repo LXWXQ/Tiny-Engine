@@ -21,6 +21,7 @@ namespace tiny::viewext { class SkyOcclusionDebugExtension; }
 #include "Render/Fireflies.h"
 #include "RHI/RenderGraph.h"
 #include "RHI/GpuTimer.h"
+#include "RHI/PassQueryStats.h"
 #include "RHI/ScreenshotCapture.h"
 #include "RHI/RenderDocHook.h"
 #include "RHI/GpuProfiler.h"
@@ -249,6 +250,7 @@ private:
 	// P0：诊断基础设施（随用随开）。
 	diag::Options diagnosticsOptions;
 	GpuTimer gpuTimer;
+	PassQueryStats passQueryStats;
 	RenderDocHook renderDoc;
 	GpuProfiler gpuProfiler;
 	// P8-3：视图扩展点。6 个钩子 + 注册期订阅（往链里插后处理/Pass）。

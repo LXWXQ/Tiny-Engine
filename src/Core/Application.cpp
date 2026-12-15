@@ -249,6 +249,10 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 	}
 
 	renderGraph->setGpuTimer(&gpuTimer);
+	// P2 探针（r.probe.pipelineStats）：流水线统计查询，默认关闭。
+	passQueryStats.init(vulkanDevice->getDevice(), vulkanDevice->getPhysicalDevice(), kFramesInFlight,
+		tiny::cvar::Registry::instance().getBool("r.probe.pipelineStats"));
+	renderGraph->setPassQueryStats(passQueryStats.isEnabled() ? &passQueryStats : nullptr);
 	// P8-3：Pass 观察者接到扩展注册表上（只读钩子；插入走 RenderPipeline::registerAll 的订阅）。
 	renderGraph->setPassObserver([this](const char* passName, bool preRecording)
 	{

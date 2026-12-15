@@ -1302,3 +1302,18 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 金标 | 40 条；`p9-effect-godrays-on/off` 重基线；p9 26/26 绿，7 条 probe 金标 0 漂移 |
 | 债务 | 新增 TD-35（云不写深度，神光不受云遮挡，「云后 ≥ 30%」未做到） |
 | 下一步 | A27 云影，顺带给 CloudPass 输出云覆盖率纹理，TD-35 一起解决 |
+
+### ④ 第六十四步：P2 的两个候选实测（两个都否证），顺手拿流水线统计（2026-12-15，决策 221）
+
+| 臂 | Geometry ms | FS invocations | IA primitives |
+|---|---|---|---|
+| 合并臂基线 | 1.3167 | 7.906M | 203,296 |
+| 合并臂全 early-Z（`r.probe.geometryPipeline=1`） | 1.3065 | 7.870M | 203,296 |
+| 合并臂全普通管线（`=2`） | 1.6704 | 9.660M | 203,296 |
+| 合并臂材质槽全 0（`r.probe.uniformMaterial=true`） | 1.3139 | — | — |
+| 逐模型臂（`r.gpuscene.noMergedBuffers=true`） | 1.1612 | 6.549M | 270,459 |
+
+- 读数命令：`TinyEngine.exe --selftest 40 --stats-frame --camera "-4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765" --set r.probe.pipelineStats=true`（Release）。
+- ① 否证：切分无代价；关掉 early-Z 贵 0.354 ms（early-Z 是收益）。② 否证：材质槽全 0 无差。
+- 新发现：两臂提交的片元工作量不同（FS 7.906M vs 6.549M，IA 203,296 vs 270,459，clipping 同为 136,252），逐模型臂的 Shadow pass 为 0.0000 ms ⇒ `--no-merged-buffers` 不是干净 A/B，残留 0.155 ms 不可归因；`r.gpuscene.depthSort=1` 不改变 FS 调用量（7.839M）。
+- 工具：`src/RHI/PassQueryStats.{h,cpp}` + `r.probe.pipelineStats`（默认关）；`Device.cpp` 打开 `pipelineStatisticsQuery`。

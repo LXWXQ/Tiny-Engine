@@ -451,6 +451,9 @@ void Device::createLogicalDevice()
     deviceFeatures.fragmentStoresAndAtomics = VK_TRUE;
     deviceFeatures.multiDrawIndirect = multiDrawIndirectSupported ? VK_TRUE : VK_FALSE;
     deviceFeatures.fillModeNonSolid = fillModeNonSolidSupported ? VK_TRUE : VK_FALSE;
+    // P2 探针（r.probe.pipelineStats）：流水线统计查询需要这个特性，不支持就留 false（探针自会停用）。
+    deviceFeatures.pipelineStatisticsQuery =
+        supportedFeatures.features.pipelineStatisticsQuery ? VK_TRUE : VK_FALSE;
     if (validationGpuAssisted)
     {
         // 显式启用以避免验证层在 vkCreateDevice 时"强制"打开（它会警告）。

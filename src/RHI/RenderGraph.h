@@ -2,6 +2,7 @@
 
 #include "Device.h"
 #include "GpuTimer.h"
+#include "PassQueryStats.h"   // P2 探针：内联 begin/end 需要完整类型
 #include "RenderGraphBlackboard.h"   // P0-4：每 pass GPU 计时
 
 class GpuProfiler;   // P1-1：Tracy GPU zone（前置声明，避免头文件污染）
@@ -255,6 +256,9 @@ public:
 
         Pass& execute(std::function<void(VkCommandBuffer)> fn) { callback = std::move(fn); return *this; }
 
+        // P2 探针：给本 Pass 套一条流水线统计查询（仅图形 Pass；未注入 PipelineStats 时是空操作）。
+        Pass& setProfileStats(bool e) { profileStats = e; return *this; }
+
         Pass& setEnabled(bool e) { enabled = e; return *this; }
         bool isEnabled() const { return enabled; }
         const std::string& getName() const { return name; }
@@ -272,6 +276,7 @@ public:
         std::function<void(VkCommandBuffer)> callback;
         bool enabled = true;
         bool isCompute = false;
+        bool profileStats = false;
         bool hasExtent = false;
         VkExtent2D extent{};
     };
@@ -322,6 +327,8 @@ public:
     // P0-4：每 pass GPU 计时挂钩。TINY_ENABLE_GPU_TIMING 关闭时是空实现，
     // 默认构建为此一处也不产生（零分支、零命令）。
     void setGpuTimer(GpuTimer* timer) { gpuTimer = timer; }
+    // P2 探针（2026-12-15）：流水线统计查询注入点，nullptr 表示探针关闭。
+    void setPassQueryStats(PassQueryStats* stats) { passQueryStats = stats; }
     void setGpuProfiler(GpuProfiler* profiler) { gpuProfiler = profiler; }
 
     // P8-3：Pass 观察者。每个**实际执行**（未被剔除/关闭）的 Pass 录制前后各回调一次，
@@ -338,6 +345,14 @@ public:
 #else
         (void)cmd; (void)passIndex; (void)name;
 #endif
+    }
+    inline void onPassStatsBegin(VkCommandBuffer cmd, bool profile)
+    {
+        if (profile && passQueryStats) passQueryStats->begin(cmd, currentFrameSlot);
+    }
+    inline void onPassStatsEnd(VkCommandBuffer cmd, bool profile)
+    {
+        if (profile && passQueryStats) passQueryStats->end(cmd, currentFrameSlot);
     }
     inline void onPassTimingEnd(VkCommandBuffer cmd, uint32_t passIndex)
     {
@@ -560,6 +575,7 @@ private:
 
     // P0-4：GPU 计时（nullptr = 关闭；编译期关闭时该指针恒为 nullptr）。
     GpuTimer* gpuTimer = nullptr;
+    PassQueryStats* passQueryStats = nullptr;   // P2 探针（2026-12-15）
     std::function<void(const char*, bool)> passObserver;   // P8-3：见 setPassObserver
     GpuProfiler* gpuProfiler = nullptr;   // P1-1
     uint32_t currentFrameSlot = 0;

@@ -959,6 +959,8 @@ void SceneGpuBatch::refreshDebugExternalInstances(FrameInfo& frameInfo)
 
 void SceneGpuBatch::buildInstances(FrameInfo& frameInfo)
 {
+    // P2 探针（r.probe.uniformMaterial）：实例记录建好时读一次，只影响 flags.x（材质槽）。
+    const bool probeUniformMaterial = tiny::cvar::Registry::instance().getBool("r.probe.uniformMaterial");
     instanceScratch.clear();
     modelGroups.clear();
     buckets.clear();
@@ -1212,7 +1214,10 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                 ? glm::mat4(glm::transpose(glm::inverse(glm::mat3(instanceMatrix))))
                 : worldTransform.normalMatrix;
             entityNormalMicros += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - normalStart).count());
-            record.flags = glm::uvec4(slot, materialValid ? 1u : 0u,
+            // P2 探针（r.probe.uniformMaterial）：所有实例强制用材质槽 0，
+            // 合并臂里的 nonuniformEXT 下标就退化成编译期常量（候选②）。
+            const uint32_t probeSlot = probeUniformMaterial ? 0u : slot;
+            record.flags = glm::uvec4(probeSlot, materialValid ? 1u : 0u,
                                       subMesh.alphaMasked ? 1u : 0u,
                                       (subMesh.albedoFallback || entityAlbedoFallback) ? 1u : 0u);
             record.misc = glm::vec4(subMesh.alphaCutoff, checkerScale, 0.0f, 0.0f);
@@ -1353,7 +1358,8 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
             const auto extNormalStart = std::chrono::steady_clock::now();
             record.normal = glm::mat4(glm::transpose(glm::inverse(glm::mat3(external.transform))));
             externalNormalMicros += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - extNormalStart).count());
-            record.flags = glm::uvec4(external.materialSlot, 1u, subMesh.alphaMasked ? 1u : 0u,
+            record.flags = glm::uvec4(probeUniformMaterial ? 0u : external.materialSlot, 1u,
+                                      subMesh.alphaMasked ? 1u : 0u,
                                       subMesh.albedoFallback ? 1u : 0u);
             record.misc = glm::vec4(subMesh.alphaCutoff, 1.0f, 0.0f, 0.0f);
             record.uvTransform = glm::vec4(0.0f);

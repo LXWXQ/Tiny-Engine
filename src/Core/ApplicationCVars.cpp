@@ -654,6 +654,13 @@ registry.registerFloat("r.fog.heightFalloff", -1.0f, -1.0f, 1.0f,
     // 少数使用点，不再有「Requested 字段 + 注入块」那条会丢设置的转发链（决策 144 的事故）。
     registry.registerBool("r.gpuscene.enabled", true, "P2：GPU 场景（实例表持久化 + 打包提交）总开关");
     registry.registerBool("r.gpuscene.force", false, "P2：强制走 GPU 场景路径（忽略「物体太少不值得」的判定）");
+    // P2 探针（2026-12-15）：决策 144 之后剩下的两个候选，各自一个开关。
+    registry.registerInt("r.probe.geometryPipeline", 0, 0, 2,
+                         "P2 探针：几何合并臂管线（0=默认两段切分，1=全部 early-Z 管线，2=全部普通管线）");
+    registry.registerBool("r.probe.uniformMaterial", false,
+                          "P2 探针：合并臂所有实例强制材质槽 0（检验 nonuniform bindless 下标）");
+    registry.registerBool("r.probe.pipelineStats", false,
+                          "P2 探针：在 Geometry pass 上套流水线统计查询（需 pipelineStatisticsQuery）");
     registry.registerBool("r.gpuscene.noMergedBuffers", false,
                           "P2 对照臂：逐模型独立缓冲（决策 108 的倍率基准，等价旧 --no-merged-buffers）");
     registry.registerBool("r.render.passCull", false,

@@ -146,6 +146,10 @@ void RenderGraph::beginFrame(VkCommandBuffer graphicsCommandBuffer,
     (void)frameNumber;
 #endif
 
+    // P2 探针：流水线统计查询的每帧复位（只在探针注入时进，默认 nullptr）。
+    if (passQueryStats && cmd != VK_NULL_HANDLE)
+        passQueryStats->onFrameBegin(cmd, frameSlot, frameNumber);
+
     for (std::unique_ptr<Pass>& p : passes)
         p.reset();
     passes.clear();
@@ -596,6 +600,9 @@ void RenderGraph::endFrame()
         // P0-4：本 pass 的 GPU 计时开始（仅 graphics）。
         if (!pass.isCompute)
             onPassTimingBegin(passCmd, prepared.timedPassIndex, pass.name.c_str());
+        // P2 探针：必须在 vkCmdBeginRendering 之外开始查询（统计查询可跨渲染通道，但 begin 不能落后于首个绘制）。
+        if (!pass.isCompute && pass.profileStats)
+            onPassStatsBegin(passCmd, true);
 
         // P1-1：Tracy GPU zone 覆盖本 pass 的屏障 + 渲染 + 回调。
         {
@@ -629,6 +636,9 @@ void RenderGraph::endFrame()
             // P0-4：本 pass 的 GPU 计时结束。
             if (!pass.isCompute)
                 onPassTimingEnd(passCmd, prepared.timedPassIndex);
+            // P2 探针：与 begin 成对，同样放在渲染通道之外。
+            if (!pass.isCompute && pass.profileStats)
+                onPassStatsEnd(passCmd, true);
 
             // ②：pass 结束。放在 vkCmdEndRendering 之后 —— 降级路径用
             // vkCmdUpdateBuffer，而传输命令在渲染通道内非法。

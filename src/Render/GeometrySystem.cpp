@@ -1884,7 +1884,16 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         // （scene_cull.comp 直接写在 groupIndex * 5 处，不可见的组实例数写 0），
         // 于是可以在组边界上切两次 indirect：前一段走 early-Z 管线，后一段走原管线。
         const uint32_t totalGroups = sceneGpuBatch->getGroupCount();
-        const uint32_t opaqueGroups = (batchPush.clipMode != 0u) ? 0u : sceneGpuBatch->getOpaqueGroupCount();
+        uint32_t opaqueGroups = (batchPush.clipMode != 0u) ? 0u : sceneGpuBatch->getOpaqueGroupCount();
+        // P2 探针（2026-12-15，r.probe.geometryPipeline）：决策 110 的两管线切分是合并臂的特征之一。
+        //   0=默认切分（不透明前段走 early-Z 管线）
+        //   1=全部组都走 early-Z 管线（合并成一次 indirect，测「管线切换/两段提交」本身）
+        //   2=全部组都走普通管线（一次 indirect，等价关掉 early-Z 臂）
+        const int probePipeline = tiny::cvar::Registry::instance().getInt("r.probe.geometryPipeline");
+        if (probePipeline == 1)
+            opaqueGroups = totalGroups;
+        else if (probePipeline == 2)
+            opaqueGroups = 0u;
         // 地形合批会把 set 3 换成 chunk 实例表，这里必须换回场景实例表，否则实例矩阵取到地形行。
         VkDescriptorSet sceneSets[] =
             { sceneGpuBatch->getInstanceSet(frameInfo.frameInFlightIndex, viewIndex) };

@@ -121,6 +121,8 @@ void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     // 速度先清成 0：天空/网格/植被这些不产生运动的着色器不写它，清零等价于「没有运动」。
     pass.writeColor(resources.gbVelocity[frame], VK_ATTACHMENT_LOAD_OP_CLEAR, clearColor);
     pass.writeDepth(resources.gbDepth[frame],    VK_ATTACHMENT_LOAD_OP_CLEAR, clearDepth);
+    // P2 探针：给 Geometry pass 套流水线统计查询（只有 --set r.probe.pipelineStats=true 时才真的发查询）。
+    pass.setProfileStats(true);
 
     pass.execute([this, &frameInfo](VkCommandBuffer cmd)
     {

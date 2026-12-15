@@ -580,6 +580,9 @@ void FirstApp::finalizeDiagnostics()
         }
     }
 
+    // P2 探针：先把统计查询的结果收干净并打印，再销毁 query pool（device 仍有效）。
+    passQueryStats.finalize();
+    passQueryStats.destroy();
     gpuTimer.destroy();
     screenshotCapture.destroy();
     renderDoc.destroy();
