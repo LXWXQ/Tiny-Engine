@@ -187,6 +187,7 @@ renderGraph->setRenderTargetPoolEnabled(diagnosticsOptions.renderTargetPool);
 	// --no-pass-cull 覆盖它，--pass-cull-dry-run 只报不跳。三个开关见 r.render.passCull*（P8-1，决策 145）。
 	renderGraph->setPassCullEnabled(tiny::cvar::Registry::instance().getBool("r.render.passCull"));
 	renderGraph->setPassCullDryRun(tiny::cvar::Registry::instance().getBool("r.render.passCullDryRun"));
+    renderGraph->setBarrierBatching(tiny::cvar::Registry::instance().getBool("r.render.barrierBatch"));
 
 	// TM-10：准备阶段并行。先把作业系统注入，再按开关打开 —— 反过来的话第一帧
 	// 会退化成串行（不影响正确性，但统计里会多一个异常值）。

@@ -542,7 +542,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P1 帧图 RDG 化（14 人日）
 
 **目标**：让图能表达「外部资源」与「多个提交点」，并让 Pass 能被依赖关系剔除。
-**状态（2026-12-01）**：**完成**。P1-1/P1-3/P1-4/P1-5 分别对应 T-01/T-03/T-04/T-05，另加 Blackboard（T-06）与 `FramePlan` 三提交点（T-07）。未结项：池化与 Pass 剔除默认关（稳态本来就 0 新建、当下没有「输出无人读」的 Pass）；「barrier 条数 -25%」缺同批次 A/B 记录。
+**状态（2026-12-01）**：**完成**。P1-1/P1-3/P1-4/P1-5 分别对应 T-01/T-03/T-04/T-05，另加 Blackboard（T-06）与 `FramePlan` 三提交点（T-07）。未结项：池化与 Pass 剔除默认关（稳态本来就 0 新建、当下没有「输出无人读」的 Pass）；「barrier 条数 -25%」的同批次 A/B 已补（决策 226）：`r.render.barrierBatch` 关掉后 calls 39→58、entries 不变，lights-512 上合并臂三轮同号快 0.83%（中位 92.49 vs 92.26 FPS），条数换到帧时间不到 1%。
 这是后面所有重量级特性的**准入条件**。
 
 **任务**
@@ -572,7 +572,7 @@ P3 与 P4 可以并行：P3 改的是「怎么发绘制命令」，P4 改的是�
 ### P2 持久 GPUScene（12 人日）
 
 **目标**：场景对象在 GPU 上有稳定编号，剔除粒度从「组」变成「实例」，
-**状态（2026-12-15）**：**部分完成**。`primitiveBuffer`/`instanceBuffer` 骨架在位（T-08，`--no-gpu-scene-persist` 可整条回退），上一帧世界矩阵已给 P5-1 用，逐视图 indirect 由 `scene_cull.comp` 写。决策 108 的每片元回归**已结案（决策 221）**：两个候选（管线切分、非一致 bindless 下标）都被实测否证，且发现两臂提交的片元工作量不同（FS 7.906M vs 6.549M、IA 203,296 vs 270,459、逐模型臂无 Shadow 绘制），残留 0.155 ms 不可归因。压缩可见 ID 列表（`visibleIdList`）已补齐（决策 223：`src/Render/VisibleIdList.{h,cpp}` + `scene_cull.comp` binding 7/8/9 + `SceneGpuBatch::getVisibleIdList()` / `visibleIdSpans` 审计）；P2 形态缺口清零。
+**状态（2026-12-15）**：**部分完成**。`primitiveBuffer`/`instanceBuffer` 骨架在位（T-08，`--no-gpu-scene-persist` 可整条回退），上一帧世界矩阵已给 P5-1 用，逐视图 indirect 由 `scene_cull.comp` 写。决策 108 的每片元回归**已结案（决策 221）**：两个候选（管线切分、非一致 bindless 下标）都被实测否证，且发现两臂提交的片元工作量不同（FS 7.906M vs 6.549M、IA 203,296 vs 270,459、逐模型臂无 Shadow 绘制），残留 0.155 ms 不可归因。压缩可见 ID 列表（`visibleIdList`）已补齐（决策 223：`src/Render/VisibleIdList.{h,cpp}` + `scene_cull.comp` binding 7/8/9 + `SceneGpuBatch::getVisibleIdList()` / `visibleIdSpans` 审计）；P2 形态缺口清零。残留 0.155 ms 的同批次复核（决策 226：合并缓冲 vs `--no-merged-buffers`，500 帧 × 3 轮）分不开（−1.7% / +0.46% / −0.9%，均值 −0.71%，`not separable within noise`），不再作为待办。
 并把「每帧摊平」改成「脏区间上传」。
 
 **任务**

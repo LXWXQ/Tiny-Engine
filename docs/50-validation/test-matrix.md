@@ -170,3 +170,16 @@ tools\Validate.ps1 -Only jobtest -NoBuild -BuildDir build-ninja -Config Debug -S
 - `-NoBuild` 复用已有构建，不删除、不重配 `-BuildDir`；首次构建仍用 `tools\build.ps1`。
 - 定向运行跳过尾部 P3（baseline diff / debug bundle），不会产生性能对照。
 - 正式全量仍是 `tools\Validate.ps1 -Incremental -SkipSetup`。
+
+## 7. 长跑与同批次 A/B（不进 `Validate.ps1` 默认集）
+
+`Validate.ps1` 是一次性用例，覆盖不了「连跑半小时会不会崩/漏/掉帧」和「这个开关到底快了多少」。这两件事由下面两个脚本负责，都不加进默认用例（一场 1~30 分钟、一场 12 次进程启动）：
+
+| 脚本 | 命令 | 判据 |
+|---|---|---|
+| `tools/Soak.ps1` | `-Minutes 30 -ChunkSeconds 300`（每块独立进程跑 `--selftest N --hidden --stats-frame`） | 退出码 0、stderr 0 字节、`[Validation] errors=0 warnings=0`、images 增长 ≤ 10%、heap0 增长 ≤ `-MaxHeapGrowthMiB`（64）、末块 FPS ≥ 首块 `(1 - MaxFpsDriftPct/100)`（90%） |
+| `tools/AbBa.ps1` | `-Scenario lights-512 -Rounds 3 -Frames 500`（每轮 A,B,B,A） | 所有轮同号且 \|均值\| ≥ `-MinEffectPct`（0.5%）才给 `A/B faster by x%`，否则 `not separable within noise` |
+
+- 两者都不写 `[Validation]` 之外的判据；`Soak.ps1` 报 `<OutDir>\soak.txt`、`AbBa.ps1` 报 `<OutDir>\abba.txt`。
+- CI 侧入口是 `.github/workflows/gpu-smoke.yml`：`vars.GPU_RUNNER == 'true'` 才跑（push/PR 1 分钟冒烟、nightly 30 分钟长跑），没自托管机时整条 workflow 跳过。
+- 已有读数（决策 226/227）：trial 长跑 2 块 × 2340 帧 `heap0 1604.7 MiB / images 150` 不涨；P1 barrier 合并三轮同号快 0.83%，P2 合并缓冲与 `--no-merged-buffers` 分不开（均值 −0.71%）。

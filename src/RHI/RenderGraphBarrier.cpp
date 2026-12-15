@@ -95,6 +95,22 @@ void RenderGraph::flushImageBarriers(VkCommandBuffer target)
     if (pendingImageBarriers.empty())
         return;
 
+    if (!barrierBatching)
+    {
+        // T-03 对照臂（r.render.barrierBatch=false）：队列里每条屏障单独发一次，
+        // entries 一条不少、calls 变成 entries —— 用来量「合并」本身换到多少帧时间。
+        for (const VkImageMemoryBarrier2& b : pendingImageBarriers)
+        {
+            VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep.imageMemoryBarrierCount = 1;
+            dep.pImageMemoryBarriers = &b;
+            tiny::framestats::countBarrierCall(1);
+            vkCmdPipelineBarrier2(target, &dep);
+        }
+        pendingImageBarriers.clear();
+        return;
+    }
+
     // 每次取队尾那条当桶的样板，把同键的邻居挑出来，凑够一批就发一次。
     // 桶内成员的顺序无所谓（同一批屏障互不重叠），所以用「与队尾交换」的
     // 删除方式，避免在热路径上做 N 次 erase。

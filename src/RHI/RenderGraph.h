@@ -304,6 +304,8 @@ public:
     // 顺序、清单、计时序号一概不动；快照与盘外读取（persistent 纹理、host-visible 缓冲）
     // 一律当作根，不参与裁剪。
     void setPassCullEnabled(bool enabled) { passCullEnabled = enabled; }
+    // T-03 对照臂：关掉按桶合并，每条屏障各发一次 vkCmdPipelineBarrier2（entries 不变、calls 变成 entries）。
+    void setBarrierBatching(bool enabled) { barrierBatching = enabled; }
     void setPassCullDryRun(bool enabled) { passCullDryRun = enabled; }
     bool isPassCullEnabled() const { return passCullEnabled; }
     bool isPassCullDryRun() const { return passCullDryRun; }
@@ -610,6 +612,7 @@ private:
     uint64_t culledPassFrames = 0;
     uint64_t culledPassesTotal = 0;
     std::vector<VkImageMemoryBarrier2> pendingImageBarriers;
+    bool barrierBatching = true;   // T-03：按 (stage/access/layout) 分桶合并；关掉只用于 A/B 量测（r.render.barrierBatch）。
     std::unique_ptr<tiny::RenderTargetPool> texturePool;   // T-04
     CrossQueueDependencies crossQueueDependencies{};
 };

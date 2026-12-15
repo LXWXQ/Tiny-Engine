@@ -1,0 +1,44 @@
+# Headless GPU smoke + long soak.
+#
+# The hosted windows-latest runners have no Vulkan device, so this workflow is
+# gated on a self-hosted Windows runner that does: register the runner with the
+# labels self-hosted / windows / gpu and set the repository variable
+# GPU_RUNNER=true. Without that variable the job is skipped and the always-on
+# static gates (.github/workflows/static-gates.yml) keep running unchanged.
+#
+# Two tiers, both driving tools/Soak.ps1:
+#   * smoke  - one short headless run (--selftest N --hidden), the same check a
+#              developer runs before pushing
+#   * soak   - 30 minutes of -ChunkSeconds 300 processes on the nightly schedule
+name: gpu-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Soak length in minutes (0 = smoke only)'
+        default: '0'
+  schedule:
+    - cron: '0 18 * * *'
+
+jobs:
+  gpu-smoke:
+    if: vars.GPU_RUNNER == 'true'
+    runs-on: [self-hosted, windows, gpu]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (Release)
+        shell: pwsh
+        run: ./tools/build.ps1 -Config Release
+
+      - name: Headless GPU smoke (no window)
+        shell: pwsh
+        run: ./tools/Soak.ps1 -Minutes 1 -ChunkSeconds 20
+
+      - name: Long soak
+        if: github.event_name == 'schedule' || github.event.inputs.minutes != '0'
+        shell: pwsh
+        timeout-minutes: 90
+        run: ./tools/Soak.ps1 -Minutes ${{ github.event.inputs.minutes || '30' }} -ChunkSeconds 300

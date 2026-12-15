@@ -678,6 +678,8 @@ registry.registerFloat("r.fog.heightFalloff", -1.0f, -1.0f, 1.0f,
     registry.registerBool("r.render.passCull", false,
                           "T-05：Pass 剔除（本引擎暂无「输出无人读」的 Pass，缺省关，供实验）");
     registry.registerBool("r.render.passCullDryRun", false, "T-05：只打印会被剔除的 Pass，不真的跳过");
+    registry.registerBool("r.render.barrierBatch", true,
+        "T-03 对照臂：把图像屏障按桶合并发射；关掉后每条屏障各发一次（用于同批次 A/B 量 merges 换到多少帧时间）");
     registry.registerBool("r.render.noAsyncSplit", false, "T-07：不给渲染图第二段图形命令缓冲，退回单次提交");
     registry.registerBool("r.render.noSingleFrameTargets", false,
                           "T-04b：关掉「同帧目标合成一张」，跨帧目标重叠两个帧槽");

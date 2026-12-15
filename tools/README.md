@@ -1,4 +1,4 @@
-﻿# Tiny Engine 依赖与验证工具
+# Tiny Engine 依赖与验证工具
 
 ## 一条命令
 
@@ -228,6 +228,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\PassMedian.ps1 -Config
 - 只有 `p6-2m` 与 `p6-2m-meshlet*` 三臂是**同内容 A/B**（同一个场景、同一份网格，差别只在提交方式）。`meshlet-teapot*` 与 `meshlet-2m*` 是在 `default` 场景前面加画一个 meshlet 资产，只能读「每簇成本」，不能拿来判「几何阶段 −X%」。
 - `-CVar "r.meshlet.instances=<n>"`（决策 130，取代旧的 `-MeshletInstances`）转发成 `--set`：**成本模型探针，不是特性**。同簇数下把每条命令的 `instanceCount` 设成 n，每簇顶点工作翻 n 倍而命令数不变 —— 耗时随 n 涨是每顶点成本，不涨是每命令固定成本（决策 107 用它判定「89 ns/命令」）。n > 1 时画面是错的，只用于计时。
 - 口径硬规则（决策 94/105）：FPS 抖动 3~7% 不能作判据，只认 pass 中位；探针读数依赖机位，机位必须固定；性能结论只在 Release 算数。
+## 长跑与同批次 A/B（`tools\Soak.ps1` / `tools\AbBa.ps1`）
+
+`Validate.ps1` 是一次性用例，`bench.ps1` 是单向读数 —— 「连跑 30 分钟会不会崩/漏/掉帧」和「这个开关到底快了多少」没人回答。两个脚本补上：
+
+```powershell
+# 分块长跑：默认 30 分钟、300 s 一块，每块独立进程
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Soak.ps1 -Minutes 30 -ChunkSeconds 300 -OutDir build\soak
+# 同批次交替对照：每轮 A,B,B,A，臂间只有命令行片段不同
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\AbBa.ps1 -Scenario lights-512 -Rounds 3 -Frames 500
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\AbBa.ps1 -ArmBArgs '--no-merged-buffers'
+```
+
+- `Soak.ps1` 先 probe 120 帧测 FPS 定每块帧数，再按分钟数分块跑 `--selftest N --hidden --stats-frame`；判据：退出码 0、stderr 0 字节、`[Validation] errors=0 warnings=0`、images 增长 ≤ 10%、heap0 增长 ≤ `-MaxHeapGrowthMiB`（默认 64）、末块 FPS ≥ 首块 `(1 - MaxFpsDriftPct/100)`（默认 90%）。`PASS` 退出 0，报告写 `<OutDir>\soak.txt`。
+- `AbBa.ps1` 每轮 `A,B,B,A`，取每轮配对差 `mean(A_first,A_last) - mean(B_first,B_last)` 抵消批内漂移；所有轮同号且 |均值| ≥ `-MinEffectPct`（默认 0.5%）才下结论，否则打印 `not separable within noise`；报告写 `<OutDir>\abba.txt`。机位与 `bench.ps1` 相同，场景表 `default / voxel-world / lights-512 / cube-field`。
+- 臂参数是命令行片段。`-ArmBArgs @("--set","r.render.barrierBatch=false")` 只能同进程调用，`-File` 调用时只能传单 token（`-ArmBArgs '--no-merged-buffers'`）。
+- CI 入口：`.github/workflows/gpu-smoke.yml`，仓库变量 `GPU_RUNNER == 'true'` 门控；push/PR 跑 1 分钟冒烟，nightly 与 `workflow_dispatch -f minutes=N` 跑长跑。Windows runner 需交互式登录（`--hidden` 仍要桌面会话）。
+
 ## Vulkan SDK
 
 CMake 通过 `find_package(Vulkan REQUIRED)` 自动定位。推荐设置：

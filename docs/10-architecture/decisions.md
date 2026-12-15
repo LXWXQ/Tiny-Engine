@@ -2014,7 +2014,7 @@ destruction of this memory block!", file ...\vk_mem_alloc.h, line 11033
   只给持有 GPU 资源的扩展用）；`ExtensionRegistry` 新增 `void shutdown();`
 - `src/Render/ViewExtension.cpp`：`ExtensionRegistry::shutdown()` 遍历调 `extension->shutdown()`，
   `clear()` 保持原样（清容器）。
-- `src/Core/Application.cpp`：在 `	renderPipeline.clearAll();` **之前**插入
+- `src/Core/Application.cpp`：在 `renderPipeline.clearAll();` **之前**插入
   `viewExtensions.shutdown(); viewExtensions.clear();`
 - `SkyOcclusionDebugExtension::shutdown()`：`destroyResources()` 之后 `gpuIntegrator.reset();
   gpuField.reset(); pipeline.reset();` + `vkDestroyCommandPool(device.getDevice(), bakePool, ...)`
@@ -2454,11 +2454,12 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 
 ## 决策 225：文档漂移静态门禁 —— updated 漂移检查 + 文档数字对仓校验（2026-12-15）
 
-**背景**：2026-12-15 复盘发现三篇文档声称的能力已和代码对不上（known-limits.md 说 TAA 只有相机重投影没有运动矢量、endergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃取）。不是写错，而是**改完代码没人回来改文档**：	ools/DocCheck.ps1 只校验 front-matter 的字段存在与格式，updated 想写哪天写哪天，正文里的数字也没人核对。
+**背景**：2026-12-15 复盘发现三篇文档声称的能力已和代码对不上（known-limits.md 说 TAA 只有相机重投影没有运动矢量、
+rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃取）。不是写错，而是**改完代码没人回来改文档**：tools/DocCheck.ps1 只校验 front-matter 的字段存在与格式，updated 想写哪天写哪天，正文里的数字也没人核对。
 
 **做法**：
-- 	ools/DocCheck.ps1 新增规则 6「updated-date drift」：updated 晚于今天 → 失败；早于该篇最后一次提交的日期（git log -1 --format=%cs -- <path>）→ 失败；git rev-parse --is-shallow-repository 为 true 时只留「未来日期」半边（浅克隆不假红）。收尾打印 [docs] updated-date drift | files=311。新增 Invoke-GitQuiet 包一层把 $ErrorActionPreference 临时设 Continue，否则 git 的 CRLF 警告在 Stop 下会终止整个校验。
-- 	ools/RepoGuards.ps1 新增规则 4「doc numbers」：实测 shaders/ 的 .vert/.frag/.comp 数、src/ 的 .h/.cpp 文件数与总行数、src/RHI/RenderGraph.cpp 行数、docs/10-architecture/decisions.md 里 ## 决策 N 条数，再核对 docs/README.md 的「N 个源文件 / 约 N.NN 万行 / N 行的 RenderGraph.cpp / N 个 shader / N 条关键设计决策」与 docs/20-pipeline/shaders.md 的「清单（N 个文件）」；此外每个 shader 源必须在表格里有一行（支持 x.vert / .frag 简写，. 前的空名沿用上一行 stem）。-ListRules 时跳过本规则。
+- tools/DocCheck.ps1 新增规则 6「updated-date drift」：updated 晚于今天 → 失败；早于该篇最后一次提交的日期（git log -1 --format=%cs -- <path>）→ 失败；git rev-parse --is-shallow-repository 为 true 时只留「未来日期」半边（浅克隆不假红）。收尾打印 [docs] updated-date drift | files=311。新增 Invoke-GitQuiet 包一层把 $ErrorActionPreference 临时设 Continue，否则 git 的 CRLF 警告在 Stop 下会终止整个校验。
+- tools/RepoGuards.ps1 新增规则 4「doc numbers」：实测 shaders/ 的 .vert/.frag/.comp 数、src/ 的 .h/.cpp 文件数与总行数、src/RHI/RenderGraph.cpp 行数、docs/10-architecture/decisions.md 里 ## 决策 N 条数，再核对 docs/README.md 的「N 个源文件 / 约 N.NN 万行 / N 行的 RenderGraph.cpp / N 个 shader / N 条关键设计决策」与 docs/20-pipeline/shaders.md 的「清单（N 个文件）」；此外每个 shader 源必须在表格里有一行（支持 x.vert / .frag 简写，. 前的空名沿用上一行 stem）。-ListRules 时跳过本规则。
 - 清理存量：36 篇 updated 早于最后提交日期的文档改成当天；docs/20-pipeline/shaders.md 补 17 个缺失 shader（含 meshlet.vert/frag、cloudshadow.frag、exposure_reduce.comp 等）并把标题改成 65 个；docs/README.md 的源文件数/行数/RenderGraph 行数/shader 数/决策条数改成实测值。
 
 **读数**：[docs] updated-date drift | files=311 + [docs] DocCheck PASS | documents=311 lines=38163；[guards] doc numbers | shaders=65 sourceFiles=410 sourceLines=116554 renderGraphLines=1917 decisions=75 + [guards] PASS | files=538。
@@ -2466,3 +2467,36 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 **边界**：① updated 语义收紧为「最后一次编辑这篇的日期」，任何提交只要动了某篇就得把它的 updated 写成当天；② 数字校验只覆盖上面五类关键数字 + shader 表格覆盖，不是全部正文数字；③ 源文件数/行数每次改代码都会变，同一天的代码提交必须顺手改 docs/README.md。
 
 **坑**：① 把过期的 updated 改成「最后提交日期」会陷入死循环——一提交 last commit 就变成今天、立刻又落后，只能写成当天；② decisions.md 文件末尾没有换行符，追加不能依赖 Add-Content；③ ## 决策 N 只数活文件里的条数，归档到 decisions-archive-1.md 的 150 条不计入，加一条决策就得同时把 docs/README.md 的「75 条」改掉，规则 4 会当场抓到。
+
+## 决策 226：同批次交替对照（ABBA）+ barrier 合并开关 —— P1/P2 两个残差一起收口（2026-12-15）
+
+**背景**：P1 的未结项写着「barrier 条数 -25% 缺同批次 A/B 记录」；P2 每片元回归结案（决策 221）留下「残留 0.155 ms 不可归因，且臂间比较本身不干净」。仓里没有量这件事的工具：`tools/bench.ps1` 是单向跑三次取中位，`tools/PassMedian.ps1` 只给单臂的 per-pass 中位；决策 144 那次「同批次交替跑」是手工做的一次性动作，没有脚本也没有可复用的对照臂。没有工具的结果就是两个残差一直挂着。
+
+**做法**：
+- `src/RHI/RenderGraph.h`：`void setBarrierBatching(bool enabled)` + 成员 `bool barrierBatching = true;`。
+- `src/RHI/RenderGraphBarrier.cpp` `flushImageBarriers`：`!barrierBatching` 时每条屏障单独 `vkCmdPipelineBarrier2` 并 `countBarrierCall(1)`，队列清空后返回；开时仍走六元组分桶合并。**entries 逐位不变，只有 calls 变**，这是它当对照臂的合法性所在。
+- CVar `r.render.barrierBatch`（默认 true），`src/Core/Application.cpp` 在 `setPassCullDryRun` 之后注入 `renderGraph->setBarrierBatching(...)`。
+- `tools/AbBa.ps1`：每轮 `A,B,B,A` 四跑（臂间只有命令行片段不同），每轮配对差取 `mean(A_first, A_last) - mean(B_first, B_last)` 抵消批内线性漂移；所有轮同号且 |均值| ≥ `-MinEffectPct`（默认 0.5%）才下结论，否则打印 `not separable within noise`；报告写 `<OutDir>\abba.txt`。机位与 `bench.ps1` 相同（`--camera -4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765`），固定 `--hidden --stats-frame`。
+
+**读数**（lights-512，500 帧 × 3 轮，同批次）：
+- P1 = `r.render.barrierBatch`（合并 on vs off）：`calls 39 vs 58`、`entries 58/58 两臂相同`；r1 +0.15%、r2 +0.25%、r3 +2.09% → 均值 +0.83%、三轮同号 → **A（合并）快 0.83%**，中位 92.49 vs 92.26 FPS。结论：合并省下的 19 次 `vkCmdPipelineBarrier2` 只值 0.83% FPS，P1 的「条数 -25%」在 lights-512 上是 calls 口径（39/58 = -33%），换到帧时间不到 1%。
+- P2 = 合并缓冲 vs `--no-merged-buffers`：r1 -1.7%、r2 +0.46%、r3 -0.9% → 均值 -0.71%、符号两负一正 → **not separable within noise**。决策 221 的「0.155 ms 不可归因」得到同批次复核：这个场景下两臂分不开，不再挂着等修。
+
+**边界与坑**：
+1. ABBA 只能量「命令行可切换的臂」；编译期开关要自己做两条命令线。
+2. n=3 轮 × 500 帧时噪声量级 0.5~2%，小于 0.5% 的效应判不出来；`-MinEffectPct 0` 可强制出数。
+3. PowerShell 双引号里 `"$arm: validation"` 被解析成作用域驱动器（`$arm:`）→ 必须是 `${arm}:`。
+4. `powershell -File tools\AbBa.ps1 -ArmBArgs @("--set","x=y")` 会把数组打散，`-File` 调用只传单 token：`-ArmBArgs '--no-merged-buffers'`。
+5. 第一次把 `if (!barrierBatching)` 插在函数签名行之后就编译失败（C2143/C2761），必须先过 `pendingImageBarriers.empty()` 早退。
+
+## 决策 227：CI 的无窗口 GPU 冒烟与分块长跑（`gpu-smoke.yml` + `tools/Soak.ps1`）（2026-12-15）
+
+**背景**：CI 只有 `static-gates.yml`（DocCheck + RepoGuards），渲染回归明确「留给本地」—— 于是「只在本地跑过」的回归反复出现；也没有任何脚本能无人值守地跑超过几分钟（`Validate.ps1` 是逐项用例，`bench.ps1` 是一场 600 帧）。长跑要回答的是三件事：会不会崩、会不会漏显存/映像、会不会越跑越慢。
+
+**做法**：
+- `tools/Soak.ps1`：先 probe 120 帧测 FPS 定每块帧数（`ChunkSeconds`），再按 `-Minutes` 循环，**每块一个独立进程**跑 `--selftest N --hidden --stats-frame`；判据 = 退出码 0、stderr 0 字节、`[Validation] errors=0 warnings=0`、`images` 增长 ≤ 10%、`heap0` 增长 ≤ 64 MiB、末块 FPS ≥ 首块 90%。`PASS` 退出 0，报告写 `<OutDir>\soak.txt`。
+- `.github/workflows/gpu-smoke.yml`：`if: vars.GPU_RUNNER == 'true'` 门控（没自托管机时不跑，不会给 fork/PR 添红），`runs-on: [self-hosted, windows, gpu]`；push/PR 跑 `-Minutes 1 -ChunkSeconds 20` 冒烟；`schedule`（每日）与 `workflow_dispatch -f minutes=N` 跑长跑（默认 30 分钟、`-ChunkSeconds 300`、`timeout-minutes 90`）。
+
+**读数**（trial：`-Minutes 0.5 -ChunkSeconds 15` → 2 块 × 2340 帧）：chunk1 `exit=0 stderr=0 fps=174.165 median=5.38ms p95=5.88ms heap0=1604.7MiB images=150`；chunk2 `exit=0 stderr=0 fps=173.587 median=5.38ms p95=6.38ms heap0=1604.7MiB images=150`；`[soak] PASS`。
+
+**边界**：① 门控变量 `GPU_RUNNER=true` 要在仓库 Settings → Variables 里配；② `--hidden` 仍要桌面会话，Windows runner 必须交互式登录（不能跑成服务）；③ 长跑只验「不崩 / 不漏 / 不掉帧」，不验画面正确性（那是 Screenshot/Golden 的事）。
