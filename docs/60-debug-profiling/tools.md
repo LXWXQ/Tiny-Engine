@@ -20,7 +20,7 @@ updated: 2026-12-15
 | 深度校验 | `tools/DeepValidation.ps1` | `summary.json`（sync / bp / gpuav / printf 各自结果） |
 | 基线比对 | `tools/Baseline.ps1 -Action Save/Diff` | `build/baseline/<name>/`（GPU 时间 / 验证层 / 视觉三维度） |
 | 截图 + 金标准 diff | `tools/Screenshot.ps1` | PNG + 差异分数 |
-| 场景模板缩略图 | `tools/SceneThumbnails.ps1` | `tools/scenes/templates/thumbnails/<id>.png` |
+| 场景缩略图 | `tools/SceneThumbnails.ps1 -Config Release [-Only <id>]` | `tools/scenes/{templates,showcase}/thumbnails/<id>.png`（相机取场景 `Camera` 实体，pitch/yaw 原样弧度；必须 Release 配置，Debug exe 一跑就 0xC0000005） |
 | 分阶段金标回归 | `tools/Golden.ps1 -Phase p6` | `tools/golden/<phase>/<case>.png` + `build-ninja/golden-run/<phase>/<case>.diff.png`（逐案 PASS/FAIL，有失败退出码 1） |
 | 金标生成资产 | `tools/PrepareGoldenAssets.ps1` | `build-ninja/golden-assets/`（2M 三角形 `.obj`/`.scene.json` + 两个 `.idx`；`Validate.ps1` 清 `build/` 不会删） |
 | 提交/推送门禁 | `tools/PreCommit.ps1 -Mode Fast\|Standard\|Full [-Build] [-Golden]` | 一步一行日志 + 汇总行 + 退出码（Fast 1.5 s / Standard 3.6 s / Full ≈40 s） |

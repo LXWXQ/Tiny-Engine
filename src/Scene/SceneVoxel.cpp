@@ -881,10 +881,20 @@ bool Scene::voxelSelfTest()
     bool characterGrounded = false;
     bool characterLanded = false;
     {
+        // 场景里可能叠着地形：出生点落在山体内部时角色会被地形碰撞卡住，
+        // 既踩不到体素顶面也拿不到 grounded。起始高度取体素顶面与地形表面的较大者。
+        float spawnY = static_cast<float>(hitBlock.y) + 3.5f;
+        float terrainY = 0.0f;
+        if (terrainPresent &&
+            sampleTerrainGroundHeightWorld(static_cast<float>(hitBlock.x) + 0.5f,
+                                           static_cast<float>(hitBlock.z) + 0.5f,
+                                           terrainY) &&
+            terrainY + 1.0f > spawnY)
+            spawnY = terrainY + 1.0f;
         const entt::entity character = createCharacterEntity(
             "Voxel Test Character",
             glm::vec3(static_cast<float>(hitBlock.x) + 0.5f,
-                      static_cast<float>(hitBlock.y) + 3.5f,
+                      spawnY,
                       static_cast<float>(hitBlock.z) + 0.5f));
         for (int frame = 0; frame < 60; ++frame)
         {

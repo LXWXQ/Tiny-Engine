@@ -5,7 +5,7 @@ type: architecture
 scope: src/RHI/RenderGraph.h, src/RHI/RenderGraph.cpp, src/RHI/RenderGraphBlackboard.h, src/Render/FramePayloads.h, src/Render/IRenderPass.h
 read-when: 修改任何 Pass 的资源声明、新增资源、调整 Pass 顺序、调试 layout/hazard 报错
 size: ~342 行
-updated: 2026-11-24
+updated: 2026-12-15
 ---
 
 # 渲染图：屏障推导与语义校验

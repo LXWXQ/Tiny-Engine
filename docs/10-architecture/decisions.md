@@ -2553,3 +2553,21 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - 同批修掉两条漂移：`docs/10-architecture/README.md` 的决策条数 104 → 79（本次再随决策 229/230 改 81）；`docs/10-architecture/rendergraph.md:13`「`RenderGraph`（约 1200 行）」→「约 1900 行」；`docs/70-status/known-limits.md` 记下既有编号漂移（186/192/193/194/196/197 各重复两次、缺 169/203/210/211/212）。
 
 **边界**：① 只查能正则化的数字与引用号，语义漂移仍靠 review；② 决策编号重复是历史遗留（`decisions.md` 第 1603 行起的批次与前面 192~197 重号），未重编号（会破坏引用），只保证不再增长。
+
+## 决策 231：展示场景 Lake Valley —— 程序化「自然」画面与缩略图管线（2026-12-15）
+
+**背景**：用户要一个「自然、美观、能表现引擎当前能力」的展示场景。引擎没有可用的自然类外部资产（`Resources/Models` 只有 Sponza / DamagedHelmet / Character / teapot / sphere），画面只能靠程序化地形 + 植被 + 湖面 + 云 + 大气拼；而引擎无 skybox 可用的天空（决策 206/207/196）。
+
+**做法**（`tools/scenes/showcase/lake-valley.scene.json`，579 行）：
+- 地形：`seed 15838 / size 240 / resolutionXZ 257 / chunkGrid 2x2 / baseHeight -36 / heightScale 100 / noiseFrequency 0.008 / heightCurve 2.5 / ridgeWeight 0.7 / surfaceStyle 3 (Lush) / materialDetailStrength 0.95 / uvTiling 3.0`（`Resources/Texture/Terrain` 不存在，`[TerrainMaterial] set 0 ready | procedural fallback`，只能靠程序化 4 层混合出细节）。
+- 植被 `grassDensity 2.0 / grassDistance 100 / grassHeight 0.35 / treeDensity 4.0 / treeDistance 220 / treeHeight 10 / wind 0.6`；水 `level 0 / waveStrength 0.55 / planarReflection`；太阳 `intensity 14 / angularRadius 1.5 / glow 0.2 / flareIntensity 0.5 / flareGhosts 3 / color (1,0.82,0.62)`；云 `coverage 0.5 / baseHeight 170 / thickness 110 / ambient 0.4`；雾 `start 60 / density 0.0022 / heightFalloff 0.02 / anisotropy 0.55`；SSR `maxDistance 300`；相机实体 `translation [-40,13.795,52] / rotation [-0.06109,2.37365,0]`（地面 7.79 抬 6 m、pitch −3.5°、yaw 136°）。
+- 看它必须带 `--set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20`：天空由大气 LUT 生成；`--scene` 的 skybox 实体画出来是全黑（决策 206/207），别用。
+- 相机优先级：`config/engine.json` 保存的相机 > 场景 `Camera` 实体 > `--camera` 覆盖（`src/Core/Application.cpp:396-411`）；`--camera` 的 pitch / yaw 是**弧度**（`docs/50-validation/cli-reference.md:103`）——传角度会得到「朝下看的糊图」（`telemetry draw calls 6 | triangles 267516`、无 `[GodRay] first draw`），这是本次排查出「截图糊」的根因，不是渲染回归。
+- 修 `tools/SceneThumbnails.ps1` 的既有单位 bug：原代码 `$pitchDeg = Round($r[0]*$deg,2)` 把场景 JSON 的弧度换算成角度再喂 `--camera`，5 张模板缩略图机位全错（terrain 82477 B / water 86457 B 那批）；现在直接传弧度、按 `tools/scenes/templates` 与 `tools/scenes/showcase` 找 `<id>.scene.json`、默认集合含 lake-valley。6 张缩略图已重生成（`blank 1408459 / showcase 1821827 / terrain 992830 / water 210064 / indoor 655234 / lake-valley 3855404 B`）。**必须 `-Config Release`**：`build-ninja/Debug/TinyEngine.exe` 一跑就 exit −1073741819 (0xC0000005)。
+- 登记：`tools/templates/scene-demos.csv` 新增 `lake-valley` 行（args 自带 `--camera -40,13.795,52,-0.06109,2.37365 --set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20`，因为 `SceneDemos.ps1` 的固定前缀会先塞 `--camera 0,3.6,-14,12,135`，后出现的生效）；`SceneDemos.ps1 -Update` 重新生成 `docs/50-validation/scene-demos.md`（27 行）；`-Effect lake-valley` → `mean=123.18` PASS。
+
+**读数**：`--scene tools/scenes/showcase/lake-valley.scene.json --hidden --selftest 90 --screenshot <png> --screenshot-frame 80 --set r.ui.panels=false --set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20 --camera -40,13.795,52,-0.06109,2.37365` → 3665877 B、mean|dx| 2.621、`draw calls 8 | triangles 335100 | vertices 718445`、`[GodRay] first draw`、`[RenderGraph] executed=30 skipped=0`、`[Validation] errors=0 warnings=0`。
+
+**坑**：① `clouds.coverage 0.58` + 低太阳 → 整片黑云；② `sun.flareIntensity 4 / flareGhosts 8` 在该机位是巨大白光斑；③ `materialDetailStrength` 必须 ∈[0,1]，超限 `致命错误: [Scene] --scene 构建失败：materialDetailStrength must be finite and in [0, 1]`；④ 场景组件 JSON 是 `sceneComponents[*] = {type, properties:[{name,type,value}]}`，`scene.clouds` 没有 `shadowStrength` 属性。
+
+**边界与遗留**：① 画面是程序化近似（地形平绿、近景草叶块状），没有外部自然资产；② **既有 bug 未修**：`tools/templates/scene-demos.csv` 的 `godrays`（`--camera 0,3.6,-14,35,45`）、`atmosphere`（`--camera 0,3.6,-14,28,135`）两行与 `tools/SceneDemos.ps1` 的默认前缀 `--camera 0,3.6,-14,12,135` 仍把 pitch / yaw 当**角度**写（弧度应为 0.2094 / 2.3562 之类），这两行的机位是错的（`sun` 行写的是弧度，正确）；③ `src/Scene/SceneComponents.cpp:767-779`：`scene.weather` 的同步块被嵌进 `scene.vegetation` 的 if 里（植被关了天气不同步）。

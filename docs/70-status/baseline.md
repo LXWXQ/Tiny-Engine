@@ -1332,3 +1332,14 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 债务 | 关闭 tech-debt #33 |
 | 顺手修 | `tools/Golden.ps1` 在 TD#38 被写成 UTF-8 无 BOM，PS 5.1 读中文注释直接 8 处 ParseError（全量金标跑不起来）→ 恢复 UTF-16 LE + BOM（`0450b7e`）；`RepoGuards` 规则 3 增加 encoding drift 判据（以后整份转码会被拦住） |
 
+### ④ 第六十六步：展示场景 Lake Valley（2026-12-15，决策 231）
+
+| 项 | 读数 |
+|---|---|
+| 场景 | `tools/scenes/showcase/lake-valley.scene.json`（579 行）：程序化地形（seed 15838 / size 240 / Lush）+ 2.0 密草 + 4.0 树 + 湖面（平面反射）+ 云 + 低角度太阳 + 高度雾 |
+| 一条命令 | `TinyEngine.exe --scene tools/scenes/showcase/lake-valley.scene.json --camera -40,13.795,52,-0.06109,2.37365 --set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20 --set r.ui.panels=false --selftest 90 --screenshot out.png --screenshot-frame 80` |
+| 画面读数 | 1920x1080 PNG 3665877 B、mean\|dx\| 2.621（糊图对照 0.052）；`telemetry draw calls 8 \| triangles 335100 \| vertices 718445`；`[GodRay] first draw`、`[RenderGraph] executed=30 skipped=0`、`[Validation] errors=0 warnings=0` |
+| 缩略图 | `tools/scenes/showcase/thumbnails/lake-valley.png`（3855404 B）由 `tools\SceneThumbnails.ps1 -Config Release` 出；模板 5 张随之重生成（相机单位 bug 修复后机位才对） |
+| 登记 | `tools/templates/scene-demos.csv` 加 `lake-valley` 行 → `SceneDemos.ps1 -Update` 生成 `docs/50-validation/scene-demos.md`（27 行）；`-Effect lake-valley` → `mean=123.18` PASS |
+| 踩坑 | `--camera` 的 pitch / yaw 是**弧度**（传角度会得到朝下看的糊图，不是渲染回归）；`clouds.coverage 0.58` + 低太阳 → 整片黑云；`flareIntensity 4 / flareGhosts 8` → 大白光斑；`SceneThumbnails.ps1` 必须 `-Config Release`（Debug exe 一跑就 0xC0000005） |
+| 遗留 | 无外部自然资产 → 程序化近似（地形平绿、近景草叶块状）；`scene-demos.csv` 的 `godrays` / `atmosphere` 行与 `SceneDemos.ps1` 默认前缀的 `--camera` 仍写角度（既有 bug，未修） |

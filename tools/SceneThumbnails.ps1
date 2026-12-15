@@ -1,16 +1,18 @@
 <#
-SceneThumbnails.ps1 - regenerate the thumbnails for tools/scenes/templates/.
+SceneThumbnails.ps1 - regenerate the thumbnails for tools/scenes/{templates,showcase}/.
 
-Reads the camera entity out of each template JSON (translation + rotation in
-radians), converts it into TinyEngine's --camera x,y,z,pitchDeg,yawDeg, renders
-one headless frame and writes tools/scenes/templates/thumbnails/<id>.png.
+Reads the camera entity out of each scene JSON (translation + rotation in
+radians) and feeds it straight into TinyEngine's --camera x,y,z,pitch,yaw,
+which is radians for pitch/yaw too (docs/50-validation/cli-reference.md: the
+values reach CameraController::cameraForward unchanged, NOT degrees), renders
+one headless frame and writes <scene dir>/thumbnails/<id>.png.
 
 Usage:
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/SceneThumbnails.ps1
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools/SceneThumbnails.ps1 -Only blank,showcase
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/SceneThumbnails.ps1 -Only blank,showcase,lake-valley
 #>
 param(
-    [string[]] $Only = @('blank', 'showcase', 'terrain', 'water', 'indoor'),
+    [string[]] $Only = @('blank', 'showcase', 'terrain', 'water', 'indoor', 'lake-valley'),
     [string] $BuildDir = 'build-ninja',
     [string] $Config = 'Debug',
     [int] $Frame = 30
@@ -24,30 +26,33 @@ $repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo "$BuildDir\$Config\TinyEngine.exe"
 if (-not (Test-Path $exe)) { throw "engine executable not found: $exe" }
 
-$outDir = Join-Path $repo 'tools/scenes/templates/thumbnails'
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-
-$deg = 180.0 / [Math]::PI
+$sceneDirs = @('tools/scenes/templates', 'tools/scenes/showcase')
 $rows = @()
 
 foreach ($id in $Only) {
-    $json = Join-Path $repo "tools/scenes/templates/$id.scene.json"
-    if (-not (Test-Path $json)) { Write-Warning "skip $id : no $json"; continue }
+    # A scene id lives in templates/ (baseline scenes) or showcase/ (showcase scenes).
+    $dir = $null
+    foreach ($d in $sceneDirs) {
+        if (Test-Path (Join-Path $repo "$d/$id.scene.json")) { $dir = $d; break }
+    }
+    if (-not $dir) { Write-Warning "skip $id : no $id.scene.json in $($sceneDirs -join ' / ')"; continue }
+    $json = Join-Path $repo "$dir/$id.scene.json"
 
     $doc = Get-Content $json -Raw -Encoding utf8 | ConvertFrom-Json
     $cam = @($doc.entities | Where-Object { $_.name -eq 'Camera' })[0]
-    if ($null -eq $cam) { Write-Warning "skip $id : template has no Camera entity"; continue }
+    if ($null -eq $cam) { Write-Warning "skip $id : scene has no Camera entity"; continue }
 
     $t = $cam.translation
     $r = $cam.rotation
-    $pitchDeg = [Math]::Round($r[0] * $deg, 2)
-    $yawDeg = [Math]::Round($r[1] * $deg, 2)
-    $camera = ('{0},{1},{2},{3},{4}' -f $t[0], $t[1], $t[2], $pitchDeg, $yawDeg)
+    # --camera pitch/yaw are radians (cli-reference.md) - same unit as the scene JSON.
+    $camera = ('{0},{1},{2},{3},{4}' -f $t[0], $t[1], $t[2], $r[0], $r[1])
 
-    $rel = "tools/scenes/templates/thumbnails/$id.png"
+    $outDir = Join-Path $repo "$dir/thumbnails"
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    $rel = "$dir/thumbnails/$id.png"
     $png = Join-Path $repo $rel
     if (Test-Path $png) { Remove-Item $png }
-    $args = @('--scene', "tools/scenes/templates/$id.scene.json", '--hidden',
+    $args = @('--scene', "$dir/$id.scene.json", '--hidden',
               '--selftest', ($Frame + 10).ToString(),
               '--screenshot', $rel, '--screenshot-frame', $Frame.ToString(),
               '--set', 'r.ui.panels=false',
@@ -68,4 +73,4 @@ foreach ($id in $Only) {
 }
 
 $rows | Format-Table -AutoSize
-Write-Host "thumbnails: tools/scenes/templates/thumbnails/" -ForegroundColor Green
+Write-Host "thumbnails: tools/scenes/{templates,showcase}/thumbnails/" -ForegroundColor Green
