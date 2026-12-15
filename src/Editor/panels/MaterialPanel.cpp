@@ -86,6 +86,12 @@ void MaterialPanel::drawBody(EditorState& state)
         {
             ImGui::Image(previewSet, ImVec2(128.0f, 128.0f));
             ImGui::TextDisabled("Preview: %ux%u GGX sphere (B16)", MaterialPreviewSphere::kResolution, MaterialPreviewSphere::kResolution);
+            // TD#33：预览现在已经采样贴图，把「哪几张进了球面」写在下面，
+            // 面板里就能确认贴图槽是不是真的接上了（不用靠猜）。
+            ImGui::TextDisabled("Preview maps: albedo=%s normal=%s mr=%s",
+                material.albedoMap ? "sampled" : "-",
+                material.normalMap ? "sampled" : "-",
+                material.metallicRoughnessMap ? "sampled" : "-");
         }
         else
         {

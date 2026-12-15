@@ -1317,3 +1317,16 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 - ① 否证：切分无代价；关掉 early-Z 贵 0.354 ms（early-Z 是收益）。② 否证：材质槽全 0 无差。
 - 新发现：两臂提交的片元工作量不同（FS 7.906M vs 6.549M，IA 203,296 vs 270,459，clipping 同为 136,252），逐模型臂的 Shadow pass 为 0.0000 ms ⇒ `--no-merged-buffers` 不是干净 A/B，残留 0.155 ms 不可归因；`r.gpuscene.depthSort=1` 不改变 FS 调用量（7.839M）。
 - 工具：`src/RHI/PassQueryStats.{h,cpp}` + `r.probe.pipelineStats`（默认关）；`Device.cpp` 打开 `pipelineStatisticsQuery`。
+
+### ④ 第六十五步：材质预览球补贴图采样 + 自动化出图（2026-12-15，决策 222，TD#33）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | 预览球采样 albedo / normal / metalRough，并让自动化路径能出图验证 |
+| 新增 | `PreviewImage` / `TextureSet` / `Key.{albedoPath,normalPath,metallicRoughnessPath}`；`decodeImage()`（带缓存）；`dumpPreviewPng(key, out, report)`；早退 CLI `--material-preview-dump <out.png>`；面板 `Preview maps:` 行 |
+| 自检 | `--dump-preview-selftest` PASS：`albedoShift=-18.0669 whiteMaxDiff=0 flatNormalDelta=0.0530846 normalShift=0.656604 mrShift=15.7816 texOk=1`（前四项标量判据同决策 174） |
+| 出图 | `--material-preview-dump .tmp/td33-preview.png` → `PASS | albedo=ok normal=ok mr=ok size=128x128 meanLuma=97.8868`（肉眼：白底锈斑球面） |
+| 门禁 | `PreCommit -Mode Standard` 30/30（`preview-sphere` 步已换成贴图版判据）；金标不变（预览球无 CVar，自动用例跳过） |
+| 债务 | 关闭 tech-debt #33 |
+| 顺手修 | `tools/Golden.ps1` 在 TD#38 被写成 UTF-8 无 BOM，PS 5.1 读中文注释直接 8 处 ParseError（全量金标跑不起来）→ 恢复 UTF-16 LE + BOM（`0450b7e`）；`RepoGuards` 规则 3 增加 encoding drift 判据（以后整份转码会被拦住） |
+

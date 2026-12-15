@@ -197,10 +197,11 @@ updated: 2026-12-15
 
 ## 材质预览球（B16）覆盖范围
 
-- 预览只吃 `baseColorFactor / metallicFactor / roughnessFactor` 三个标量：`albedoMap / normalMap / metallicRoughnessMap` **不采样**，贴图槽在面板里仍以"已赋值/默认"只读显示。
+- 预览采样 `baseColorFactor / metallicFactor / roughnessFactor` 三个标量 + `albedoMap / normalMap / metallicRoughnessMap` 三张贴图（决策 222）；**emissive 与 AO 仍未接**，alphaMode/alphaCutoff 也不进预览。
+- 贴图 UV 是球面等距映射（`u = 0.5 + atan2(n.x, n.z)/2π`、`v = acos(n.y)/π`），不是资产自带 UV —— 预览看的是「贴图有没有接上、颜色与法线对不对」，不是最终场景着色。
 - 环境是写死的天空/地面渐变（当 IBL 替身），不跟随场景的 IBL/Skybox；同一材质在预览球和场景里不应期待同色。
 - 着色走 CPU（128²，参数变化才重算），不是帧内 Pass；升级入口是 `MaterialPreviewSphere::renderPixels()`。
-- 预览出现在 `MaterialPanel` 里，需要先选中带材质的实体；`--selftest` 截图覆盖不到这条交互（tech-debt #33）。
+- 面板里的预览仍要先选中带材质的实体；自动化口径走早退 CLI `--material-preview-dump <out.png>`（纯 CPU 出图，取 `resources/Texture/` 的标准素材），它不走面板交互路径。
 ## 预设库资产（B21）覆盖范围
 
 - 仓库里只有 `kind = scene` 的 7 条资产（光照 4 / 效果 3）。**材质预设**仍走 B10 的组件粘贴流程，

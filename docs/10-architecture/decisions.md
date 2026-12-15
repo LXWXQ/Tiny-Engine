@@ -2399,3 +2399,20 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 **结论与边界**：决策 108 的「+17.5% / +12.7%」不能继续当作「合并提交路径更慢」的证据 —— 它同时混入了「剔除掉的实例集合不同」与「少一个 Shadow pass」两个差异，残留 0.155 ms 不可归因。P2 的提交侧此前已收口（决策 110/143/144），此项从此不再作为待办挂在 roadmap/backlog 上；探针 CVar 与 `PassQueryStats` 保留（默认关），留给将来重开读数。合并臂对同一批裁剪三角形为什么发更多片元，未定根因，不在本轮范围。
 
 **坑**：`src/RHI/PipelineStats.h` 早已存在（管线缓存统计用，`namespace tiny::pipelinestats`）—— 新文件必须先查重，改名 `PassQueryStats` 才避免覆盖受版本管理的文件；`--no-merged-buffers` 对照臂从来不画阴影，做 A/B 前先比较两条 pass 表的每一行。
+
+## 决策 222：TD#33 —— 材质预览球补上贴图采样，并给出可自动化的出图口径（2026-12-15）
+
+**背景**：决策 174 的预览球（B16）只吃 `baseColorFactor / metallicFactor / roughnessFactor` 三个标量，`albedoMap / normalMap / metallicRoughnessMap` **不采样**；预览只在 `MaterialPanel` 里画，而 `--screenshot` 自动化路径选不中实体 —— 整条贴图链路在预览上零覆盖（tech-debt #33）。
+
+**做法**：
+- `src/Render/PreviewSphere.h`：新增 `PreviewImage{width,height,rgba}` 与 `TextureSet{albedo,normal,metallicRoughness}`；`Key` 增加 `albedoPath / normalPath / metallicRoughnessPath`（换贴图也触发重算，否则面板里改贴图槽预览停在旧图），`fromMaterial()` 取 `Texture::getPath()`；`renderPixels(key, size, rgba, const TextureSet* = nullptr)` 多一个贴图入参（为空时按 Key 里的路径查解码缓存）；新增 `texturesFromMaterial()`、`decodeImage()`（stb_image；键 = 路径 + 字节数 + 最后写入时间，缓存上限 64 张）、`dumpPreviewPng(key, outPath, report)`。
+- `src/Render/PreviewSphere.cpp`：球面等距 UV（`u = 0.5 + atan2(n.x, n.z) / 2π`、`v = acos(n.y) / π`，双线性 + repeat）；albedo 乘性（sRGB 转线性 pow 2.2）；metalRough 按 glTF 口径（G 乘 roughness、B 乘 metallic）；normal 用切向基 `T = normalize(n.z, 0, -n.x)`、`B = cross(n, T)` 扰动；无贴图时数值路径与决策 174 完全一致。
+- 自动化口径：早退 CLI `--material-preview-dump <out.png>`（纯 CPU，不建 Device/Texture；参数吃 `Key` 而不是 `Material` —— 早退路径还没有 `Device`，造不出 `Texture` 指针），贴图取 `resources/Texture/{albedo,normal,roughness}.jpg`，缺文件退成标量球并在报告里写 `missing`。
+- 面板：`MaterialPanel` 在预览球下方加一行 `Preview maps: albedo=sampled normal=- mr=sampled`，贴图槽有没有真的接进预览一眼可见。
+- 自检（`--dump-preview-selftest`，PreCommit 的 `preview-sphere` 步）：决策 174 的四个标量判据保留，新增五条贴图判据 —— 白 albedo 必须与无贴图**逐像素一致**（`whiteMaxDiff=0`，同时卡住采样坐标、sRGB 转换与乘法口径）、棋盘 albedo 均值位移 ≥ 2、平面法线图与无贴图一致、倾斜法线图有位移、metalRough 图有位移。
+
+**读数**（Debug）：`[preview] PASS | red=(r 100.5 b 86.0) blue=(r 78.6 b 107.7) mirror=81.89 rough=79.38 peak=(mirror 254 rough 249.0) roughness_shift=-2.51 | tex albedoShift=-18.0669 whiteMaxDiff=0 flatNormalDelta=0.0530846 normalShift=0.656604 mrShift=15.7816 texOk=1`；`--material-preview-dump .tmp/td33-preview.png` → `[material-preview-dump] PASS | albedo=ok normal=ok mr=ok size=128x128 meanLuma=97.8868`（128×128 出图肉眼可见 albedo.jpg 的白底锈斑球面）。
+
+**坑**：`tools/Golden.ps1` 是 **UTF-16 LE + BOM** 的脚本（PS 5.1 按 ANSI 读无 BOM 的 UTF-8 会把中文注释读串行 —— 实测 `powershell -File tools\Golden.ps1` 报 8 处 ParseError，"缺少右 }"）；`tools/RepoGuards.ps1` 的 BOM 守卫只比 UTF-8 BOM，抓不到「整份文件被转成 UTF-16/UTF-8」的漂移，本轮补了 `encoding drift` 判据（HEAD 与工作树的 UTF-16 BOM 状态不一致就失败）。改 `tools/*.ps1` 一律用能保留原编码的方式写盘，别用会重写编码的文本工具。
+
+**边界**：只采样 albedo / normal / metalRough 三张，emissive 与 AO 仍未接（预览是单球直视，AO 意义有限）；alphaMode / alphaCutoff 不进预览（预览球不透明）；UV 是球面等距映射而不是资产自带 UV —— 预览回答的是「贴图有没有接上、颜色与法线对不对」，不是最终场景着色（与决策 174 的「IBL 是写死渐变」同一条边界）。

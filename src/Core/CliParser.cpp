@@ -592,6 +592,30 @@ if (arg == "--viewext-selftest")
             std::cout << "[preview] " << report << std::endl;
             return ok ? 0 : 1;
         }
+        // TD#33：预览球贴图采样 + 自动化出图。以前预览只在 MaterialPanel 里画，
+        // `--screenshot` 选不中实体，贴图链路只能人工确认 —— 给一个早退的纯 CPU 出图口径。
+        if (arg == "--material-preview-dump")
+        {
+            if (i + 1 >= argc)
+            {
+                std::fputs("usage: --material-preview-dump <out.png>\n", stderr);
+                return 2;
+            }
+            const std::filesystem::path outPath = argv[++i];
+            const std::filesystem::path resources = tiny::assetpath::resourceRoot();
+            MaterialPreviewSphere::Key key;
+            key.baseColor = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
+            key.metallic = 0.0f;
+            key.roughness = 0.6f;
+            // 贴图直接取资源目录里的标准素材（缺文件就退成纯标量球，报告里写 missing）。
+            key.albedoPath = (resources / "Texture" / "albedo.jpg").string();
+            key.normalPath = (resources / "Texture" / "normal.jpg").string();
+            key.metallicRoughnessPath = (resources / "Texture" / "roughness.jpg").string();
+            std::string report;
+            const bool ok = MaterialPreviewSphere::dumpPreviewPng(key, outPath.string(), report);
+            std::cout << "[material-preview-dump] " << report << std::endl;
+            return ok ? 0 : 1;
+        }
         if (arg == "--bookmark-selftest")
         {
             std::string report;

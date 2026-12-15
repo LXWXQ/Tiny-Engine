@@ -267,7 +267,8 @@ updated: 2026-12-09
 | 状态 | ✅ 已完成（决策 174，R3 阶段先落地） |
 | 落地记录 | `src/Render/PreviewSphere.{h,cpp}`（`Key{baseColor,metallic,roughness}` + `fromMaterial()`，Key 变化才重算）；CPU 128² GGX 近似 → `Texture` 上传；`EngineServices::materialPreview` 在 `ApplicationEditor.cpp` 里懒建并重建 ImGui 纹理句柄；`MaterialPanel` 预览块取**有效材质**（B10 决策 186） |
 | 读数 | `--dump-preview-selftest`：`red=(r 100.5 b 86.0) blue=(r 78.6 b 107.7)`（红/蓝料像素分离）、`mirror=81.89 > rough=79.38`、`roughness_shift=-2.51`；`PreCommit` 的 `preview-sphere` 步 PASS |
-| 未覆盖 | 只吃标量参数，不采样 albedo/normal/MR 贴图；面板交互截图覆盖不到（tech-debt #33） |
+| 未覆盖 | ~~只吃标量参数，不采样 albedo/normal/MR 贴图；面板交互截图覆盖不到（tech-debt #33）~~ **已补（决策 222）**：三张贴图采样 + `--material-preview-dump` 自动化出图 |
+| 读数（TD#33） | `--dump-preview-selftest`：`albedoShift=-18.0669 whiteMaxDiff=0 flatNormalDelta=0.0530846 normalShift=0.656604 mrShift=15.7816 texOk=1`；`--material-preview-dump .tmp/td33-preview.png` → `PASS | albedo=ok normal=ok mr=ok meanLuma=97.8868` |
 
 **读数（2026-12-14）**：`--preset-scan` → `presets=7 scene=7 components=0 records=84 failures=0`；`--preset-apply-check … scene-lighting-night.json` → `applied=12 skipped=0`，写回 JSON 里 `sun.intensity 20.0→0.8`、`exposure 1.019→2.200`、`sun.color (0.861,0.63,0.167)→(0.55,0.68,1.0)`；`scene-effects-clean` 只改雾/泛光开关不动太阳；编辑器实拍 `.tmp/editor-presets3.png` 面板列出 7 条并可直接 Apply；PreCommit 新增 `preset-scan` 步，Standard 25/25 PASS。
 
@@ -705,7 +706,7 @@ updated: 2026-12-09
 | A25 | W1 | ✅ | 决策 181 | 曝光链 + `--cvar-at-frame`（`src/Core/ApplicationRender.cpp`、`AutoExposurePass::adaptExposure`） |
 | A4 | W2 | ✅ | 决策 185 | `PostProcessVolume.{h,cpp}` + 组件 `effects.fxVolume`（`r.fxvolume.*`） |
 | B10 | W2 | ✅ 已完成 | 决策 186 | 覆盖实体 0/1 的差异掩码交集 0 像素 |
-| B16 | W2 | ✅ 已完成 | 决策 174 | 预览球自检红/蓝料像素分离，面板改读有效材质 |
+| B16 | W2 | ✅ 已完成 | 决策 174 / 222 | 预览球自检红/蓝料像素分离，面板改读有效材质；TD#33 补三张贴图采样 + 自动化出图 |
 | B5 | W2 | ✅ 已完成 | 决策 187 | 组件预设 + 整组粘贴，撤销一次全退（`picked=2 pasted=2 afterUndo=0`） |
 | A20 | W3 | ✅ | 186 | -10.2%（Release） |
 | A21 | W3 | ✅ | 188 | 开/关 99.5% 像素变化，均值 -4.74% |
