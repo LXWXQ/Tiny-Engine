@@ -34,6 +34,12 @@
 
 namespace
 {
+// P2 收尾（visibleIdList）：容量策略与完整性判据在 VisibleIdList.h 里，纯逻辑、可自检。
+using tiny::gpubatch::auditVisibleIdList;
+using tiny::gpubatch::nextVisibleIdCapacity;
+using tiny::gpubatch::VisibleIdAudit;
+using tiny::gpubatch::VisibleIdGroupSpan;
+
 constexpr uint32_t kMinInstanceCapacity = 512;
 constexpr uint32_t kMinGroupCapacity = 96;
 constexpr uint32_t kMaxCachedModels = 64;
@@ -103,15 +109,23 @@ static_assert(tiny::reflect::kDescriptorType<cullReflect::kInstanceBufferKind> =
               "scene_cull.comp 的实例缓冲不再是 storage buffer");
 static_assert(tiny::reflect::kDescriptorType<cullReflect::kCullGroupBufferKind> == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
               "scene_cull.comp 的组紧凑计数不再是 storage buffer");
-static_assert(tiny::reflect::kDescriptorType<cullReflect::kScratchBufferKind> == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-              "scene_cull.comp 的 scratch 不再是 storage buffer");
-// 7 个具名 binding 的编号必须是 0,1,2,3,5,6,7：E3 set 3 与 compute 布局都按这些编号写死数组下标，
+static_assert(tiny::reflect::kDescriptorType<cullReflect::kRankBufferKind> == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+              "scene_cull.comp 的名次缓冲不再是 storage buffer");
+static_assert(tiny::reflect::kDescriptorType<cullReflect::kVisibleIdBufferKind> == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+              "scene_cull.comp 的可见 ID 列表不再是 storage buffer");
+static_assert(tiny::reflect::kDescriptorType<cullReflect::kVisibleCountBufferKind> == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+              "scene_cull.comp 的可见计数不再是 storage buffer");
+// 9 个具名 binding 的编号必须是 0,1,2,3,5,6,7,8,9：compute 布局按这些编号写死数组下标，
 // 其中 4 号留给已退役的 Hi-Z 金字塔（shader 不再声明，布局仍留槽）。
+// 7 = 名次草稿、8 = 可见 ID 列表、9 = 可见计数（P2 收尾把结果与草稿拆成了两块缓冲）。
 static_assert(cullReflect::kGroupBufferBinding == 0u && cullReflect::kCommandBufferBinding == 1u &&
               cullReflect::kFrameBinding == 2u && cullReflect::kStatsBufferBinding == 3u &&
               cullReflect::kInstanceBufferBinding == 5u && cullReflect::kCullGroupBufferBinding == 6u &&
-              cullReflect::kScratchBufferBinding == 7u,
+              cullReflect::kRankBufferBinding == 7u && cullReflect::kVisibleIdBufferBinding == 8u &&
+              cullReflect::kVisibleCountBufferBinding == 9u,
               "scene_cull.comp 的 binding 编号布局变了");
+static_assert(cullReflect::kVisibleCountBufferBlockSize == sizeof(glm::uvec4),
+              "scene_cull.comp 的可见计数块必须是 16 字节（一个 uvec4）");
 static_assert(cullReflect::kGroupBufferCount == 1 && cullReflect::kInstanceBufferCount == 1,
               "计算侧每个缓冲都必须是单个描述符（数组在块里）");
 
@@ -124,8 +138,8 @@ static_assert(tiny::reflect::kDescriptorType<surfaceVertReflect::kBinding1Kind> 
               "mrt.vert 的实例 remap 不再是 storage buffer");
 static_assert(surfaceVertReflect::kBinding0Count == 1 && surfaceVertReflect::kBinding1Count == 1,
               "set 3 的两个绑定都是单个描述符");
-static_assert(tiny::reflect::scene_cull_comp::kScratchBufferBinding == 7u,
-              "remap/名次缓冲在 scene_cull.comp 里必须是 binding 7");
+static_assert(tiny::reflect::scene_cull_comp::kVisibleIdBufferBinding == 8u,
+              "可见 ID 列表在 scene_cull.comp 里必须是 binding 8");
 
 // 组的世界 AABB 由实例的局部 AABB 变换后求并集；少于这个数的组不值得单独剔除。
 constexpr uint32_t kCommandWords = 5u;
@@ -263,7 +277,7 @@ void SceneGpuBatch::createLayoutsAndPipeline()
 {
     // compute：组记录 / 命令 / 帧数据 / 统计
     // P3-5 第二步：类型/数量取自 scene_cull.comp 的反射（编号仍按上面的断言固定）。
-    VkDescriptorSetLayoutBinding computeBindings[8]{};
+    VkDescriptorSetLayoutBinding computeBindings[10]{};
     for (uint32_t i = 0; i < 4u; ++i)
     {
         computeBindings[i].binding = i;
@@ -281,19 +295,29 @@ void SceneGpuBatch::createLayoutsAndPipeline()
     computeBindings[5].descriptorType = tiny::reflect::kDescriptorType<cullReflect::kInstanceBufferKind>;
     computeBindings[5].descriptorCount = cullReflect::kInstanceBufferCount;
     computeBindings[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    // binding 6 = 每组紧凑区间（可见实例数 + remap 起点），binding 7 = remap + 名次。
-    // 7 与 6 分开挂是为了让「实例 → 组」和「组 → 起点」两次改写各走各的缓冲：
-    // 同一块缓冲里 remap 是拓扑结果、名次是临时量，混在一个数组里会让下标算式变复杂。
-    for (uint32_t i = 6; i < 8u; ++i)
-    {
-        computeBindings[i].binding = i;
-        computeBindings[i].descriptorType = tiny::reflect::kDescriptorType<cullReflect::kCullGroupBufferKind>;
-        computeBindings[i].descriptorCount = cullReflect::kCullGroupBufferCount;
-        computeBindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    }
+    // binding 6 = 每组紧凑区间（可见实例数 + 列表起点）。
+    computeBindings[6].binding = cullReflect::kCullGroupBufferBinding;
+    computeBindings[6].descriptorType = tiny::reflect::kDescriptorType<cullReflect::kCullGroupBufferKind>;
+    computeBindings[6].descriptorCount = cullReflect::kCullGroupBufferCount;
+    computeBindings[6].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    // P2 收尾：binding 7 = 名次草稿、8 = 可见 ID 列表、9 = 可见计数。
+    // 三块各管一件事 —— 名次是本帧临时量、列表是结果（图形侧 set 3 binding 1 也绑它）、
+    // 计数是回读与自检项；合在一块缓冲里时「结果」和「草稿」的生命周期是绑死的。
+    computeBindings[7].binding = cullReflect::kRankBufferBinding;
+    computeBindings[7].descriptorType = tiny::reflect::kDescriptorType<cullReflect::kRankBufferKind>;
+    computeBindings[7].descriptorCount = cullReflect::kRankBufferCount;
+    computeBindings[7].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    computeBindings[8].binding = cullReflect::kVisibleIdBufferBinding;
+    computeBindings[8].descriptorType = tiny::reflect::kDescriptorType<cullReflect::kVisibleIdBufferKind>;
+    computeBindings[8].descriptorCount = cullReflect::kVisibleIdBufferCount;
+    computeBindings[8].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    computeBindings[9].binding = cullReflect::kVisibleCountBufferBinding;
+    computeBindings[9].descriptorType = tiny::reflect::kDescriptorType<cullReflect::kVisibleCountBufferKind>;
+    computeBindings[9].descriptorCount = cullReflect::kVisibleCountBufferCount;
+    computeBindings[9].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo computeLayoutInfo{};
     computeLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    computeLayoutInfo.bindingCount = 8;
+    computeLayoutInfo.bindingCount = 10;
     computeLayoutInfo.pBindings = computeBindings;
     if (vkCreateDescriptorSetLayout(vulkanDevice.getDevice(), &computeLayoutInfo, nullptr,
                                     &computeSetLayout) != VK_SUCCESS)
@@ -322,7 +346,7 @@ void SceneGpuBatch::createLayoutsAndPipeline()
     computePoolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     // A2：每个帧槽位要给「主视图 + 反射视图」各一个计算集，池按视图数放大。
     constexpr uint32_t kSetCount = kFramesInFlight * kMaxViews;
-    computePoolSizes[0].descriptorCount = 7u * kSetCount;
+    computePoolSizes[0].descriptorCount = 9u * kSetCount;
     computePoolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     computePoolSizes[1].descriptorCount = kSetCount;
     VkDescriptorPoolCreateInfo computePoolInfo{};
@@ -368,14 +392,18 @@ void SceneGpuBatch::createLayoutsAndPipeline()
 }
 void SceneGpuBatch::ensureCapacity(uint32_t instanceNeed, uint32_t groupNeed)
 {
-    if (instanceCapacity >= instanceNeed && groupCapacity >= groupNeed)
+    // 可见 ID 列表的容量走自己的策略（nextVisibleIdCapacity：只增不减 / 1.25x / 64 对齐 /
+    // 下限 512）。长度不可能超过实例数，所以「需要多少」就拿实例需求当输入。
+    const uint32_t visibleIdNeed = nextVisibleIdCapacity(visibleIdCapacity, instanceNeed);
+    if (instanceCapacity >= instanceNeed && groupCapacity >= groupNeed && visibleIdCapacity >= visibleIdNeed)
         return;
 
     const uint32_t newInstances =
         std::max(instanceNeed, std::max(instanceCapacity * 2u, kMinInstanceCapacity));
     const uint32_t newGroups =
         std::max(groupNeed, std::max(groupCapacity * 2u, kMinGroupCapacity));
-    if (newInstances == instanceCapacity && newGroups == groupCapacity)
+    const uint32_t newVisibleIds = nextVisibleIdCapacity(visibleIdCapacity, newInstances);
+    if (newInstances == instanceCapacity && newGroups == groupCapacity && newVisibleIds == visibleIdCapacity)
         return;
 
     // 旧缓冲上可能还有在飞的帧，重建前先等设备空闲：容量翻倍是低频事件，
@@ -384,6 +412,7 @@ void SceneGpuBatch::ensureCapacity(uint32_t instanceNeed, uint32_t groupNeed)
     destroyFrameBuffers();
     instanceCapacity = newInstances;
     groupCapacity = newGroups;
+    visibleIdCapacity = newVisibleIds;
     createFrameBuffers();
     writeDescriptors();
     // 缓冲重建过：两个槽位都得重新装一次结构数据。
@@ -448,10 +477,23 @@ void SceneGpuBatch::createFrameBuffers()
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
             std::memset(view.cullGroups.mapped, 0, static_cast<size_t>(view.cullGroups.size));
             vmaFlushAllocation(vulkanDevice.getVmaAllocator(), view.cullGroups.allocation, 0, VK_WHOLE_SIZE);
-            // remap + 名次：前一半（容量个 uint）是紧凑索引，后一半是本帧每个实例的名次。
-            createBuffer(view.instanceRemap,
-                         static_cast<VkDeviceSize>(instanceCapacity) * 2u * sizeof(uint32_t),
+            // P2 收尾：可见 ID 列表（压缩后的可见实例下标，按组连续）。容量由
+            // nextVisibleIdCapacity 管；host 可见是为了让 readStats 直接核对
+            // （auditVisibleIdList），与 stats / cullGroups 同一口径，不走 staging 拷贝。
+            createBuffer(view.visibleIds,
+                         static_cast<VkDeviceSize>(visibleIdCapacity) * sizeof(uint32_t),
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+            std::memset(view.visibleIds.mapped, 0, static_cast<size_t>(view.visibleIds.size));
+            vmaFlushAllocation(vulkanDevice.getVmaAllocator(), view.visibleIds.allocation, 0, VK_WHOLE_SIZE);
+            // 名次草稿：只在 compute 里流转（模式 1 写、模式 3 读），不给 host 映射。
+            createBuffer(view.rankScratch,
+                         static_cast<VkDeviceSize>(instanceCapacity) * sizeof(uint32_t),
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+            // 可见计数：x=可见数 y=容量 z=原子累加的交叉项 w=写入模式（16 字节）。
+            createBuffer(view.visibleCount, sizeof(glm::uvec4),
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+            std::memset(view.visibleCount.mapped, 0, static_cast<size_t>(view.visibleCount.size));
+            vmaFlushAllocation(vulkanDevice.getVmaAllocator(), view.visibleCount.allocation, 0, VK_WHOLE_SIZE);
             view.computeSet = computeSets[frame * kMaxViews + v];
             view.instanceSet = graphicsSets[frame * kMaxViews + v];
         }
@@ -466,10 +508,10 @@ void SceneGpuBatch::writeDescriptors()
         for (uint32_t v = 0; v < kMaxViews; ++v)
         {
         ViewResources& view = res.views[v];
-        // 存储缓冲的 binding 是 0 / 1 / 2 / 3 / 5 / 6 / 7（binding 4 是 Hi-Z 采样器）。
+        // 存储缓冲的 binding 是 0 / 1 / 2 / 3 / 5 / 6 / 7 / 8 / 9（binding 4 是 Hi-Z 采样器）。
         // 写成「binding 表 + 信息表」两张平行数组：加一个槽位只改这两行，不会漏掉某个下标。
-        constexpr uint32_t kStorageBindingCount = 7u;
-        constexpr uint32_t kStorageBindings[kStorageBindingCount] = { 0u, 1u, 2u, 3u, 5u, 6u, 7u };
+        constexpr uint32_t kStorageBindingCount = 9u;
+        constexpr uint32_t kStorageBindings[kStorageBindingCount] = { 0u, 1u, 2u, 3u, 5u, 6u, 7u, 8u, 9u };
         VkDescriptorBufferInfo infos[kStorageBindingCount]{};
         infos[0] = { res.groups.buffer, 0, VK_WHOLE_SIZE };
         infos[1] = { view.commands.buffer, 0, VK_WHOLE_SIZE };
@@ -477,7 +519,9 @@ void SceneGpuBatch::writeDescriptors()
         infos[3] = { view.stats.buffer, 0, VK_WHOLE_SIZE };
         infos[4] = { res.instances.buffer, 0, VK_WHOLE_SIZE };
         infos[5] = { view.cullGroups.buffer, 0, VK_WHOLE_SIZE };
-        infos[6] = { view.instanceRemap.buffer, 0, VK_WHOLE_SIZE };
+        infos[6] = { view.rankScratch.buffer, 0, VK_WHOLE_SIZE };
+        infos[7] = { view.visibleIds.buffer, 0, VK_WHOLE_SIZE };
+        infos[8] = { view.visibleCount.buffer, 0, VK_WHOLE_SIZE };
 
         VkWriteDescriptorSet writes[kStorageBindingCount]{};
         for (uint32_t i = 0; i < kStorageBindingCount; ++i)
@@ -491,9 +535,10 @@ void SceneGpuBatch::writeDescriptors()
         }
         vkUpdateDescriptorSets(vulkanDevice.getDevice(), kStorageBindingCount, writes, 0, nullptr);
 
+        // 图形侧 set 3 binding 1 就是可见 ID 列表本身（顶点着色器按它取 InstanceRecord）。
         VkDescriptorBufferInfo instanceInfos[2] = {
             { res.instances.buffer, 0, VK_WHOLE_SIZE },
-            { view.instanceRemap.buffer, 0, VK_WHOLE_SIZE },
+            { view.visibleIds.buffer, 0, VK_WHOLE_SIZE },
         };
         VkWriteDescriptorSet instanceWrites[2]{};
         for (uint32_t i = 0; i < 2u; ++i)
@@ -521,7 +566,9 @@ void SceneGpuBatch::destroyFrameBuffers()
             destroyBuffer(res.views[v].frameData);
             destroyBuffer(res.views[v].stats);
             destroyBuffer(res.views[v].cullGroups);
-            destroyBuffer(res.views[v].instanceRemap);
+            destroyBuffer(res.views[v].visibleIds);
+            destroyBuffer(res.views[v].rankScratch);
+            destroyBuffer(res.views[v].visibleCount);
             res.views[v].computeSet = VK_NULL_HANDLE;
             res.views[v].instanceSet = VK_NULL_HANDLE;
         }
@@ -1587,6 +1634,72 @@ void SceneGpuBatch::readStats(uint32_t frameInFlightIndex, uint32_t viewIndex)
     stats.instanceTests = words[12];
     stats.instanceVisible = words[13];
 
+    // P2 收尾：读可见 ID 列表的计数并做一次完整性核对（auditVisibleIdList）。
+    // 列表与计数都是 host 可见内存（和 stats / cullGroups 同一口径），失效后直接读，
+    // 不走 staging 拷贝 —— 这份核对只在自检与日志里用，不值得多一条拷贝路径。
+    {
+        VisibleIdReport& report = visibleIdReports[frameInFlightIndex][viewIndex];
+        const GpuBuffer& countBuffer = res.views[viewIndex].visibleCount;
+        const GpuBuffer& listBuffer = res.views[viewIndex].visibleIds;
+        if (countBuffer.mapped != nullptr && listBuffer.mapped != nullptr)
+        {
+            vmaInvalidateAllocation(vulkanDevice.getVmaAllocator(), countBuffer.allocation, 0, VK_WHOLE_SIZE);
+            vmaInvalidateAllocation(vulkanDevice.getVmaAllocator(), listBuffer.allocation, 0, VK_WHOLE_SIZE);
+            const uint32_t* counter = static_cast<const uint32_t*>(countBuffer.mapped);
+            const uint32_t count = counter[0];
+            const uint32_t capacity = counter[1];
+            const uint32_t atomicCount = counter[2];
+            const uint32_t mode = counter[3];
+            report.count = count;
+            report.capacity = capacity;
+            report.audited = false;
+            report.valid = false;
+            // mode == 0：这一帧还没有 GPU 写过计数（前两帧的回读滞后），不算样本。
+            if (mode != 0u && capacity > 0u && count <= capacity)
+            {
+                bool valid = count == atomicCount;   // 前缀和与原子累加两条路径必须给同一个数
+                if (mode == 4u)
+                {
+                    // 实例级剔除关闭的回退路径：列表是恒等表，长度必须等于实例总数。
+                    const uint32_t* ids = static_cast<const uint32_t*>(listBuffer.mapped);
+                    valid = valid && count == static_cast<uint32_t>(instanceScratch.size());
+                    for (uint32_t i = 0; i < count && valid; ++i)
+                        valid = ids[i] == i;
+                }
+                else if (mode == 2u)
+                {
+                    // 紧凑路径：组段取 prepareView 时按帧槽存下的快照（回读滞后两帧，
+                    // 不能拿当前的 modelGroups 去对两帧前的列表）；可见数/起点来自 GPU 写的 cullGroups。
+                    const glm::uvec4* cullGroups =
+                        static_cast<const glm::uvec4*>(res.views[viewIndex].cullGroups.mapped);
+                    std::vector<VisibleIdGroupSpan>& spans = visibleIdSpans[frameInFlightIndex];
+                    if (cullGroups != nullptr && spans.size() == modelGroups.size())
+                    {
+                        vmaInvalidateAllocation(vulkanDevice.getVmaAllocator(),
+                                                res.views[viewIndex].cullGroups.allocation, 0, VK_WHOLE_SIZE);
+                        for (size_t g = 0; g < spans.size(); ++g)
+                        {
+                            spans[g].visibleCount = cullGroups[g].x;
+                            spans[g].listStart = cullGroups[g].y;
+                        }
+                        const uint32_t* ids = static_cast<const uint32_t*>(listBuffer.mapped);
+                        const VisibleIdAudit audit =
+                            auditVisibleIdList(ids, count, capacity, spans.data(),
+                                               static_cast<uint32_t>(spans.size()),
+                                               static_cast<uint32_t>(instanceScratch.size()));
+                        valid = valid && audit.valid;
+                    }
+                    else
+                    {
+                        valid = false;
+                    }
+                }
+                report.audited = true;
+                report.valid = valid;
+            }
+        }
+    }
+
     // 累计剔除量：只在 GPU 真跑过剔除的那些帧里累加（words[1]+words[2] > 0）。
     // 回读值滞后两帧，前两帧可能是 0，那不算样本。
     if (stats.visibleGroups + stats.culledGroups > 0u)
@@ -1600,6 +1713,15 @@ void SceneGpuBatch::readStats(uint32_t frameInFlightIndex, uint32_t viewIndex)
         cullTotals.screenCulled += stats.screenCulled;
         cullTotals.gpuInstanceTested += stats.instanceTests;
         cullTotals.gpuInstanceVisible += stats.instanceVisible;
+        const VisibleIdReport& report = visibleIdReports[frameInFlightIndex][viewIndex];
+        if (report.audited)
+        {
+            cullTotals.visibleIdFrames += 1;
+            if (report.count > cullTotals.visibleIdHighWater)
+                cullTotals.visibleIdHighWater = report.count;
+            if (!report.valid)
+                cullTotals.visibleIdAuditFailures += 1;
+        }
         // 注意：structureMicros 是「自上次 60 帧清零以来的窗口累计值」，不是本帧值。
         // 累加它等于把整窗成本在窗口内反复计一遍（P6-2m 曾因此报出 5559 µs/frame）。
         // 帧级成本的累加改在 prepare() 里用本帧增量做。
@@ -1674,6 +1796,17 @@ void SceneGpuBatch::logCullSummary() const
     }
     std::cout << "[SceneGpu] instance history | instances=" << historyInstances
                   << " moved=" << historyMoved << " (last rebuild)\n";
+    }
+
+    // P2 收尾：可见 ID 列表（压缩后的可见实例下标）的回读核对结果。
+    // valid=0 说明 GPU 写的列表与 CPU 的组段/前缀和算式对不上 —— 那是真 bug，不是抖动。
+    if (cullTotals.visibleIdFrames > 0u)
+    {
+        std::cout << "[SceneGpu] visible id list | frames=" << cullTotals.visibleIdFrames
+                  << " cap=" << visibleIdCapacity
+                  << " highWater=" << cullTotals.visibleIdHighWater
+                  << " auditFailures=" << cullTotals.visibleIdAuditFailures
+                  << " (" << (cullTotals.visibleIdAuditFailures == 0u ? "ok" : "FAIL") << ")\n";
     }
 
     // P2 度量：摊平花在哪。只在重建结构的帧有样本，稳定帧不计入。
@@ -1826,6 +1959,17 @@ void SceneGpuBatch::prepareView(VkCommandBuffer commandBuffer, FrameInfo& frameI
 
     ensureCapacity(static_cast<uint32_t>(instanceScratch.size()),
                    static_cast<uint32_t>(modelGroups.size()));
+    // 组段快照：readStats 回读本帧槽时用它核对可见 ID 列表。组段只跟 CPU 的摊平结果有关，
+    // 与视图无关，两个视图写的是同一份内容。
+    {
+        std::vector<VisibleIdGroupSpan>& snapshot = visibleIdSpans[frame];
+        snapshot.resize(modelGroups.size());
+        for (size_t g = 0; g < modelGroups.size(); ++g)
+        {
+            snapshot[g] = VisibleIdGroupSpan{ modelGroups[g].firstInstance,
+                                              modelGroups[g].instanceCount, 0u, 0u };
+        }
+    }
     FrameResources& res = frames[frame];
     // 结构没变、容量没变、这个槽位的缓冲已经装过同一批数据：跳过 instances/groups 上传。
     // 命令缓冲由 compute 每帧整组重写（模式 0 写基线、模式 2 改紧凑区间或清零），
@@ -1888,6 +2032,10 @@ void SceneGpuBatch::prepareView(VkCommandBuffer commandBuffer, FrameInfo& frameI
     // 累积器，槽位缓冲由帧栅栏保证没有被在飞的帧读着。
     std::memset(resources.cullGroups.mapped, 0, static_cast<size_t>(resources.cullGroups.size));
     vmaFlushAllocation(vulkanDevice.getVmaAllocator(), resources.cullGroups.allocation, 0, VK_WHOLE_SIZE);
+    // 可见计数：x/y/w 由模式 2（或模式 4）整块写，z 是模式 1 的原子累加项 —— 必须从 0 开始，
+    // 否则上一帧的可见数会被累进这一帧的交叉核对里。
+    std::memset(resources.visibleCount.mapped, 0, static_cast<size_t>(resources.visibleCount.size));
+    vmaFlushAllocation(vulkanDevice.getVmaAllocator(), resources.visibleCount.allocation, 0, VK_WHOLE_SIZE);
 
     // T-08：把本帧脏区间搬进持久缓冲。骨架阶段没有任何消费者，只统计上传量。
     gpuScene.flush(commandBuffer);
@@ -1909,7 +2057,9 @@ void SceneGpuBatch::prepareView(VkCommandBuffer commandBuffer, FrameInfo& frameI
     // 一次 dispatch 只做一件事：push 好这一段用的参数再发。
     const auto dispatchStage = [&](uint32_t mode, uint32_t count, uint32_t capacity)
     {
-        push.more = glm::uvec4(count, mode, capacity, 0u);
+        // more.w = 可见 ID 列表容量：模式 2 把它写进 visibleCount.y（回读时用来判「容量够不够」），
+        // 模式 4（恒等表）也用它。列表容量与实例容量是两条策略，所以分开传。
+        push.more = glm::uvec4(count, mode, capacity, visibleIdCapacity);
         vkCmdPushConstants(commandBuffer, computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(CullPushConstants), &push);
         vkCmdDispatch(commandBuffer, (count + 63u) / 64u, 1u, 1u);
@@ -2038,4 +2188,26 @@ void SceneGpuBatch::drawMergedIndirect(VkCommandBuffer commandBuffer, FrameInfo&
                                       VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(commandBuffer, view.commands.buffer, 0, groupCount,
                              kCommandWords * sizeof(uint32_t));
+}
+
+SceneGpuBatch::VisibleIdListView SceneGpuBatch::getVisibleIdList(uint32_t frameInFlightIndex,
+                                                                 uint32_t viewIndex) const
+{
+    VisibleIdListView list{};
+    if (frameInFlightIndex >= kFramesInFlight || viewIndex >= kMaxViews)
+        return list;
+    const ViewResources& view = frames[frameInFlightIndex].views[viewIndex];
+    list.buffer = view.visibleIds.buffer;
+    list.capacity = visibleIdCapacity;
+    const VisibleIdReport& report = visibleIdReports[frameInFlightIndex][viewIndex];
+    list.count = report.count;
+    list.audited = report.audited;
+    list.valid = report.valid;
+    return list;
+}
+
+// 纯逻辑自检：容量策略 + 完整性判据。不建设备、不碰 Vulkan，--visible-id-list-selftest 用。
+bool SceneGpuBatch::visibleIdSelfTest(std::string& report)
+{
+    return tiny::gpubatch::selfTest(report);
 }

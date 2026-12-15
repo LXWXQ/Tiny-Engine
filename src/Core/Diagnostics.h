@@ -97,6 +97,8 @@ bool statsPanel = false;
         // P4-1：稀疏页分配器的压力自检（随机分配/释放 + 独立口径对账）。
         // 不进帧循环、不建 GPU 资源；只在启动阶段跑一次然后正常开局。
         bool pageAllocSelftest = false;
+        // P2 收尾：可见 ID 列表的纯逻辑自检（容量策略 + 完整性判据；不建 GPU 资源）。
+        bool visibleIdListSelftest = false;
         // B22：资产缩略图缓存自检（纯 CPU：缓存键敏感度/letterbox/轮廓覆盖率/占位块/每帧查表预算）。
         // B22：把 Resources 里的真实模型/贴图渲染成缩略图 dump 到 .cache/thumbs-dump/；
         // 打印每个文件的耗时与缓存键后退出（纯 CPU，不建 GPU 资源）。

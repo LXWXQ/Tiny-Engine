@@ -18,6 +18,7 @@
 #include "RHI/Device.h"
 #include "RHI/Pipeline.h"
 #include "Render/GpuScene.h"
+#include "Render/VisibleIdList.h"
 
 class Model;
 struct FrameInfo;
@@ -95,6 +96,11 @@ public:
         uint64_t instanceFrustumVisible = 0;  // P2：其中在视锥内的实例数
         uint64_t gpuInstanceTested = 0;       // P2 第二步：GPU 侧实例视锥测试数（每帧累加）
         uint64_t gpuInstanceVisible = 0;      // P2 第二步：GPU 侧判定在视锥内的实例数
+        // P2 收尾（visibleIdList）：列表的规模与完整性核对。
+        uint64_t visibleIdFrames = 0;         // 回读到非零列表的帧数
+        uint64_t visibleIdHighWater = 0;      // 列表里出现过的最大可见实例数
+        uint64_t visibleIdAuditFailures = 0;  // 越界 / 重复 / 落错组 / 组段前缀断
+        uint64_t visibleIdCountMismatch = 0;  // 前缀和与原子累加两条计数路径不一致
         // P2 度量：摊平分段耗时（微秒，只在重建结构的帧累加）。
         uint64_t structureSamples = 0;
         uint64_t collectMicros = 0;
@@ -185,6 +191,22 @@ public:
     // 同一组 tag 排除）；两边漂移会静默丢阴影，而不是报错。
     bool isEntityBatched(const FrameInfo& frameInfo, entt::entity entity) const;
     const Stats& getStats() const { return stats; }
+
+    // P2 收尾（visibleIdList）：一个视图的可见 ID 列表。剔除结果不再是「藏在 scratch 里的一段
+    // remap」，而是一等对象：独立缓冲 + 容量策略（nextVisibleIdCapacity）+ GPU 写的可见计数 +
+    // CPU 侧完整性核对（auditVisibleIdList）。顶点着色器（mrt.vert set 3 binding 1）读的就是它。
+    struct VisibleIdListView
+    {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        uint32_t capacity = 0;
+        uint32_t count = 0;     // GPU 写的可见实例数（回读值，滞后两帧）
+        bool audited = false;   // 最近一次回读是否做过完整性核对
+        bool valid = false;     // 核对通过（越界 / 重复 / 落错组 / 前缀断 / 计数不一致都算失败）
+    };
+    VisibleIdListView getVisibleIdList(uint32_t frameInFlightIndex, uint32_t viewIndex = 0u) const;
+    uint32_t getVisibleIdCapacity() const { return visibleIdCapacity; }
+    // 纯逻辑自检：容量策略 + 完整性判据（不建设备，--visible-id-list-selftest 用）。
+    static bool visibleIdSelfTest(std::string& report);
 
     // 视图槽：0 = 主视图，1 = 平面反射（A2）。视图之间只共享实例/组缓冲，
     // 命令、帧数据、统计、组紧凑计数、remap 全部各自一份。
@@ -334,9 +356,14 @@ private:
         GpuBuffer stats;
         // P2 实例级剔除：每组一个 uvec4（x = 可见实例数, y = remap 起点），CPU 每帧清零。
         GpuBuffer cullGroups;
-        // P2 实例级剔除：前半是 remap（紧凑下标 -> 真实实例下标），后半是本帧名次。
-        // 顶点着色器按前半取 InstanceRecord，所以图形 set 也绑这一份。
-        GpuBuffer instanceRemap;
+        // P2 收尾：可见 ID 列表（压缩后的可见实例下标，按组连续）。图形 set 3 的 binding 1
+        // （mrt.vert 的 InstanceRemapBuffer）绑的就是这一块 —— 它是结果，不是草稿。
+        GpuBuffer visibleIds;
+        // 名次草稿：一个实例一个 uint（0xFFFFFFFF = 不可见），只在剔除内部流转。
+        GpuBuffer rankScratch;
+        // 可见计数：x = 列表里的可见数 y = 容量 z = 原子累加的交叉项 w = 写它的模式。
+        // 与 scene_cull.comp 的 VisibleCountBuffer 同为 16 字节。
+        GpuBuffer visibleCount;
         VkDescriptorSet computeSet = VK_NULL_HANDLE;
         VkDescriptorSet instanceSet = VK_NULL_HANDLE;
     };
@@ -385,6 +412,20 @@ private:
     std::array<FrameResources, kFramesInFlight> frames{};
     uint32_t instanceCapacity = 0;
     uint32_t groupCapacity = 0;
+    // 可见 ID 列表的容量由 nextVisibleIdCapacity 单独管：它只增不减、按 64 对齐，
+    // 与实例容量同批增长但不共用一条算式（列表容量是可以独立调的策略，不是实例数的别名）。
+    uint32_t visibleIdCapacity = 0;
+    struct VisibleIdReport
+    {
+        uint32_t count = 0;
+        uint32_t capacity = 0;
+        bool audited = false;
+        bool valid = false;
+    };
+    std::array<std::array<VisibleIdReport, kMaxViews>, kFramesInFlight> visibleIdReports{};
+    // 按帧槽存一份组段快照（firstInstance / instanceCount）：回读滞后两帧，
+    // 拿当前的 modelGroups 去对两帧前的列表必然错位。可见数/起点在 readStats 里从 cullGroups 填。
+    std::array<std::vector<tiny::gpubatch::VisibleIdGroupSpan>, kFramesInFlight> visibleIdSpans{};
     // 稳定帧快速路径：结构签名一致时跳过摊平与 instances/groups 上传。
     uint64_t structureSignature = 0;
     bool structureBuilt = false;

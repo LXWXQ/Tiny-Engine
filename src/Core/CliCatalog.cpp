@@ -109,6 +109,7 @@ const std::vector<UsageLine> kCatalog = {
 { "剖析", "--stats-panel-selftest", "统计/预算面板读数自检（B23：面板口径与注册表逐项一致、绘制数非零、每个 Pass 都有预算）" },
         { "剖析", "--stats-shadow-timing", "阴影 Pass 每级联 GPU 计时（P4 第零步尺子；每 60 帧一行，退出打平均）" },
         { "剖析", "--page-alloc-selftest", "稀疏页分配器压力自检（P4-1；随机分配/释放与独立口径对账，不建 GPU 资源）" },
+        { "剖析", "--visible-id-list-selftest", "可见 ID 列表的准逻辑自检（P2 收尾；容量策略 + 完整性判据，不建 GPU 资源）" },
         { "剖析", "--write-scene-templates", "用引擎场景 API 重新生成 tools/scenes/templates/ 下的五套模板后退出（B8）" },
     { "剖析", "--dump-vsm-resources",
  "建出虚拟阴影图的深度图集/页表/每页 HZB 并打印占用（P4-2；不进帧循环）" },

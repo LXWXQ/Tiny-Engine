@@ -83,8 +83,9 @@ struct InstanceRecord
 };
 layout(set = 3, binding = 0) readonly buffer InstanceBuffer { InstanceRecord instances[]; };
 // P2 实例级剔除：命令里的实例区间是紧凑后的，gl_InstanceIndex 只是这段区间里的位置，
-// 真实实例下标要去 remap 表里取。表由 scene_cull.comp 每帧写；剔除关着时写恒等映射，
-// 所以这段代码在两种模式下都是唯一的取记录路径。
+// 真实实例下标要去可见 ID 列表里取（binding 8 的 VisibleIdBuffer）。列表由
+// scene_cull.comp 每帧写；剔除关着时写恒等表，所以这段代码在两种模式下都是唯一的取记录路径。
+// 名字保留 instanceRemap 是历史原因：binding 1 绑的是 visibleIds，不是名次草稿。
 layout(set = 3, binding = 1) readonly buffer InstanceRemapBuffer { uint instanceRemap[]; };
 
 void main() 

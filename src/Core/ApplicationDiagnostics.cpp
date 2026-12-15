@@ -49,6 +49,7 @@
 #include <fstream>
 #include <iterator>
 #include "Render/GeometryPass.h"
+#include "Render/SceneGpuBatch.h"
 #include "Render/LightingPass.h"
 #include "Render/CloudPass.h"
 #include "Render/FogVolumePass.h"
@@ -161,6 +162,17 @@ int FirstApp::runHeadlessSelfTest(int frames)
 	if (diagnosticsOptions.pageAllocSelftest &&
 		!tiny::SparsePageAllocator::stressTest(200000u, tiny::SparsePageAllocator::kDefaultPageCount, true))
 		throw std::runtime_error("SparsePageAllocator stressTest failed");
+	// --visible-id-list-selftest：可见 ID 列表的容量策略与完整性判据（纯逻辑，不建 GPU 资源）。
+	if (diagnosticsOptions.visibleIdListSelftest)
+	{
+		std::string report;
+		if (!SceneGpuBatch::visibleIdSelfTest(report))
+		{
+			std::cerr << report;
+			throw std::runtime_error("SceneGpuBatch visibleIdSelfTest failed");
+		}
+		std::cout << "[SceneGpu] visibleIdList selftest" << report;
+	}
 	// F6：级联阴影的数学自检（split 递增、角点落在裁剪体内、远处被剔除）。
 	if (!ShadowPass::selfTest())
 		throw std::runtime_error("ShadowPass selfTest failed");

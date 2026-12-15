@@ -77,12 +77,27 @@ layout(set = 0, binding = 6) buffer CullGroupBuffer
     uvec4 cullGroups[];
 } cullGroupBuffer;
 
-// 实例 remap + 名次混排在同一块缓冲里：[0, capacity) 放 remap，[capacity, 2 * capacity) 放名次。
-// 名次 0xFFFFFFFFu 表示「该实例不可见」，remap 里只放可见实例的下标、且按组连续。
-layout(set = 0, binding = 7) buffer ScratchBuffer
+// 名次草稿（临时量）：一个实例一个 uint，0xFFFFFFFFu 表示「该实例不可见」。
+// 只在本帧剔除内部流转（模式 1 写、模式 3 读），帧末即失效。
+layout(set = 0, binding = 7) buffer RankBuffer
 {
-    uint scratch[];
-} scratchBuffer;
+    uint ranks[];
+} rankBuffer;
+
+// 可见 ID 列表（P2 收尾）：压缩后的可见实例下标，按组连续排列。
+// 顶点着色器（mrt.vert 的 set 3 binding 1）读的就是这一份 —— 它是结果，不是草稿，
+// 所以从名次缓冲里拆出来单独占一块，容量由 CPU 的 nextVisibleIdCapacity 管。
+layout(set = 0, binding = 8) buffer VisibleIdBuffer
+{
+    uint visibleIds[];
+} visibleIdBuffer;
+
+// 可见计数：x = 列表里的可见数（模式 2 前缀和写 / 模式 4 恒等写），y = 列表容量，
+// z = 模式 1 原子累加的可见数（与 x 是两条独立路径，CPU 回读时交叉核对），w = 写 x 的模式。
+layout(set = 0, binding = 9) buffer VisibleCountBuffer
+{
+    uvec4 visibleCount;
+} visibleCountBuffer;
 
 layout(push_constant) uniform Push
 {
@@ -90,9 +105,9 @@ layout(push_constant) uniform Push
     // 第二段：一次 dispatch 只做一件事，y 选阶段：
     //   0 = 组剔除（x 不用）, 1 = 实例视锥 + 领名次, 2 = 组前缀和,
     //   3 = 写紧凑索引, 4 = 恒等索引（实例级剔除关闭时的回退）。
-    // z = remap 与名次在同一块缓冲里的分界（实例容量）；z == 0 表示实例级剔除关着，
+    // z = 实例容量；z == 0 表示实例级剔除关着，
     // 组剔除那一步要自己累加实例级统计，回退路径的读数才和 P2 第二步逐位相同。
-    uvec4 more;     // x = count, y = mode, z = 实例容量
+    uvec4 more;     // x = count, y = mode, z = 实例容量, w = 可见 ID 列表容量
 } push;
 
 const uint kCommandWords = 5u;
@@ -205,9 +220,10 @@ void rankInstanceVisibility()
     if (visible)
     {
         atomicAdd(statsBuffer.stats[3].y, 1u);   // 其中通过（视锥 + 屏率）的实例数
+        atomicAdd(visibleCountBuffer.visibleCount.z, 1u);   // 交叉核对项：可见数（原子路径）
         rank = atomicAdd(cullGroupBuffer.cullGroups[groupForInstance(instanceIndex)].x, 1u);
     }
-    scratchBuffer.scratch[push.more.z + instanceIndex] = rank;
+    rankBuffer.ranks[instanceIndex] = rank;
 }
 
 // 模式 2：组前缀和 + 改写命令。组数只有几十到几百，一个 invocation 串行过完比并行扫描省事，
@@ -245,6 +261,10 @@ void buildGroupPrefix()
         commandBuffer.commands[commandBase + 4u] = running;    // firstInstance
         running += count;
     }
+    // 列表的可见总数由前缀和这条路径写；z 那条原子路径不动，留给 CPU 交叉核对。
+    visibleCountBuffer.visibleCount.x = running;
+    visibleCountBuffer.visibleCount.y = push.more.w;
+    visibleCountBuffer.visibleCount.w = kModeGroupPrefix;
 }
 
 // 模式 3：写紧凑索引。名次是模式 1 领好的，这里只搬运一次，不重复测视锥。
@@ -254,13 +274,13 @@ void scatterVisibleInstances()
     if (instanceIndex >= push.more.x)
         return;
 
-    const uint rank = scratchBuffer.scratch[push.more.z + instanceIndex];
+    const uint rank = rankBuffer.ranks[instanceIndex];
     if (rank == kInstanceInvisible)
         return;
 
     const uint groupIndex = groupForInstance(instanceIndex);
     // 名次不为空就说明本组至少有一个可见实例，模式 2 已经给这条命令写过 count 与起点。
-    scratchBuffer.scratch[cullGroupBuffer.cullGroups[groupIndex].y + rank] = instanceIndex;
+    visibleIdBuffer.visibleIds[cullGroupBuffer.cullGroups[groupIndex].y + rank] = instanceIndex;
 }
 
 // 模式 4：实例级剔除关闭时的回退 —— 写恒等索引。顶点着色器走同一段 remap 代码，
@@ -270,7 +290,12 @@ void writeIdentityRemap()
     const uint instanceIndex = gl_GlobalInvocationID.x;
     if (instanceIndex >= push.more.x)
         return;
-    scratchBuffer.scratch[instanceIndex] = instanceIndex;
+    visibleIdBuffer.visibleIds[instanceIndex] = instanceIndex;
+    if (instanceIndex == 0u)
+    {
+        // 剔除关着时列表就是全部实例的恒等表：两条计数路径给同一个值。
+        visibleCountBuffer.visibleCount = uvec4(push.more.x, push.more.w, push.more.x, kModeIdentityRemap);
+    }
 }
 
 void main()
