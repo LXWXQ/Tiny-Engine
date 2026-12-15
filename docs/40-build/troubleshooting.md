@@ -449,3 +449,15 @@ Stats 面板显示 `objects 2 | draws 0 | triangles 0`，但引擎侧 `--selftes
 
 怎么快速区分：看 `[SelfTest] telemetry:` 那行。它读 `currentTelemetry`，如果它也是 0，就是
 原因 2（场景真没了）；如果它有数、面板是 0，就是原因 1（读数来源错）。
+
+### 4.22 线框档下满屏都是线，只有云一整片实体
+
+**现象**：`--set r.render.wireframeView=true` 后场景几何、地形、球体都变成线框，但天空下半截仍是一片实心云。
+
+**原因**：线框档只把铁路管线的 `polygonMode` 换成 `VK_POLYGON_MODE_LINE`，而云是一个盖满屏幕的三角形，里面跑的是逐像素 raymarch，多边形模式对它没意义（只会把那一个大三角形的三条边画出来）。
+
+**修法**：`src/Render/CloudPass.cpp` 的 `addToGraph` 开头在 `r.render.wireframeView` 为真时 `active = false; return;`，直接不建这个 pass；云影 `CloudShadowPass` 不受影响（它落在地表上，是干预渲染的）。金标 `tools/golden/p9/p9-view-wireframe.png` 需重录（决策 219）。
+
+**判据**：线框档截图与同参数 `--set r.cloud.enabled=0` 的图差异应该是噪声级（实测 `mean=0.0227 over8=0.007%`）；与旧金标的差异则应该集中在云区域（实测 `mean|d|=10.5818 over8=10.829%`）。
+
+**附带坑**：把 meshlet 管线创建从 `init()` 摘出时，`PackedVertex` 如果还在函数体内定义会报 `C2065`；头文件引 CVar 必须写 `#include "Core/CVar.h"`（`"CVar.h"` 报 `C1083`）。

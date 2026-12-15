@@ -440,6 +440,15 @@ void CloudPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     const EngineSettings& s = frameInfo.settings;
     const uint32_t frame = frameInfo.frameInFlightIndex;
 
+    // TD-29：线框档下云是整屏 raymarch（一个三角形盖住画面），多边形模式对它没有意义 ——
+    // 留着画面就是「场景线框 + 一整片实心云」，最容易被误判成线框没生效，所以这里直接不画云本体。
+    // 云影（CloudShadowPass）照旧：它只改线框上的明暗，不会造成「云还是实体」的错觉。
+    if (tiny::cvar::Registry::instance().getBool("r.render.wireframeView"))
+    {
+        active = false;
+        return;
+    }
+
     // G1：注册表 "clouds" 需要一条纯渲染期开关才能做 ON/OFF 金标。默认 1，
     // 打开时与旧画面逐像素一致；和 r.cloud.shadow.* 一样是"覆盖场景设置"的语义。
     if (tiny::cvar::Registry::instance().getFloat("r.cloud.enabled") <= 0.5)

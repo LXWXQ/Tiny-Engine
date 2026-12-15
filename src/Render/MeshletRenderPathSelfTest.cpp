@@ -22,14 +22,34 @@ namespace tiny::meshletrender
         std::string error;
 
         MeshletAsset asset;
-        const char* path = (assetPath != nullptr && assetPath[0] != '\0') ? assetPath : "build/meshlet/teapot.idx";
-        if (!loadMeshletAsset(path, asset, error))
+        // 缺省候选路径：先试显式给的，再试渲染引擎产物目录（build/meshlet），
+        // 最后往两个构建目录的 golden-assets 里找（PreCommit 里不能强制要求某个构建目录已生成资产）。
+        const std::vector<std::string> candidates = {
+            (assetPath != nullptr && assetPath[0] != '\0') ? std::string(assetPath) : std::string("build/meshlet/teapot.idx"),
+            "build/meshlet/teapot.idx",
+            "build-ninja/golden-assets/teapot_v2.idx",
+            "build/golden-assets/teapot_v2.idx",
+            "build-ninja/golden-assets/teapot.idx",
+            "build/golden-assets/teapot.idx",
+        };
+        std::string path;
+        bool loaded = false;
+        for (const auto& candidate : candidates)
+        {
+            if (loadMeshletAsset(candidate.c_str(), asset, error))
+            {
+                path = candidate;
+                loaded = true;
+                break;
+            }
+        }
+        if (!loaded)
         {
             report += std::string("[meshlet-render] asset: FAIL (") + error + ")\n";
             report += "[meshlet-render] FAIL\n";
             return false;
         }
-        report += std::string("[meshlet-render] asset: ") + path + " clusters=" + std::to_string(asset.clusters.size()) +
+        report += std::string("[meshlet-render] asset: ") + path.c_str() + " clusters=" + std::to_string(asset.clusters.size()) +
                   " vertices=" + std::to_string(asset.positions.size() / 3u) +
                   " indices=" + std::to_string(asset.indices.size()) + "\n";
 
@@ -68,6 +88,21 @@ namespace tiny::meshletrender
             return false;
         }
         check(path3d.clusterCount() == static_cast<uint32_t>(asset.clusters.size()), "cluster count 与资产一致");
+        // tech-debt #29：线框档热重建。建完管线立即销毁重建一遍，后续渲染全部用重建后的管线。
+        for (const bool wireframeMode : {true, false})
+        {
+            std::string rebuildError;
+            const bool rebuilt = path3d.recreatePipelines(wireframeMode, rebuildError);
+            check(rebuilt, wireframeMode ? "recreatePipelines(wireframe=true)" : "recreatePipelines(wireframe=false)");
+            if (!rebuilt)
+            {
+                report += "[meshlet-render] recreatePipelines: " + rebuildError + "\n";
+                report += "[meshlet-render] FAIL\n";
+                gpu.destroy();
+                return false;
+            }
+        }
+
 
         constexpr uint32_t kSize = 256u;
         // 自检必须用几何 pass 一模一样的 5 个 G-Buffer 附件：

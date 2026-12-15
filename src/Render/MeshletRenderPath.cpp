@@ -23,6 +23,16 @@ namespace tiny::meshletrender
     using tiny::meshlet::unpackTriangleCount;
 
 
+    // 决策 115/119/120：展开表顶点。放在文件作用域，是因为初始化与切档重建共用建管线代码，
+    // 顶点输入格式两边必须完全一致。
+        struct PackedVertex
+        {
+            uint16_t position[3];
+            uint16_t cluster;
+            uint16_t uv[2];
+            int8_t normal[4];
+        };
+
     struct MeshletRenderPath::Impl
     {
         VkDevice device = VK_NULL_HANDLE;
@@ -85,6 +95,40 @@ namespace tiny::meshletrender
         float uvScale[2] = {1.0f, 1.0f};
         uint32_t indexCount = 0u;
         uint32_t vertexCount = 0u;
+
+        bool buildPipelines(bool wireframe, std::string& error);
+
+        // 决策 219：切档后热重建三条管线（多边形模式不是动态状态）。
+        bool recreatePipelines(bool wireframe, std::string& error)
+        {
+            if (device == VK_NULL_HANDLE)
+            {
+                setError(error, "meshlet render: pipelines not initialized");
+                return false;
+            }
+            if (pipeline != VK_NULL_HANDLE)
+            {
+                vkDestroyPipeline(device, pipeline, nullptr);
+                pipeline = VK_NULL_HANDLE;
+            }
+            if (singlePipeline != VK_NULL_HANDLE)
+            {
+                vkDestroyPipeline(device, singlePipeline, nullptr);
+                singlePipeline = VK_NULL_HANDLE;
+            }
+            if (singlePipelineCheap != VK_NULL_HANDLE)
+            {
+                vkDestroyPipeline(device, singlePipelineCheap, nullptr);
+                singlePipelineCheap = VK_NULL_HANDLE;
+            }
+            if (fragModuleCheap != VK_NULL_HANDLE)
+            {
+                vkDestroyShaderModule(device, fragModuleCheap, nullptr);
+                fragModuleCheap = VK_NULL_HANDLE;
+            }
+            error.clear();
+            return buildPipelines(wireframe, error);
+        }
 
         void destroy()
         {
@@ -297,13 +341,6 @@ namespace tiny::meshletrender
         // 决策 119：再加 2 × uint16 的 UV（包围盒 XZ 投影），变成 12 字节。
         // 决策 120（资产 v2）：再加上 4 × int8 的世界法线（w 是填充），16 字节。
         // 法线全 0 表示资产没带属性段，着色器回退到逐面导数。
-        struct PackedVertex
-        {
-            uint16_t position[3];
-            uint16_t cluster;
-            uint16_t uv[2];
-            int8_t normal[4];
-        };
         std::vector<PackedVertex> expandedVertices;
         std::vector<uint32_t> expandedIndices;
         expandedIndices.reserve(impl->indexCount);
@@ -705,14 +742,37 @@ namespace tiny::meshletrender
             return false;
         }
 
+        bool fillModeNonSolid = false;
+        {
+            VkPhysicalDeviceFeatures availableFeatures{};
+            vkGetPhysicalDeviceFeatures(physicalDevice, &availableFeatures);
+            fillModeNonSolid = availableFeatures.fillModeNonSolid == VK_TRUE;
+        }
+        const bool meshletWireframe =
+            tiny::cvar::Registry::instance().getBool("r.render.wireframeView") && fillModeNonSolid;
+        if (!impl->buildPipelines(meshletWireframe, error))
+        {
+            impl->destroy();
+            return false;
+        }
+
+        impl_ = std::move(impl);
+        error.clear();
+        return true;
+    }
+
+    bool MeshletRenderPath::Impl::buildPipelines(bool wireframe, std::string& error)
+    {
+        // 决策 219（TD-29 收尾）：多边形模式在建管线时写死，所以初始化与「切档后重建」共用这一份代码。
+        // 三条管线都建成功才算成功；失败时不动已有状态，由调用方决定 destroy。
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = impl->vertModule;
+        stages[0].module = vertModule;
         stages[0].pName = "main";
         stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = impl->fragModule;
+        stages[1].module = fragModule;
         stages[1].pName = "main";
 
         VkVertexInputBindingDescription binding{};
@@ -745,14 +805,8 @@ namespace tiny::meshletrender
         raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
         // 决策 169（TD-29 的一部分）：meshlet 装配也吃 B1 线框开关。
         // 这条管线只在初始化时建一次，所以切档仍要重启进程（GeometrySystem 可以热重建）。
-        bool fillModeNonSolid = false;
-        {
-            VkPhysicalDeviceFeatures availableFeatures{};
-            vkGetPhysicalDeviceFeatures(physicalDevice, &availableFeatures);
-            fillModeNonSolid = availableFeatures.fillModeNonSolid == VK_TRUE;
-        }
-        const bool meshletWireframe =
-            tiny::cvar::Registry::instance().getBool("r.render.wireframeView") && fillModeNonSolid;
+        // 决策 219：wireframe 由调用方算好（cvar 与 fillModeNonSolid 一起判）。
+        const bool meshletWireframe = wireframe;
         raster.polygonMode = meshletWireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
         raster.cullMode = VK_CULL_MODE_NONE;
         raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -812,11 +866,10 @@ namespace tiny::meshletrender
         pipelineInfo.pDepthStencilState = &depthState;
         pipelineInfo.pColorBlendState = &blend;
         pipelineInfo.pDynamicState = &dynamic;
-        pipelineInfo.layout = impl->layout;
-        if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &pipelineInfo, nullptr, &impl->pipeline) != VK_SUCCESS)
+        pipelineInfo.layout = layout;
+        if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &pipelineInfo, nullptr, &pipeline) != VK_SUCCESS)
         {
             setError(error, "meshlet render: vkCreateGraphicsPipelines failed (dynamic rendering 未启用?)");
-            impl->destroy();
             return false;
         }
 
@@ -828,7 +881,6 @@ namespace tiny::meshletrender
                 createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet_state.vert.spv", error);
             if (stateVertModule == VK_NULL_HANDLE)
             {
-                impl->destroy();
                 return false;
             }
             VkPipelineShaderStageCreateInfo singleStages[2] = {stages[0], stages[1]};
@@ -866,41 +918,36 @@ namespace tiny::meshletrender
             singleInfo.pStages = singleStages;
             singleInfo.pVertexInputState = &singleVertexInput;
             const VkResult singleResult =
-                vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &singleInfo, nullptr, &impl->singlePipeline);
+                vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &singleInfo, nullptr, &singlePipeline);
             if (singleResult != VK_SUCCESS)
             {
                 setError(error, "meshlet render: vkCreateGraphicsPipelines failed for the single-command arm");
-                impl->destroy();
                 return false;
             }
 
             // 决策 127：同一个 singleInfo 换常量片元，建一份「片元不干活」的管线做归因探针。
-            impl->fragModuleCheap = createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet_cheap.frag.spv", error);
-            if (impl->fragModuleCheap == VK_NULL_HANDLE)
+            fragModuleCheap = createShaderModule(device, std::string(TINY_SHADER_DIR) + "meshlet_cheap.frag.spv", error);
+            if (fragModuleCheap == VK_NULL_HANDLE)
             {
-                impl->destroy();
                 return false;
             }
             VkPipelineShaderStageCreateInfo cheapStages[2] = {singleStages[0], singleStages[1]};
-            cheapStages[1].module = impl->fragModuleCheap;
+            cheapStages[1].module = fragModuleCheap;
             VkGraphicsPipelineCreateInfo cheapInfo = singleInfo;
             cheapInfo.pStages = cheapStages;
             const VkResult cheapResult =
-                vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &cheapInfo, nullptr, &impl->singlePipelineCheap);
+                vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &cheapInfo, nullptr, &singlePipelineCheap);
             if (cheapResult != VK_SUCCESS)
             {
                 const std::string cheapMessage = std::string("meshlet render: vkCreateGraphicsPipelines failed for the cheap-fragment probe (") +
                                                  std::to_string(static_cast<int>(cheapResult)) + ")";
                 setError(error, cheapMessage.c_str());
-                impl->destroy();
                 return false;
             }
             // 两个管线都建完才能销毁 VS 模块（先销毁会让第二次 vkCreateGraphicsPipelines 拿到失效句柄，返回 VK_ERROR_UNKNOWN）。
             vkDestroyShaderModule(device, stateVertModule, nullptr);
         }
 
-        impl_ = std::move(impl);
-        error.clear();
         return true;
     }
 
@@ -911,6 +958,22 @@ namespace tiny::meshletrender
             impl_->destroy();
             impl_.reset();
         }
+    }
+
+    bool MeshletRenderPath::recreatePipelines(bool wireframe, std::string& error)
+    {
+        if (!impl_)
+        {
+            setError(error, "meshlet render: not initialized");
+            return false;
+        }
+        bool fillModeNonSolid = false;
+        {
+            VkPhysicalDeviceFeatures availableFeatures{};
+            vkGetPhysicalDeviceFeatures(impl_->physical, &availableFeatures);
+            fillModeNonSolid = availableFeatures.fillModeNonSolid == VK_TRUE;
+        }
+        return impl_->recreatePipelines(wireframe && fillModeNonSolid, error);
     }
 
     bool MeshletRenderPath::ready() const

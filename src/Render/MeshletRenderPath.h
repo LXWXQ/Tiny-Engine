@@ -38,6 +38,8 @@ namespace tiny::meshletrender
                   VkDescriptorSetLayout materialSetLayout = VK_NULL_HANDLE);
         void shutdown();
         bool ready() const;
+        // 决策 219（TD-29）：线框档只在建管线时生效；切档后由调用方在帧首调这里热重建三条管线。
+        bool recreatePipelines(bool wireframe, std::string& error);
 
         // 一次间接绘制。viewProjection 是 16 个 float 的列主序矩阵，tint 是 4 个 float。
         // 决策 117：后面三个参数是材质 —— globalSet 是渲染器的全局描述符集（set 0，

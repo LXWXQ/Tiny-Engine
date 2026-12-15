@@ -4,8 +4,8 @@ title: 关键设计决策（当前、151 之后）
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~1782 行
-updated: 2026-12-11
+size: ~1793 行
+updated: 2026-12-15
 ---
 
 # 关键设计决策
@@ -2341,3 +2341,19 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 
 **边界**：材质差分只存权重覆盖，没有法线/颜色通道；流送 chunk 的雕刻仍不落盘（`docs/70-status/tech-debt.md` #9 后续行保留该条）。
 
+## 决策 219：线框档覆盖整条管线链路（tech-debt #29 结案）
+
+**背景**：线框档（`r.render.wireframeView`）只覆盖 `GeometrySystem` 的 5 条管线。`MeshletRenderPath` 的手写管线创建时就读了 cvar，但 `GeometrySystem::recreatePipelines()` 只建自家 5 条；`CloudPass` 根本不在 eligible 里——于是线框档画面是「场景线框 + 一整片实体云」，很容易被误判成没生效。
+
+**做法**：1) `src/Render/MeshletRenderPath.cpp` 把建管线代码从 `init()` 摘成 `bool MeshletRenderPath::Impl::buildPipelines(bool wireframe, std::string& error)`，新增公有 `bool MeshletRenderPath::recreatePipelines(bool wireframe, std::string& error)`（先销毁 `pipeline/singlePipeline/singlePipelineCheap/fragModuleCheap` 再重建，线框要求 `fillModeNonSolid`）。
+2) `src/Render/GeometrySystem.cpp` 的 `recreatePipelines()` 在同一轮里带上 `meshletRenderPath->recreatePipelines(wireframe, error)`，成功打 `[Pipelines] meshlet rebuilt | wireframe=N`，失败打 `[Pipelines] meshlet rebuild failed: …`。
+3) `src/Render/CloudPass.cpp` 的 `addToGraph` 开头：线框档下 `active = false; return;`。云是整屏三角形 raymarch，多边形模式对它没有意义；云影（`CloudShadowPass`）照旧画，因为它落在地表上。
+4) `src/Render/MeshletRenderPathSelfTest.cpp` 在渲染前分别 `recreatePipelines(true/false)` 各一次（自检 9 → 11 条），并改成多候选资产路径（先 `build/meshlet/teapot.idx`，再 `build[-ninja]/golden-assets/teapot_v2.idx`）；`tools/PreCommit.ps1` 加 `meshlet-render` 步。
+
+**放弃了什么**：给 `CloudPass` 再造一变体 `VK_POLYGON_MODE_LINE` 管线。那要重建一整套光栅状态与 shader 变体，换来的只是「一片线框噪点」，而线框档的目的是看清几何。
+
+**验证**：`--meshlet-render-selftest` → `[meshlet-render] selfTest: 11 checks, 0 failures`（`pixels: covered=35729 exact=35729 of 65536 (54.5%)`，重建后的管线仍渲染正确）；showcase 线框截图 vs 旧金标 `mean|d|=10.5818 over8=10.829% max=247`，vs 同参数 `--set r.cloud.enabled=0` `mean=0.0227 over8=0.007%`，说明差异全部来自云退出；`tools/Golden.ps1 -Update -Only "p9-view-wireframe"` 重录后全量金标 80/80。
+
+**坑**：`PackedVertex` 原本定义在 `init()` 内部作用域，摘 `buildPipelines` 时没提到文件作用域 → `error C2065: “PackedVertex”: 未声明的标识符`；头文件必须写 `#include "Core/CVar.h"`（写 `"CVar.h"` 报 `C1083`）。
+
+**边界**：线框档下粒子仍依各自顶点着色器走（本就没有实体面片）；除 `r.render.wireframeView` 外没有其他「只重建部分管线」的入口，面板的「重建管线」按钮走的是同一条 `recreatePipelines()`。

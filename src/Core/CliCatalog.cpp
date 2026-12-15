@@ -133,7 +133,7 @@ const std::vector<UsageLine> kCatalog = {
         { "剖析", "--meshlet-cull-selftest", "簇剔除自检：CPU 参考 + 真设备 GPU parity（26 条，缺 teapot.idx 时 25 条）" },
         { "渲染", "--meshlet-render <path>", "装载 meshlet 资产并把整批簇画进 G-Buffer（P6-3 装配）" },
         { "渲染", "--meshlet-render-asset <path>", "只给 meshlet 资产路径，不打开绘制" },
-        { "剖析", "--meshlet-render-selftest [path]", "整批簇绘制自检（9 条：资源 / 管线 / 离屏像素覆盖）" },
+        { "剖析", "--meshlet-render-selftest [path]", "整批簇绘制自检（11 条：资源 / 管线 / 线框热重建 / 离屏像素覆盖）" },
             { "剖析", "--meshlet-replace", "决策 116：替换绘制 —— 场景里与 meshlet 资产同名的那颗模型退出合并批次，改由 meshlet 用它的世界矩阵画（验收臂 p6-2m-meshlet-replace）；等价于 --set r.meshlet.replace=…" },
     { "剖析", "--meshlet-cheap-frag", "决策 127 归因探针：meshlet 片元只写常量（不采样贴图、不算导数法线），用来把几何耗时拆成「片元着色」与「光栅/附件写」；等价于 --set r.meshlet.cheapFrag=…" },
     { "剖析", "--meshlet-lod-base <px>", "决策 121 标定探针：LOD 0 对应的屏幕半径（像素），越大越早切粗层（缺省 128，决策 125；0 表示用缺省）；等价于 --set r.meshlet.lodBase=…" },

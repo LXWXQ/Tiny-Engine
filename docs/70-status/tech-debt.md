@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 决定下一步做什么之前
 size: ~150 行
-updated: 2026-12-08
+updated: 2026-12-15
 ---
 
 # 当前技术债
@@ -101,7 +101,7 @@ updated: 2026-12-08
 | 25 | ~~[UE 借鉴改造总纲](../80-roadmap/ue-borrowing-plan.md) 的三处账面漂移~~ **已关闭（2026-12-14）**：(a) §0.4 开头一句话改为「P0~P8 全部落地，P2 仍留一处未结案」；(b) §3 P7 状态行重写为已完成并把被切断的「目标」句子接回；(c) §5.2 验收表 P7 行实测列换成十步的真实读数（距离体积 15/15、GPU 对账 0.132/0.47%、移窗 1.22 ms、随机灯 -38% 等）。另把 §0.4 进度总表的 P7 汇总行同步到「十步全部落地」 | — | — |
 | 26 | ~~可见度切片调试图开启时，进程收尾必崩（退出码 `0xC0000005`，崩溃点在 `[PipelineCache] 已保存` 之后；关掉 `r.p7.visibilitySlice` 则正常）~~ **已关闭（决策 171）**：根因是 `SkyOcclusionDebugExtension` 析构漏了 `gpuField.release()`，`DistanceFieldGpu` 在设备销毁后析构会 `vmaDestroyBuffer` → 退出码 `0xC0000005`；补上后四条 p7 金标全部转正，全量 `cases=26 passed=26 failed=0` | — | — |
 | 28 | ~~`scene.water.enabled=false` 对水面 pass 完全无效~~ **已关闭（决策 170）**：场景组件现在是渲染设置的唯一权威，关水/关云/关雾都真正生效 | — | — |
-| 29 | 线框档只覆盖 `GeometrySystem` 的 5 条管线：`MeshletRenderPath` 的手写管线仍是 `VK_POLYGON_MODE_FILL`，`CloudPass` 也不在 eligible 里（云仍是实体），面板也没有「重建管线」入口（切档要重启进程） | 打开线框后画面是「场景几何线框 + 实体云」，容易被误判成没生效；切档依赖重启，交互体验差 | 下次动渲染管线缓存或做「按需重建管线」时一并解决（判据：线框档下云的像素也变成线） |
+| 29 | ~~线框档只覆盖 `GeometrySystem` 的 5 条管线：`MeshletRenderPath` 的手写管线仍是 `VK_POLYGON_MODE_FILL`，`CloudPass` 也不在 eligible 里（云仍是实体）。~~ **已关闭（决策 219，2026-12-15）**：`MeshletRenderPath::recreatePipelines(bool wireframe, std::string& error)` 由 `GeometrySystem::recreatePipelines()` 同一轮调用；`CloudPass::addToGraph` 在 `r.render.wireframeView` 下直接 `active=false`（云影保留）。切档缓存重建（决策 169）与面板「重建管线」按钮（`RenderSettingsPanel`）早已在，本次把缺的两环补齐。 | — | — |
 | 30 | p6 五条 meshlet 金标因材质修复而变平：`build-ninja\golden-assets\p6-2m.scene.json` 自己写的 `baseColorFactor [0.62,0.64,0.68,1] / roughness 0.92` 现在真的生效了（以前被 hero 头盔材质覆盖），画面从贴图细节变成平坦灰面 | 平坦材质减弱了这几条金标对 meshlet 接缝 / LOD 跳变（`hole_like` 判据）的检出能力 | 给该 golden 场景补法线贴图或更细的材质参数时一并处理（决策 167 已重基线，判据不变；**#30 已于 2026-12-07 关闭**：决策 168 已给该场景补 UV + `normalMap` + `albedoMap`，PNG 体积 641 KB → 2.3 MB，接缝与纹理细节恢复） |
 | 31 | `resources/Texture/normal.jpg` 几乎是纯平面法线（三通道均值 (127.9, 127.8, 255.5)、std≈1.2），加上它几乎看不出表面起伏；p6 的接缝细节实际主要靠 `albedo.jpg`（std≈11~23）补足 | 法线贴图链路虽然已接通（决策 168），但素材本身提供不了高频法线细节，接缝/LOD 跳变类判据仍偏弱 | 需要真实法线细节时换素材或用脚本程序化生成法线图（同时要评估对 p5/p8/p9 金标的影响） |
 | 32 | ~~统计面板的 `frame.fps` / `frame.cpuMs` 与编辑器状态栏不同源~~ **已关闭（决策 216，2026-12-14）**：新增 `src/Core/FrameTiming.{h,cpp}` 的 `frametiming::current()`，状态栏 / 面板头部 / 自检读同一份注册表 EMA；注册表关闭时回退 ImGui 帧率。原行里"`--update-profile` 无消费点"是误记 —— 消费点在 `src/Scene/SceneTerrain.cpp:1431`，该参数一直有效 | 面板与状态栏最多差一个刷新周期（250 ms），读数不再分叉 | — |

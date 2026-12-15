@@ -73,6 +73,7 @@ $engineSteps = @(
     (New-Step -Name "cli-parser" -File $exe -Arguments @("--cli-parser-selftest") -Description "CLI table-driven parse + help table parity (decision 152)"),
     (New-Step -Name "viewext" -File $exe -Arguments @("--viewext-selftest") -Description "view extensions (P8-3)"),
     (New-Step -Name "meshlet-cull" -File $exe -Arguments @("--meshlet-cull-selftest") -Description "meshlet cull CPU/GPU parity"),
+    (New-Step -Name "meshlet-render" -File $exe -Arguments @("--meshlet-render-selftest") -Description "meshlet batch render + pipeline hot recreate (TD-29)"),
     (New-Step -Name "bookmark" -File $exe -Arguments @("--bookmark-selftest") -Description "camera bookmarks: save/reload/overwrite/remove (B6)"),
     (New-Step -Name "selftest" -File $exe -Arguments @("--selftest", "30", "--hidden") -Description "30-frame render self test + validation layers"),
     (New-Step -Name "effect-golden" -File $powershell -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "CheckEffectGoldens.ps1"), "-BuildDir", $BuildDir, "-Config", $Config) -Description "every registered effect owns an ON/OFF golden pair (R1 B20)"),

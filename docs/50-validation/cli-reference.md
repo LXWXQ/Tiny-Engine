@@ -160,7 +160,7 @@ updated: 2026-12-04
 | `--meshlet-cull-selftest` | 簇剔除自检：CPU 参考 + 真设备 GPU parity，26 条（第 26 条依赖 `build\meshlet\teapot.idx`，缺资产时跳过 → 25 条）；每条 parity 文本带 `serial=same|DIFFERS` 用于并/串行压缩逐字节比对 | 0 |
 | `--meshlet-render <clusters.idx>` | 装载 meshlet 资产并把整批簇画进 G-Buffer（5 附件对齐、视图空间 +Z 朝前） | 0 |
 | `--meshlet-render-asset <clusters.idx>` | 只给资产路径，不打开绘制（配合其它开关用） | 0 |
-| `--meshlet-render-selftest [clusters.idx]` | 整批簇绘制自检（资源、管线、离屏像素覆盖），9 条 | 0 |
+| `--meshlet-render-selftest [clusters.idx]` | 整批簇绘制自检（资源、管线、线框/实体热重建、离屏像素覆盖），11 条 | 0 |
 | `--meshlet-instances <n>` | **成本模型探针，不是特性**：把每条 meshlet 命令的 `instanceCount` 设成 n，同簇数下每簇顶点工作翻 n 倍，用来分辨「每命令固定成本」与「每顶点成本」。> 1 时画面是错的（同一簇叠 n 遍） | 1；见决策 107 |
 | `--visibility-buffer-selftest` | 可见性缓冲（15 位簇 + 16 位三角形 + present 位）自检，15 条 | 0 |
 | `--draw-command-list-selftest` | 绘制命令表（稳定桶排序 + sortKey + 切换统计）自检，50 条；**目前只有数据层，没有运行时消费者** | 0 |

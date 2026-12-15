@@ -11,6 +11,7 @@
 #include "Render/SceneGpuBatch.h"
 #include "Render/MeshletAsset.h"
 #include "Render/MeshletRenderPath.h"
+#include "Core/CVar.h"
 #include "Render/MeshletCullPass.h"
 
 #include <algorithm>
@@ -600,6 +601,17 @@ void GeometrySystem::recreatePipelines()
     // 管线在创建时就把多边形模式写死，所以只能重建；调用方必须在帧首、
     // 命令缓冲未开始录制之前调用（vkDeviceWaitIdle 之后）。
     createPipelines();
+    // 决策 219（TD-29）：网格几何走 MeshletRenderPath 的手写管线，不在 createPipelines 的
+    // 五条里 —— 不一起重建的话，线框档下普通几何是线、包好的 meshlet 资产仍是实心面。
+    if (meshletRenderPath && meshletRenderPath->ready())
+    {
+        const bool wireframe = tiny::cvar::Registry::instance().getBool("r.render.wireframeView");
+        std::string error;
+        if (meshletRenderPath->recreatePipelines(wireframe, error))
+            std::cout << "[Pipelines] meshlet rebuilt | wireframe=" << (wireframe ? 1 : 0) << "\n";
+        else
+            std::cerr << "[Pipelines] meshlet rebuild failed: " << error << "\n";
+    }
 }
 
 void GeometrySystem::createPipelines()
