@@ -84,6 +84,8 @@ bool selfTest(std::string& report)
         add("r.gpuscene.enabled", true);
         add("r.gpuscene.force", false);
         add("r.gpuscene.noMergedBuffers", false);
+        add("r.meshlet.hzb", true);
+        add("r.meshlet.visibility", false);
         add("r.render.passCull", false);
         add("r.render.passCullDryRun", false);
         add("r.render.noAsyncSplit", false);

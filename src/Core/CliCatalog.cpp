@@ -171,6 +171,9 @@ const std::vector<UsageLine> kCatalog = {
     { "剖析", "--light-stress-radius <m>", "压力场铺开的半径（米，默认 18）；配合 --light-stress 看稀疏分布下的聚簇收益" },
 { "剖析", "--auto-exposure", "自动曝光：每帧统计 HDR 平均亮度并缓慢适应（默认关，不改默认画面）" },
     { "剖析", "--cvar-at-frame <帧>:<名字>=<值>", "在第 N 帧把 CVar 改成新值（可重复）：复现运行时改设置/A-B（A25 验收）" },
+    { "剖析", "--abba-cvar <名字>", "同进程 ABBA（工程项 1）：在 --selftest 帧循环里按 A,B,B,A 块交替翻转一个布尔 CVar，结束时打每块读数与配对差（如 r.render.barrierBatch / r.gpuscene.noMergedBuffers）" },
+    { "剖析", "--abba-block <帧>", "同进程 ABBA 的每块帧数（默认 300）；每 4 块一轮（A,B,B,A）" },
+    { "剖析", "--abba-warmup <帧>", "同进程 ABBA 交替前的预热帧数（默认 60，跑 arm A）" },
     { "帮助", "--help / -h", "打印这张表并退出（退出码 0）" },
     { "帮助", "--list-options", "打印这张选项表后退出（与编辑器「帮助 → 命令行选项」同源）" },
 };

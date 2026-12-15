@@ -92,7 +92,7 @@ const FlagRow kLocalFlags[] = {
     { "--visible", &Options::windowVisibleFlag, true },
 };
 
-// 诊断开关（36 条）：直接写 diag::Options 的字段。
+// 诊断开关（39 条）：直接写 diag::Options 的字段。
 const DiagFlagRow kDiagFlags[] = {
     { "--print-formats", &diag::Options::printFormats },
     { "--print-assets", &diag::Options::printAssets },
@@ -294,6 +294,22 @@ int parse(int argc, char** argv, Options& out)
         if (arg == "--cvar-at-frame" && i + 1 < argc)
         {
             cvarAtFrame.push_back(argv[++i]);
+            continue;
+        }
+        // 同进程 ABBA（工程项 1）：同样走早退块 —— else-if 链已顶到 C1061 上限。
+        if (arg == "--abba-cvar" && i + 1 < argc)
+        {
+            diagOptions.abbaCvar = argv[++i];
+            continue;
+        }
+        if (arg == "--abba-block" && i + 1 < argc)
+        {
+            diagOptions.abbaBlock = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            continue;
+        }
+        if (arg == "--abba-warmup" && i + 1 < argc)
+        {
+            diagOptions.abbaWarmup = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
             continue;
         }
         // B6（决策 192）：书签四件套同样走早退块 —— 那条 else-if 链已经顶到 C1061 的上限。
@@ -1228,7 +1244,7 @@ bool tableSelfTest(std::string& report)
         check(inUsage(row.name), "诊断布尔表项必须出现在帮助表里");
     }
     check(sizeof(kLocalFlags) / sizeof(kLocalFlags[0]) == 29u, "本地布尔表条目数应为 29");
-    check(sizeof(kDiagFlags) / sizeof(kDiagFlags[0]) == 37u, "诊断布尔表条目数应为 37");
+    check(sizeof(kDiagFlags) / sizeof(kDiagFlags[0]) == 39u, "诊断布尔表条目数应为 39");
     out << "[cli] flags=" << (sizeof(kLocalFlags) / sizeof(kLocalFlags[0]))
         << " diag=" << (sizeof(kDiagFlags) / sizeof(kDiagFlags[0])) << "\n";
     out << "[cli] " << (failures == 0 ? "PASS" : "FAIL") << " | checks=" << checks

@@ -410,6 +410,139 @@ if (-not $SkipDocNumbers) {
 
     }
 
+    # Rule 5: claims in docs/10-architecture/*.md must match the tree. Rule 4 covers
+    # docs/README.md and shaders.md; this covers the architecture layer: decision-count
+    # claims, the numbering boundary between decisions.md and decisions-archive-1.md,
+    # decision numbers cited in prose, and the RenderGraph.cpp line claim.
+
+    $cJianKey2 = [char]0x952E; $cQu = [char]0x53D6; $cShe2 = [char]0x820D
+
+    $patArchDecisions = '(\d+)\s*' + $cTiao + $cGuan + $cJianKey2 + '(' + $cShe + $cJi + $cJue + $cCe + '|' + $cQu + $cShe2 + ')'
+
+    $archDir = Join-Path $repoRoot "docs\10-architecture"
+
+    $archFiles = @(Get-ChildItem -LiteralPath $archDir -File | Where-Object { $_.Extension -eq ".md" })
+
+    $decNums = @()
+
+    foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $archDir "decisions.md"), [System.Text.Encoding]::UTF8)) {
+
+        $m = [regex]::Match($line, '^## ' + $cJue + $cCe + '\s*(\d+)')
+
+        if ($m.Success) { $decNums += [int]$m.Groups[1].Value }
+
+    }
+
+    $arcNums = @()
+
+    foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $archDir "decisions-archive-1.md"), [System.Text.Encoding]::UTF8)) {
+
+        $m = [regex]::Match($line, '^## ' + $cJue + $cCe + '\s*(\d+)')
+
+        if ($m.Success) { $arcNums += [int]$m.Groups[1].Value }
+
+    }
+
+    $maxDecision = 0
+
+    if ($decNums.Count -gt 0) { $maxDecision = ($decNums | Measure-Object -Maximum).Maximum }
+
+    if ($decNums.Count -eq 0) {
+
+        $script:failures.Add("arch claim docs/10-architecture/decisions.md: no decision headings found")
+
+    }
+
+    else {
+
+        # Known drift: decisions.md repeats 186/192/193/194/196/197 and has no
+        # 169/203/210/211/212. The rule keeps the set from growing; the drift itself
+        # is tracked in docs/70-status/known-limits.md.
+        $knownDupes = "186,192,193,194,196,197"
+
+        $dupes = @($decNums | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { [int]$_.Name } | Sort-Object)
+
+        $dupeKey = ($dupes -join ",")
+
+        if ($dupeKey -ne $knownDupes) {
+
+            $script:failures.Add(("arch claim docs/10-architecture/decisions.md: duplicate decision numbers '{0}' (known drift '{1}')" -f $dupeKey, $knownDupes))
+
+        }
+
+    }
+
+    if ($arcNums.Count -eq 0) {
+
+        $script:failures.Add("arch claim docs/10-architecture/decisions-archive-1.md: no decision headings found")
+
+    }
+
+    else {
+
+        if ($arcNums[0] -ne 1 -or $arcNums.Count -ne ($arcNums[-1] - $arcNums[0] + 1)) {
+
+            $script:failures.Add(("arch claim docs/10-architecture/decisions-archive-1.md: {0} headings in {1}..{2} (expected 1..N contiguous)" -f $arcNums.Count, $arcNums[0], $arcNums[-1]))
+
+        }
+
+        if ($decNums.Count -gt 0 -and $decNums[0] -ne ($arcNums[-1] + 1)) {
+
+            $script:failures.Add(("arch claim decision numbering: decisions.md starts at {0}, archive ends at {1}" -f $decNums[0], $arcNums[-1]))
+
+        }
+
+    }
+
+    $archChecked = 0
+
+    foreach ($af in $archFiles) {
+
+        if ($af.Name -eq "decisions-archive-1.md") { continue }
+
+        $archText = [System.IO.File]::ReadAllText($af.FullName, [System.Text.Encoding]::UTF8)
+
+        $archChecked++
+
+        foreach ($m in [regex]::Matches($archText, $patArchDecisions)) {
+
+            if ([int]$m.Groups[1].Value -ne $decisionCount) {
+
+                $script:failures.Add(("arch claim docs/10-architecture/{0}: '{1}' but decisions.md has {2}" -f $af.Name, $m.Value, $decisionCount))
+
+            }
+
+        }
+
+        foreach ($m in [regex]::Matches($archText, $cJue + $cCe + '\s*(\d+)')) {
+
+            $cited = [int]$m.Groups[1].Value
+
+            if ($maxDecision -gt 0 -and ($cited -lt 1 -or $cited -gt $maxDecision)) {
+
+                $script:failures.Add(("arch claim docs/10-architecture/{0}: cites decision {1}, highest is {2}" -f $af.Name, $cited, $maxDecision))
+
+            }
+
+        }
+
+        foreach ($m in [regex]::Matches($archText, 'RenderGraph[^\r\n]{0,24}' + $cYue + '\s*(\d+)\s*' + $cHang)) {
+
+            $claim = [int]$m.Groups[1].Value
+
+            $tol = [Math]::Max(50.0, 0.10 * $renderGraphLines)
+
+            if ([Math]::Abs($claim - $renderGraphLines) -gt $tol) {
+
+                $script:failures.Add(("arch claim docs/10-architecture/{0}: '{1}' but RenderGraph.cpp has {2} lines" -f $af.Name, $m.Value, $renderGraphLines))
+
+            }
+
+        }
+
+    }
+
+    Write-Host ("[guards] arch claims | files={0} maxDecision={1}" -f $archChecked, $maxDecision)
     Write-Host ("[guards] doc numbers | shaders={0} sourceFiles={1} sourceLines={2} renderGraphLines={3} decisions={4}" -f `
 
         $shaderCount, $sourceCount, $sourceLines, $renderGraphLines, $decisionCount)

@@ -8,7 +8,11 @@ param(
     [string]$BuildDir = "build-ninja",
     [string]$Config = "Release",
     [string]$OutDir = "",
-    [double]$MinEffectPct = 0.5
+    [double]$MinEffectPct = 0.5,
+    [switch]$InProcess,
+    [string]$CVar = "r.render.barrierBatch",
+    [int]$Block = 300,
+    [int]$Warmup = 60
 )
 
 # ---------------------------------------------------------------------------
@@ -28,6 +32,8 @@ param(
 #   tools/AbBa.ps1                                              # P1 residual: barrier batching on/off
 #   tools/AbBa.ps1 -ArmBArgs --no-merged-buffers -Rounds 4      # P2 residual: merged vs per-model buffers
 #   tools/AbBa.ps1 -Scenario default -ArmBArgs --set,r.meshlet.hzb=false
+#   tools/AbBa.ps1 -InProcess -CVar r.gpuscene.noMergedBuffers -Rounds 3   # one process, engine toggles the CVar in A,B,B,A blocks
+#
 #
 # Verdict: when every round pairs the same way and the mean difference is at
 # least -MinEffectPct% of the slower arm, prints "A vs B" with the percentage;
@@ -70,6 +76,39 @@ function Get-Metric([string]$text, [string]$pattern, [int]$group) {
     return [double]$m.Groups[$group].Value
 }
 
+if ($InProcess) {
+    # One process, one --selftest run: the engine toggles the CVar itself in
+    # A,B,B,A blocks (--abba-cvar / --abba-block / --abba-warmup) and prints the
+    # same paired diff this script computes across processes. Process start-up,
+    # driver caches and clock ramp are shared by both arms, which is the point
+    # of engineering item 1 (P1/P2 residuals had no same-process baseline).
+    $frames = $Warmup + 4 * $Block * $Rounds
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $buildRoot "abba\$stamp-inproc" }
+    elseif (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path $repoRoot $OutDir }
+    New-Item -ItemType Directory -Force $OutDir | Out-Null
+    $stdout = Join-Path $OutDir "abba.inprocess.stdout.log"
+    $stderr = Join-Path $OutDir "abba.inprocess.stderr.log"
+    $engineArgs = $scenarioArgs + $fixedArgs + @("--selftest", "$frames", "--abba-cvar", $CVar, "--abba-block", "$Block", "--abba-warmup", "$Warmup") + $ArmAArgs
+    $argLine = ($engineArgs | ForEach-Object { Quote-NativeArg $_ }) -join " "
+    Write-Host ("[abba] in-process | scenario={0} | frames={1} warmup={2} block={3} rounds={4} | cvar={5}" -f $Scenario, $frames, $Warmup, $Block, $Rounds, $CVar)
+    $p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $repoRoot `
+        -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru -NoNewWindow
+    if ($p.ExitCode -ne 0) { throw "in-process run exited $($p.ExitCode): $stdout" }
+    $out = [string](Get-Content -LiteralPath $stdout -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $validation = Get-Metric $out '\[Validation\] errors=(\d+)' 1
+    if ($null -eq $validation -or $validation -ne 0) { throw "validation errors in $stdout" }
+    $lines = @($out -split "`r?`n" | Where-Object { $_ -match '^\[abba\]' })
+    if ($lines.Count -eq 0) { throw "no [abba] lines in $stdout" }
+    $reportPath = Join-Path $OutDir "abba.txt"
+    @(
+        ("mode=in-process cvar={0} scenario={1} frames={2} warmup={3} block={4} rounds={5}" -f $CVar, $Scenario, $frames, $Warmup, $Block, $Rounds)
+        ("armA={0}" -f ($ArmAArgs -join " "))
+    ) + $lines | Set-Content -LiteralPath $reportPath -Encoding UTF8
+    foreach ($line in $lines) { Write-Host $line }
+    Write-Host ("[abba] report {0}" -f $reportPath)
+    exit 0
+}
 function Invoke-Arm([string]$dir, [string]$arm, [int]$round, [int]$slot, [string[]]$armArgs) {
     $stdout = Join-Path $dir ("abba.r{0}.s{1}.{2}.stdout.log" -f $round, $slot, $arm)
     $stderr = Join-Path $dir ("abba.r{0}.s{1}.{2}.stderr.log" -f $round, $slot, $arm)

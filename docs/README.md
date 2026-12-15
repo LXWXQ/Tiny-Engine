@@ -74,7 +74,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── descriptors.md             Set0 全局 + Set1 bindless
     │   ├── gpu-driven-submission.md   实例缓冲 / compute 剔除 / 间接绘制
     │   ├── world-origin.md            浮动原点 / 大世界坐标 / 地形噪声锚点
-    │   ├── decisions.md               79 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
+    │   ├── decisions.md               81 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
     │   └── weak-points.md             架构薄弱点（按影响排序）
     ├── 20-pipeline/
     │   ├── README.md

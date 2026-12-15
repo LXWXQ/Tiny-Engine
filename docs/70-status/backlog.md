@@ -25,6 +25,7 @@ updated: 2026-12-15
 
 | 任务 | 当前进展 | 下一步 |
 |---|---|---|
+| 工程项 1/2/3（2026-12-15） | ① 同进程 ABBA（决策 229）：`--abba-cvar/--abba-block/--abba-warmup` + `tools/AbBa.ps1 -InProcess`，P1 barrier 合并 6 轮均值 −0.11% 分不开、P2 关合并缓冲快 ≈1%（4 轮 × 150 帧 −1.16% 四轮同号；6 轮 × 300 帧 −2.60% 六轮同号，含 1 轮离群）；② `gpu-smoke.yml` 已有（决策 227：`vars.GPU_RUNNER` 门控的 1 分钟冒烟 + 30 分钟长跑）；本机 30 分钟整跑 PASS（6 块 × 49,269 帧，heap0/images 不涨）；③ `RepoGuards.ps1` Rule 5 架构断言（决策 230）：决策条数 / 决策引用号 / RenderGraph 行数 / 编号重复白名单 | ① `GPU_RUNNER` 变量需在仓库 Settings → Variables 配 true；② 决策编号既有重复（186/192/193/194/196/197）只记不修（known-limits） |
 | P6 验收分母（Release） | 已完成（决策 105）：`p6-2m` 单网格 200 万三角形 Geometry 中位 0.6557 ms / 6,000,000 顶点槽；分子由 `[meshlet] submitted clusters|triangles|vertex slots` 输出 | 验收按「几何阶段 ≤0.393 ms、VS 槽 ≤2.4M」判，同机同构建同统计窗口 |
 | P6-4 并行压缩 | 已完成（决策 106）：stage 5..9 分块计数 + 超块扫描 + 并行写，无原子、顺序由簇索引唯一决定；`meshlet-2m-cull` 的 SceneGpuCull 4.3891 → 0.3313 ms，提交量 8,066 簇 / 421,794 三角形一格未变 | 8 条 parity case 带 `serial=same`；teapot 因 5 次 dispatch 固定成本 +0.0082 ms |
 | P6 几何收益归因 | 已完成（决策 107）并已修正（决策 111）：89 ns 是「净成本 ÷ 簇数」的拟合值，实测命令侧 ≈38 ns/条，另 0.36 ms 是 421,794 个可见三角形自己的片元成本 | ④ 第二步按「片元 0.36 + 紧凑拷贝 ≈0.03」估收益；若做不到就按决策 107 路线 ①/③ 收尾 |

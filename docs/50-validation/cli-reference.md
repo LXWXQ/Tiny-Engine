@@ -139,7 +139,9 @@ updated: 2026-12-15
 | `--print-events` | 打印 latched 事件的当前值与订阅者数量（交换链重建 / 渲染目标尺寸） | 0 |
 | `--hot-reload` | 每帧检查 `.spv` 的修改时间，变了就重建对应管线（改 binding 数量需重启） | 0 |
 | `--probe-transient` | 打印 6 个候选中间目标的惰性分配（transient attachment）能力后退出；只读，不改分配策略 | 0 |
-
+| `--abba-cvar <name>` | 同进程 ABBA（工程项 1，决策 229）：让 `--selftest` 循环按 A,B,B,A 块交替翻转一个**布尔 CVar**（如 `r.render.barrierBatch` / `r.gpuscene.noMergedBuffers`）。同进程消掉进程启动/驱动缓存/频率爬升的批次差；arm A = 命令行/默认值，arm B = 取反。退出打印 `[abba] in-process | cvar=… A=… B=… | warmup=… block=… blocks=… rounds=…`、每块的 `median/mean/fps` 与 `barriers/entries/draws`（先证明两臂真不同）、每轮配对差与末行 `[abba] paired mean diff=…% | <verdict>`（所有轮同号且 \|均值\| ≥ 0.5% 才给 faster，否则 `not separable within noise`）；配 `tools/AbBa.ps1 -InProcess` 用 | 空（关） |
+| `--abba-block <帧>` | 每块帧数（A,B,B,A 每段），只在 `--abba-cvar` 打开时有意义；至少 `warmup + 4 × block` 帧才出得了 1 轮 | 300 |
+| `--abba-warmup <帧>` | 第一段 A 之前的预热帧数（仍跑 arm A，不计入统计） | 0 |
 `--validation-features` 的取值：
 
 | 值 | 等价别名 | 说明 |

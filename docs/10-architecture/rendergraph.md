@@ -10,7 +10,7 @@ updated: 2026-11-24
 
 # 渲染图：屏障推导与语义校验
 
-`RenderGraph`（约 1200 行）是这个项目的核心。它只做三件事：
+`RenderGraph`（约 1900 行）是这个项目的核心。它只做三件事：
 
 1. 记录"每个 Pass 读/写了哪些资源的哪些子区域"；
 2. 据此**自动插入** `VkImageMemoryBarrier2` / `VkBufferMemoryBarrier2`；

@@ -67,7 +67,7 @@ $engineSteps = @(
 (New-Step -Name "scene-json" -File $exe -Arguments @("--scene-json-selftest") -Description "scene JSON: material diff + terrain sculpt/paint deltas (TD#10)"),
 (New-Step -Name "scene-roundtrip" -File $exe -Arguments @("--scene-roundtrip-check", "tools\scenes\fixtures\td10-terrain-paint.scene.json", ".tmp\scene-roundtrip.scene.json") -Description "scene file load -> save keeps sculpt/paint deltas (TD#10)"),
     (New-Step -Name "statreg" -File $exe -Arguments @("--stats-registry-selftest") -Description "stat registry (P8-2)"),
-(New-Step -Name "stats-panel" -File $exe -Arguments @("--scene", "tools\scenes\showcase\showcase.scene.json", "--selftest", "20", "--stats-panel-selftest", "--hidden") -Description "stats panel readout: objects/draws/triangles + per-pass rows vs registry (B23)"),
+(New-Step -Name "stats-panel" -File $exe -Arguments @("--scene", "tools\scenes\showcase\showcase.scene.json", "--selftest", "20", "--stats-panel-selftest", "--hidden", "--camera", "0,3.6,-14,0,0") -Description "stats panel readout: objects/draws/triangles + per-pass rows vs registry (B23)"),
     (New-Step -Name "cvar-console" -File $exe -Arguments @("--cvar-console-selftest") -Description "console command source + ini (P8-2)"),
     (New-Step -Name "distfield" -File $exe -Arguments @("--distance-field-selftest") -Description "distance-field bake + sample (decision 156)"),
     (New-Step -Name "cli-parser" -File $exe -Arguments @("--cli-parser-selftest") -Description "CLI table-driven parse + help table parity (decision 152)"),
@@ -124,8 +124,13 @@ foreach ($step in $steps) {
     $stepStart = Get-Date
     # Native invocation with splatting: Start-Process joins -ArgumentList
     # without quoting, which breaks every path under "Vs code Demo".
+    # Native stderr under ErrorActionPreference=Stop would become a terminating
+    # NativeCommandError, hiding the step's real exit code and log.
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & $step.File @($step.Arguments) > $out 2>&1
     $code = $LASTEXITCODE
+    $ErrorActionPreference = $savedEap
     if ($null -eq $code) { $code = 0 }
     $seconds = ((Get-Date) - $stepStart).TotalSeconds
     if ($code -eq 0) {

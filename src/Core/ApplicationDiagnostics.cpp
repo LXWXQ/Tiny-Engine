@@ -90,6 +90,7 @@
 #include <iostream>
 #include <algorithm>
 #include <array>
+#include <sstream>
 #include <cmath>
 #include <filesystem>
 #include <unordered_set>
@@ -387,9 +388,58 @@ throw std::runtime_error("GpuScene selfTest failed");
 			terrain.config.lodDistanceScale = scale;
 		}
 	};
+	// 同进程 ABBA（工程项 1）：--abba-cvar <名字> 让 selftest 循环按 A,B,B,A 块交替翻转一个
+	// 布尔 CVar。同进程消除了进程启动 / 驱动缓存 / 频率爬升带来的批次差 —— 配对差只看块内：
+	//   paired(round) = mean(A_first, A_last) - mean(B_first, B_last)   [FPS，与 tools/AbBa.ps1 同口径]
+	// arm A = 注册表当前值（命令行/默认），arm B = 取反。预热帧跑 arm A，之后每块翻转一次。
+	const std::string abbaCvar = diagnosticsOptions.abbaCvar;
+	const bool abbaEnabled = !abbaCvar.empty();
+	const uint32_t abbaBlock = diagnosticsOptions.abbaBlock > 0 ? diagnosticsOptions.abbaBlock : 300u;
+	const uint32_t abbaWarmup = diagnosticsOptions.abbaWarmup;
+	const bool abbaArmA = abbaEnabled ? tiny::cvar::Registry::instance().getBool(abbaCvar) : false;
+	const uint32_t abbaBlocks = (abbaEnabled && frames > static_cast<int>(abbaWarmup))
+		? static_cast<uint32_t>(frames - static_cast<int>(abbaWarmup)) / abbaBlock : 0u;
+	std::vector<std::vector<double>> abbaTimes(abbaBlocks);
+	std::vector<uint32_t> abbaBarrierCalls(abbaBlocks, 0u);
+	std::vector<uint32_t> abbaBarrierEntries(abbaBlocks, 0u);
+	std::vector<uint32_t> abbaDrawCalls(abbaBlocks, 0u);
+	uint32_t abbaAppliedBlock = 0xFFFFFFFFu;
+	auto applyAbbaArm = [this, &abbaCvar](bool value)
+	{
+		std::string abbaError;
+		tiny::cvar::Registry::instance().set(abbaCvar, value ? "true" : "false", abbaError);
+		if (abbaCvar == "r.render.barrierBatch")
+		{
+			if (renderGraph != nullptr)
+				renderGraph->setBarrierBatching(value);
+		}
+		else
+		{
+			// 其余布尔 CVar 的生效点统一在 applyEngineCVars()（含 r.gpuscene.noMergedBuffers ->
+			// scene->getSettings().gpuMergedBuffers）。
+			applyEngineCVars();
+		}
+	};
+	if (abbaEnabled)
+		applyAbbaArm(abbaArmA);
 	for (int i = 0; i < frames; ++i)
 	{
-		// B-03: force a real runtime LOD transition without moving the camera.
+		// 同进程 ABBA：进入新块时翻转 arm（A,B,B,A 周期），块内保持不动。
+		if (abbaEnabled)
+		{
+			const int abbaMeasured = i - static_cast<int>(abbaWarmup);
+			if (abbaMeasured >= 0)
+			{
+				const uint32_t abbaBlk = static_cast<uint32_t>(abbaMeasured) / abbaBlock;
+				if (abbaBlk < abbaBlocks && abbaBlk != abbaAppliedBlock)
+				{
+					const bool armB = ((abbaBlk % 4u) == 1u || (abbaBlk % 4u) == 2u);
+					applyAbbaArm(armB ? !abbaArmA : abbaArmA);
+					abbaAppliedBlock = abbaBlk;
+				}
+			}
+		}
+				// B-03: force a real runtime LOD transition without moving the camera.
 		if (diagnosticsOptions.terrainTest && frames >= 20)
 		{
 			if (i == 3)
@@ -427,9 +477,26 @@ throw std::runtime_error("GpuScene selfTest failed");
 		render(dt);
 		TINY_PROFILE_FRAME_MARK();
 		const auto frameStop = std::chrono::high_resolution_clock::now();
+		const double abbaFrameMs =
+			std::chrono::duration<double, std::milli>(frameStop - frameStart).count();
 		// 自检循环走的是这条独立路径，交互循环里的那次 recordFrameTime 不会执行。
-		tiny::framestats::recordFrameTime(
-			std::chrono::duration<double, std::milli>(frameStop - frameStart).count());
+		tiny::framestats::recordFrameTime(abbaFrameMs);
+		if (abbaEnabled)
+		{
+			const int abbaMeasured = i - static_cast<int>(abbaWarmup);
+			if (abbaMeasured >= 0)
+			{
+				const uint32_t abbaBlk = static_cast<uint32_t>(abbaMeasured) / abbaBlock;
+				if (abbaBlk < abbaBlocks)
+				{
+					abbaTimes[abbaBlk].push_back(abbaFrameMs);
+					const tiny::framestats::FrameCounts counts = tiny::framestats::currentFrame();
+					abbaBarrierCalls[abbaBlk] += counts.barrierCalls;
+					abbaBarrierEntries[abbaBlk] += counts.barrierEntries;
+					abbaDrawCalls[abbaBlk] += scene->getTelemetry().drawCalls;
+				}
+			}
+		}
 	}
 
 	const auto benchmarkEnd = std::chrono::high_resolution_clock::now();
@@ -443,6 +510,80 @@ throw std::runtime_error("GpuScene selfTest failed");
 			<< " | desc binds " << perfTelemetry.descriptorBinds
 			<< " | triangles " << perfTelemetry.triangles
 			<< " | vertices " << perfTelemetry.vertices << std::endl;
+	}
+	// 同进程 ABBA 报告：每块的中位 / 均值 / FPS + 屏障与 draw 计数（先证明两臂真的不同），再给每轮配对差。
+	if (abbaEnabled)
+	{
+		auto formatDouble = [](double value, int precision)
+		{
+			std::ostringstream stream;
+			stream.setf(std::ios::fixed);
+			stream.precision(precision);
+			stream << value;
+			return stream.str();
+		};
+		const uint32_t rounds = abbaBlocks / 4u;
+		std::cout << "[abba] in-process | cvar=" << abbaCvar
+			<< " A=" << (abbaArmA ? "true" : "false") << " B=" << (abbaArmA ? "false" : "true")
+			<< " | warmup=" << abbaWarmup << " block=" << abbaBlock
+			<< " blocks=" << abbaBlocks << " rounds=" << rounds << std::endl;
+		if (abbaBlocks == 0u || rounds == 0u)
+		{
+			std::cout << "[abba] not enough frames for one A,B,B,A round | need warmup + 4 * block = "
+				<< (abbaWarmup + 4u * abbaBlock) << " frames" << std::endl;
+		}
+		else
+		{
+			std::vector<double> blockFps(abbaBlocks, 0.0);
+			for (uint32_t b = 0; b < abbaBlocks; ++b)
+			{
+				if (abbaTimes[b].empty())
+					continue;
+				std::vector<double> sorted = abbaTimes[b];
+				std::sort(sorted.begin(), sorted.end());
+				const double median = sorted[sorted.size() / 2];
+				double sum = 0.0;
+				for (double value : sorted)
+					sum += value;
+				const double mean = sum / static_cast<double>(sorted.size());
+				const double fps = mean > 0.0 ? 1000.0 / mean : 0.0;
+				blockFps[b] = fps;
+				const bool armB = ((b % 4u) == 1u || (b % 4u) == 2u);
+				const double count = static_cast<double>(sorted.size());
+				std::cout << "[abba] r" << (b / 4u + 1u) << " b" << (b % 4u + 1u) << " "
+					<< (armB ? "B" : "A") << " n=" << sorted.size()
+					<< " median=" << formatDouble(median, 3) << "ms"
+					<< " mean=" << formatDouble(mean, 3) << "ms"
+					<< " fps=" << formatDouble(fps, 2)
+					<< " barriers=" << formatDouble(abbaBarrierCalls[b] / count, 1)
+					<< " entries=" << formatDouble(abbaBarrierEntries[b] / count, 1)
+					<< " draws=" << formatDouble(abbaDrawCalls[b] / count, 1) << std::endl;
+			}
+			double sumPct = 0.0;
+			uint32_t positive = 0u;
+			for (uint32_t r = 0; r < rounds; ++r)
+			{
+				const double meanA = 0.5 * (blockFps[r * 4u] + blockFps[r * 4u + 3u]);
+				const double meanB = 0.5 * (blockFps[r * 4u + 1u] + blockFps[r * 4u + 2u]);
+				const double diff = meanA - meanB;
+				const double pct = meanB > 0.0 ? 100.0 * diff / meanB : 0.0;
+				if (diff > 0.0)
+					++positive;
+				sumPct += pct;
+				std::cout << "[abba] r" << (r + 1u) << " paired | A=" << formatDouble(meanA, 2)
+					<< " B=" << formatDouble(meanB, 2) << " | diff=" << formatDouble(diff, 2)
+					<< " fps (" << formatDouble(pct, 2) << "%)" << std::endl;
+			}
+			const double meanPct = sumPct / static_cast<double>(rounds);
+			const uint32_t sameSign = std::max(positive, rounds - positive);
+			std::string verdict = "not separable within noise";
+			if (sameSign == rounds && std::abs(meanPct) >= 0.5)
+			{
+				verdict = std::string(meanPct > 0.0 ? "A" : "B") + " faster by "
+					+ formatDouble(std::abs(meanPct), 2) + "% (all " + std::to_string(rounds) + " rounds agree)";
+			}
+			std::cout << "[abba] paired mean diff=" << formatDouble(meanPct, 3) << "% | " << verdict << std::endl;
+		}
 	}
 
 // P6 分母：GPU 剔除那一臂由 GPU 写命令、CPU 不回读，[SelfTest] telemetry 数不到它，

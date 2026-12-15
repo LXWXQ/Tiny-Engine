@@ -2499,6 +2499,8 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 
 **读数**（trial：`-Minutes 0.5 -ChunkSeconds 15` → 2 块 × 2340 帧）：chunk1 `exit=0 stderr=0 fps=174.165 median=5.38ms p95=5.88ms heap0=1604.7MiB images=150`；chunk2 `exit=0 stderr=0 fps=173.587 median=5.38ms p95=6.38ms heap0=1604.7MiB images=150`；`[soak] PASS`。
 
+**读数（2026-12-15 30 分钟整跑）**：`tools\Soak.ps1 -Minutes 30 -ChunkSeconds 300` → 6 块 × 49,269 帧 = 295,614 帧，每块 `exit=0 stderr=0 fps=176.555/176.775/176.879/176.942/177.222/176.315 median=5.12ms p95=6.12ms heap0=1604.7MiB images=150 errors=0 warnings=0`，`[soak] PASS`（首末块 FPS 漂移 −0.14%，heap0 与 images 零增长）。
+
 **边界**：① 门控变量 `GPU_RUNNER=true` 要在仓库 Settings → Variables 里配；② `--hidden` 仍要桌面会话，Windows runner 必须交互式登录（不能跑成服务）；③ 长跑只验「不崩 / 不漏 / 不掉帧」，不验画面正确性（那是 Screenshot/Golden 的事）。
 
 ## 决策 228：P6-5 ⑤ 可见性缓冲接进 G-Buffer —— meshlet 片元写 R32_UINT 图（2026-12-15）
@@ -2518,3 +2520,36 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **边界**：① 只写图：第二遍材质解析没做，`meshlet_visibility.comp` 那条 compute 探针仍未接运行期；② 三角形号来自 `gl_PrimitiveID - indexBase[cluster] / 3u`，只在「簇的索引在展开表里连续」时成立（`indexBase` 就是按簇顺序写的那份表，决策 111 的全索引单命令臂）；③ 单张图不按帧槽分：与 Hi-Z 同口径，帧槽重叠（`g_singleFrameTargets` 关）时读回的是「最后一个写完的帧」；④ 材料表目前全 0 占位，`unknown clusters` 只验「簇号 < clusterCount」。
 
 **坑**：① 给 set 2 加 binding 必须同时改 `poolSizes[3]` 与 `poolSizeCount`，并且 STORAGE_IMAGE 的 binding 要带 `PARTIALLY_BOUND_BIT`，否则 `bindVisibilityView` 之前（视图为空）`vkUpdateDescriptorSets` 直接用空 imageView 报 VVL；② `writeVisibilityBindings()` 里 `VkDescriptorImageInfo` 必须声明在 `if` 块外 —— 反例：块内局部变量出块后取 `&imageInfo` 悬垂指针，NVIDIA 驱动在更新描述符时 0xC0000005；③ 改完 GLSL 必须走构建（`.spv` 与 `.reflect.h` 都是构建产物），手工拷文件保留 mtime 时不会重编；④ PowerShell 单引号字符串里的 `` `n `` 是字面量，插行后会得到两字符 `` `n `` —— 已犯过一次，改成逐文件 EOL 检测 + 按 EOL 换行，并跑了 `git diff` 逐行查「同一行两条语句」；⑤ 三个 CRLF 文件（`LegacyFlags.cpp`、`CliCatalog.cpp`、`ApplicationDiagnostics.cpp`）插 LF 行会被 `RepoGuards.ps1` 的 mixed-eol 抓。
+
+## 决策 229：同进程 ABBA（`--abba-cvar` / `AbBa.ps1 -InProcess`）—— P1 分不开、P2 关合并缓冲快 ≈1%（2026-12-15）
+
+**背景**：工程项 1 要求「对 P1/P2 两个残留做一次同进程 ABBA 统计，否则后续优化没有可信基线」。决策 226 的跨进程 ABBA 每轮都起新进程，进程启动、驱动缓存、频率爬升都会进入读数：P1（barrier 合并）的 +0.83% 弱信号分不清是收益还是批次噪声，P2（合并缓冲）均值 −0.71% 也分不开。
+
+**做法**：
+- `src/Core/Diagnostics.h`：`Options` 增加 `std::string abbaCvar; uint32_t abbaBlock = 300; uint32_t abbaWarmup = 0;`。
+- `src/Core/CliParser.cpp`：`--abba-cvar <name>` / `--abba-block <frames>` / `--abba-warmup <frames>` 走早退块（else-if 链已顶到 C1061 上限）。
+- `src/Core/CliCatalog.cpp`：帮助表加三行；`docs/50-validation/cli-reference.md` §3 同步。
+- `src/Core/ApplicationDiagnostics.cpp` 的 `--selftest` 循环：给了 `--abba-cvar`（必须是**布尔** CVar）就按 A,B,B,A 块翻转它，每块 `--abba-block` 帧（默认 300）、之前预热 `--abba-warmup` 帧跑 arm A。arm A = 命令行/默认值，arm B = 取反。翻转走 `applyAbbaArm`：`r.render.barrierBatch` 直调 `renderGraph->setBarrierBatching(value)`，其余布尔 CVar 走 `applyEngineCVars()`（含 `r.gpuscene.noMergedBuffers` → `scene->getSettings().gpuMergedBuffers`）。每帧用 `std::chrono::high_resolution_clock` 计时并 `tiny::framestats::recordFrameTime`（自检循环不走交互循环的 recordFrameTime），每块累计 `framestats::currentFrame()` 的 `barrierCalls/barrierEntries` 与 `scene->getTelemetry().drawCalls`。
+- 报告（stdout，口径与 `AbBa.ps1` 一致）：`[abba] in-process | cvar=… A=… B=… | warmup=… block=… blocks=… rounds=…`；每块 `[abba] r<轮> b<块> <A|B> n=… median=…ms mean=…ms fps=… barriers=… entries=… draws=…`（先证明两臂真的不同）；每轮 `[abba] r<轮> paired | A=… B=… | diff=… fps (…%)`；末行 `[abba] paired mean diff=…% | <verdict>`。判据：**所有轮同号且 |均值| ≥ 0.5%** 才给 `A/B faster by x% (all N rounds agree)`，否则 `not separable within noise`；帧数不够一轮打 `[abba] not enough frames for one A,B,B,A round | need warmup + 4 * block = N frames`。
+- `tools/AbBa.ps1`：加 `-InProcess`、`-CVar`（默认 `r.render.barrierBatch`）、`-Block`（默认 300）、`-Warmup`（默认 60）；`-InProcess` 只起一个进程（`--selftest warmup+4*block*rounds` + 上面三个参数），校验 `[Validation] errors=0`、抓 `[abba]` 行进 `abba.txt`。
+
+**读数**（Release；场景 lights-512 = `--voxel-world 1 --light-stress 512 --clustered-lighting --clustered-gpu-build --camera -4.6485233,5.2119632,0.0523994,0.3507974,-17.3302765 --stats-frame --hidden`，全部 exit 0、`[Validation] errors=0 warnings=0`；日志 `build-ninja\abba\inproc-*.log`）：
+- **P1** `--abba-cvar r.render.barrierBatch`（A=true 合并、B=false；两臂 barriers 40.0 vs 59.0、entries 59/59、draws 4）：3 轮 × block 300 → 配对差 +0.39% / +0.96% / −1.98%，均值 −0.211%，符号不一致 → `not separable within noise`；6 轮 × block 300 → +0.41 / −0.68 / +0.09 / −0.18 / −0.09 / −0.22%，均值 −0.113% → `not separable within noise`。**结论：P1 在 lights-512 上分不开**，决策 226 的 +0.83% 不能再当收益引用。
+- **P2** `--abba-cvar r.gpuscene.noMergedBuffers`（A=false 合并、B=true 关合并；draws 4 vs 106 证明两臂真的不同）：3 轮 × block 300 → +0.39 / −0.02 / −2.12%，均值 −0.584% 杂乱 → 分不开；4 轮 × block 150 → −1.38 / −1.00 / −0.80 / −1.48%，均值 −1.163%，四轮同号 → `B faster by 1.16% (all 4 rounds agree)`；6 轮 × block 300 → −0.65 / −0.99 / −1.12 / −1.14 / −0.91 / −10.77%（第 6 轮被外部打断，离群），均值 −2.60%，去掉第 6 轮 ≈ −0.96%，六轮同号 → `B faster by 2.60% (all 6 rounds agree)`。**结论：同进程能分辨出「关合并缓冲」慢/快 ≈1%**（跨进程那条 −0.71% 分不开）。
+- 观察：同一进程 40 s 内 FPS 从 ~98 掉到 ~90（热/负载漂移），比 1% 的效应还大 —— 这正是必须 A,B,B,A 配对、且块不宜太小（150 帧时 3 轮仍分不开）的原因。
+
+**边界**：① 只翻**布尔** CVar（`getBool` / `set(…, "true"|"false")`），数值 CVar 不支持；② 生效点必须已接在 `applyEngineCVars()` 或 `r.render.barrierBatch` 的特判里，否则翻了个寂寞 —— 只能靠输出里的 `draws` / `barriers` 是否真的变了来发现；③ 每块的 median/mean 只覆盖块内帧，块间漂移不能靠 median 消掉，只能靠配对；④ `--abba-warmup` 帧仍跑 arm A，但不计入统计。
+
+**坑**：① `tools/AbBa.ps1` 的 `exit 0` 在 `& script.ps1` 同会话里会退出调用者 —— 冒烟要用 `Start-Process powershell -File` 起子进程；② 本机只有 Windows PowerShell 5.1，没有 `pwsh`。
+
+## 决策 230：RepoGuards Rule 5 —— 架构文档关键断言进机器守卫（2026-12-15）
+
+**背景**：工程项 3（文档漂移治理）要求「把架构文档关键断言纳入 `RepoGuards.ps1` 检索」。`docs/10-architecture/` 的断言以前只有 `docs/README.md` 与 `docs/20-pipeline/shaders.md` 的数字表被查（`RepoGuards.ps1` Rule 4），架构文档靠人工 review → 已经漂了：`docs/10-architecture/README.md` 的决策条数还写 104（实际 79）、`rendergraph.md` 还写「约 1200 行」（实际 1917）。
+
+**做法**（`tools/RepoGuards.ps1`，在 Rule 4 末尾插一段）：
+- 扫 `docs/10-architecture/*.md`（不含 `decisions-archive-1.md`）。
+- ① `(\d+)\s*条关键(设计)?(决策|取舍)` 必须等于 `decisions.md` 的 `## 决策` 标题数；② `决策\s*(\d+)` 的引用号必须在 `1..maxDecision`；③ `RenderGraph[^\r\n]{0,24}约\s*(\d+)\s*行` 必须与 `src/RHI/RenderGraph.cpp` 实际行数相差 ≤ max(50, 10%)；④ 决策编号重复集必须与已知漂移白名单完全一致：`$knownDupes = "186,192,193,194,196,197"`，出现新的重复即 FAIL。
+- 输出 `[guards] arch claims | files=10 maxDecision=230`；失败项计入总 FAIL 与退出码。
+- 同批修掉两条漂移：`docs/10-architecture/README.md` 的决策条数 104 → 79（本次再随决策 229/230 改 81）；`docs/10-architecture/rendergraph.md:13`「`RenderGraph`（约 1200 行）」→「约 1900 行」；`docs/70-status/known-limits.md` 记下既有编号漂移（186/192/193/194/196/197 各重复两次、缺 169/203/210/211/212）。
+
+**边界**：① 只查能正则化的数字与引用号，语义漂移仍靠 review；② 决策编号重复是历史遗留（`decisions.md` 第 1603 行起的批次与前面 192~197 重号），未重编号（会破坏引用），只保证不再增长。

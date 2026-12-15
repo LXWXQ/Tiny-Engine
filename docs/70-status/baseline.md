@@ -996,8 +996,8 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 负测试 | 注入 `TEMPDEBUG` → `FAIL probe residue` + 整体退出码 1；还原后 PASS |
 | 钩子 | `.githooks/{pre-commit,pre-push}`，`-InstallHooks` 设 `core.hooksPath`；`TINY_PRECOMMIT_FULL=1` 升 Full |
 | CI | `.github/workflows/static-gates.yml`（DocCheck + RepoGuards -All）；`gpu-smoke.yml` = 无窗口 GPU 冒烟与长跑（决策 227：`vars.GPU_RUNNER=true` 门控，push/PR 跑 `Soak -Minutes 1 -ChunkSeconds 20`，nightly 跑 30 分钟、`-ChunkSeconds 300`） |
-| 长跑 | `tools/Soak.ps1`：分块独立进程跑 `--selftest N --hidden --stats-frame`，判据 退出码 0 / stderr 0 / validation 0-0 / images ≤ +10% / heap0 ≤ +64 MiB / 末块 FPS ≥ 首块 90%；trial 2 块 × 2340 帧 PASS（heap0 1604.7 MiB 不涨、images 150 不变） |
-| 同批次 A/B | `tools/AbBa.ps1`（每轮 A,B,B,A，配对差抵消批内漂移）：P1 barrier 合并 39 vs 58 calls，三轮同号快 0.83%（中位 92.49 vs 92.26 FPS）；P2 合并缓冲 vs `--no-merged-buffers` 分不开（−1.7% / +0.46% / −0.9%，均值 −0.71%，决策 226） |
+| 长跑 | `tools/Soak.ps1`：分块独立进程跑 `--selftest N --hidden --stats-frame`，判据 退出码 0 / stderr 0 / validation 0-0 / images ≤ +10% / heap0 ≤ +64 MiB / 末块 FPS ≥ 首块 90%；trial 2 块 × 2340 帧 PASS（heap0 1604.7 MiB 不涨、images 150 不变）；**30 分钟整跑**（2026-12-15，`-Minutes 30 -ChunkSeconds 300`）6 块 × 49,269 帧 = 295,614 帧 PASS：首/末块 fps 176.555 / 176.315（漂移 −0.14%）、heap0 1604.7 → 1604.7 MiB、images 150 → 150、每块 exit 0 / stderr 0 / errors 0 warnings 0、median 5.12 ms p95 6.12 ms |
+| 同批次 A/B | `tools/AbBa.ps1`（每轮 A,B,B,A，配对差抵消批内漂移）：P1 barrier 合并 39 vs 58 calls，三轮同号快 0.83%（中位 92.49 vs 92.26 FPS）；P2 合并缓冲 vs `--no-merged-buffers` 分不开（−1.7% / +0.46% / −0.9%，均值 −0.71%，决策 226）。**同进程**（决策 229，`--abba-cvar`）：P1 `r.render.barrierBatch` 6 轮均值 −0.11% 分不开；P2 `r.gpuscene.noMergedBuffers` 4 轮 × 150 帧均值 −1.16% 四轮同号 → 关合并缓冲快 ≈1% |
 | 上线即刻抓到的 | 守卫脚本自身 CR 翻倍、3 个 python 文件混行、`Start-Process -ArgumentList` 空格切参数 |
 
 ### ④ 第三十九步：P8-2 剩余两条 —— 控制台命令源与 ini 持久化（2026-12-04，决策 151）

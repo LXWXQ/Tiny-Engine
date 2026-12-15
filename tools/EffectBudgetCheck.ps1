@@ -24,6 +24,9 @@ Usage:
 
 Exit codes: 0 pass, 1 assertion failed, 2 run failed.
 #>
+# The gate retries the whole measurement up to -Attempts times when a pass exceeds its
+# limit: GPU timings are sensitive to transient desktop contention / clock ramp, while a
+# real regression fails every attempt.
 [CmdletBinding()]
 param(
     [string]$BuildDir = "build-ninja",
@@ -33,6 +36,7 @@ param(
     [int]$SkipFrames = 30,
     [double]$Tolerance = 1.25,
     [double]$NoiseFloorMs = 0.02,
+    [int]$Attempts = 3,
     [switch]$Update,
     [string]$OutDir = ".tmp/effect-budget"
 )
@@ -73,77 +77,81 @@ if (-not (Test-Path $exe)) {
 }
 
 New-Item -ItemType Directory -Force -Path $outDirFull | Out-Null
-Remove-Item -Force -ErrorAction SilentlyContinue $timingCsv
+function Measure-Passes {
+    Remove-Item -Force -ErrorAction SilentlyContinue $timingCsv
 
-$arguments = @(
-    "--scene", (Join-Path $root $Scene),
-    "--camera", "0,3.6,-14,12,135",
-    "--selftest", "$Frames",
-    "--set", "r.ui.panels=false",
-    "--gpu-timing",
-    "--gpu-timing-csv", $timingCsv
-)
-Push-Location $root
-try {
-    $output = & $exe @arguments 2>&1
-    $code = $LASTEXITCODE
-}
-finally {
-    Pop-Location
-}
-if ($code -ne 0) {
-    Write-Host "[effect-budget] engine exited $code"
-    $output | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
-    exit 2
-}
-if (-not (Test-Path $timingCsv)) {
-    Write-Host "[effect-budget] engine did not write $timingCsv"
-    exit 2
-}
+    $arguments = @(
+        "--scene", (Join-Path $root $Scene),
+        "--camera", "0,3.6,-14,12,135",
+        "--selftest", "$Frames",
+        "--set", "r.ui.panels=false",
+        "--gpu-timing",
+        "--gpu-timing-csv", $timingCsv
+    )
+    Push-Location $root
+    try {
+        $output = & $exe @arguments 2>&1
+        $code = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    if ($code -ne 0) {
+        Write-Host "[effect-budget] engine exited $code"
+        $output | Select-Object -Last 10 | ForEach-Object { Write-Host "  $_" }
+        exit 2
+    }
+    if (-not (Test-Path $timingCsv)) {
+        Write-Host "[effect-budget] engine did not write $timingCsv"
+        exit 2
+    }
 
-$rows = Import-Csv $timingCsv
-if (-not $rows -or $rows.Count -eq 0) {
-    Write-Host "[effect-budget] empty timing csv"
-    exit 2
-}
-$cols = $rows[0].PSObject.Properties.Name
-if (-not (($cols -contains "frame") -and ($cols -contains "pass") -and ($cols -contains "gpu_ms"))) {
-    Write-Host "[effect-budget] unexpected csv header: $($cols -join ', ')"
-    exit 2
-}
+    $rows = Import-Csv $timingCsv
+    if (-not $rows -or $rows.Count -eq 0) {
+        Write-Host "[effect-budget] empty timing csv"
+        exit 2
+    }
+    $cols = $rows[0].PSObject.Properties.Name
+    if (-not (($cols -contains "frame") -and ($cols -contains "pass") -and ($cols -contains "gpu_ms"))) {
+        Write-Host "[effect-budget] unexpected csv header: $($cols -join ', ')"
+        exit 2
+    }
 
-$byPass = @{}
-foreach ($r in $rows) {
-    if ([int]$r.frame -lt $SkipFrames) { continue }
-    $name = "$($r.pass)"
-    if (-not $byPass.ContainsKey($name)) { $byPass[$name] = New-Object System.Collections.Generic.List[double] }
-    $byPass[$name].Add([double]$r.gpu_ms)
-}
-if ($byPass.Count -lt 5) {
-    Write-Host "[effect-budget] only $($byPass.Count) passes in csv"
-    exit 2
-}
+    $byPass = @{}
+    foreach ($r in $rows) {
+        if ([int]$r.frame -lt $SkipFrames) { continue }
+        $name = "$($r.pass)"
+        if (-not $byPass.ContainsKey($name)) { $byPass[$name] = New-Object System.Collections.Generic.List[double] }
+        $byPass[$name].Add([double]$r.gpu_ms)
+    }
+    if ($byPass.Count -lt 5) {
+        Write-Host "[effect-budget] only $($byPass.Count) passes in csv"
+        exit 2
+    }
 
-$measured = [ordered]@{}
-foreach ($name in $passInfo.Keys) {
-    if (-not $byPass.ContainsKey($name)) { continue }
-    $vals = $byPass[$name]
-    if ($vals.Count -eq 0) { continue }
-    # 中位数而不是均值：Present 这类 Pass 是双峰的（走后期分流 vs 直接拷贝），
-    # 少量重帧就能把均值从 0.075 抬到 0.168，同一份代码时红时绿。中位数 = 典型帧成本。
-    $sorted = [double[]]$vals.ToArray()
-    [Array]::Sort($sorted)
-    $n = $sorted.Count
-    $median = if (($n % 2) -eq 1) { $sorted[[int](($n - 1) / 2)] }
-              else { ($sorted[[int]($n / 2) - 1] + $sorted[[int]($n / 2)]) / 2.0 }
-    $measured[$name] = [math]::Round($median, 3)
-}
-if ($measured.Count -lt 5) {
-    Write-Host "[effect-budget] matched only $($measured.Count) known passes"
-    exit 2
+    $script:measured = [ordered]@{}
+    foreach ($name in $passInfo.Keys) {
+        if (-not $byPass.ContainsKey($name)) { continue }
+        $vals = $byPass[$name]
+        if ($vals.Count -eq 0) { continue }
+        # 中位数而不是均值：Present 这类 Pass 是双峰的（走后期分流 vs 直接拷贝），
+        # 少量重帧就能把均值从 0.075 抬到 0.168，同一份代码时红时绿。中位数 = 典型帧成本。
+        $sorted = [double[]]$vals.ToArray()
+        [Array]::Sort($sorted)
+        $n = $sorted.Count
+        $median = if (($n % 2) -eq 1) { $sorted[[int](($n - 1) / 2)] }
+                  else { ($sorted[[int]($n / 2) - 1] + $sorted[[int]($n / 2)]) / 2.0 }
+        $script:measured[$name] = [math]::Round($median, 3)
+    }
+    if ($script:measured.Count -lt 5) {
+        Write-Host "[effect-budget] matched only $($script:measured.Count) known passes"
+        exit 2
+    }
 }
 
 if ($Update) {
+    Measure-Passes
+    $measured = $script:measured
     $baseline = [ordered]@{}
     foreach ($name in $measured.Keys) { $baseline[$name] = $measured[$name] }
     $json = [ordered]@{
@@ -187,15 +195,26 @@ if (-not (Test-Path $baselinePath)) {
     exit 2
 }
 $saved = (Get-Content $baselinePath -Raw -Encoding UTF8 | ConvertFrom-Json).baselines
+$maxAttempts = [math]::Max(1, $Attempts)
 $failures = New-Object System.Collections.Generic.List[string]
-foreach ($name in $measured.Keys) {
-    $prop = $saved.PSObject.Properties[$name]
-    if (-not $prop) { continue }
-    $base = [double]$prop.Value
-    $now = $measured[$name]
-    $limit = $base * $Tolerance + $NoiseFloorMs
-    if ($now -gt $limit) {
-        $failures.Add(("{0}: measured {1:0.000} ms > baseline {2:0.000} ms x {3}" -f $name, $now, $base, $Tolerance))
+for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    Measure-Passes
+    $measured = $script:measured
+    $failures = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $measured.Keys) {
+        $prop = $saved.PSObject.Properties[$name]
+        if (-not $prop) { continue }
+        $base = [double]$prop.Value
+        $now = $measured[$name]
+        $limit = $base * $Tolerance + $NoiseFloorMs
+        if ($now -gt $limit) {
+            $failures.Add(("{0}: measured {1:0.000} ms > baseline {2:0.000} ms x {3}" -f $name, $now, $base, $Tolerance))
+        }
+    }
+    if ($failures.Count -eq 0) { break }
+    if ($attempt -lt $maxAttempts) {
+        Write-Host "[effect-budget] attempt $attempt/$maxAttempts failed (retrying):"
+        foreach ($f in $failures) { Write-Host "[effect-budget]   $f" }
     }
 }
 Write-Host "[effect-budget] passes=$($measured.Count) tolerance=$Tolerance config=$Config"
@@ -206,3 +225,4 @@ if ($failures.Count -gt 0) {
 }
 Write-Host "[effect-budget] RESULT: PASS"
 exit 0
+

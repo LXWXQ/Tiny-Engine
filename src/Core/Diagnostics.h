@@ -258,6 +258,13 @@ bool editorMode = false;
 bool windowHidden = false;
 bool windowMinimized = false;
         int  captureFrame = -1;      // RenderDoc in-app 抓帧的帧号（P1-2）
+
+        // 同进程 ABBA（工程项 1）：--selftest 帧循环里按 A,B,B,A 块交替翻转一个布尔 CVar，
+        // 用来量化 P1（r.render.barrierBatch）/ P2（r.gpuscene.noMergedBuffers）这类残留。
+        // 空 = 关；配 --abba-block（每块帧数）与 --abba-warmup（预热帧数）。
+        std::string abbaCvar;
+        uint32_t abbaBlock = 300;
+        uint32_t abbaWarmup = 60;
     };
 
     // 验证层消息落盘路径（空 = 关闭）。启动时调用一次。

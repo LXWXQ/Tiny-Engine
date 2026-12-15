@@ -178,8 +178,9 @@ tools\Validate.ps1 -Only jobtest -NoBuild -BuildDir build-ninja -Config Debug -S
 | 脚本 | 命令 | 判据 |
 |---|---|---|
 | `tools/Soak.ps1` | `-Minutes 30 -ChunkSeconds 300`（每块独立进程跑 `--selftest N --hidden --stats-frame`） | 退出码 0、stderr 0 字节、`[Validation] errors=0 warnings=0`、images 增长 ≤ 10%、heap0 增长 ≤ `-MaxHeapGrowthMiB`（64）、末块 FPS ≥ 首块 `(1 - MaxFpsDriftPct/100)`（90%） |
-| `tools/AbBa.ps1` | `-Scenario lights-512 -Rounds 3 -Frames 500`（每轮 A,B,B,A） | 所有轮同号且 \|均值\| ≥ `-MinEffectPct`（0.5%）才给 `A/B faster by x%`，否则 `not separable within noise` |
+| `tools/AbBa.ps1` | `-Scenario lights-512 -Rounds 3 -Frames 500`（每轮 A,B,B,A，每轮一个新进程） | 所有轮同号且 \|均值\| ≥ `-MinEffectPct`（0.5%）才给 `A/B faster by x%`，否则 `not separable within noise` |
+| `tools/AbBa.ps1 -InProcess` | `-InProcess -CVar r.gpuscene.noMergedBuffers -Rounds 4 -Block 150 -Warmup 60`（同进程，等价 `--selftest warmup+4*block*rounds --abba-cvar … --abba-block … --abba-warmup …`） | 同左判据（末行 `[abba] paired mean diff=…% | …`）；另看块的 `draws`/`barriers` 是否真的不同（没变 = 开关没生效） |
 
 - 两者都不写 `[Validation]` 之外的判据；`Soak.ps1` 报 `<OutDir>\soak.txt`、`AbBa.ps1` 报 `<OutDir>\abba.txt`。
 - CI 侧入口是 `.github/workflows/gpu-smoke.yml`：`vars.GPU_RUNNER == 'true'` 才跑（push/PR 1 分钟冒烟、nightly 30 分钟长跑），没自托管机时整条 workflow 跳过。
-- 已有读数（决策 226/227）：trial 长跑 2 块 × 2340 帧 `heap0 1604.7 MiB / images 150` 不涨；P1 barrier 合并三轮同号快 0.83%，P2 合并缓冲与 `--no-merged-buffers` 分不开（均值 −0.71%）。
+- 已有读数（决策 226/227/229）：trial 长跑 2 块 × 2340 帧 `heap0 1604.7 MiB / images 150` 不涨；跨进程 ABBA：P1 barrier 合并三轮同号快 0.83%，P2 合并缓冲与 `--no-merged-buffers` 分不开（均值 −0.71%）。同进程 ABBA（lights-512，决策 229）：P1 `r.render.barrierBatch` 6 轮均值 −0.11%、符号不一致 → 分不开；P2 `r.gpuscene.noMergedBuffers` 4 轮 × 150 帧均值 −1.16% 四轮同号、6 轮 × 300 帧 −2.60% 六轮同号（第 6 轮离群，去掉 ≈ −0.96%）→ 关合并缓冲快 ≈1%。 **30 分钟整跑**（2026-12-15，`-Minutes 30 -ChunkSeconds 300`）：6 块 × 49,269 帧 PASS，首/末块 fps 176.555 / 176.315、heap0 1604.7 → 1604.7 MiB、images 150 → 150。
