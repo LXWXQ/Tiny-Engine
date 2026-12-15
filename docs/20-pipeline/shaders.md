@@ -23,12 +23,12 @@ updated: 2026-12-15
 | `ssr.frag` | frag | 半分辨率屏幕空间反射：读 HDR + G-Buffer 世界位置，48 步追踪后用命中置信度与平面反射/IBL 混合 |
 | `cloud.frag` | frag | 体积云：读 G-Buffer 世界位置与 64³ 3D 噪声，全屏 raymarch + 4 步太阳自阴影，预乘 alpha 写 HDR |
 | `fog_volume.frag` | frag | 局部体积雾：读 G-Buffer 世界位置截断射线，逐盒 slab 相交，盒内高度衰减/边缘淡出/32³ 噪声/HG 相函数累积散射，预乘 alpha 写 HDR |
-| `sunflare.frag` | frag | 太阳盘 + 镜头光晕：世界空间射线夹角画日盘、两段日冕、5 点深度可见度、沿太阳-中心镜像的柔和圆形散景鬼影（色散）与横向光条，太阳在背后/出画时不产生；纯加色写 `taaOutput` |
+| `sunflare.frag` | frag | 镜头光晕（决策 232 照 UE `PostProcessLensFlares` 的 gather 写法）：读 `hdrScene`，16 抽样黄金角螺旋圆形散景（阈值 = `bloom.threshold`，权重 `(1-t)^2`），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；纯加色写 `taaOutput` |
 | `grid_mrt.vert` / `grid_mrt.frag` | vert/frag | 网格线写 G-Buffer（当前无实体触发） |
 | `skybox_mrt.vert` / `skybox_mrt.frag` | vert/frag | 天空盒写 G-Buffer（写 `outNormal=(0,0,0)`） |
 | `ssao.frag` | frag | SSAO（视图空间遮挡判断）；Normal.w=0 的地形/网格线直接输出 1.0 |
 | `ssao_blur.frag` | frag | SSAO 模糊 |
-| `lighting.vert` / `lighting.frag` | vert/frag | HDR 光照 |
+| `lighting.vert` / `lighting.frag` | vert/frag | HDR 光照；天空分支 = 大气 LUT 单次+多重散射（`r.atmosphere.*`）+ 日盘（`AtmoLightDiskLuminance`，UE `GetLightDiskLuminance`，决策 232）；天空射线由 `inUV` 经 `inverse(projectionView)` 反投影 |
 | `bloom_bright.frag` | frag | 亮部提取 |
 | `bloom_down.frag` | frag | 降采样 |
 | `bloom_up.frag` | frag | 升采样（加法混合） |

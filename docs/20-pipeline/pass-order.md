@@ -46,7 +46,7 @@ ParticlePass      F5：粒子前向透明 billboard；LOAD HDR + 深度，写深
    |
 TAAPass           时域抗锯齿：读 HDR / G-Buffer.Position / 上一帧 history，写 taaOutput + 新 history
    |
-SunFlare          F6-06：太阳盘 + 镜头光晕；LOAD taaOutput，读 G-Buffer.Depth 做 5 点遮挡，纯加色，无深度
+SunFlare          决策 232：镜头光晕散景（UE 式）；LOAD taaOutput 读 hdrScene，DiscMask 收边，纯加色，无深度
    |
 Bloom.Bright      taaOutput -> level0（1/2 分辨率）
 Bloom.Down0/1/2   level0 -> level1 -> level2 -> level3
@@ -92,7 +92,7 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 | PlanarReflection 在 Lighting **之后**、Glass/Water **之前** | 反射必须用本帧 G-Buffer 和 IBL 重新着色；透明 Pass 之前写完，Water 才能把反射色当输入。只有水面启用、平面反射开启且场景有地形/体素块时才注册；镜像相机沿水面对称，用未抖动投影重画半分辨率 960x540 的 G-Buffer，再用第二套 Lighting 着色，开销约为全分辨率的一半 |
 | Water 在 Glass **之后**、Particle **之前** | 水面要混合进已经着色的 HDR；先于 TAA 才能让水边缘参与时域抗锯齿；先于 Bloom 才能让太阳高光参与辉光。深度 `LOAD`、`depthWrite = FALSE`、`compare = LESS_OR_EQUAL`，不透明几何与玻璃都能挡住它；相机中心径向网格跟随相机，铺到约 4km。片元用 `dFdx/dFdy` 足迹过滤大波，并用 binding14 的 1024x1024 无缝法线贴图两层滚动补细节，未解析能量转成粗糙度/高光展宽；距离雾在 Lighting、Water、Glass 内共用 `fogParams`；Water 同时读平面反射（binding12）、SSR（binding13）与水面法线（binding14），按 Fresnel/置信度混合 |
 | Particle 在 Water **之后**、TAA **之前** | 粒子是半透明 billboard，要混在已经着色的 HDR 上；放在 TAA 前让粒子边缘参与时域抗锯齿，放在 Bloom 前让亮粒子参与辉光。深度 `LOAD`、`depthWrite = FALSE`、`compare = LESS_OR_EQUAL`，不透明几何与水面能正确遮挡；粒子之间按相机距离远->近排序，关闭深度写避免互相裁掉。CPU 模拟，每发射器默认 512（属性上限 4096），全局上限 16384。启动时 `ParticlePass` 预加载 `Texture/Particles` 下的 sprite（最多 64 张），为每张分配 bindless 材质槽位；实例带 materialId，set1 只绑一次，空/失效路径回退程序化圆形。粒子不进平面反射/阴影，也不参与 TAA 的运动向量（只有相机运动被补偿），新增贴图需重启 |
-| SunFlare 在 TAA **之后**、Bloom **之前** | 太阳盘和镜头鬼影是屏幕空间后效：放在 TAA 后，快速摇镜时不会把日盘拖进历史（TAA 反投影只适合不透明表面）；放在 Bloom 前，日盘写进 `taaOutput` 的 HDR 高光才能被辉光放大。`LOAD` 已有 HDR、纯加色（`src=ONE`/`dst=ONE`，alpha `ZERO/ONE` 保留 TAA 的世界半径语义），不写深度；5 点采样 G-Buffer 深度判断日盘是否被地形/建筑挡住，鬼影只受整体可见度调制。云不写深度，所以日盘会叠在云上（已知边界）。`scene.sun` 关闭时整个 pass 不注册 |
+| SunFlare 在 TAA **之后**、Bloom **之前** | 镜头光晕是屏幕空间后效（决策 232 起照 UE `PostProcessLensFlares`）：放在 TAA 后，快速摇镜时不会把光斑拖进历史（TAA 反投影只适合不透明表面）；放在 Bloom 前，光晕写进 `taaOutput` 的 HDR 高光才能被辉光放大。`LOAD` 已有 HDR、纯加色（`src=ONE`/`dst=ONE`，alpha `ZERO/ONE` 保留 TAA 的世界半径语义），不写深度；输入只有 `hdrScene` 一张图：亮度超过 Bloom 阈值的像素各撒一个 `KernelSize`（`3% × 宽`）的圆形散景斑（gather 16 抽样黄金角螺旋、权重 `(1-t)^2`、核面积 `π/(4·16)`，无三通道色散、无抖动），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边。日盘不在这个 pass 里 —— 它画在 `Lighting` 的天空分支（`AtmoLightDiskLuminance` = UE `GetLightDiskLuminance`），所以云吃日盘、日盘进 TAA 都是自然的。`scene.sun` 关闭时整个 pass 不注册 |
 | TAA 在 Particle **之后**、SunFlare **之前** | 先把玻璃、水面和粒子混合进 HDR 再做时域解析，透明边缘也能被抗锯齿；Bloom 读到的是已收敛的 HDR，不会把抖动噪声放大成辉光。TAA 用未抖动 VP 把 G-Buffer 世界坐标反投影到上一帧，不需要运动向量（当前只有相机运动）；ImGui 在 Present 内叠加，不参与历史混合 |
 | Bloom 在 tonemap **之前** | ACES 最后一步是 `clamp(0,1)`，高光被压到 1.0 后 Bloom 只能"把白涂白" |
 | 曝光在 Bloom **之后** | 曝光是 tonemap 的输入缩放；若写在光照里，Bloom 阈值会随曝光漂移，拖滑块时辉光乱跳 |
@@ -109,7 +109,7 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 | `--no-taa` | TAA Pass 仍执行，但 `historyWeight = 0`、jitter = 0，着色器直接输出当前帧；窗口/渲染目标 resize 与重新开启时 `historyValid = false`，首帧不吃旧历史 |
 | `--no-water` | Water Pass **完全不注册**，只打印一次 `[Water] disabled`；有地形/体素块时才可能注册。PlanarReflection 与 SSR 也因 `waterEnabled=false` 不注册，全局 Set0 的 binding12/13 回退到环境图 |
 | `--no-ssr` | SSR Pass **完全不注册**，只打印一次 `[SSR] disabled`；Water 仍读 binding13，但内容回退为环境图，日志里 `ssr=0`。没有 SSR 时水面只靠平面反射/IBL |
-| 太阳光晕 | 没有命令行开关；关闭 `scene.sun` 组件或 `engine.json` 的 `sun.enabled` 时 `SunFlarePass` 完全不注册，只打印一次 `[Sun] disabled`。`--sun-demo` 只负责创建/启用演示场景 |
+| 太阳光晕 | `r.sun.flare`（0/1，默认 1）；关闭 `scene.sun` 组件或 `engine.json` 的 `sun.enabled` 时 `SunFlarePass` 完全不注册，只打印一次 `[Sun] disabled`。日盘本身在 `Lighting` 的天空分支，只跟 `scene.sun.enabled` 走（`LightingPass` 在太阳关时把 `atmo[0].w` 写 1.0，不出盘；大气关时照样写 `cos(半顶角)`，日盘在黑背景上照出、透过率取 1.0），所以 `r.sun.flare=0` 不影响日盘。`--sun-demo` 只负责创建/启用演示场景 |
 | 地形植被 | 没有命令行开关；关闭 `scene.vegetation` 组件或 `engine.json` 的 `vegetation.enabled` 时 `VegetationPass` 仍注册，但 `execute` 直接早退，不产生实例/绘制。`--vegetation-demo` 只负责创建/启用演示场景 |
 | 体积云 | 没有命令行开关；关闭 `scene.clouds` 组件或 `engine.json` 的 `clouds.enabled` 时 `CloudPass` 完全不注册，只打印一次 `[Cloud] disabled`。`--cloud-demo` 只负责创建/启用演示场景 |
 | 局部体积雾 | 没有命令行开关；场景里没有可渲染的 `effects.fogVolume` 实体（未添加/全部禁用/密度为 0）时 `FogVolumePass` 完全不注册，只打印一次 `[FogVolume] idle | volumes=0`。`--fog-demo` 只负责创建演示雾盒 |

@@ -197,9 +197,9 @@ git checkout -- Resources/Scenes/main.scene.json config/engine.json
 先看日志里有没有 `[Cloud] demo scene ready`：`--cloud-demo` 会自己设相机（`src/Core/Application.cpp:1412-1442`，`(0,35,80)` / yaw 180），而这段跑在 `--camera` 覆盖（`src/Core/Application.cpp:378-383`）**之后**，所以两个开关同时给时 `--camera` 完全不生效。实测两组机位 `mean|d|=0.007`（等于没改），不带 `--cloud-demo` 时 yaw 0 vs 180 差 31.955。
 - 要固定机位又要有云：`--sun-demo --cloud-demo` 后不要再指望 `--camera`，改用「同一组开关连续跑两次、只翻一个 CVar」的对照法。
 
-### 4.7 神光/日盘「开着但画面没有任何变化」——先确认太阳在画内
+### 4.7 神光「开着但画面没有任何变化」——先确认太阳在画内（日盘另看 `r.atmosphere.enabled`）
 
-`GodRayPass::addToGraph` 有三道早退（`src/Render/GodRayPass.cpp:169-232`）：`r.render.noGodRays` 或 intensity ≤ 0、`inFront < 0.5`（太阳在相机背后）、**`sunUV ∉ [0,1]`（太阳出画）**。太阳出画时连 `[GodRay] first draw | ... sunUV=(..) inFront=1` 这行日志都不打，很容易被误判成「着色器没生效」。用 `--sun-demo` 起一个保证太阳入画的场景再调；`r.godray.intensity` 合法范围 [0,4]，超范围会被顶掉并退出码 2。
+`GodRayPass::addToGraph` 有三道早退（`src/Render/GodRayPass.cpp:169-232`）：`r.render.noGodRays` 或 intensity ≤ 0、`inFront < 0.5`（太阳在相机背后）、**`sunUV ∉ [0,1]`（太阳出画）**。太阳出画时连 `[GodRay] first draw | ... sunUV=(..) inFront=1` 这行日志都不打，很容易被误判成「着色器没生效」。用 `--sun-demo` 起一个保证太阳入画的场景再调；`r.godray.intensity` 合法范围 [0,4]，超范围会被顶掉并退出码 2。日盘（决策 232 起画在 `shaders/lighting.frag` 的天空分支）没有这层早退：它只看 `scene.sun.enabled` 与 `r.atmosphere.enabled=1`（`LightingPass` 把 `cos(sunAngularRadius)` 写进 `atmo[0].w`，太阳关或大气关时写 1.0，不出盘），另外 `r.sun.flare=0` 只关镜头光晕、不关日盘。
 
 
 ### 4.8 「改了代码/着色器但画面完全没变」的三个常见原因
@@ -411,15 +411,16 @@ $frames = @($timing | ForEach-Object { [int]$_.frame } | Sort-Object -Unique)   
 
 **顺带两条**：①`-Only` 只认**完整**用例名，传 `p7`（前缀）会得到 `cases=0` 却仍然 `RESULT: PASS`，别被它骗；②`Golden.ps1` 的用例数组末尾元素**不能带逗号**（`@(..., }, )` 是 PowerShell 语法错），插入新用例时先给前一条补逗号、让新条目收尾。
 
-### 4.21 太阳高度角低时云挡不住太阳（神光/日盘不衰减）
+### 4.21 太阳高度角低时云挡不住太阳（神光不衰减；日盘自决策 232 起不乘云影）
 
 症状：云层明明在相机和太阳之间，`r.godray.intensity` 调得再高，日盘和光柱的亮度与关闭
 `r.cloud.shadow.occlusion` 时逐像素相同。
 
-原因在"覆盖范围"而不是"开关"：`shaders/godray.frag` / `shaders/sunflare.frag` 判断太阳是否被遮，
+原因在"覆盖范围"而不是"开关"：`shaders/godray.frag` 判断太阳是否被遮，
 用的是"相机 → 太阳方向射线与云层中线平面的交点"处的云影覆盖度。交点距离 = 云层中线高度差 ÷ tan(太阳仰角)。
 云层中线在头顶 650 m 时，仰角 12° → 2.7 km、3° → 12 km、1° → 37 km。云影图的覆盖边长由
 `cloudShadowWorldSize`（`src/Core/FrameInfo.h`，默认 8192 m，半边长 4096 m）决定，越界就当成没云。
+（决策 232 起 `shaders/sunflare.frag` 改读 `hdrScene` 撒散景、不再乘云影；日盘画在 `lighting.frag` 的天空分支，也不吃云影 —— 云片是按 alpha 叠在 HDR 上直接盖住日盘的。）
 
 排查顺序：
 

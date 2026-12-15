@@ -5,7 +5,7 @@ type: system
 scope: src/Scene/Scene.h, src/Scene/Scene.cpp, src/Scene/Components.h, src/Scene/ComponentTypes.h, src/Scene/ComponentRegistry.h, src/Scene/SystemScheduler.h, src/Scene/FeatureComponents.h, src/Scene/NativeComponents.h, src/Scene/SceneComponents.h, src/Scene/SceneComponents.cpp, src/Scene/SpatialIndex.h, src/Scene/GLTFLoader.cpp, src/Scene/Model.cpp
 read-when: 修改场景结构、增删组件、注册新组件/系统、改变换传播或剔除逻辑
 size: ~390 行
-updated: 2026-11-13
+updated: 2026-12-15
 ---
 
 # 场景、ECS、Transform 层级与空间索引
@@ -206,7 +206,7 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 
 `scene.vegetation` 也不挂系统：它把 12 个参数同步到 `EngineSettings`，由 `VegetationGenerator` 在地形上确定性放置草/树、`VegetationPass` 在 Geometry 后写 G-Buffer（默认关闭，`enabled=true` 才放置/绘制）；放置去抖与地形/坡度筛选见 [vegetation](vegetation.md)。
 
-`scene.sun` 也不挂系统：它把 8 个参数同步到 `EngineSettings`，由 `SunFlarePass` 在 TAA 后、Bloom 前做全屏后效（默认关闭，`enabled=true` 才注册）。太阳方向与光色不单独存一份，始终跟随 `scene.environment` 的 `lightDirection` / `lightColor`，所以调方向光就是移动太阳；`occlusion` 打开时用 5 点 G-Buffer 深度判断日盘是否被地形/建筑挡住，鬼影则只看太阳整体可见度。
+`scene.sun` 也不挂系统：它把 8 个参数同步到 `EngineSettings`。决策 232 起日盘由 `lighting.frag` 的天空分支画（`r.atmosphere.enabled=0` 时也在黑背景上出盘，只是没有大气透过率；`angularRadius` 是半顶角），镜头光晕由 `SunFlarePass` 在 TAA 后、Bloom 前读 `hdrScene` 做散景（默认关闭，`enabled=true` 才注册；`r.sun.flare=0` 关）。太阳方向与光色不单独存一份，始终跟随 `scene.environment` 的 `lightDirection` / `lightColor`，所以调方向光就是移动太阳；`occlusion` 仍进 `EngineSettings`（云影继续压地表天光 55%），但不再单独调日盘或光晕；`flareGhosts` 自决策 232 起不起作用。
 
 **宿主实体**：`Scene` 构造时 `registry.create()` 一个 `sceneSettingsEntity`，不挂 Transform / Hierarchy / Name。
 Hierarchy、可见实体遍历和普通 `captureDescription()` 都看不到它；`clearEntities()` 只销毁带 Transform 的实体，

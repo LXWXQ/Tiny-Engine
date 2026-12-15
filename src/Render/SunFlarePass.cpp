@@ -1,14 +1,23 @@
 #include "SunFlarePass.h"
 #include "AssetPaths.h"
-#include "Render/CloudPass.h"
 #include "Core/CVar.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 
-static_assert(sizeof(SunFlarePass::PushConstants) == 160,
+static_assert(sizeof(SunFlarePass::PushConstants) == 32,
               "SunFlarePass::PushConstants 必须与 sunflare.frag 的 push_constant 等大");
+
+// UE 默认值（Engine/Private/Scene.cpp:537-540）：LensFlareBokehSize = 3.0，单位是画面宽度的百分比，
+// 换算到像素就是 KernelSize = 3% * width（UE AddLensFlaresPass:  KernelSize = BokehSizePercent * 0.01 * ViewSize.X）。
+// LensFlareThreshold 在 UE 里是曝光后空间的 8.0；本引擎的阈值直接复用场景的 bloomThreshold ——
+// 两边是同一句「什么算亮源」（都是曝光前的 HDR 口径），换成 8.0 会让光晕永远出不来（本引擎日盘封顶 9.6）。
+namespace
+{
+constexpr float kLensFlareBokehPercent = 3.0f;
+}
 
 SunFlarePass::SunFlarePass(Device& device, RenderGraph& graph, RenderResources& resources,
                            VkDescriptorSetLayout globalSetLayout, DescriptorManager* descriptorManager)
@@ -21,8 +30,7 @@ SunFlarePass::~SunFlarePass()
 {
     if (pipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device.getDevice(), pipelineLayout, nullptr);
     if (setLayout != VK_NULL_HANDLE)      vkDestroyDescriptorSetLayout(device.getDevice(), setLayout, nullptr);
-    if (depthSampler != VK_NULL_HANDLE)   vkDestroySampler(device.getDevice(), depthSampler, nullptr);
-    if (cloudShadowSampler != VK_NULL_HANDLE) vkDestroySampler(device.getDevice(), cloudShadowSampler, nullptr);
+    if (sourceSampler != VK_NULL_HANDLE)  vkDestroySampler(device.getDevice(), sourceSampler, nullptr);
 }
 
 void SunFlarePass::init()
@@ -35,78 +43,55 @@ void SunFlarePass::init()
         updateDescriptor(frame);
     }
     createPipeline();
-    std::cout << "[Sun] initialized | ghostLimit=8" << std::endl;
+    std::cout << "[Sun] initialized | lensFlare=UE AddLensFlaresPass bokehPercent="
+              << kLensFlareBokehPercent << std::endl;
 }
 
 void SunFlarePass::createDescriptorLayout()
 {
-    // binding 0 = G-Buffer 深度（山/建筑挡太阳），binding 1 = 云影图（TD-35 云挡太阳）。
-    VkDescriptorSetLayoutBinding bindings[2]{};
-    bindings[0].binding = 0;
-    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    bindings[1].binding = 1;
-    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // 唯一的输入是 resources.hdrScene（亮源）。不再读深度和云影图：
+    // 云、雾、水面都已经合成进 hdrScene，日盘被挡这件事由那张图自己回答。
+    VkDescriptorSetLayoutBinding binding{};
+    binding.binding = 0;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo info{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    info.bindingCount = 2;
-    info.pBindings = bindings;
+    info.bindingCount = 1;
+    info.pBindings = &binding;
     if (vkCreateDescriptorSetLayout(device.getDevice(), &info, nullptr, &setLayout) != VK_SUCCESS)
         throw std::runtime_error("SunFlarePass: 描述符集布局创建失败");
 }
 
 void SunFlarePass::createSampler()
 {
-    // 深度只做“这一点是不是天空”的判定，用最近邻 + clamp 就够；
-    // 线性过滤会把山脊和天空平均出一个假的 0.5，反而让日盘边缘抖。
+    // 散景斑要对源像素做亚像素偏移（黄金角螺旋），最近邻会让 48 个 tap 落到同一texel 上出现台阶。
     VkSamplerCreateInfo info{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-    info.magFilter = VK_FILTER_NEAREST;
-    info.minFilter = VK_FILTER_NEAREST;
+    info.magFilter = VK_FILTER_LINEAR;
+    info.minFilter = VK_FILTER_LINEAR;
     info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.maxAnisotropy = 1.0f;
-    if (vkCreateSampler(device.getDevice(), &info, nullptr, &depthSampler) != VK_SUCCESS)
-        throw std::runtime_error("SunFlarePass: 深度采样器创建失败");
-
-    // 云影图相反：连续覆盖率必须线性过滤，最近邻会让云边在日盘上留下硬台阶。
-    info.magFilter = VK_FILTER_LINEAR;
-    info.minFilter = VK_FILTER_LINEAR;
-    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    if (vkCreateSampler(device.getDevice(), &info, nullptr, &cloudShadowSampler) != VK_SUCCESS)
-        throw std::runtime_error("SunFlarePass: 云影采样器创建失败");
+    if (vkCreateSampler(device.getDevice(), &info, nullptr, &sourceSampler) != VK_SUCCESS)
+        throw std::runtime_error("SunFlarePass: 亮源采样器创建失败");
 }
 
 void SunFlarePass::updateDescriptor(uint32_t frame)
 {
-    VkDescriptorImageInfo depthInfo{ depthSampler, renderGraph.getView(resources.gbDepth[frame]),
-                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorImageInfo cloudInfo{ cloudShadowSampler,
-                                     cloudShadowFallbackView != VK_NULL_HANDLE
-                                         ? cloudShadowFallbackView
-                                         : renderGraph.getView(resources.cloudShadow[frame]),
-                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo sourceInfo{ sourceSampler, renderGraph.getView(resources.hdrScene[frame]),
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-    VkWriteDescriptorSet writes[2]{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = sets[frame];
-    writes[0].dstBinding = 0;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[0].descriptorCount = 1;
-    writes[0].pImageInfo = &depthInfo;
-    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = sets[frame];
-    writes[1].dstBinding = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[1].descriptorCount = 1;
-    writes[1].pImageInfo = &cloudInfo;
-    vkUpdateDescriptorSets(device.getDevice(), 2, writes, 0, nullptr);
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = sets[frame];
+    write.dstBinding = 0;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.descriptorCount = 1;
+    write.pImageInfo = &sourceInfo;
+    vkUpdateDescriptorSets(device.getDevice(), 1, &write, 0, nullptr);
 }
-
 void SunFlarePass::createPipeline()
 {
     VkPushConstantRange range{};
@@ -132,9 +117,8 @@ void SunFlarePass::createPipeline()
     config.depthStencilInfo.depthTestEnable = VK_FALSE;
     config.depthStencilInfo.depthWriteEnable = VK_FALSE;
 
-    // 纯加色：把太阳能量叠到已经完成 TAA 的 HDR 上。alpha 用 ZERO/ONE
-    // 保持不变 —— taaOutput 的 alpha 存世界半径，后面的 Bloom 不读它，
-    // 但保留原语义，避免以后有人把光晕插到 TAA 之前时踩坑。
+    // 纯加色：把镜头光晕叠到已经完成 TAA 的 HDR 上。alpha 用 ZERO/ONE 保持不变 ——
+    // taaOutput 的 alpha 存世界半径，后面的 Bloom 不读它。
     VkPipelineColorBlendAttachmentState& blend = config.colorBlendAttachments[0];
     blend.blendEnable = VK_TRUE;
     blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -156,11 +140,10 @@ void SunFlarePass::resize(VkExtent2D /*extent*/)
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
         updateDescriptor(frame);
 }
-
 void SunFlarePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
-    // G1：同 fog，给 "sun" 一条纯渲染期开关（组件 scene.sun 决定太阳参数）。
-    if (tiny::cvar::Registry::instance().getFloat("r.sun.flare") <= 0.5)
+    // G1：同 fog，给 "sun" 一条纯渲染期开关（场景里的 scene.sun 组件决定太阳参数）。
+    if (tiny::cvar::Registry::instance().getFloat("r.sun.flare") <= 0.5f)
         return;
 
     const EngineSettings& s = frameInfo.settings;
@@ -169,7 +152,7 @@ void SunFlarePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     if (!s.sunEnabled)
     {
         active = false;
-        if (!loggedDisabled && !s.sunEnabled)
+        if (!loggedDisabled)
         {
             loggedDisabled = true;
             std::cout << "[Sun] disabled | settings.sunEnabled=0" << std::endl;
@@ -179,73 +162,31 @@ void SunFlarePass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
     active = true;
 
-    glm::vec3 lightDirection = glm::vec3(s.directionalLightDir);
-    if (glm::length(lightDirection) < 1e-4f)
-        lightDirection = glm::vec3(0.0f, -1.0f, 0.0f);
-    lightDirection = glm::normalize(lightDirection);
-    const glm::vec3 toSun = -lightDirection;
-
-    const glm::vec3 camera = frameInfo.cameraTransform != nullptr
-        ? frameInfo.cameraTransform->getTranslation()
-        : glm::vec3(0.0f);
-    const glm::mat4 viewProjection = frameInfo.projectionMatrix * frameInfo.viewMatrix;
-    const glm::vec4 sunClip = viewProjection * glm::vec4(camera + toSun * 10000.0f, 1.0f);
-
-    float sunU = 0.5f;
-    float sunV = 0.5f;
-    float inFront = 0.0f;
-    if (std::abs(sunClip.w) > 1e-5f && sunClip.w > 0.0f)
-    {
-        const glm::vec2 ndc = glm::vec2(sunClip.x, sunClip.y) / sunClip.w;
-        sunU = ndc.x * 0.5f + 0.5f;
-        sunV = ndc.y * 0.5f + 0.5f;
-        inFront = 1.0f;
-    }
-
-    const float aspect = std::abs(frameInfo.projectionMatrix[0][0]) > 1e-6f
-        ? std::abs(frameInfo.projectionMatrix[1][1] / frameInfo.projectionMatrix[0][0])
-        : 1.7777778f;
+    const VkExtent2D extent = graph.getExtent(resources.hdrScene[frame]);
+    const float kernelSize = std::max(kLensFlareBokehPercent * 0.01f * static_cast<float>(extent.width), 1.0f);
 
     auto& pass = graph.addGraphicsPass("SunFlare");
-    pass.read(resources.gbDepth[frame]);
-    // TD-35：云影真的会画时才声明读（与 Lighting/GodRay 同一条规矩）。
-    const CloudPass::ShadowMapping cloudMapping =
-        CloudPass::ShadowMappingOf(s, frameInfo.viewMatrix);
-    // TD-35: r.cloud.shadow.occlusion only gates whether god rays / sun disk consume
-    // the cloud shadow map. It must not zero the map strength, or terrain cloud shadows
-    // (A27) would die with it.
-    const bool occlusionOn = tiny::cvar::Registry::instance().getBool("r.cloud.shadow.occlusion");
-    const bool cloudOcclusion = occlusionOn && cloudMapping.strength > 1.0e-4f && CloudPass::ShadowActive(s);
-    // TD-35：不画云影时 binding 1 改绑 gbDepth（本 Pass 本来就读它，布局一定是对的）。
-    cloudShadowFallbackView = cloudOcclusion ? VK_NULL_HANDLE : renderGraph.getView(resources.gbDepth[frame]);
-    // 同 GodRayPass：按本帧结果重写一次描述符（prepareFrame 那次写的是云影图）。
+    // 亮源 = hdrScene（LightingPass 之后、TAA 之前那张 HDR 场景图，本 pass 注册在 TAA 之后）。
+    pass.read(resources.hdrScene[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     updateDescriptor(frame);
-    if (cloudOcclusion)
-        pass.read(resources.cloudShadow[frame], VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     pass.writeColor(resources.taaOutput[frame], VK_ATTACHMENT_LOAD_OP_LOAD);
 
     PushConstants push{};
-    push.inverseProjectionView = glm::inverse(viewProjection);
-    push.sunDirectionRadius = glm::vec4(toSun, glm::radians(std::max(s.sunAngularRadius, 0.05f)));
-    push.params0 = glm::vec4(s.sunIntensity, s.sunGlow, s.sunFlareIntensity,
-                             s.sunOcclusion ? 1.0f : 0.0f);
-    push.params1 = glm::vec4(float(s.sunFlareGhosts), aspect, sunU, sunV);
-    push.color = glm::vec4(glm::vec3(s.sunColor), inFront);
-    push.cloudShadowMap = glm::vec4(cloudMapping.center.x, cloudMapping.center.y, cloudMapping.worldSize,
-                                    cloudOcclusion ? cloudMapping.strength : 0.0f);
-    push.cloudShadowLayer = glm::vec4(cloudMapping.layerY, 0.0f, 0.0f, 0.0f);
+    // LensFlareTint 默认白（UE Scene.cpp:539）；这里跟场景太阳色走，光晕和日盘不脱节。
+    push.flareColor = glm::vec4(glm::vec3(s.sunColor), s.sunFlareIntensity);
+    push.params = glm::vec4(kernelSize, s.bloomThreshold, 0.0f, 0.0f);
 
     const VkDescriptorSet globalSet = descriptorManager->getGlobalSet(frame);
     const VkDescriptorSet localSet = sets[frame];
     if (!loggedFirstDraw)
     {
         loggedFirstDraw = true;
-        std::cout << "[Sun] first draw | intensity=" << s.sunIntensity
-                  << " angular=" << s.sunAngularRadius
+        std::cout << "[Sun] first draw | lensFlare=1 bokehPercent=" << kLensFlareBokehPercent
+                  << " kernelSize=" << kernelSize
+                  << " threshold=" << s.bloomThreshold
                   << " flare=" << s.sunFlareIntensity
-                  << " ghosts=" << s.sunFlareGhosts
-                  << " inFront=" << inFront << "\n";
+                  << " angular=" << s.sunAngularRadius << "\n";
     }
 
     pass.execute([this, push, globalSet, localSet](VkCommandBuffer cmd)

@@ -112,7 +112,7 @@ struct DecalGpu { mat4 inverseWorld; vec4 color; vec4 params; };   // params: x=
 layout(set = 1, binding = 3) uniform DecalBlock { vec4 header; DecalGpu decals[8]; } decalBlock;
 
 // A15：大气 LUT（transmittance 64x32 + multiscatter 32x32）。
-// atmo[0] = header：x=开关 y=多重散射强度 z=太阳强度缩放 w=保留
+// atmo[0] = header：x=开关 y=多重散射强度 z=太阳强度缩放 w=cos(太阳角半径)（决策 232，LightingPass 每帧写）
 // atmo[1 .. 1+64*32) = transmittance（rgba，a 恒 1）
 // 之后 32*32 = multiscatter。
 layout(set = 1, binding = 4) readonly buffer AtmosphereLutBlock { vec4 atmo[]; };
@@ -169,12 +169,15 @@ float AtmoRayleighPhase(float cosTheta)
     return 3.0 / (16.0 * 3.14159265) * (1.0 + cosTheta * cosTheta);
 }
 
+// 决策 232：换成 UE 的 Henyey-Greenstein（ParticipatingMediaCommon.ush:91 HenyeyGreensteinPhase）。
+// UE 的调用点 SkyAtmosphere.usf:588 传的是 -dot(WorldDir, SunDir)；这里 cosTheta 取
+// dot(viewDir, sunDir)（朝太阳为正），所以分母是 1 + g^2 - 2*g*cosTheta，前向散射峰值方向与 UE 一致。
+// 旧实现是 Cornette-Shanks，比 HG 多一个 (1+cos^2)/(1+g^2) 因子，太阳附近偏亮。
 float AtmoMiePhase(float cosTheta, float g)
 {
-    const float g2 = g * g;
-    const float denom = pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-4), 1.5);
-    return 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + cosTheta * cosTheta))
-        / (max(1.0 + g2, 1.0e-4) * denom);
+    const float numer = 1.0 - g * g;
+    const float denom = max(1.0 + g * g - 2.0 * g * cosTheta, 1.0e-6);
+    return numer / (4.0 * 3.14159265 * denom * sqrt(denom));
 }
 
 // 单次散射 + 多重散射近似。cameraWorld 是场景坐标系里的机位，
@@ -252,6 +255,42 @@ vec3 AtmosphereSky(vec3 cameraWorld, vec3 viewDir, vec3 sunDir, float sunScale, 
     scattered += AtmoSampleMultiscatter(camHeight01, muSunView) * sunScale * multiscatterScale * 0.05 * msTint;
 
     return max(scattered, vec3(0.0));
+}
+
+// -- 日盘：移植 UE GetLightDiskLuminance（SkyAtmosphereCommon.ush:269-287，调用点 SkyAtmosphere.usf:900-1029）--
+//
+// UE 的算法三行：
+//   SoftEdge = saturate(2 * (ViewDotLight - CosHalfApex) / (1 - CosHalfApex))
+//   return TransmittanceToLight * AtmosphereLightDiscLuminance * SoftEdge
+// 其中 AtmosphereLightDiscLuminance = 外太空照度 / 太阳立体角（SkyAtmosphereRendering.cpp:577-582），
+// 太阳立体角 = 2*PI*(1 - cos(半顶角))；TransmittanceToLight 是 GetAtmosphereTransmittance。
+//
+// 本引擎的换算：这里没有独立的「外太空照度」，太阳的绝对强度就是 r.atmosphere.sunScale（天空散射也乘它），
+// 所以盘亮度取 sunScale / 太阳立体角；再把 UE 的钳位（SkyAtmosphere.usf:377 min(..., 64000)）
+// 按 1 单位 = 6650 cd/m^2 折算到曝光前尺度：64000 / 6650 = 9.6（lake-valley 天空 ~0.4、
+// bloom 阈值 1.1，9.6 正好是「远亮于天空、会触发 bloom」的一档）。
+const float kSunDiskLuminanceCap = 9.6;
+vec3 AtmoLightDiskLuminance(float cosHalfApex, vec3 viewDir, vec3 sunDir, float sunScale, vec3 lightTint, bool atmosphereOn)
+{
+    const float viewDotLight = dot(viewDir, sunDir);
+    if (viewDotLight <= cosHalfApex)
+        return vec3(0.0);
+
+    const float sunSolidAngle = 2.0 * 3.14159265 * max(1.0 - cosHalfApex, 1.0e-6);
+    const float discLuminance = min(sunScale / sunSolidAngle, kSunDiskLuminanceCap);
+
+    // 到太阳的透过率：LUT 以 (高度 0..1, mu -1..1) 索引，低空、沿太阳高度角取。
+    // 太阳越低，盘越偏红、越暗 —— 和 UE 的 GetAtmosphereTransmittance 同一个效果。
+    // 大气关（r.atmosphere.enabled=0）时没有大气可穿，透过率取 1：日盘仍然要画出来，
+    // 否则默认场景（大气默认关）里太阳整个消失 —— 旧实现是 sunflare.frag 自己画盘。
+    const float sunMu = clamp(sunDir.y, -1.0, 1.0);
+    const vec3 transmittance = atmosphereOn ? AtmoSampleTransmittance(0.013, sunMu) : vec3(1.0);
+
+    // 盘边缘的软边（UE 原式）：cosHalfApex 处为 0，到 (1+cosHalfApex)/2 已是 1；
+    // 1080p 下一个像素宽的硬圆会闪。
+    const float softEdge = clamp(2.0 * (viewDotLight - cosHalfApex) / max(1.0 - cosHalfApex, 1.0e-6), 0.0, 1.0);
+
+    return lightTint * transmittance * discLuminance * softEdge;
 }
 
 // 与 distance_field_sky_occlusion.comp / sky_visibility_slice.frag 同一套三线性插值，
@@ -737,17 +776,37 @@ void main() {
     // A15：天空像素 = G-Buffer 没写过的那片（实测 pbr.a == 0，几何是 1.0）。
     // 关键：**必须挂在 atmo 开关上**。默认关时这段一行都不执行，画面才和改动前逐像素一致
     // （只加 `isSkyPix < 0.25` 会让 p9 的 17 个 effect 用例集体飘 1.19，因为有些 pass 只写法线不写 pbr）。
-    if (atmo[0].x > 0.5 && isSkyPix < 0.25)
+    if (isSkyPix < 0.25 && (atmo[0].x > 0.5 || atmo[0].w < 1.0))
     {
         // 背景像素的 albedo 是黑的（G-Buffer 没写过），所以这里不能沿用
         // "保持环境贴图亮度" 的归一化写法——那会恒等于黑。直接给固定曝光。
         const float kAtmoSkyGain = 1.0;   // LUT 存的是未乘 1/scaleHeight 的散射量级（实测 ~0.02）
         const vec3 sunDirA = normalize(-ubo.lightDirection.xyz);
         const vec3 camA = ubo.cameraPos.xyz;
-        const vec3 vdA = normalize(fragPosWorld - camA);
-        const vec3 atmoC = AtmosphereSky(camA, vdA, sunDirA, atmo[0].z, atmo[0].y);
-        outColor = vec4(atmoC * kAtmoSkyGain, 1.0);
-        return;
+        // 天空像素没有几何：位置附件停在清屏值，fragPosWorld 并不在「相机到像素」的射线上，
+        // 拿它减 camA 会让整片天空塌成同一个方向（实测：均匀米黄，太阳盘永远找不到）。
+        // 改用屏幕 UV 经 inverse(projectionView) 反投影出世界射线 —— 与 godray.frag:46-53 同一套写法。
+        const vec2 ndcA = inUV * 2.0 - 1.0;
+        const vec4 farHomA = inverse(ubo.projectionView) * vec4(ndcA, 1.0, 1.0);
+        const vec3 vdA = normalize(farHomA.xyz / farHomA.w - camA);
+        // 决策 232：日盘叠在天空散射上（UE 也是 L += GetLightDiskLuminance）。
+        // atmo[0].w = cos(太阳角半径)：太阳关掉时 LightingPass 写 1.0，cos 域里 viewDotLight 永远 <= 1，
+        // 于是盘一个像素都不出，不需要额外的开关分支。
+        const vec3 sunTint = ubo.lightColor.rgb / max(max(ubo.lightColor.r, ubo.lightColor.g), max(ubo.lightColor.b, 1.0e-4));
+        const bool atmoOn = atmo[0].x > 0.5;
+        const vec3 diskC = AtmoLightDiskLuminance(atmo[0].w, vdA, sunDirA, atmo[0].z, sunTint, atmoOn);
+        if (atmoOn)
+        {
+            const vec3 atmoC = AtmosphereSky(camA, vdA, sunDirA, atmo[0].z, atmo[0].y);
+            outColor = vec4(atmoC * kAtmoSkyGain + diskC, 1.0);
+            return;
+        }
+        // 大气关：天空仍走老路（albedo = 黑），只把日盘加色叠上去；盘外像素落回原路径。
+        if (any(greaterThan(diskC, vec3(1.0e-5))))
+        {
+            outColor = vec4(albedo + diskC, 1.0);
+            return;
+        }
     }
 
     if (length(N) < 0.1)

@@ -1,5 +1,6 @@
 #include "LightingPass.h"
 #include "Render/Atmosphere.h"
+#include <cmath>
 #include <cstring>
 #include <vector>
 #include "Core/DescriptorManager.h"
@@ -412,7 +413,12 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         header[0] = tiny::cvar::Registry::instance().getFloat("r.atmosphere.enabled") > 0.5f ? 1.0f : 0.0f;
         header[1] = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.atmosphere.multiscatter"));
         header[2] = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.atmosphere.sunScale"));
-        header[3] = 0.0f;
+        // 决策 232：w = cos(太阳角半径)。lighting.frag 的日盘（UE GetLightDiskLuminance）拿它做
+        // 「这个像素落在盘里吗」的判据。太阳没开时写 1.0：cos 域里 viewDotLight 永远 <= 1，
+        // 日盘自然一个像素都不出，不用再加第二条开关分支。大气关（header[0] = 0）时**仍写**
+        // cos(半顶角)：天空散射不跑，但日盘要在黑背景上照样出（lighting.frag 里透过率取 1）。
+        const float sunHalfApex = glm::radians(std::max(frameInfo.settings.sunAngularRadius, 0.02f));
+        header[3] = frameInfo.settings.sunEnabled ? std::cos(sunHalfApex) : 1.0f;
         // 这块内存不保证落在 HOST_COHERENT 堆，必须显式 flush，否则 GPU 读到的是全 0
         // （对 coherent 内存是空操作，可以无条件调用）—— 和 ApplicationRender 里 UBO 那条同理。
         VkMappedMemoryRange flushRange{ VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };

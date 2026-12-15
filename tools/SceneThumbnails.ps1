@@ -29,6 +29,24 @@ if (-not (Test-Path $exe)) { throw "engine executable not found: $exe" }
 $sceneDirs = @('tools/scenes/templates', 'tools/scenes/showcase')
 $rows = @()
 
+# Thumbnails must show what SceneDemos.ps1 shows: when tools/templates/scene-demos.csv has a row for the
+# same id, feed that row's extra args to the engine as well. The --camera pair is stripped (the camera
+# comes from the scene's Camera entity, which is what the CSV's --camera repeats).
+$demoArgs = @{}
+$demoCsv = Join-Path $repo 'tools/templates/scene-demos.csv'
+if (Test-Path $demoCsv) {
+    foreach ($row in (Import-Csv $demoCsv -Encoding UTF8)) {
+        $tokens = @()
+        if (-not [string]::IsNullOrWhiteSpace($row.args)) { $tokens = @($row.args.Trim() -split '\s+') }
+        $kept = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt $tokens.Count; $i++) {
+            if ($tokens[$i] -eq '--camera') { $i++; continue }
+            $kept.Add($tokens[$i])
+        }
+        $demoArgs[$row.id] = $kept.ToArray()
+    }
+}
+
 foreach ($id in $Only) {
     # A scene id lives in templates/ (baseline scenes) or showcase/ (showcase scenes).
     $dir = $null
@@ -52,14 +70,15 @@ foreach ($id in $Only) {
     $rel = "$dir/thumbnails/$id.png"
     $png = Join-Path $repo $rel
     if (Test-Path $png) { Remove-Item $png }
-    $args = @('--scene', "$dir/$id.scene.json", '--hidden',
+    $engineArgs = @('--scene', "$dir/$id.scene.json", '--hidden',
               '--selftest', ($Frame + 10).ToString(),
               '--screenshot', $rel, '--screenshot-frame', $Frame.ToString(),
               '--set', 'r.ui.panels=false',
               # TD-36: 模板场景没有 skybox 实体，天空像素的 albedo 恒为 0 → 背景纯黑。
               # 缩略图这里开物理大气（A15），让缩略图有天空；引擎默认值不动。
               '--set', 'r.atmosphere.enabled=1', '--camera', $camera)
-    $proc = Start-Process -FilePath $exe -WorkingDirectory $repo -ArgumentList $args -PassThru -WindowStyle Hidden
+    if ($demoArgs.ContainsKey($id)) { $engineArgs += $demoArgs[$id] }
+    $proc = Start-Process -FilePath $exe -WorkingDirectory $repo -ArgumentList $engineArgs -PassThru -WindowStyle Hidden
     $null = $proc.WaitForExit(120000)
     if (-not $proc.HasExited) { $proc.Kill(); Write-Warning "$id capture timed out" }
 

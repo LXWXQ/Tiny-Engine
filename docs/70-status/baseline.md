@@ -1343,3 +1343,17 @@ TAA 临时打开、静态相机、`--selftest 40 --velocity-probe`：
 | 登记 | `tools/templates/scene-demos.csv` 加 `lake-valley` 行 → `SceneDemos.ps1 -Update` 生成 `docs/50-validation/scene-demos.md`（27 行）；`-Effect lake-valley` → `mean=123.18` PASS |
 | 踩坑 | `--camera` 的 pitch / yaw 是**弧度**（传角度会得到朝下看的糊图，不是渲染回归）；`clouds.coverage 0.58` + 低太阳 → 整片黑云；`flareIntensity 4 / flareGhosts 8` → 大白光斑；`SceneThumbnails.ps1` 必须 `-Config Release`（Debug exe 一跑就 0xC0000005） |
 | 遗留 | 无外部自然资产 → 程序化近似（地形平绿、近景草叶块状）；`scene-demos.csv` 的 `godrays` / `atmosphere` 行与 `SceneDemos.ps1` 默认前缀的 `--camera` 仍写角度（既有 bug，未修） |
+### ④ 第六十七步：太阳与光晕照 UE 重做 + Lake Valley 定稿（2026-12-15，决策 232）
+
+| 项 | 读数 |
+|---|---|
+| 用户请求 | 缩略图里太阳周围「一圈故障感的光晕/扩散」→「按 UE 的实现重新做太阳和光晕」（参考 `docs/RTR4-KB/12-image-space/12.3-镜头光晕和泛光.md`） |
+| 拆法 | 照 UE 5.8.4 三处：日盘 `GetLightDiskLuminance` → `lighting.frag` 天空分支的 `AtmoLightDiskLuminance`（亮度 = `AtmoSampleTransmittance(0.013, sunDir.y)` × `min(sunScale/太阳立体角, 9.6)`，盘边 `softEdge`）；辉光交给 Bloom；镜头光晕重写成 `PostProcessLensFlares` 的散景 gather（读 `hdrScene`、16 抽样、阈值 = `bloomThreshold`、`DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边） |
+| 顺手修的真 bug | `AtmosphereSky()` 原来把 `inUV` 当视角射线（Present 后的显示 UV，Y 已翻、无相机旋转），只有相机朝某个方向才对 —— y1/c3 天空灰米黄的根因；天空分支改用 `inverse(ubo.projectionView)` 反投影世界射线 |
+| 自检 | `--selftest 30 --empty-scene --sun-demo` → `[Sun] initialized \| lensFlare=UE AddLensFlaresPass bokehPercent=3`、`[Sun] first draw \| lensFlare=1 bokehPercent=3 kernelSize=57.6 threshold=1.1 flare=0.9 angular=0.9`、`[RenderGraph] pass bookkeeping selfTest PASS \| executed=26 skipped=0`、`[Validation] errors=0 warnings=0` |
+| 场景重调 | 仰角 14° → **26°**（`lightDirection (-0.2326221646, -0.4383711468, 0.8681694336)`）、`r.atmosphere.sunScale` 20 → **8**；扫 el 18/22/26/30 × sunScale 8/12/16 后选 el26+sc8（天空带 0.69/0.71/0.72 不过曝，日盘带软边光晕落在右上） |
+| 一条命令 | `TinyEngine.exe --scene tools/scenes/showcase/lake-valley.scene.json --camera -40,13.795,52,-0.06109,2.37365 --set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=8 --set r.ui.panels=false --selftest 90 --screenshot out.png --screenshot-frame 80` |
+| 缩略图 | `tools/scenes/showcase/thumbnails/lake-valley.png`（3682840 B，1920x1080，mean RGB 0.451/0.554/0.442，天空带 0.692/0.714/0.723，`sat>=0.985` 2497 px）；`SceneThumbnails.ps1` 现在读 `scene-demos.csv` 该行 args 再拼参数，缩略图与登记命令看到同一张图 |
+| 登记 | `scene-demos.csv` lake-valley 行 `sunScale=20` → `8`、note 改 26 度太阳；`SceneDemos.ps1 -Update` 重生 `docs/50-validation/scene-demos.md`；`-Effect lake-valley` → `mean=122.85` PASS |
+| 边界 | 天空仍是 16 步单次 + 多重散射 LUT 近似（太阳 ≲20° 偏灰）；日盘在 TAA 前（快摇有残影）；散景不做能量归一化；`sun.angularRadius` 是半顶角、`flareGhosts` 已不起作用；云片按 alpha 盖住日盘但不吃云影；`r.atmosphere.enabled=0` 时也在黑背景上出盘（透过率取 1）；不进平面反射/SSR |
+
