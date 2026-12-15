@@ -240,6 +240,11 @@ if (-not $SkipBomDrift) {
 
         $nowBom = ($now.Length -ge 3 -and $now[0] -eq 0xEF -and $now[1] -eq 0xBB -and $now[2] -eq 0xBF)
 
+        # TD#33 回归：只看 UTF-8 BOM 抓不到「整份文件被转成 UTF-16」——
+        # tools/Golden.ps1 原本是 UTF-16 LE，被转成 UTF-8 后 BOM 守卫放行，
+        # 但 PS 5.1 按 ANSI 读中文注释会直接语法错（8 处 ParseError）。
+        $nowUtf16 = ($now.Length -ge 2 -and (($now[0] -eq 0xFF -and $now[1] -eq 0xFE) -or ($now[0] -eq 0xFE -and $now[1] -eq 0xFF)))
+
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
 
         & cmd /c ("git -C ""{0}"" show ""HEAD:{1}"" > ""{2}"" 2>nul" -f $repoRoot, $rel, $temp)
@@ -250,9 +255,17 @@ if (-not $SkipBomDrift) {
 
         $headBom = ($head.Length -ge 3 -and $head[0] -eq 0xEF -and $head[1] -eq 0xBB -and $head[2] -eq 0xBF)
 
+        $headUtf16 = ($head.Length -ge 2 -and (($head[0] -eq 0xFF -and $head[1] -eq 0xFE) -or ($head[0] -eq 0xFE -and $head[1] -eq 0xFF)))
+
         if ($nowBom -ne $headBom) {
 
             $failures.Add(("BOM drift {0} (head={1} now={2})" -f $rel, $headBom, $nowBom))
+
+        }
+
+        if ($nowUtf16 -ne $headUtf16) {
+
+            $failures.Add(("encoding drift {0} (headUtf16={1} nowUtf16={2})" -f $rel, $headUtf16, $nowUtf16))
 
         }
 
