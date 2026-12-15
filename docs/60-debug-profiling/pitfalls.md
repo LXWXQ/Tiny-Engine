@@ -5,7 +5,7 @@ type: debug
 scope: 空（跨代码库）
 read-when: 改任何代码之前；或遇到"看起来不可能"的怪异现象时
 size: ~609 行
-updated: 2026-11-24
+updated: 2026-12-15
 ---
 
 # 已踩过的坑

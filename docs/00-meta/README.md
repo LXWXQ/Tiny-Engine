@@ -5,7 +5,7 @@ type: meta
 scope: docs/00-meta
 read-when: 写文档、找代码对应文档、确定本次该读什么
 size: ~50 行
-updated: 2026-12-01
+updated: 2026-12-15
 ---
 
 # 00-meta 元文档

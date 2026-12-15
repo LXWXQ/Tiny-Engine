@@ -5,7 +5,7 @@ type: roadmap
 scope: 空
 read-when: 想推进 Source 引擎迁移改造、或确认某项改造到底做完了没有
 size: ~131 行
-updated: 2026-11-20
+updated: 2026-12-15
 ---
 
 # Source 迁移改造计划（M1）

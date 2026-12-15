@@ -5,7 +5,7 @@ type: build
 scope: tools/SetupDependencies.ps1, CMakeLists.txt, 3rdParty/
 read-when: 换机器、加依赖、或 CMake 报"缺少第三方依赖文件"
 size: ~120 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 第三方依赖

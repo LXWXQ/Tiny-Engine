@@ -5,7 +5,7 @@ type: architecture
 scope: src/Core/DescriptorManager.*, src/Render/TerrainMaterial.*, src/Terrain/TerrainTextureGenerator.*, src/Render/GeometrySystem.cpp, shaders/mrt.frag, shaders/water.frag
 read-when: 修改材质/地形纹理系统、描述符布局、材质槽位分配或回收；或判断要不要上 push descriptor / descriptor buffer
 size: ~228 行
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # 描述符布局与 bindless 材质

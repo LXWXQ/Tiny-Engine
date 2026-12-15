@@ -5,7 +5,7 @@ type: architecture
 scope: src/Core, src/RHI, src/Render, src/Scene
 read-when: 需要理解"为什么这样设计"或改动会跨多个子系统时
 size: ~70 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 10-architecture 架构层

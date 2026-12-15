@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 对照历史进度、或需要"已知良好基线数字"
 size: ~865 行
-updated: 2026-12-01
+updated: 2026-12-15
 ---
 
 # 里程碑与实测基线

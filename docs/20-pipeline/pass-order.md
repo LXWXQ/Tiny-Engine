@@ -5,7 +5,7 @@ type: pipeline
 scope: src/Core/Application.cpp, src/Render/*.cpp
 read-when: 调整 Pass 顺序、新增 Pass、排查"某张图为什么是黑的"
 size: ~214 行
-updated: 2026-11-26
+updated: 2026-12-15
 ---
 
 # Pass 顺序与原因

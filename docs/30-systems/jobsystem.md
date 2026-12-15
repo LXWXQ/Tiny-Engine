@@ -5,7 +5,7 @@ type: system
 scope: src/Core/JobSystem.h, src/Core/JobSystem.cpp
 read-when: 需要并行 CPU 任务，或要改线程池调度 / 依赖 / 取消
 size: ~140 行
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # CPU 作业系统

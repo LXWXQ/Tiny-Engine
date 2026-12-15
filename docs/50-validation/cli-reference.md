@@ -5,7 +5,7 @@ type: validation
 scope: main.cpp、src/Core/CliCatalog.cpp
 read-when: 加/改命令行参数、写自动化脚本、或不确定某个 flag 的行为
 size: ~250 行
-updated: 2026-12-04
+updated: 2026-12-15
 ---
 
 # 命令行参数全表

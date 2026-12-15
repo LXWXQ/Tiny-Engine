@@ -5,7 +5,7 @@ type: system
 scope: 3D 画面如何从"铺满整窗"变成"ImGui 里的一张图"
 read-when: 改视口尺寸/格式、加多视口、或编辑器里画面拉伸/发暗
 size: ~160 行
-updated: 2026-11-13
+updated: 2026-12-15
 ---
 
 # 离屏视口（TD-31）

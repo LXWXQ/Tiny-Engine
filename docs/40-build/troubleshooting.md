@@ -5,7 +5,7 @@ type: build
 scope: 空（症状 -> 原因 -> 修法）
 read-when: 构建失败、启动失败、或回归莫名失败时
 size: ~164 行
-updated: 2026-12-09
+updated: 2026-12-15
 ---
 
 # 故障排查

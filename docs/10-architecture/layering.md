@@ -5,7 +5,7 @@ type: architecture
 scope: src/Core, src/RHI, src/Render, src/Scene
 read-when: 不确定新代码该放哪一层，或要判断某个改动的影响范围
 size: ~140 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 分层与依赖方向

@@ -5,7 +5,7 @@ type: debug
 scope: tools/
 read-when: 排查性能/画质问题，或要找"该用哪个工具"
 size: ~170 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 工具速查

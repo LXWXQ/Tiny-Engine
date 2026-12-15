@@ -75,6 +75,7 @@ function Get-LogicalId([string]$Relative) {
 
 $allDocs = @(Get-ChildItem -LiteralPath $docsPath -Recurse -Filter "*.md" -File)
 $docInfo = @{}
+$docUpdated = @{}
 
 foreach ($doc in $allDocs) {
     $relative = $doc.FullName.Substring($docsPath.Length + 1).Replace("\", "/")
@@ -107,6 +108,7 @@ foreach ($doc in $allDocs) {
 
     $lineCount = @(Get-Content -LiteralPath $doc.FullName -Encoding UTF8).Count
     $docInfo[$relative] = @{ Path = $doc.FullName; Lines = $lineCount }
+    if ($fm.ContainsKey("updated")) { $docUpdated[$relative] = $fm["updated"] }
 }
 
 # ---- 4) every document is indexed by its parent README -----------------
@@ -180,6 +182,53 @@ if (Test-Path -LiteralPath $rootReadmePath) {
     Test-LinkSet -FilePath $rootReadmePath -DisplayPrefix "README.md"
 }
 
+
+# ---- 6) front-matter 'updated' date drift -------------------------------
+# A doc edited without bumping its front-matter date reads as fresh when it is
+# not. Two anchors: the date must not be in the future, and it must not be older
+# than the file's last commit. A shallow clone cannot see that history, so the
+# commit-date half is skipped there (CI checks out with depth 1 by default).
+
+function Invoke-GitQuiet([string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { return @(& git -C $repoRoot @Arguments 2>&1) } finally { $ErrorActionPreference = $previous }
+}
+
+$gitAvailable = $false
+$shallow = $true
+$probe = @(Invoke-GitQuiet @("rev-parse", "--is-shallow-repository") | Where-Object { $_ -is [string] })
+if ($LASTEXITCODE -eq 0 -and $probe.Count -gt 0) {
+    $gitAvailable = $true
+    $shallow = ($probe[0].Trim() -eq "true")
+}
+
+$today = (Get-Date).Date
+$driftChecked = 0
+$culture = [Globalization.CultureInfo]::InvariantCulture
+
+foreach ($relative in $docUpdated.Keys) {
+    $stamp = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact($docUpdated[$relative], "yyyy-MM-dd", $culture, [Globalization.DateTimeStyles]::None, [ref]$stamp)) { continue }
+    if ($stamp -gt $today) {
+        Add-Problem ("docs/{0} : 'updated' {1} is in the future" -f $relative, $docUpdated[$relative])
+    }
+    if (-not $gitAvailable -or $shallow) { continue }
+    $last = @(Invoke-GitQuiet @("log", "-1", "--format=%cs", "--", ("docs/" + $relative)) | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace($_) })
+    if ($last.Count -eq 0) { continue }
+    $lastDate = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact($last[0].Trim(), "yyyy-MM-dd", $culture, [Globalization.DateTimeStyles]::None, [ref]$lastDate)) { continue }
+    $driftChecked++
+    if ($stamp -lt $lastDate) {
+        Add-Problem ("docs/{0} : 'updated' {1} is older than the last commit {2}" -f $relative, $docUpdated[$relative], $lastDate.ToString("yyyy-MM-dd"))
+    }
+}
+
+if (-not $gitAvailable -or $shallow) {
+    Write-Host "[docs] updated-date drift: skipped (no full git history)"
+} else {
+    Write-Host ("[docs] updated-date drift | files={0}" -f $driftChecked)
+}
 # ---- report ------------------------------------------------------------
 if ($problems.Count -gt 0) {
     Write-Host "[docs] FAIL $($problems.Count) problem(s):" -ForegroundColor Red

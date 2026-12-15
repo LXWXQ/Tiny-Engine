@@ -5,7 +5,7 @@ type: meta
 scope: 空（纯索引）
 read-when: 新会话开始，或接到一个具体任务时
 size: ~127 行
-updated: 2026-12-01
+updated: 2026-12-15
 ---
 
 # 阅读路径

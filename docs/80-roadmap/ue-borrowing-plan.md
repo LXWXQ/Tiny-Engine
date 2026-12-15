@@ -5,7 +5,7 @@ type: roadmap
 scope: 空（跨代码库的改造规划；候选落点覆盖 src/RHI、src/Render、src/Core、src/Scene、shaders、tools）
 read-when: 决定下一项引擎基础改造做什么、判断某个 UE 子系统值不值得引入、或给某个 F 阶段排期之前
 size: ~1080 行
-updated: 2026-12-02
+updated: 2026-12-15
 ---
 
 # UE 借鉴改造总纲

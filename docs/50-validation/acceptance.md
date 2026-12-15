@@ -5,7 +5,7 @@ type: validation
 scope: 空（判据与方法论）
 read-when: 要判断"这次改动算不算通过"，或怀疑回归结论不可信
 size: ~140 行
-updated: 2026-10-31
+updated: 2026-12-15
 ---
 
 # 验收标准与结果可信度

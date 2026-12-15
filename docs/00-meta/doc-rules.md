@@ -5,7 +5,7 @@ type: meta
 scope: 空（纯规则）
 read-when: 新增 / 删除 / 重命名 / 拆分文档，或改变某篇文档的职责范围
 size: ~200 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 文档管理规则
@@ -64,7 +64,9 @@ updated: YYYY-MM-DD
 - `type` 必须在枚举内。
 - `read-when` 不能为空、不能写成"介绍XX"这类描述内容的句子。
 - `updated` 必须是 `YYYY-MM-DD`。
-- `type: reference` 专用于外部参考资料（如 `RTR4-KB/`），不描述本项目实现；其正文仍受链接与父索引校验。
+- `type: reference` 专用于外部参考资料（如 `RTR4-KB/`），不描述本项目实现；其正文仍受链接与父索引校验。
+- updated 不得晚于今天，也不得早于该篇最后一次 git 提交的日期（git log -1 --format=%cs，浅克隆跳过；DocCheck.ps1 规则 6）。
+- 正文里的关键数字（docs/README.md 的源文件数 / 约 N.NN 万行 / RenderGraph.cpp 行数 / shader 数 / 决策条数，docs/20-pipeline/shaders.md 的「清单（N 个文件）」与每个 shader 的表格行）必须与实测一致（RepoGuards.ps1 规则 4）。
 
 ## 4. 体量控制
 

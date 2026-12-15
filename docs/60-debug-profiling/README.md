@@ -5,7 +5,7 @@ type: debug
 scope: src/Core/Diagnostics.*, src/RHI/GpuTimer.*, src/RHI/ScreenshotCapture.*, tools/
 read-when: 加调试能力、排查画面/性能问题、或改代码前想避开已知坑
 size: ~60 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 60-debug-profiling 调试与剖析

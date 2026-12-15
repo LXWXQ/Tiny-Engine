@@ -5,7 +5,7 @@ type: roadmap
 scope: src/Render, src/Scene, src/Editor, shaders, tools/Golden.ps1
 read-when: 要决定下一步往场景里加哪个效果或哪个编辑器工具时
 size: ~400 行
-updated: 2026-12-04
+updated: 2026-12-15
 ---
 
 # 场景效果与编辑器工具补齐计划

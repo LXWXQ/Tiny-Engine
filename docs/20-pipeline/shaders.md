@@ -10,7 +10,7 @@ updated: 2026-12-15
 
 # Shader 清单与编译管线
 
-## 1. 清单（48 个文件）
+## 1. 清单（65 个文件）
 
 | 文件 | 阶段 | 用途 |
 |---|---|---|
@@ -50,6 +50,21 @@ updated: 2026-12-15
 | `terrain_mesh.comp` | comp | B-04：单 chunk 顶点/索引组装；11-float tight Vertex、B-02 transition band、可选裙边 |
 | `cross_queue_probe.comp` / `.frag` | comp/frag | TD-02 跨队列探针 |
 | `editor_overlay.vert` / `.frag` | vert/frag | 编辑器选中框/辅助线叠加 |
+
+| `cluster_build.comp` | comp | TM-13 第二步：把聚簇建簇从 CPU 挪到 GPU |
+| `cloudshadow.frag` | frag | A27 云影投射：把体积云积分成俯视透射率图（1 = 太阳照得到） |
+| `distance_field_bake.comp` | comp | 决策 157（P7-1b）：GPU 侧距离场烘烤（暴力最近三角形 + 奇偶判定取符号） |
+| `distance_field_sky_occlusion.comp` | comp | 决策 160（P7-2）：用距离体积算天空可见度 |
+| `exposure_reduce.comp` | comp | F6-02 自动曝光第一步：全屏 HDR 平均对数亮度统计 |
+| `film_grain.frag` | frag | P8-3 验收特性：胶片颗粒（决策 148） |
+| `godray.frag` | frag | A18 屏幕空间体积光（depth-driven god rays） |
+| `meshlet.vert` / `meshlet.frag` | vert/frag | P6-3 簇几何：`TINY_CLUSTER_STATE` 变体读 `state[]` 逐簇绘制（决策 111/115/117/119/120），按槽位写满 Position/Normal/Albedo/PBR/Velocity 五个附件 |
+| `meshlet_visibility.comp` | comp | P6-5 可见性缓冲：由逐像素 draw record 写 R32_UINT 可见性缓冲（当前是探针，尚无运行期调用点） |
+| `shadow_gpu.vert` | vert | P2 第十四步：阴影的 GPU 批量路径 |
+| `sky_geometry.vert` / `sky_geometry.frag` | vert/frag | D3b 3D 天空盒几何：worldPos 由 push.modelMatrix 决定，只写 G-Buffer，光照交给 LightingPass |
+| `sky_visibility_slice.frag` | frag | 决策 161（P7-2 第二步）：可见度体积的轴对齐切片全屏图 |
+| `ssgi.frag` | frag | A21 屏幕空间间接光：只读 set 0 的 G-Buffer 与 SSAO，无需自带描述符集 |
+| `viewmodel.vert` / `viewmodel.frag` | vert/frag | 第一人称手持模型前向着色（顶点色 + UV + push constant） |
 
 ## 2. 编译管线
 

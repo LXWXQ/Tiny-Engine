@@ -2451,3 +2451,18 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 **边界**：① 金字塔是**上一帧**的（生产在 `Geometry` 之后，消费在下一帧的 `SceneGpuCull`）—— 相机一移动 `usableFor` 的 P*V 逐位比较就拒，`used frames` 会掉下来，这是设计内的门控而不是失效；② 帧可重叠（`g_singleFrameTargets` 关）时整条退化为 `VK_NULL_HANDLE`，剔除只剩视锥 + LOD；③ 生产的键用未抖动 `projectionMatrix × viewMatrix`（决策 139），深度附件来自抖动过的 `renderProjectionMatrix`，亚像素错位靠簇半径与 `kDepthBias = 1e-5` 吸收；④ 现有场景只有茶壶（5 个可见簇且互不遮挡），开/关 `--no-meshlet-hiz` 的可见簇数都是 5 ⇒ **遮挡收益未测**，要 200 万三角形级的遮挡场景才量得出来（这正是决策 109 当年判「零收益」的边界）；⑤ HZB 只服务 meshlet 簇剔除，`scene_cull.comp` 的实例级遮挡仍不接（决策 109 删掉的正是它，且实测否决为 0）。
 
 **坑**：① `--hiz-selftest` / `--visible-id-list-selftest` 都是**自检链**开关，必须配 `--selftest N` 才早退，单跑会进完整窗口循环直到超时；② MSVC 里类成员名 `buffer` 与成员函数 `buffer()` 撞名报 C3867 / C2365 / C2659，改叫 `hzbBuffer`；③ `tools/RepoGuards.ps1` 只扫相对 HEAD 有改动的文件，两条守卫本轮各抓到一次：往 CRLF 的 `src/Core/ApplicationDiagnostics.cpp` 插 LF 行 → `mixed eol`；用无 BOM 编码重写 HEAD 带 BOM 的 `src/Render/GeometrySystem.cpp` → `BOM drift`（补回 `EF BB BF` 后 `[guards] PASS | files=15`）；④ 读文件用 `ReadAllText` 会把 BOM 吃进字符串，再用无 BOM 编码写盘就丢 BOM —— 要么只读不写，要么写后按字节补 BOM，别两头都做。
+
+## 决策 225：文档漂移静态门禁 —— updated 漂移检查 + 文档数字对仓校验（2026-12-15）
+
+**背景**：2026-12-15 复盘发现三篇文档声称的能力已和代码对不上（known-limits.md 说 TAA 只有相机重投影没有运动矢量、endergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃取）。不是写错，而是**改完代码没人回来改文档**：	ools/DocCheck.ps1 只校验 front-matter 的字段存在与格式，updated 想写哪天写哪天，正文里的数字也没人核对。
+
+**做法**：
+- 	ools/DocCheck.ps1 新增规则 6「updated-date drift」：updated 晚于今天 → 失败；早于该篇最后一次提交的日期（git log -1 --format=%cs -- <path>）→ 失败；git rev-parse --is-shallow-repository 为 true 时只留「未来日期」半边（浅克隆不假红）。收尾打印 [docs] updated-date drift | files=311。新增 Invoke-GitQuiet 包一层把 $ErrorActionPreference 临时设 Continue，否则 git 的 CRLF 警告在 Stop 下会终止整个校验。
+- 	ools/RepoGuards.ps1 新增规则 4「doc numbers」：实测 shaders/ 的 .vert/.frag/.comp 数、src/ 的 .h/.cpp 文件数与总行数、src/RHI/RenderGraph.cpp 行数、docs/10-architecture/decisions.md 里 ## 决策 N 条数，再核对 docs/README.md 的「N 个源文件 / 约 N.NN 万行 / N 行的 RenderGraph.cpp / N 个 shader / N 条关键设计决策」与 docs/20-pipeline/shaders.md 的「清单（N 个文件）」；此外每个 shader 源必须在表格里有一行（支持 x.vert / .frag 简写，. 前的空名沿用上一行 stem）。-ListRules 时跳过本规则。
+- 清理存量：36 篇 updated 早于最后提交日期的文档改成当天；docs/20-pipeline/shaders.md 补 17 个缺失 shader（含 meshlet.vert/frag、cloudshadow.frag、exposure_reduce.comp 等）并把标题改成 65 个；docs/README.md 的源文件数/行数/RenderGraph 行数/shader 数/决策条数改成实测值。
+
+**读数**：[docs] updated-date drift | files=311 + [docs] DocCheck PASS | documents=311 lines=38163；[guards] doc numbers | shaders=65 sourceFiles=410 sourceLines=116554 renderGraphLines=1917 decisions=75 + [guards] PASS | files=538。
+
+**边界**：① updated 语义收紧为「最后一次编辑这篇的日期」，任何提交只要动了某篇就得把它的 updated 写成当天；② 数字校验只覆盖上面五类关键数字 + shader 表格覆盖，不是全部正文数字；③ 源文件数/行数每次改代码都会变，同一天的代码提交必须顺手改 docs/README.md。
+
+**坑**：① 把过期的 updated 改成「最后提交日期」会陷入死循环——一提交 last commit 就变成今天、立刻又落后，只能写成当天；② decisions.md 文件末尾没有换行符，追加不能依赖 Add-Content；③ ## 决策 N 只数活文件里的条数，归档到 decisions-archive-1.md 的 150 条不计入，加一条决策就得同时把 docs/README.md 的「75 条」改掉，规则 4 会当场抓到。

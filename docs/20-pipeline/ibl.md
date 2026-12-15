@@ -5,7 +5,7 @@ type: pipeline
 scope: src/Render/IBLBaker.h, src/Render/IBLBaker.cpp, src/RHI/CubemapTexture.cpp, shaders/ibl_*.frag
 read-when: 修改环境光照、cubemap 处理，或调整 IBL 质量
 size: ~130 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # IBL split-sum 烘焙

@@ -5,7 +5,7 @@ type: meta
 scope: src/, shaders/, tools/, CMakeLists.txt, main.cpp
 read-when: 改动任何源文件 / shader / 脚本之前
 size: ~254 行
-updated: 2026-12-01
+updated: 2026-12-15
 ---
 
 # 代码 <-> 文档反查表

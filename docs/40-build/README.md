@@ -5,7 +5,7 @@ type: build
 scope: CMakeLists.txt, cmake/, tools/SetupDependencies.ps1, 3rdParty/
 read-when: 每次构建；或构建失败、换机器、加依赖
 size: ~47 行
-updated: 2026-11-26
+updated: 2026-12-15
 ---
 
 # 40-build 构建与环境

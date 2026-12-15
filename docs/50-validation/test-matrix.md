@@ -5,7 +5,7 @@ type: validation
 scope: tools/Validate.ps1
 read-when: 加/改回归项，或某项失败需要知道它在测什么
 size: ~157 行
-updated: 2026-11-27
+updated: 2026-12-15
 ---
 
 # 回归测试矩阵

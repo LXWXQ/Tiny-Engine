@@ -5,7 +5,7 @@ type: roadmap
 scope: 空
 read-when: 开新主功能之前；或判断"某个需求排在哪一阶段"
 size: ~176 行
-updated: 2026-11-20
+updated: 2026-12-15
 ---
 
 # 主功能路线

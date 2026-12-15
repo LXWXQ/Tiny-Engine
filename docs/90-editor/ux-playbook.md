@@ -5,7 +5,7 @@ type: meta
 scope: 空（纯流程）
 read-when: 让 AI 做界面友好性改造之前，作为任务描述的第一份输入
 size: ~270 行
-updated: 2026-11-03
+updated: 2026-12-15
 ---
 
 # UX 改造的 AI 执行协议

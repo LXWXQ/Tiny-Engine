@@ -5,7 +5,7 @@ type: system
 scope: src/Render/WaterPass.{h,cpp}, src/Render/ReflectionPass.{h,cpp}, shaders/water.vert, shaders/water.frag, Resources/Texture/Water/water_normal.png
 read-when: 改水面外观/波浪/反射、排查水面不出现或被地形裁掉
 size: ~260 行
-updated: 2026-11-06
+updated: 2026-12-15
 ---
 
 # 水面

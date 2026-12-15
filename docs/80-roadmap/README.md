@@ -5,7 +5,7 @@ type: roadmap
 scope: 空
 read-when: 准备开新主功能之前
 size: ~30 行
-updated: 2026-12-04
+updated: 2026-12-15
 ---
 
 # 80-roadmap 后续规划

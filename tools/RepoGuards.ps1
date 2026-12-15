@@ -61,6 +61,7 @@ if ($ListRules) {
     Write-Host "[guards] mixed line endings: a file must not mix CRLF and lone LF"
 
     Write-Host "[guards] BOM drift: a changed file must not add or drop a UTF-8 BOM"
+    Write-Host "[guards] doc numbers: numeric claims in docs/README.md and docs/20-pipeline/shaders.md must match the tree"
 
     Write-Host ("[guards] scanned roots: {0}" -f ($scanRoots -join ", "))
 
@@ -277,6 +278,143 @@ if (-not $SkipBomDrift) {
 
 }
 
+# Rule 4: numeric claims in the architecture docs must match the tree. The docs
+# are the only context a fresh LLM session gets, so a stale count is a lie that
+# propagates into every later estimate (shader count, source size, decision count).
+#
+# Patterns are built with [regex]::Unescape so this file stays ASCII-only: PS 5.1
+# reads a BOM-less .ps1 as ANSI, and a literal CJK regex would never match there.
+
+if (-not $SkipDocNumbers) {
+
+    # CJK code points are spelled out as [char] literals so this file stays ASCII.
+    $cGe = [char]0x4E2A; $cYuan = [char]0x6E90; $cWen = [char]0x6587; $cJian = [char]0x4EF6; $cJianKey = [char]0x952E
+    $cYue = [char]0x7EA6; $cWan = [char]0x4E07; $cHang = [char]0x884C; $cDe = [char]0x7684
+    $cTiao = [char]0x6761; $cGuan = [char]0x5173; $cShe = [char]0x8BBE; $cJi = [char]0x8BA1
+    $cJue = [char]0x51B3; $cCe = [char]0x7B56; $cQing = [char]0x6E05; $cDan = [char]0x5355
+    $cOpen = [char]0xFF08; $cClose = [char]0xFF09
+
+    $patSource = '(\d+)\s*' + $cGe + $cYuan + $cWen + $cJian
+
+    $patWan = $cYue + '\s*([\d\.]+)\s*' + $cWan + $cHang
+
+    $patRenderGraph = '(\d+)\s*' + $cHang + $cDe + '\s*`?RenderGraph\.cpp'
+
+    $patShader = '(\d+)\s*' + $cGe + '\s*shader'
+
+    $patDecisions = '(\d+)\s*' + $cTiao + $cGuan + $cJianKey + $cShe + $cJi + $cJue + $cCe
+
+    $patListHead = $cQing + $cDan + $cOpen + '(\d+)\s*' + $cGe + $cWen + $cJian + $cClose
+
+    $patDecisionHeading = '^## ' + $cJue + $cCe + '\s*\d+'
+
+    $shaderDir = Join-Path $repoRoot "shaders"
+
+    $shaderNames = @(Get-ChildItem -LiteralPath $shaderDir -File |
+
+        Where-Object { $_.Extension -in ".vert", ".frag", ".comp" } |
+
+        ForEach-Object Name | Sort-Object -Unique)
+
+    $shaderCount = $shaderNames.Count
+
+    $sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "src") -Recurse -File |
+
+        Where-Object { $_.Extension -in ".h", ".cpp" })
+
+    $sourceCount = $sourceFiles.Count
+
+    $sourceLines = 0
+
+    foreach ($f in $sourceFiles) { $sourceLines += @(Get-Content -LiteralPath $f.FullName -Encoding UTF8).Count }
+
+    $sourceWan = [Math]::Round($sourceLines / 10000.0, 2)
+
+    $renderGraphLines = @(Get-Content -LiteralPath (Join-Path $repoRoot "src\RHI\RenderGraph.cpp") -Encoding UTF8).Count
+
+    $decisionCount = @(Get-Content -LiteralPath (Join-Path $repoRoot "docs\10-architecture\decisions.md") -Encoding UTF8 |
+
+        Where-Object { $_ -match $patDecisionHeading }).Count
+
+    $readme = [System.IO.File]::ReadAllText((Join-Path $repoRoot "docs\README.md"), [System.Text.Encoding]::UTF8)
+
+    function Add-DocNumberFailure([string]$Where, [string]$Claim, [string]$Actual) {
+
+        $script:failures.Add(("doc number {0}: doc says '{1}', tree says '{2}'" -f $Where, $Claim, $Actual))
+
+    }
+
+    $m = [regex]::Match($readme, $patSource)
+
+    if (-not $m.Success) { Add-DocNumberFailure "docs/README.md" "no source-file count claim" ("sourceFiles=" + $sourceCount) }
+
+    elseif ([int]$m.Groups[1].Value -ne $sourceCount) { Add-DocNumberFailure "docs/README.md" ($m.Groups[1].Value + " source files") ("sourceFiles=" + $sourceCount) }
+
+    $m = [regex]::Match($readme, $patWan)
+
+    if (-not $m.Success) { Add-DocNumberFailure "docs/README.md" "no 'about N wan lines' claim" ("sourceLines=" + $sourceLines) }
+
+    elseif ([Math]::Abs([double]$m.Groups[1].Value - $sourceWan) -gt 0.1) { Add-DocNumberFailure "docs/README.md" ($m.Groups[1].Value + " wan lines") ("sourceLines=" + $sourceLines + " (" + $sourceWan + " wan)") }
+
+    $m = [regex]::Match($readme, $patRenderGraph)
+
+    if (-not $m.Success) { Add-DocNumberFailure "docs/README.md" "no RenderGraph.cpp line-count claim" ("lines=" + $renderGraphLines) }
+
+    elseif ([int]$m.Groups[1].Value -ne $renderGraphLines) { Add-DocNumberFailure "docs/README.md" ($m.Groups[1].Value + " lines of RenderGraph.cpp") ("lines=" + $renderGraphLines) }
+
+    foreach ($m in [regex]::Matches($readme, $patShader)) {
+
+        if ([int]$m.Groups[1].Value -ne $shaderCount) { Add-DocNumberFailure "docs/README.md" ($m.Groups[1].Value + " shaders") ("shaders=" + $shaderCount) }
+
+    }
+
+    $m = [regex]::Match($readme, $patDecisions)
+
+    if (-not $m.Success) { Add-DocNumberFailure "docs/README.md" "no decision-count claim" ("decisions=" + $decisionCount) }
+
+    elseif ([int]$m.Groups[1].Value -ne $decisionCount) { Add-DocNumberFailure "docs/README.md" ($m.Groups[1].Value + " decisions") ("decisions=" + $decisionCount) }
+
+    $shaderDoc = [System.IO.File]::ReadAllText((Join-Path $repoRoot "docs\20-pipeline\shaders.md"), [System.Text.Encoding]::UTF8)
+
+    $m = [regex]::Match($shaderDoc, $patListHead)
+
+    if (-not $m.Success) { Add-DocNumberFailure "docs/20-pipeline/shaders.md" "no list heading count" ("shaders=" + $shaderCount) }
+
+    elseif ([int]$m.Groups[1].Value -ne $shaderCount) { Add-DocNumberFailure "docs/20-pipeline/shaders.md" ($m.Groups[1].Value + " files") ("shaders=" + $shaderCount) }
+
+    # Every shader source must appear in a table row. Shorthand rows such as
+    # `x.vert` / `.frag` carry the stem forward, so a bare `.frag` resolves to the
+    # previous file name and the common two-file row still counts both.
+
+    $listed = @{}
+
+    foreach ($line in ($shaderDoc -split "`n")) {
+
+        $stem = $null
+
+        foreach ($hit in [regex]::Matches($line, '`([\w\-]+)?\.(vert|frag|comp)`')) {
+
+            if ($hit.Groups[1].Success) { $stem = $hit.Groups[1].Value }
+
+            if ($stem) { $listed[$stem + "." + $hit.Groups[2].Value] = $true }
+
+        }
+
+    }
+
+    $missing = @($shaderNames | Where-Object { -not $listed.ContainsKey($_) })
+
+    if ($missing.Count -gt 0) {
+
+        $script:failures.Add(("doc number docs/20-pipeline/shaders.md: {0} shader(s) have no table row: {1}" -f $missing.Count, ($missing -join ", ")))
+
+    }
+
+    Write-Host ("[guards] doc numbers | shaders={0} sourceFiles={1} sourceLines={2} renderGraphLines={3} decisions={4}" -f `
+
+        $shaderCount, $sourceCount, $sourceLines, $renderGraphLines, $decisionCount)
+
+}
 if ($failures.Count -gt 0) {
 
     foreach ($f in $failures) { Write-Host ("[guards] FAIL " + $f) }

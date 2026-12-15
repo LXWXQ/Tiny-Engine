@@ -5,7 +5,7 @@ type: system
 scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert
 read-when: 改草/树的分布、外观、风摆、阴影，或排查植被不出现、长在水下/陡坡上、修改地形后不更新、帧率骤降
 size: ~170 行
-updated: 2026-11-13
+updated: 2026-12-15
 ---
 
 # 地形植被

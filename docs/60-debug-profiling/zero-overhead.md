@@ -5,7 +5,7 @@ type: debug
 scope: CMakeLists.txt 的 TINY_ENABLE_*, src/Core/Profiler.h, src/Core/Diagnostics.h
 read-when: 新增任何调试/剖析能力之前
 size: ~150 行
-updated: 2026-10-30
+updated: 2026-12-15
 ---
 
 # 零开销开关模型

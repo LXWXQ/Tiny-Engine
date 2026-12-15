@@ -5,7 +5,7 @@ type: status
 scope: 空
 size: ~250 行
 read-when: 想知道编辑器做过哪些轮次与每轮的验证基线
-updated: 2026-11-06
+updated: 2026-12-15
 ---
 
 # 编辑器里程碑

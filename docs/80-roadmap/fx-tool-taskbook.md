@@ -5,7 +5,7 @@ type: roadmap
 scope: src/Render, src/Scene, src/Editor, shaders, tools/Golden.ps1
 read-when: 每次开工「下一个效果 / 下一个工具」时先读本文件的任务卡与 DoD
 size: ~701 行
-updated: 2026-12-09
+updated: 2026-12-15
 ---
 
 # 特效与工具任务书（逐项执行）
