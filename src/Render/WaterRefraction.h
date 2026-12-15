@@ -19,9 +19,19 @@ constexpr float kWaterToAirEta = 1.333f;
 // 水 → 空气的出射角按 asin(eta·sinθ) 变大（远离法线）；超过临界角返回 false（全内反射），out 不变。
 bool refractDirection(const glm::vec3& incident, const glm::vec3& surfaceNormalUp, float eta, glm::vec3& out);
 
+// TD#38：从水下往上看的 Snell 窗 / 菲涅耳，与 shaders/water.frag 的 submerged 分支同式。
+// 返回水→空气界面的非偏振反射率：垂直入射 ≈ 0.0204，逼近临界角 → 1；
+// 入射角超过临界角（全内反射）直接返回 1。
+float fresnelBelow(float cosIncident, float eta);
+
+// 从水下看该像素的 alpha = 1 - (1 - R) * transmit：
+// 窗口内是半透明（能透出水上世界），窗口外 R = 1 整片不透明。
+float belowAlpha(float cosIncident, float eta, float transmit);
+
 // 两列方向错相的正弦波面，返回高度（米），grad 输出 xz 梯度。与着色器 WaterWaveHeight 同式。
 float waveHeight(const glm::vec2& xz, float time, float amp, glm::vec2& grad);
 
-// 纯逻辑自检：垂直不偏折 / 30° 入射偏折到 asin(sin30/eta) / 临界角两侧 / 波面倾斜时方位正确。
+// 纯逻辑自检：垂直不偏折 / 30° 入射偏折到 asin(sin30/eta) / 临界角两侧 / 波面倾斜时方位正确 /
+// 水下 Snell 窗反射率与 alpha（垂直≈0.02，临界角→1，窗外=1）。
 bool selfTest(std::string& report);
 }

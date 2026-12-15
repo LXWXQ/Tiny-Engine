@@ -2,7 +2,7 @@
 
 // 水面像素着色：大波解析轮廓 + 水波法线贴图细节 + Fresnel + 环境反射 + 厚度吸收 + 岸边泡沫。
 //
-// 不做折射（需要先把 hdrScene 复制成可采样纹理，RenderGraph 目前没有 image copy），
+// 不做屏幕空间折射（折射位移在 present.frag 的 ApplyUnderwater 里做，决策 217/220），
 // 但水后面不透明几何的世界坐标可以从 G-Buffer 的 inPosition 拿到，用它算
 // 视线穿过水的厚度：薄的地方透出浅色，厚的地方变深，岸边自动出现泡沫带。
 layout(location = 0) in vec3 fragWorldPos;
@@ -139,6 +139,40 @@ void main()
     vec3 N = normalize(vec3(-gradient.x, 1.0, -gradient.y));
     vec3 V = normalize(ubo.cameraPos.xyz - fragWorldPos);
 
+    const vec3 shallowColor = vec3(0.050, 0.160, 0.167);
+    const vec3 deepColor = vec3(0.016, 0.058, 0.075);
+    const vec3 L = normalize(-ubo.lightDirection.xyz);
+
+    // TD#38（决策 220）：从水下往上看。水→空（eta = 1.333）时只有 48.6° 半角的
+    // Snell 窗内能透出水上世界；窗外是全内反射，水面变成一面深色镜子。
+    // 窗内像素半透明 -> 上一层已经画好的水上几何透出来，present.frag 的
+    // ApplyUnderwater 再对这片像素做折射位移。
+    if (ubo.cameraPos.y < push.params.y - 0.02)
+    {
+        const float eta = 1.333;
+        const vec3 D = -V;                                 // 相机 → 水面点
+        const vec3 nUp = normalize(vec3(-gradient.x, 1.0, -gradient.y));
+        const float cosI = clamp(dot(D, nUp), 0.0, 1.0);
+        const float sinT = eta * sqrt(max(0.0, 1.0 - cosI * cosI));
+        float reflectBelow = 1.0;                          // sinT >= 1 → 全内反射
+        if (sinT < 1.0)
+        {
+            const float cosT = sqrt(1.0 - sinT * sinT);
+            const float rs = (eta * cosI - cosT) / (eta * cosI + cosT);
+            const float rp = (cosI - eta * cosT) / (cosI + eta * cosT);
+            reflectBelow = 0.5 * (rs * rs + rp * rp);
+        }
+        const float path = length(fragWorldPos - ubo.cameraPos.xyz);
+        const float transmit = exp(-path * 0.055);         // 水体吸收：越深越不透
+        const vec3 haze = mix(shallowColor, deepColor, clamp(path / 14.0, 0.0, 1.0))
+                        * (0.78 + 0.22 * max(L.y, 0.0));
+        // 窗外（R = 1）没有水上世界可透，留深色镜面；窗内 alpha = 1 - (1-R)*transmit。
+        const vec3 glass = reflectBelow > 0.999 ? deepColor * 0.45 : haze;
+        const float alpha = clamp(1.0 - (1.0 - reflectBelow) * transmit, 0.0, 0.985);
+        outColor = vec4(glass, alpha);
+        return;
+    }
+
     // 双面：从水下往上看时法线翻转，避免整片水面变成黑色。
     float NdotV = dot(N, V);
     if (NdotV < 0.0)
@@ -206,11 +240,8 @@ void main()
     const float thickness = max(sceneDistance - waterDistance, 0.0);
     const float depthFactor = 1.0 - exp(-thickness * 0.22);
 
-    const vec3 shallowColor = vec3(0.050, 0.160, 0.167);
-    const vec3 deepColor = vec3(0.016, 0.058, 0.075);
     vec3 body = mix(shallowColor, deepColor, depthFactor);
 
-    const vec3 L = normalize(-ubo.lightDirection.xyz);
     const vec3 radiance = ubo.lightColor.rgb * ubo.lightColor.w;
     const float sunDiffuse = max(dot(N, L), 0.0);
     body *= 0.55 + 0.45 * sunDiffuse;

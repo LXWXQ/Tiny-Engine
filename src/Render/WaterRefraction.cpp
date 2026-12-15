@@ -32,6 +32,25 @@ bool refractDirection(const glm::vec3& incident, const glm::vec3& surfaceNormalU
     return true;
 }
 
+float fresnelBelow(float cosIncident, float eta)
+{
+    // 与 water.frag 的 submerged 分支同一套式子（水 → 空气，n1 = eta, n2 = 1）。
+    const float cosI = glm::clamp(cosIncident, 0.0f, 1.0f);
+    const float sinT = eta * std::sqrt(std::max(0.0f, 1.0f - cosI * cosI));
+    if (sinT >= 1.0f)
+        return 1.0f; // 全内反射：水面是镜子
+    const float cosT = std::sqrt(1.0f - sinT * sinT);
+    const float rs = (eta * cosI - cosT) / (eta * cosI + cosT);
+    const float rp = (cosI - eta * cosT) / (cosI + eta * cosT);
+    return 0.5f * (rs * rs + rp * rp);
+}
+
+float belowAlpha(float cosIncident, float eta, float transmit)
+{
+    const float reflect = fresnelBelow(cosIncident, eta);
+    return glm::clamp(1.0f - (1.0f - reflect) * glm::clamp(transmit, 0.0f, 1.0f), 0.0f, 0.985f);
+}
+
 float waveHeight(const glm::vec2& xz, float time, float amp, glm::vec2& grad)
 {
     const glm::vec2 k1(0.63f, 0.47f);
@@ -117,6 +136,25 @@ bool selfTest(std::string& report)
         const bool passed = std::abs(dx - grad.x) < 2e-2f && std::abs(dz - grad.y) < 2e-2f;
         out << " gradient=" << (passed ? "ok" : "FAIL") << "(analytic " << grad.x << "," << grad.y
             << " fd " << dx << "," << dz << ")";
+        ok = ok && passed;
+    }
+
+    // 6) TD#38：水下 Snell 窗的反射率 / alpha。垂直入射 R = ((1.333-1)/(1.333+1))^2 ≈ 0.0204，
+    //    临界角附近逼近 1，窗外（全内反射）恒为 1；alpha 跟着 R 走（窗口内透，窗外挡）。
+    {
+        const float r0 = fresnelBelow(1.0f, kWaterToAirEta);
+        const float critical = radiansToDegrees(std::asin(1.0f / kWaterToAirEta));
+        const float nearCriticalCos = std::cos(degreesToRadians(critical - 0.2f));
+        const float outsideCos = std::cos(degreesToRadians(critical + 1.0f));
+        const float rNear = fresnelBelow(nearCriticalCos, kWaterToAirEta);
+        const float rOut = fresnelBelow(outsideCos, kWaterToAirEta);
+        const float a0 = belowAlpha(1.0f, kWaterToAirEta, 1.0f);
+        const float aOut = belowAlpha(outsideCos, kWaterToAirEta, 1.0f);
+        const float aFade = belowAlpha(1.0f, kWaterToAirEta, 0.2f);
+        const bool passed = std::abs(r0 - 0.0204f) < 2e-3f && rNear > 0.5f && rOut == 1.0f &&
+                            a0 < 0.05f && aOut > 0.98f && aFade > a0;
+        out << " snell=" << (passed ? "ok" : "FAIL") << "(R0 " << r0 << ", Rnear " << rNear
+            << ", Rout " << rOut << ", a0 " << a0 << ", aOut " << aOut << ")";
         ok = ok && passed;
     }
 

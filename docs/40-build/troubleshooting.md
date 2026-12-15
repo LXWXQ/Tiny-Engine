@@ -461,3 +461,14 @@ Stats 面板显示 `objects 2 | draws 0 | triangles 0`，但引擎侧 `--selftes
 **判据**：线框档截图与同参数 `--set r.cloud.enabled=0` 的图差异应该是噪声级（实测 `mean=0.0227 over8=0.007%`）；与旧金标的差异则应该集中在云区域（实测 `mean|d|=10.5818 over8=10.829%`）。
 
 **附带坑**：把 meshlet 管线创建从 `init()` 摘出时，`PackedVertex` 如果还在函数体内定义会报 `C2065`；头文件引 CVar 必须写 `#include "Core/CVar.h"`（`"CVar.h"` 报 `C1083`）。
+
+### 4.23 水下「折射开着但画面不动」，以及 `Golden.ps1` 在 PowerShell 5.1 下的编码地雷
+
+**现象一**：`r.water.refract=1` 与 `0` 的截图逐像素相同（`mean=0.0000 max=0`），即使相机在水面下、抬头看天。
+**原因**：折射分支要求 `P.y > waterLevel`，而 `worldPosTex` 在天空/透明物体像素上是 0（`P` = 世界原点、`rd.y < 0`）。**先量后改**：在 present 里临时把输出覆盖成 `vec3(P.y > level, P.y/200, dot(P,P) < 1e-8)`，实测整幅 2073600 像素恒为 `[0,0,255]`（= P 为 0），才确定要修的是「给天空像素补远处 worldPos」而不是 Snell 算术。
+**修法**：`ApplyUnderwater` 里对 `dot(P, P) < 1e-8` 用 `inverse(ubo.projectionView)` 还原视线、取 `ndc z = 1` 的远点乘 10000（决策 220）。
+
+**现象二**：改完 `tools/Golden.ps1` 后 `-ListCases` 报 `Missing closing ')' in subexpression` / `Missing closing '}'`，错误行号指向 `$cases = @{ ... }` 之后（158 行以后），和改的那两行八竿子打不着。
+**原因**：本机是 Windows PowerShell 5.1（没有 pwsh）。它读**无 BOM 的 UTF-8** 脚本时按 ANSI（GBK）解码，中文注释末尾的字节会把换行吞掉、把下一行并进注释，于是括号配平崩掉 —— 这个文件在 HEAD 上就有 8 个解析错误（`[System.Management.Automation.Language.Parser]::ParseFile` 可查），只是夹在中文注释里的语法字符没被吃掉时才侥幸能跑。
+**修法**：`tools/RepoGuards.ps1` 的 BOM drift 规则**禁止**对已跟踪文件增删 BOM（`[guards] FAIL BOM drift tools/Golden.ps1 (head=False now=True)`，会直接拦下提交），所以**不能**提交 BOM；本机（PowerShell 5.1 + GBK 代码页）要跑金标时，复制一份带 UTF-8 BOM 的临时副本（放 `tools\` 下让 `$PSScriptRoot` 指向同一 repoRoot）、跑完删掉，或者换 pwsh 7 / 把系统代码页切到 UTF-8。**不要**改成 UTF-16LE —— git 会把它当二进制（diff 显示 `Bin`、体积翻倍）。
+**附带**：`-Only` 是**精确名字列表**（逗号分隔，不支持通配）；`-Update` / `-Diff` 都要带 `-BuildDir build-ninja -Config Release`，因为缺省 `-BuildDir build` 那套 exe 不存在。

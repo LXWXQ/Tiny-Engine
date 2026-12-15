@@ -263,8 +263,21 @@ vec3 ApplyUnderwater(vec3 color, vec2 uv)
     vec4 worldSample = texture(worldPosTex, uv);
     vec3 P = worldSample.xyz;
 
+    // TD#38：天空/无 G-Buffer 覆盖的像素写 0，这里按视线方向补一个远点。
+    // 否则 P 落在世界原点、rd.y < 0，水下从下往上看永远进不了折射分支。
+    if (dot(P, P) < 1e-8)
+    {
+        vec2 ndc = uv * 2.0 - 1.0;
+        vec4 farPoint = inverse(ubo.projectionView) * vec4(ndc, 1.0, 1.0);
+        P = ubo.cameraPos.xyz + normalize(farPoint.xyz / farPoint.w - ubo.cameraPos.xyz) * 10000.0;
+    }
+
     vec3 camPos = ubo.cameraPos.xyz;
     float depthBelow = clamp(pc.waterLevel - P.y, 0.0, 20.0);
+    // TD#38（决策 220）：从水下透过水面看水上像素时，光在水里走的是「相机→水面」
+    // 这一段，用相机深度而不是像素深度；否则水上世界完全不吃水体吸收。
+    if (camPos.y < pc.waterLevel && P.y > pc.waterLevel)
+        depthBelow = clamp(pc.waterLevel - camPos.y, 0.0, 20.0);
 
     // lensParams1 = (脏镜头噪声尺度, r.water.refract, r.water.waveHeight, 保留)。
     // Push 已满 128 B，所以这两个参数跟镜头参数一起走 32 B 的 UBO。

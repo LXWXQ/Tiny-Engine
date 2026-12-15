@@ -101,7 +101,9 @@ $cases = [ordered]@{
         @{ Name = "p9-view-wireframe"; Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=1", "--set", "r.render.wireframeView=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p9-view-depth";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=2"); MaxMean = 1.0; MaxOver8 = 0.5 },
         @{ Name = "p9-view-normals";   Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=3"); MaxMean = 1.0; MaxOver8 = 0.5 },
-        @{ Name = "p9-view-unlit";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=4", "--set", "r.render.unlit=true"); MaxMean = 1.0; MaxOver8 = 0.5 }
+        @{ Name = "p9-view-unlit";     Scene = "tools\scenes\showcase\showcase.scene.json"; Camera = "0,3.6,-14,0,0"; Extra = @("--set", "r.render.noWater=true", "--set", "r.debug.view=4", "--set", "r.render.unlit=true"); MaxMean = 1.0; MaxOver8 = 0.5 },
+        @{ Name = "p9-underwater-snell-on";  Scene = "tools\scenes\probe\td38-underwater.scene.json"; Camera = "0,0.3,-4,-1.2,3.14159"; Extra = @("--set", "r.atmosphere.enabled=1", "--set", "r.water.refract=1"); MaxMean = 1.0; MaxOver8 = 0.5 }, # TD#38: underwater Snell window -- r.water.refract on
+        @{ Name = "p9-underwater-snell-off"; Scene = "tools\scenes\probe\td38-underwater.scene.json"; Camera = "0,0.3,-4,-1.2,3.14159"; Extra = @("--set", "r.atmosphere.enabled=1", "--set", "r.water.refract=0"); MaxMean = 1.0; MaxOver8 = 0.5 }  # TD#38: underwater Snell window -- off (difference vs on is the refraction itself)
     )
 }
 

@@ -2357,3 +2357,21 @@ ImGui 帧率 —— 「关掉统计」的原语义不动，但只要有数就只
 **坑**：`PackedVertex` 原本定义在 `init()` 内部作用域，摘 `buildPipelines` 时没提到文件作用域 → `error C2065: “PackedVertex”: 未声明的标识符`；头文件必须写 `#include "Core/CVar.h"`（写 `"CVar.h"` 报 `C1083`）。
 
 **边界**：线框档下粒子仍依各自顶点着色器走（本就没有实体面片）；除 `r.render.wireframeView` 外没有其他「只重建部分管线」的入口，面板的「重建管线」按钮走的是同一条 `recreatePipelines()`。
+
+## 决策 220：水下能看见水上世界了 —— Snell 窗 + 天空像素的远处 worldPos（tech-debt #38 结案）
+
+**背景**：决策 217 把折射算术搬进 `present.frag` / `present_no_bloom.frag`，但三条判据里的 `P.y > waterLevel` 几乎从不成立（实测整幅 2073600 像素 `worldPosTex` 恒为 0）：水面 pass 从下方是不透明深色（`thickness = sceneDistance - waterDistance` 巨厚 → alpha≈1），天空像素的 `worldPosTex` 是 0，于是 `r.water.refract` on/off 逐像素相同。
+
+**做法**：
+1) `shaders/water.frag` 在 `vec3 V = normalize(...)` 之后加水下分支 `if (ubo.cameraPos.y < push.params.y - 0.02)`：eta=1.333，`cosI = clamp(dot(-V, nUp), 0, 1)`，`sinT = eta * sqrt(1 - cosI*cosI)`，Schlick 反射率 R（`sinT >= 1` 时 `reflectBelow = 1` 全内反射），`path = length(fragWorldPos - cameraPos)`、`transmit = exp(-path * 0.055)`、`alpha = clamp(1.0 - (1.0 - reflectBelow) * transmit, 0.0, 0.985)`：Snell 窗内（48.6 度半角内）近透明，窗外按深水色挡；提前 `outColor` 并 `return`。
+2) `shaders/present.frag` 与 `shaders/present_no_bloom.frag` 的 `ApplyUnderwater`：`if (dot(P, P) < 1e-8)` 时用 `inverse(ubo.projectionView)` 把屏幕 uv 还原成视线（`ndc z = 1` 取远点），`P = camPos + normalize(farPoint.xyz / farPoint.w - camPos) * 10000.0`（与 `shaders/skybox_mrt.frag:79` 同一个 10 km 口径）；透过水面看水上像素时 `depthBelow` 改按相机深度 `clamp(pc.waterLevel - camPos.y, 0.0, 20.0)`。
+3) `src/Render/WaterRefraction.{h,cpp}` 新增 CPU 镜像 `fresnelBelow` / `belowAlpha`，`--water-refract-selftest` 增加第 6 条 `snell=` 守 Snell 窗与 alpha。
+
+**读数**（Debug 截图 + Release 金标，探针 `tools/scenes/probe/td38-underwater.scene.json`，相机 `0,0.3,-4,-1.2,3.14159`（抬头上看 69 度），`r.atmosphere.enabled=1`）：`r.water.refract` on/off → `mean_abs=9.2222`、over8 `33.516%`、`max=196`、1160937 像素变化（60.4%）；决策 217 时同一对是 `0.0000` / `max=0`。新增金标 `p9-underwater-snell-on` / `p9-underwater-snell-off`（总数 80 → 82），各跑两次 PASS（`mean_diff=0 diff_px=0`）。自检 `--water-refract-selftest` → `selfTest PASS ... snell=ok(R0 0.0203732, Rnear 0.615215, Rout 1, a0 0.0203732, aOut 0.985)`。
+
+**坑**：
+1) `worldPosTex` 为 0 时 `P` 落在世界原点、`rd.y < 0`，`rd.y > 1e-4` 永远不成立 —— 先用调试输出把「整屏 P=0」钉死，再改着色器；
+2) `tools/Golden.ps1` 原本是**无 BOM 的 UTF-8**，本机 PowerShell 5.1（没有 pwsh）按 GBK 解码中文注释会把换行吞掉，`-ListCases` 直接报 `Missing closing ')' in subexpression`（HEAD 上也有 8 个解析错误）——但 `RepoGuards.ps1` 的 BOM drift 规则禁止提交 BOM 变更，所以本机只能跑「带 BOM 的临时副本」或换 pwsh 7，别改成 UTF-16LE（git 当二进制）；另外 `-Only` 是**精确名字列表**（逗号分隔、不支持通配），跑 `-Diff` / `-Update` 都要带 `-BuildDir build-ninja -Config Release`；
+3) `Rnear` 的门槛最初取「临界角 - 0.5 度」= 0.467，物理上本来就不到 0.5 —— 自检取样角度改成临界角 - 0.2 度（0.615）才对得上阈值。
+
+**边界**：折射仍是屏幕空间采样 —— 几何不弯折（不做二次光栅），只对「相机在水下且像素在水上」这条路径做 Snell 弯折，水下物体本身不受影响；天空/无 G-Buffer 像素用 10 km 远点近似，没有真正的无穷远。`--set r.atmosphere.enabled=0` 的场景（无天空）里折射不产生可见变化 —— 金标因此固定带 `r.atmosphere.enabled=1`。
