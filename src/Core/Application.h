@@ -287,6 +287,9 @@ private:
 
 	std::unique_ptr<Texture> environmentTex;
 
+	// 决策 235：天空球贴图（等距柱状 HDR，Poly Haven CC0）。nullptr 时回落环境贴图。
+	std::unique_ptr<Texture> skyTex;
+
 	// R-06：水面法线贴图。世界 XZ 平铺，必须用 wrapped mip 链，
 	// 否则 mip 各层边缘 clamp 会在水面重复边界上形成色带。
 	std::unique_ptr<Texture> waterNormalTex;

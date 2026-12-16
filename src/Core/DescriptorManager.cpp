@@ -264,7 +264,7 @@ void DescriptorManager::createGlobalLayout()
 	// P2-6：binding 19 = 点光源数组（storage buffer，容量 kMaxPointLights）。
 	// P4-6：binding 20 = 虚拟阴影图深度图集（sampler2D），21 = 页表（storage buffer）。
 	// 20 之后是空的，所以新绑定接在 19 后面不动任何既有编号。
-	std::vector<VkDescriptorSetLayoutBinding> bindings(22);
+	std::vector<VkDescriptorSetLayoutBinding> bindings(23);
 
 	bindings[0].binding = lightingReflect::kUboBinding;
 	bindings[0].descriptorType = tiny::reflect::kDescriptorType<lightingReflect::kUboKind>;
@@ -291,6 +291,12 @@ void DescriptorManager::createGlobalLayout()
 	bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 	bindings[21].descriptorCount = 1;
 	bindings[21].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+	// 决策 235：binding 22 = 天空球贴图（sky_sphere.frag 用，等距柱状 HDR）。
+	bindings[22].binding = 22;
+	bindings[22].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[22].descriptorCount = 1;
+	bindings[22].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
 	bindings[12].binding = 12;
 	bindings[12].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -504,7 +510,8 @@ void DescriptorManager::buildGlobalSet(
 	VkSampler ssrSampler, const std::array<VkImageView, kFramesInFlight>& ssrViews,
 	const VkDescriptorImageInfo& waterNormalInfo,
 	VkSampler vsmSampler, const std::array<VkImageView, kFramesInFlight>& vsmViews,
-	const std::array<VkBuffer, kFramesInFlight>& vsmPageTables)
+	const std::array<VkBuffer, kFramesInFlight>& vsmPageTables,
+	const VkDescriptorImageInfo& skyInfo)
 {
 	// TD-03: rebuild in place so repeated resizes do not exhaust the descriptor pool.
 	if (globalSets.size() != kFramesInFlight)
@@ -537,7 +544,7 @@ void DescriptorManager::buildGlobalSet(
 			irradianceCopy, prefilteredCopy, brdfLutCopy
 		};
 
-		std::array<VkWriteDescriptorSet, 22> writes{};
+		std::array<VkWriteDescriptorSet, 23> writes{};
 
 		VkDescriptorImageInfo shadowInfo{ shadowSampler, shadowViews[frame],
 			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -631,6 +638,15 @@ void DescriptorManager::buildGlobalSet(
 			writes[i + 1].descriptorCount = 1;
 			writes[i + 1].pImageInfo = &imageInfos[i];
 		}
+
+		// 决策 235：binding 22 = 天空球贴图。
+		VkDescriptorImageInfo skyCopy = skyInfo;
+		writes[22].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[22].dstSet = globalSets[frame];
+		writes[22].dstBinding = 22;
+		writes[22].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[22].descriptorCount = 1;
+		writes[22].pImageInfo = &skyCopy;
 
 		vkUpdateDescriptorSets(device->getDevice(),
 			static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);

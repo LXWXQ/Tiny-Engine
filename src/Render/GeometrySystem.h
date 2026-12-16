@@ -217,6 +217,8 @@ private:
     // GPU 剔除那一臂最近一次提交用的帧槽（读回诊断用；槽里的值来自上一次用它的帧）。
     uint32_t meshletLastFrameIndex = 0u;
     std::unique_ptr<Pipeline> skyboxPipeline;
+    // 决策 235：天空球（贴图天空 + UE 式日盘/光晕）。r.sky.sphere 打开时替换 skyboxPipeline。
+    std::unique_ptr<Pipeline> skySpherePipeline;
     // D3b：几何天空（1/16 微缩远景）走独立管线，画在远平面。
     std::unique_ptr<Pipeline> skyGeometryPipeline;
     std::unique_ptr<Pipeline> gridPipeline;

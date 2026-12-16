@@ -76,7 +76,9 @@ public:
 		// 未启用时传空句柄：图集回落到 CSM 的 shadow 视图，页表回落到材质 factor 缓冲，
 		// 着色器由 vsmParams.x = 0 短路，不会读到它们。
 		VkSampler vsmSampler, const std::array<VkImageView, kFramesInFlight>& vsmViews,
-		const std::array<VkBuffer, kFramesInFlight>& vsmPageTables);
+		const std::array<VkBuffer, kFramesInFlight>& vsmPageTables,
+		// 决策 235：binding 22 = 天空球贴图（等距柱状 HDR）。没加载到时调用方回落环境贴图。
+		const VkDescriptorImageInfo& skyInfo);
 	VkDescriptorSet getGlobalSet(uint32_t frameInFlightIndex) const
 	{
 		return globalSets[frameInFlightIndex];

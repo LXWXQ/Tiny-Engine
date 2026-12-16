@@ -942,6 +942,23 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 		ubo.fogParams2 = glm::vec4(std::max(fogHeightFalloff, 0.0f),
 			glm::clamp(fogAnisotropy, -0.95f, 0.95f), 0.0f, 0.0f);
 
+		// 决策 235：天空球参数（sky_sphere.frag）。日盘半顶角沿用 scene.sun 的 angularRadius（度）；
+		// 太阳关掉时 cos 取 1 —— cos 域里 dot(dir, sunDir) 永远到不了 1，盘一个像素都不出。
+		{
+			const auto& cvar = tiny::cvar::Registry::instance();
+			ubo.skyParams = glm::vec4(
+				static_cast<float>(cvar.getFloat("r.sky.intensity")),
+				glm::radians(static_cast<float>(cvar.getFloat("r.sky.rotation"))),
+				static_cast<float>(cvar.getFloat("r.sky.saturation")),
+				static_cast<float>(cvar.getFloat("r.sky.halo")));
+			const float halfApex = glm::radians(std::max(settings.sunAngularRadius, 0.02f));
+			ubo.skyDisk = glm::vec4(
+				settings.sunEnabled ? std::cos(halfApex) : 1.0f,
+				static_cast<float>(cvar.getFloat("r.sky.disk")),
+				static_cast<float>(cvar.getFloat("r.sky.haloExponent")),
+				static_cast<float>(cvar.getFloat("r.sky.horizon")));
+		}
+
 		memcpy(uboMapped[frameInFlight], &ubo, sizeof(ubo));
 		// 持久映射的 UBO 不保证落在 HOST_COHERENT 内存，必须显式 flush，
 		// 否则 GPU 可能读到上一帧的旧数据（对 non-coherent 堆是未定义行为）。

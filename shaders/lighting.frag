@@ -37,6 +37,10 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
     vec4 fogParams2;
 // P7-5 随机灯采样：x = 启用, y = 每像素抽几盏, z = 阈值, w = 帧序号
 vec4 stochasticLightParams;
+// 决策 235：天空球参数（sky_sphere.frag 自己读）。这里也声明，只为让 UBO 块大小和 C++
+// GlobalUbo 一致（DescriptorManager.cpp 的 static_assert 卡的是两者的 sizeof）。
+vec4 skyParams;
+vec4 skyDisk;
 } ubo;
 
 // P2-6：灯数据从 UBO 搬进 storage buffer —— UBO 只剩 numLights，
@@ -747,7 +751,18 @@ void main() {
         albedo = mix(albedo, decal.color.rgb, clamp(alpha, 0.0, 1.0));
     }
     vec4 pbr          = texture(inPbr, inUV);
-    const float isSkyPix = pbr.a;   // A15：skybox_mrt.frag 在 pbr.a 写 1 标记天空像素
+    float isSkyPix = pbr.a;   // A15：skybox_mrt.frag 在 pbr.a 写 1 标记天空像素
+    // 决策 235：天空球（sky_sphere.frag）在 pbr.a 写 0.5。
+    // 大气关 → 贴图/日盘/光晕都在片元里算完，原样透传（不吃大气也不吃距离雾）；
+    // 大气开 → 把 0.5 也当背景像素（isSkyPix 置 0），交给下面的 AtmosphereSky + 日盘分支。
+    // 不这么分的话天空球会把 r.atmosphere.enabled 整个旁路掉，两个天空源分不出谁说了算。
+    const bool skySpherePix = isSkyPix > 0.35 && isSkyPix < 0.65;
+    if (skySpherePix && atmo[0].x < 0.5)
+    {
+        outColor = vec4(albedo, 1.0);
+        return;
+    }
+    if (skySpherePix) isSkyPix = 0.0;
 
     float ssao        = texture(inSSAO, inUV).r;
     float metallic  = pbr.r;
@@ -770,6 +785,7 @@ void main() {
             gl_FragCoord.xy / vec2(textureSize(cloudShadowTex, 0))).r), 1.0);
         return;
     }
+
 
     // A15：天空像素 —— 由 skybox_mrt.frag 在 pbr.a 打的标记识别（零法线那条路是死代码）。
     // 大气只换「色相」，亮度仍跟环境贴图，保持与 A20/A27 的曝光约定一致。

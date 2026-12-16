@@ -2561,7 +2561,7 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **做法**（`tools/scenes/showcase/lake-valley.scene.json`，579 行）：
 - 地形：`seed 15838 / size 240 / resolutionXZ 257 / chunkGrid 2x2 / baseHeight -36 / heightScale 100 / noiseFrequency 0.008 / heightCurve 2.5 / ridgeWeight 0.7 / surfaceStyle 3 (Lush) / materialDetailStrength 0.95 / uvTiling 3.0`（`Resources/Texture/Terrain` 不存在，`[TerrainMaterial] set 0 ready | procedural fallback`，只能靠程序化 4 层混合出细节）。
 - 植被 `grassDensity 2.0 / grassDistance 100 / grassHeight 0.35 / treeDensity 4.0 / treeDistance 220 / treeHeight 10 / wind 0.6`；水 `level 0 / waveStrength 0.55 / planarReflection`；太阳 `intensity 14 / angularRadius 1.5 / glow 0.2 / flareIntensity 0.5 / flareGhosts 3 / color (1,0.82,0.62)`；云 `coverage 0.5 / baseHeight 170 / thickness 110 / ambient 0.4`；雾 `start 60 / density 0.0022 / heightFalloff 0.02 / anisotropy 0.55`；SSR `maxDistance 300`；相机实体 `translation [-40,13.795,52] / rotation [-0.06109,2.37365,0]`（地面 7.79 抬 6 m、pitch −3.5°、yaw 136°）。
-- 看它必须带 `--set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20`：天空由大气 LUT 生成；`--scene` 的 skybox 实体画出来是全黑（决策 206/207），别用。
+- 看它必须带 `--set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20`：天空由大气 LUT 生成；`--scene` 的 skybox 实体画出来是全黑（决策 206/207），别用。（**决策 235 已改**：skybox 实体改走 `sky_sphere.frag` 天空球，展示场景配 `--set r.sky.sphere=1` 即可，不再要大气也能有天空）
 - 相机优先级：`config/engine.json` 保存的相机 > 场景 `Camera` 实体 > `--camera` 覆盖（`src/Core/Application.cpp:396-411`）；`--camera` 的 pitch / yaw 是**弧度**（`docs/50-validation/cli-reference.md:103`）——传角度会得到「朝下看的糊图」（`telemetry draw calls 6 | triangles 267516`、无 `[GodRay] first draw`），这是本次排查出「截图糊」的根因，不是渲染回归。
 - 修 `tools/SceneThumbnails.ps1` 的既有单位 bug：原代码 `$pitchDeg = Round($r[0]*$deg,2)` 把场景 JSON 的弧度换算成角度再喂 `--camera`，5 张模板缩略图机位全错（terrain 82477 B / water 86457 B 那批）；现在直接传弧度、按 `tools/scenes/templates` 与 `tools/scenes/showcase` 找 `<id>.scene.json`、默认集合含 lake-valley。6 张缩略图已重生成（`blank 1408459 / showcase 1821827 / terrain 992830 / water 210064 / indoor 655234 / lake-valley 3855404 B`）。**必须 `-Config Release`**：`build-ninja/Debug/TinyEngine.exe` 一跑就 exit −1073741819 (0xC0000005)。
 - 登记：`tools/templates/scene-demos.csv` 新增 `lake-valley` 行（args 自带 `--camera -40,13.795,52,-0.06109,2.37365 --set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=20`，因为 `SceneDemos.ps1` 的固定前缀会先塞 `--camera 0,3.6,-14,12,135`，后出现的生效）；`SceneDemos.ps1 -Update` 重新生成 `docs/50-validation/scene-demos.md`（27 行）；`-Effect lake-valley` → `mean=123.18` PASS。
@@ -2588,7 +2588,7 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 
 **边界与遗留**：
 - 天空仍是 16 步单次 + 多重散射 LUT 近似（决策 196 起），没有 UE 的 SkyViewLut / AerialPerspective 精度，太阳 ≲20° 时天空偏灰；展示场景因此选 26°。
-- 无大气（`r.atmosphere.enabled=0`）时天空仍是老的纯黑背景（决策 206/207 回滚了 Skybox 与环境采样），只有日盘 + Bloom 辉光 + 散景；想要完整天空要开 `r.atmosphere.enabled=1`（展示场景就是这么配的）。
+- 无大气（`r.atmosphere.enabled=0`）时天空仍是老的纯黑背景（决策 206/207 回滚了 Skybox 与环境采样），只有日盘 + Bloom 辉光 + 散景；想要完整天空要开 `r.atmosphere.enabled=1`（展示场景就是这么配的）。（**决策 235 起**：有 skybox 实体的场景，天空由天空球 `sky_sphere.frag` 给，不再依赖大气开关）
 - 日盘在 TAA 之前，快速摇镜会留一点残影；云是 `ONE / ONE_MINUS_SRC_ALPHA` 叠在 `hdrScene` 上（`CloudPass`），所以云片会挡住日盘，但云影不再单独压日盘（原来 `sunflare.frag` 乘云影那条路没了）；云影仍压地表天光 55%（`lighting.frag` 的 `ambient *= mix(1.0, gCloudShadow, 0.55)`）。
 - 散景不做 UE 的逐源像素能量归一化（UE 按 tile 把源像素一次画完，这里改成 gather 16 抽样），`LensFlareIntensity` 能量不守恒。
 - `sun.angularRadius` 语义是**半顶角**（度），不是 UE 的全角 `LightSourceAngle`；`sun.flareGhosts` 随旧实现失效（属性仍在、配置里仍序列化，`sun.occlusion` 同样只进 `EngineSettings`）。
@@ -2647,3 +2647,38 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - `bloom_bright.frag` 仍然是单次双线性采样做 2 倍降采样（1920x1080 → levels[0] 960x540），有半像素级别的欠采样；本轮只修 UV，没有改成 4 抽样盒式提取。
 - 低画质档（`r.quality.bloom`）下 `setIndex = setBase + 1 + downs + i` 的 up 描述符索引与 `downs` 不一致，属潜在 bug，本轮未动。
 - 「抬头看云是一整团光滑灰白」是决策 233 的云层问题，与 bloom 无关；用户截图里的大团光晕主要是云底叠 bloom + 相机位置导致，本轮不涉及。
+
+## 决策 235：天空球 —— 照 UE 做「HDRI 天空贴图 + 解析日盘 + HG 前向散射光晕」，并修掉 skybox 实体被 early-Z 管线重绑的旧 bug（2026-12-16）
+
+**背景**：照 UE（`D:\work\Engine\UE`，5.8.4）的做法实现天空球（HDRI 天空贴图 + 解析日盘 + HG 前向散射光晕），贴图取开源/免费素材。同时排查出来：`GeometrySystem::render` 里 `opaqueEligible` 没排除 `isSkybox`，逐子网格循环会把 skybox 实体重绑回 `geometryOpaquePipeline`（`mrt.frag` 画 `__EngineDefault` 的占位棋盘格）—— `skyboxPipeline` / `skySpherePipeline` 在主视图里从来没被用过，决策 206/207 记的「skybox 实体画出来不是环境贴图」的根因就是这一条。
+
+**UE 参考**：
+- 日盘：`Engine/Shaders/Private/SkyAtmosphereCommon.ush:269-287` `GetLightDiskLuminance`（`SoftEdge = saturate(2*(ViewDotLight - CosHalfApex)/(1 - CosHalfApex))`）+ `SkyAtmosphereRendering.cpp:577-582`（`LightDiskLuminance = GetAtmosphereSunDiskColorScale() * GetOuterSpaceIlluminance() / SunSolidAngle`，`SunSolidAngle = 2π(1 - cos(HalfApex))`；`DirectionalLightSceneProxy::GetOuterSpaceIlluminance() = GetColor()`、`GetSunLightHalfApexAngleRadian() = 0.5 * LightSourceAngle * π/180`）。
+- 相函数：`ParticipatingMediaCommon.ush:91-98` `HenyeyGreensteinPhase`（`Numer = 1 - g²`、`Denom = 1 + g² + 2g·cosθ`、返回 `Numer/(4π·Denom^1.5)`），`SkyAtmosphereComponent.cpp` 默认 `MieAnisotropy = 0.8`。
+- 镜头光晕是单独的 `PostProcessLensFlares.*`（`AddLensFlaresPass` 把亮源像素按 tile 画 `KernelSize` 散景，整张乘 `DiscMask`）—— 已在决策 232 落地，这里不重做。
+- UE 的 SkyAtmosphere 本身是**全屏 pass**（`SkyAtmosphereVS` / `RenderSkyAtmosphereRayMarchingPS`），只有移动端走天空球网格；这里按「球体网格 + 片元解析」实现，因为延迟管线要的正是「写 G-Buffer albedo 的天空像素」。
+
+**做法**：
+- 新素材：`Resources/Texture/sky.hdr`（Poly Haven `kloppenheim_06_puresky` 4k，CC0，17,385,661 B，等距柱状 RGBE；选了 4k 而非 2k 是因为仰视时 2k 的云边太糊），登记进 `Resources/Texture/Readme.md`。
+- 新 shader `shaders/sky_sphere.frag`（顶点复用 `skybox_mrt.vert`）；`GeometrySystem` 新增 `skySpherePipeline`（`skybox_mrt.vert.spv` + `sky_sphere.frag.spv`，配置同 `skyboxPipeline`：不写深度、`LESS_OR_EQUAL`、不剔背面），由 `r.sky.sphere`（float 0/1，**默认 1**）选 `skySpherePipeline` 还是旧的 `skyboxPipeline`。
+  - 采样：`EquirectUv` + `textureGrad`（`dx.x -= round(dx.x)` 接缝修复，同 `skybox_mrt.frag`）；`r.sky.rotation` 绕 Y 转贴图、`r.sky.saturation` 去饱和、`r.sky.intensity` 亮度倍率；`dir.y < 0` 的像素在 0.08 弧度内收敛到地平线那一圈的颜色（`r.sky.horizon`，贴图下半球是草地/泥土）。
+  - 日盘：`skyDisk.x = cos(半顶角)`（`scene.sun.angularRadius` 是半顶角，度；`sun.enabled = false` 写 1.0 → 不出盘），`softEdge = clamp((cosθ - cosHalfApex)/(1 - cosHalfApex), 0, 1)`，亮度 `sunTint * min(r.sky.disk, 9.6) * softEdge * horizonFade`。
+  - 前向散射光晕：`MieHaloFactor = pow(denomAtSun/denom, 1.5)`（= UE 的 HG 除以 `cosθ = 1` 处的值归一化，落 [0,1]），`pow(·, r.sky.haloExponent)`，乘 `r.sky.halo`。
+  - 输出：`outAlbedo = vec4(sky, 1)`、`outPBR.a = 0.5`、`outNormal = 0`、`outPosition = cameraPos + dir*10000`；`lighting.frag` 里 `skySpherePix = pbr.a ∈ (0.35, 0.65)`：大气关 → `outColor = vec4(albedo, 1)` 原样透传（不吃距离雾、不叠大气与日盘）；大气开 → `isSkyPix` 置 0，把天空球像素交给 `AtmosphereSky` + `AtmoLightDiskLuminance` 分支（否则天空球会把 `r.atmosphere.enabled` 整个旁路掉，两个天空源分不出谁说了算）。
+- `GlobalUbo` 尾部接两个 vec4：`skyParams`（x 亮度倍率 / y 贴图朝向弧度 / z 饱和度 / w 光晕强度）、`skyDisk`（x cos 半顶角 / y 日盘亮度缩放 / z 光晕锐度 / w 地平线收敛）；`sizeof(GlobalUbo)` 13 → 15 个 vec4（`static_assert` 同步）。
+- 全局描述符集新增 binding 22 = 天空球贴图（`sampler2D skyTexture`）；`DescriptorManager::buildGlobalSet` 加参数 `const VkDescriptorImageInfo& skyInfo`；`Application` 读 `Resources/Texture/sky.hdr`（`skyTex`，加载失败回落环境贴图）。
+- 新增 cvar（`src/Core/ApplicationCVars.cpp`，都用 float 走 `--set`）：`r.sky.sphere`(1) / `r.sky.intensity`(1) / `r.sky.rotation`(0) / `r.sky.saturation`(1) / `r.sky.halo`(0.5) / `r.sky.haloExponent`(1) / `r.sky.disk`(8) / `r.sky.horizon`(1)。
+- 修 `src/Render/GeometrySystem.cpp`：`opaqueEligible = (viewOverride == nullptr || viewOverride->clipMode == 0u) && !isTerrain && !isSkybox`。
+
+**读数**（`build-ninja\Release`，1920x1080）：
+- lake-valley，正对太阳 `--camera -40,13.795,52,-0.244,2.8798`：`r.sky.sphere=1` mean (0.621, 0.720, 0.654)、顶带 (0.796, 0.858, 0.911)；`r.sky.sphere=0`（旧 skybox_mrt 环境贴图）mean (0.630, 0.724, 0.653)，两者 `mean|Δ| 0.046`、54.6% 像素 > 0.02；`draw calls 9 | triangles 671888`、`[Validation] errors=0 warnings=0`。
+- 修 `opaqueEligible` 前：`tools/scenes/probe/m145-skybox-only.scene.json` 整屏是 `mrt.frag` 的棋盘格（`[DIAG2] boundPipe=geoOpaque`），lake-valley 的 skybox 也一样（主视图 `boundPipe=geoOpaque`、只有水面反射视图 `opaqueEligible=0` 才绑到 `sphere`）。
+- 缩略图 `tools/scenes/showcase/thumbnails/lake-valley.png` 3,694,786 B（天空成了 HDRI 蓝天 + 云 + 日盘软边光晕，湖面映出天空）；`SceneDemos.ps1 -Effect lake-valley` → `mean=139.16` PASS。注意 `tools/SceneThumbnails.ps1:79` 给所有缩略图固定塞 `--set r.atmosphere.enabled=1`（会让天空球被大气接管、夜空发黑），所以 `tools/templates/scene-demos.csv` 的 lake-valley 行补了 `--set r.atmosphere.enabled=0`（csv 参数追加在脚本参数之后，后出现的生效）。
+- 三态对照（同一机位 `--camera -40,13.795,52,-0.244,2.8798`）：默认（无 `--set`）mean (0.621, 0.720, 0.654)、顶带 (0.796, 0.858, 0.911)；`--set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=8` mean (0.481, 0.584, 0.514)、顶带 (0.513, 0.564, 0.602)（大气接管天空）；`--set r.sky.sphere=0`（旧 skybox_mrt）mean (0.630, 0.724, 0.653)、顶带 (0.894, 0.921, 0.941)。
+- 金标全量复跑（`tools\Golden.ps1 -BuildDir build-ninja`）：`cases=82 passed=82 failed=0 updated=0 elapsed=230.4s` —— 现有 82 条金标没有一个场景含 skybox 实体，所以默认值改 1 与这次修复都不影响它们。
+
+**边界与遗留**：
+- 天空球不做大气散射、不做云影、不参与 IBL/反射探针（水面平面反射里画的是同一张天空球，够用）；它和 `r.atmosphere.enabled=1` 的物理天空互斥，**大气开时大气说了算**（`lighting.frag` 把天空球像素的 `isSkyPix` 置 0 走大气分支），想要纯贴图天空用默认的 `r.atmosphere.enabled=0`。
+- 日盘/光晕随 `scene.sun`（`angularRadius` / `color`），与 `r.atmosphere` 那套 `AtmoLightDiskLuminance` 是两份实现（一份在 `lighting.frag`，一份在 `sky_sphere.frag`）；大气开用前者、关用后者。
+- `sky.hdr` 是 4k 等距柱状，`Texture` 加载后占显存约 60 MB 的 RGBA16F 级别；后续若要省显存可降到 2k 或压成 BC6H。
+- UE 那边的 SkyViewLut / AerialPerspective / 多层天空（SkyAtmosphere + VolumetricCloud 混合）都没有跟，只是「贴图 + 解析日盘/光晕」的展示级实现。

@@ -85,6 +85,13 @@ struct GlobalUbo
 	// z = 触发阈值（灯数超过它才采样，计划要求 256）, w = 帧序号（逐帧抖动，供 TAA 时域累积）。
 	// 接在 UBO 尾部：不动已有偏移，四个旧着色器只声明到自己需要的最后一个成员。
 	alignas(16) glm::vec4 stochasticLightParams{ 0.f, 8.f, 256.f, 0.f };
+
+	// 决策 235：天空球（sky_sphere.frag，借鉴 UE 的天空与太阳盘实现）。接在 UBO 尾部。
+	// skyParams: x = 贴图亮度倍率, y = 贴图朝向（弧度）, z = 饱和度, w = 光晕强度
+	// skyDisk:   x = cos(太阳半顶角)（>= 1 = 不出日盘）, y = 日盘亮度缩放,
+	//            z = 光晕锐度（1 = UE 的 HG 原形）, w = 地平线以下收敛强度
+	alignas(16) glm::vec4 skyParams{ 1.f, 0.f, 1.f, 0.5f };
+	alignas(16) glm::vec4 skyDisk{ 1.f, 8.f, 1.f, 1.f };
 };
 
 // ---------------------------------------------------------------------------
@@ -125,7 +132,11 @@ static_assert(offsetof(GlobalUbo, stochasticLightParams) == 208 + 7 * sizeof(glm
 	"GlobalUbo.stochasticLightParams offset mismatch");
 static_assert(offsetof(GlobalUbo, fogParams2) == 208 + 7 * sizeof(glm::mat4) + 11 * sizeof(glm::vec4),
 	"GlobalUbo.fogParams2 offset mismatch");
-static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 13 * sizeof(glm::vec4),
+static_assert(offsetof(GlobalUbo, skyParams) == 208 + 7 * sizeof(glm::mat4) + 13 * sizeof(glm::vec4),
+	"GlobalUbo.skyParams offset mismatch");
+static_assert(offsetof(GlobalUbo, skyDisk) == 208 + 7 * sizeof(glm::mat4) + 14 * sizeof(glm::vec4),
+	"GlobalUbo.skyDisk offset mismatch");
+static_assert(sizeof(GlobalUbo) == 208 + 7 * sizeof(glm::mat4) + 15 * sizeof(glm::vec4),
 	"GlobalUbo size mismatch");
 
 struct SimplePushConstantData

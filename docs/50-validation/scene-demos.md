@@ -10,7 +10,7 @@ updated: 2026-12-16
 
 # 效果演示场景包（G4）
 
-> 由 `tools\SceneDemos.ps1 -Update` 生成（2026-12-16 10:15），表格来源 `tools/templates/scene-demos.csv`。
+> 由 `tools\SceneDemos.ps1 -Update` 生成（2026-12-16 12:20），表格来源 `tools/templates/scene-demos.csv`。
 > 每一行的「一条命令」都是 `TinyEngine.exe --scene <场景> --camera 0,3.6,-14,12,135 <额外参数> --set r.ui.panels=false --selftest 40 --screenshot <out.png>`。
 
 **为什么不是「一个效果一个新场景文件」**：27 个效果里大部分只是 CVar 开关，在 showcase 上就能看；
@@ -49,7 +49,7 @@ updated: 2026-12-16
 | `lensdirt` | `tools/scenes/showcase/showcase.scene.json` | - | Present 脏镜头 |
 | `atmosphere` | `tools/scenes/showcase/showcase.scene.json` | `--camera 0,3.6,-14,28,135` | 大气 LUT（只改背景像素） |
 | `motion` | `tools/scenes/showcase/showcase.scene.json` | `--camera-pan 120` | 运动模糊需要相机移动（TD-39） |
-| `lake-valley` | `tools/scenes/showcase/lake-valley.scene.json` | `--camera -40,13.795,52,-0.06109,2.37365 --set r.atmosphere.enabled=1 --set r.atmosphere.sunScale=8` | 展示场景：草坡+湖面波光/反射+植被+云+26 度太阳（缩略图 tools/scenes/showcase/thumbnails/lake-valley.png） |
+| `lake-valley` | `tools/scenes/showcase/lake-valley.scene.json` | `--camera -40,13.795,52,-0.06109,2.37365 --set r.sky.sphere=1 --set r.atmosphere.enabled=0` | 展示场景：草坡+湖面波光/反射+植被+云+26 度太阳（缩略图 tools/scenes/showcase/thumbnails/lake-valley.png） |
 
 **已知边界**：
 

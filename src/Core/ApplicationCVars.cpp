@@ -629,6 +629,26 @@ registry.registerBool("r.render.unlit", false, "B1 Unlit 视图：lighting.frag 
     registry.registerFloat("r.atmosphere.sunScale", 1.0f, 0.0f, 100.0f,
         "A15 大气里太阳辐照度缩放（亮度对齐用）");
 
+    // 决策 235：天空球（sky_sphere.frag）。默认开 —— 有 skybox 实体的场景（默认场景、展示场景、编辑器新建）
+    // 天空走天空球；传 0 退回旧的 skybox_mrt 环境贴图路径。金标场景都没有 skybox 实体，所以默认值不影响金标。
+    // 用 float 而不是 bool：CLI 的 --set 走的是 float 通道。
+    registry.registerFloat("r.sky.sphere", 1.0f, 0.0f, 1.0f,
+        "决策 235 天空球接管 skybox 实体（0 = 旧 skybox_mrt 环境贴图，1 = sky_sphere 天空球）");
+    registry.registerFloat("r.sky.intensity", 1.0f, 0.0f, 8.0f,
+        "决策 235 天空贴图亮度倍率");
+    registry.registerFloat("r.sky.rotation", 0.0f, -180.0f, 180.0f,
+        "决策 235 天空贴图朝向（度，绕 Y 轴）");
+    registry.registerFloat("r.sky.saturation", 1.0f, 0.0f, 2.0f,
+        "决策 235 天空贴图饱和度（0 = 灰）");
+    registry.registerFloat("r.sky.halo", 0.5f, 0.0f, 8.0f,
+        "决策 235 太阳前向散射光晕强度（0 = 关）");
+    registry.registerFloat("r.sky.haloExponent", 1.0f, 0.05f, 4.0f,
+        "决策 235 光晕锐度（1 = UE 的 HG 原形，越小越散开）");
+    registry.registerFloat("r.sky.disk", 8.0f, 0.0f, 64.0f,
+        "决策 235 日盘亮度缩放（同 r.atmosphere.sunScale，内部按 9.6 钳位）");
+    registry.registerFloat("r.sky.horizon", 1.0f, 0.0f, 1.0f,
+        "决策 235 地平线以下收敛到地平线色（0 = 纯贴图）");
+
     // A6：镜头效果（暗角 / 色差 / 脏镜头）。默认全 0 —— 传 NULL 时严格恒等，旧画面逐像素不变。
     // TD-39：运动模糊的通道开关。-1（默认）= 完全跟随 scene.motionBlur 组件，行为与以前一致；
     // 0 = 强制关、1 = 强制开（忽略组件）。金标对用 0/1 才能在有/无组件的场景上都测到东西。

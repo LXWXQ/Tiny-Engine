@@ -6,13 +6,13 @@ title: 天空：2D 环境贴图与 3D 几何天空
 
 type: system
 
-scope: src/Scene/SkyCamera.*, src/Scene/Components.h, src/Render/GeometrySystem.cpp, shaders/skybox_mrt.*, shaders/sky_geometry.*
+scope: src/Scene/SkyCamera.*, src/Scene/Components.h, src/Render/GeometrySystem.cpp, shaders/skybox_mrt.*, shaders/sky_geometry.*, shaders/sky_sphere.frag
 
 read-when: 远处景物要怎么画？天空盒和场景几何的关系是什么？无限远的东西为什么还能有视差？
 
-size: ~160 行
+size: ~194 行
 
-updated: 2026-11-17
+updated: 2026-12-16
 
 ---
 
@@ -158,4 +158,36 @@ skyEntityMatrix = skyCameraMatrix * worldMatrix
 - 天空几何不参与阴影、反射与 SSAO（它们走主 G-Buffer 的深度），只保证光照与雾正确。
 
 - `scale` 太小（< 0.001）时精度会明显下降，组件面板把下限卡在 0.001。
+
+## 天空球（决策 235）
+
+
+
+2D 天空盒除了旧的 `skybox_mrt.frag`（环境贴图）之外还有一条 `sky_sphere.frag` 天空球：顶点复用同一份 `skybox_mrt.vert`、同一颗 `sphere.obj`（`"skybox": true` 实体），片元里算「等距柱状 HDRI 天空贴图 + 解析日盘 + HG 前向散射光晕」。
+
+
+
+- 贴图：`Resources/Texture/sky.hdr`（Poly Haven `kloppenheim_06_puresky` 4k，CC0，17,385,661 B），全局描述符集 binding 22（`sampler2D skyTexture`）；文件缺失时回落环境贴图。
+
+- 切换：`r.sky.sphere`（float 0/1）→ `GeometrySystem` 里 `skyboxPipeline` 换 `skySpherePipeline`（配置同 `skyboxPipeline`：不写深度、`LESS_OR_EQUAL`、不剔背面）。
+
+- 输出约定：`outAlbedo = vec4(sky, 1)`、`outPBR.a = 0.5`、`outNormal = 0`；`lighting.frag` 见到 `pbr.a ∈ (0.35, 0.65)` 且大气关 → 原样透传 albedo（不吃距离雾、不叠大气与日盘 —— 日盘已在天空球里算完）；大气开（`r.atmosphere.enabled=1`）→ 把这片当背景像素（`isSkyPix` 置 0）交给 `AtmosphereSky`，两个天空源不会叠两层。
+
+- 参数（cvar）：`r.sky.intensity` 亮度倍率、`r.sky.rotation` 贴图朝向（度，绕 Y）、`r.sky.saturation` 饱和度、`r.sky.halo` 光晕强度、`r.sky.haloExponent` 锐度、`r.sky.disk` 日盘亮度缩放（内部钳 9.6）、`r.sky.horizon` 地平线以下收敛强度。
+
+- 日盘半顶角取 `scene.sun.angularRadius`（度，半顶角）；`scene.sun.enabled = false` 时 `GlobalUbo.skyDisk.x` 写 1.0，一个像素都不出盘。
+
+
+
+### 2026-12-16 顺手修的旧 bug：天空盒实体被 early-Z 管线重绑
+
+
+
+`GeometrySystem::render` 的 `opaqueEligible = (viewOverride == nullptr || viewOverride->clipMode == 0u) && !isTerrain` 没有排除 `isSkybox`，于是逐子网格循环的 `if (opaqueEligible) { want = alphaMasked ? geometryPipeline : geometryOpaquePipeline; ... }` 会把天空盒重绑回 `mrt.frag` 画占位棋盘格 ——
+
+`skyboxPipeline` / `skySpherePipeline` 在主视图里从来没有真正被用过（只有 viewOverride 的水面反射视图因为 `opaqueEligible = 0` 才走了天空管线）。现在 `opaqueEligible` 追加 `&& !isSkybox`。
+
+决策 206/207 记的「skybox 实体画出来不是环境贴图、别用」的根因就是这一条。
+
+
 

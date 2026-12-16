@@ -165,7 +165,7 @@ updated: 2026-12-16
 
 | 文件 | 用途 | 必读文档 |
 |---|---|---|
-| `mrt.vert/.frag`、`grid_mrt.*`、`skybox_mrt.*` | 写 G-Buffer 的几何路径；`mrt.*` 含地形四层 PBR 纹理、Surface Style、Set2 法线与 Normal.w SSAO mask | [gbuffer](../20-pipeline/gbuffer.md)、[terrain-materials](../30-systems/terrain-materials.md) |
+| `mrt.vert/.frag`、`grid_mrt.*`、`skybox_mrt.*`、`sky_sphere.frag` | 写 G-Buffer 的几何路径（`sky_sphere.frag` = 决策 235 天空球：HDRI 天空 + 解析日盘/光晕）；`mrt.*` 含地形四层 PBR 纹理、Surface Style、Set2 法线与 Normal.w SSAO mask | [gbuffer](../20-pipeline/gbuffer.md)、[terrain-materials](../30-systems/terrain-materials.md) |
 | `ssao.frag`、`ssao_blur.frag` | SSAO 与模糊 | [pass-order](../20-pipeline/pass-order.md) |
 | `lighting.frag/.vert` | HDR 光照、5x5 PCF / blocker-search PCSS 阴影滤波分派 | [pass-order](../20-pipeline/pass-order.md)、[shadow](../20-pipeline/shadow.md) |
 | `ssr.frag` | 半分辨率水面屏幕空间反射 | [pass-order](../20-pipeline/pass-order.md) |

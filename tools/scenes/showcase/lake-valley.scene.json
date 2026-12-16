@@ -72,6 +72,30 @@
         13.795,
         52.0
       ]
+    },
+    {
+      "material": {
+        "name": "__EngineDefault"
+      },
+      "mesh": "Models/sphere.obj",
+      "name": "Skybox",
+      "parent": -1,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        100.0,
+        100.0,
+        100.0
+      ],
+      "skybox": true,
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ]
     }
   ],
   "sceneComponents": [

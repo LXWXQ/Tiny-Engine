@@ -1756,6 +1756,7 @@ FirstApp::~FirstApp()
 	scene->cleanup();
 
 	environmentTex.reset();
+	skyTex.reset();
 	waterNormalTex.reset();
 	iblBaker.reset();
 	renderGraph.reset();          // 渲染图持有大量 image/view，必须在 Device 之前
@@ -1867,6 +1868,14 @@ void FirstApp::rebuildGlobalDescriptors()
 	VkDescriptorImageInfo envInfo{ environmentTex->getSampler(), environmentTex->getView(),
 	VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
+	// 决策 235：天空球贴图。没加载到时回落环境贴图 —— binding 22 必须始终是有效句柄。
+	VkDescriptorImageInfo skyInfo = envInfo;
+	if (skyTex != nullptr)
+	{
+		skyInfo.sampler = skyTex->getSampler();
+		skyInfo.imageView = skyTex->getView();
+	}
+
 	const CubemapTexture& irradiance = iblBaker->getIrradianceMap();
 	const CubemapTexture& prefiltered = iblBaker->getPrefilteredMap();
 	VkDescriptorImageInfo irradianceInfo{ irradiance.getSampler(), irradiance.getView(),
@@ -1967,7 +1976,7 @@ void FirstApp::rebuildGlobalDescriptors()
 		ssaoPassPtr->getOutputSampler(), ssaoViews,
 		irradianceInfo, prefilteredInfo, brdfLutInfo,
 		shadowSampler, shadowViews, reflectionSampler, reflectionViews,
-		ssrSampler, ssrViews, waterNormalInfo, vsmSampler, vsmViews, vsmPageTables);
+		ssrSampler, ssrViews, waterNormalInfo, vsmSampler, vsmViews, vsmPageTables, skyInfo);
 
 	if (reflectionPassPtr != nullptr)
 	{
@@ -2142,6 +2151,22 @@ VK_FORMAT_R8G8B8A8_UNORM, renderer->getCommandPool(), false, true);
 
 std::cout << "[Tiny] HDR environment loaded.\n";
 std::cout << "[Tiny] Water normal map loaded | 1024x1024 UNORM wrapped mips.\n";
+
+// 决策 235：天空球贴图（Poly Haven CC0，kloppenheim_06_puresky 4k 等距柱状 HDR）。
+// 加载失败不致命：天空球着色器会回落成环境贴图（等价于旧 skybox 的样子）。
+try
+{
+	skyTex = std::make_unique<Texture>(*vulkanDevice,
+		basePath + "Texture/sky.hdr",
+		VK_FORMAT_R32G32B32A32_SFLOAT, renderer->getCommandPool(), true);
+	std::cout << "[Tiny] Sky texture loaded | 4096x2048 HDR.\n";
+}
+catch (const std::exception& error)
+{
+	std::cerr << "[Tiny] Sky texture load failed (" << error.what()
+		<< "), sky sphere falls back to environment.\n";
+	skyTex.reset();
+}
 }
 
 void FirstApp::initMaterials()

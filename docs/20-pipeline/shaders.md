@@ -4,13 +4,13 @@ title: Shader 清单与编译管线
 type: pipeline
 scope: shaders/, CMakeLists.txt 的 shader 编译段, tools/SpirvReflect.cpp
 read-when: 增删 shader、编译报错、改 GLSL 版本或编译选项；或处理 binding / 块布局不一致
-size: ~201 行
+size: ~203 行
 updated: 2026-12-16
 ---
 
 # Shader 清单与编译管线
 
-## 1. 清单（65 个文件）
+## 1. 清单（66 个文件）
 
 | 文件 | 阶段 | 用途 |
 |---|---|---|
@@ -26,6 +26,7 @@ updated: 2026-12-16
 | `sunflare.frag` | frag | 镜头光晕（决策 232 照 UE `PostProcessLensFlares` 的 gather 写法）：读 `hdrScene`，16 抽样黄金角螺旋圆形散景（阈值 = `bloom.threshold`，权重 `(1-t)^2`），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；纯加色写 `taaOutput` |
 | `grid_mrt.vert` / `grid_mrt.frag` | vert/frag | 网格线写 G-Buffer（当前无实体触发） |
 | `skybox_mrt.vert` / `skybox_mrt.frag` | vert/frag | 天空盒写 G-Buffer（写 `outNormal=(0,0,0)`） |
+| `sky_sphere.frag` | frag | 决策 235 天空球（顶点复用 `skybox_mrt.vert`）：等距柱状 HDRI 天空贴图（`textureGrad` 接缝修复、绕 Y 旋转 / 饱和度 / 亮度）+ 解析日盘（UE `GetLightDiskLuminance` 的 `softEdge`，亮度钳 9.6）+ HG(g=0.8) 前向散射光晕；写 `outAlbedo`、`outPBR.a = 0.5` 标记由 `lighting.frag` 原样透传 |
 | `ssao.frag` | frag | SSAO（视图空间遮挡判断）；Normal.w=0 的地形/网格线直接输出 1.0 |
 | `ssao_blur.frag` | frag | SSAO 模糊 |
 | `lighting.vert` / `lighting.frag` | vert/frag | HDR 光照；天空分支 = 大气 LUT 单次+多重散射（`r.atmosphere.*`）+ 日盘（`AtmoLightDiskLuminance`，UE `GetLightDiskLuminance`，决策 232）；天空射线由 `inUV` 经 `inverse(projectionView)` 反投影 |

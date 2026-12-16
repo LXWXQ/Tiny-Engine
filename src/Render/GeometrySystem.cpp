@@ -664,6 +664,11 @@ void GeometrySystem::createPipelines()
     skyboxPipeline = std::make_unique<Pipeline>(vulkanDevice,
         TINY_SHADER_DIR "skybox_mrt.vert.spv", TINY_SHADER_DIR "skybox_mrt.frag.spv", config);
 
+    // 决策 235：天空球（sky_sphere.frag，顶点复用 skybox_mrt.vert）。配置同上一条：
+    // 不写深度、LESS_OR_EQUAL、不剔背面 —— 日盘/光晕/朝向全在片元里算。
+    skySpherePipeline = std::make_unique<Pipeline>(vulkanDevice,
+        TINY_SHADER_DIR "skybox_mrt.vert.spv", TINY_SHADER_DIR "sky_sphere.frag.spv", config);
+
     // D3b：几何天空用同一套"不写深度 + LESS_OR_EQUAL"配置，但着色器自己把
     // 顶点压到远平面（gl_Position.z = w * 0.999999）。
     skyGeometryPipeline = std::make_unique<Pipeline>(vulkanDevice,
@@ -1890,9 +1895,15 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         // 决策 110：不透明几何走 early-Z 管线；alpha-test 子网格、地形 dither、
         // 水面裁剪视图（反射）继续用带 discard 的原管线。按子网格逐条选，
         // 避免一份模型里有一个 alpha 材质就把整份模型拖回慢管线。
-        const bool opaqueEligible = (viewOverride == nullptr || viewOverride->clipMode == 0u) && !isTerrain;
+        // 决策 235：skybox 实体走自己的管线（skyboxPipeline / skySpherePipeline），
+        // 不能被下面逐子网格的 early-Z 管线重绑覆盖 —— 之前漏了这一条，
+        // 天空盒一直在用 mrt.frag 画棋盘格，这就是 206/207 记的「天空盒管线坏」。
+        const bool opaqueEligible = (viewOverride == nullptr || viewOverride->clipMode == 0u) && !isTerrain && !isSkybox;
         auto* pipe = &geometryPipeline;
-        if (isSkybox)    pipe = &skyboxPipeline;
+        // 决策 235：r.sky.sphere 打开时，skybox 实体改画独立天空球管线。
+        if (isSkybox)
+            pipe = tiny::cvar::Registry::instance().getFloat("r.sky.sphere") > 0.5f
+                ? &skySpherePipeline : &skyboxPipeline;
         else if (isGrid) pipe = &gridPipeline;
         else if (isSkyGeometry) pipe = &skyGeometryPipeline;
         else if (opaqueEligible) pipe = &geometryOpaquePipeline;
