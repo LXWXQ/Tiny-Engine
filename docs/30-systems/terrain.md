@@ -5,7 +5,7 @@ type: system
 scope: src/Terrain/, src/Render/TerrainGpuMeshBuilder.*, Scene 地形生成接口, shaders/terrain_mesh.comp（材质与 Set2 见 terrain-materials）
 read-when: 改地形生成算法、网格规则、顶点色、创建/重建流程、地形存读或地形自检
 size: ~590 行
-updated: 2026-11-13
+updated: 2026-12-16
 ---
 
 # 程序化地形
