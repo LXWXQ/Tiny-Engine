@@ -14,7 +14,7 @@ updated: 2026-12-16
 
 | 文件 | 阶段 | 用途 |
 |---|---|---|
-| `mrt.vert` / `mrt.frag` | vert/frag | 普通网格 / 地形写 G-Buffer；`terrainMode` 分支采样当前地形材质集 Set2（4 个描述符集，按 `materialSetIndex` 重绑）的四层 albedo/normal/packed heightRoughness，叠加坡度权重、Surface Style、宏观噪声、切线空间法线，并在 LOD 过渡帧用 IGN 抖动 mask 混合两级 |
+| `mrt.vert` / `mrt.frag` | vert/frag | 普通网格 / 地形写 G-Buffer；`terrainMode` 分支采样当前地形材质集 Set2（4 个描述符集，按 `materialSetIndex` 重绑）的四层 albedo/normal/packed heightRoughness：世界米制沙/草/岩/雪分层（水面锚点 + Surface Style 表）、按层高度混合、双/三尺度 albedo + 岩石三平面、宏观变化、世界空间法线加权与 footprint 淡出（22 次采样），并在 LOD 过渡帧用 IGN 抖动 mask 混合两级 |
 | `glass.vert` / `glass.frag` | vert/frag | 体素玻璃前向着色；采样图集、输出 `SRC_ALPHA/ONE_MINUS_SRC_ALPHA`，不写深度 |
 | `water.vert` / `water.frag` | vert/frag | 水面前向混合；相机中心径向网格、4 个大波位移、解析法线、环境反射、厚度吸收与泡沫 |
 | `vegetation.vert` / `vegetation.frag` | vert/frag | 植被实例变换 + 风摆；写 G-Buffer 四输出；草按 UV 程序化 4 叶并 alpha-test `discard`，树按顶点色 r 区分树冠/树干/阴影圆盘 |

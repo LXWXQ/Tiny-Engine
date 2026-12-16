@@ -397,18 +397,26 @@ incoming: dither <  blend 时 discard
 push block 同步声明这些字段；`SimplePushConstantData` 用 `offsetof` / `sizeof`
 静态断言钉住布局，总大小仍为 208 字节。
 
-地形全局 Y 范围取 `TerrainConfig::baseHeight` 与
-`std::max(TerrainConfig::heightScale, 1e-4f)`，**不能**取每个 chunk 的
-`BoundsComponent` 局部 min/max。流送 chunk 各自覆盖高度场的一块，局部范围
-不同；`mrt.frag` 用 `(fragPosLocal.y - terrainMinY) / terrainHeightRange`
-归一化高度后决定沙/草/岩/雪权重，按 chunk 归一化会让同一世界高度在边界两侧
-得到不同的 `h`，表现为矩形沙/雪色块。合批实例表（`GeometrySystemGpu`）与
-逐 chunk push（`GeometrySystem`）使用同一组全局值；`TerrainMeshBuilder` 的
-世界 Y 也是 `baseHeight + heightScale * h`。
+地形全局 Y 范围由 `GeometrySystem::terrainShadingRange`（`GeometrySystem.h`
+声明、`GeometrySystem.cpp` 定义）统一算，逐 chunk push（`GeometrySystem.cpp`）
+与合批实例表（`GeometrySystemGpu.cpp`，写实例行 `uvTransform.x/.y`）调的是同一个
+函数：`minY` / `maxY` 取 `cpuHeightField` 的真实 `minValue` / `maxValue`
+（世界 Y = `baseHeight + heightScale * h`）；**水面落在范围内时把水面当作 0 海拔**
+（`settings.waterEnabled && waterLevel > minY + 0.05 && waterLevel < maxY - 0.5`
+→ `minY = waterLevel`），这样 `(fragPosLocal.y - terrainMinY) / terrainHeightRange`
+就是「离水面的真实米数」，沙层起点永远贴着岸线。没有高度场时退回
+`baseHeight` 与 `std::max(heightScale, 1e-4f)`。**不能**取每个 chunk 的
+`BoundsComponent` 局部 min/max：流送 chunk 各自覆盖高度场的一块，局部范围
+不同，按 chunk 归一化会让同一世界高度在边界两侧得到不同的 `h`，表现为矩形
+沙/雪色块。`TerrainMeshBuilder` 的世界 Y 仍是 `baseHeight + heightScale * h`，
+不参与着色归一化。
 
-`GeometrySystemGpu` 的 `[Terrain] batched draw |` 日志与 `GeometrySystem` 的
-`[Terrain] chunk shading |` 日志都会输出 `heightMin` / `heightRange` /
-`heightMixed`，用于确认所有 chunk 共用全局范围（`heightMixed=0`）。
+读数：lake-valley `[Terrain] chunk shading | heightCaptured=1 heightMin=0
+heightRange=31.3566 heightMixed=0`（水面 y=0 作锚点，真实地形 -14.2..31.4）；
+模板 `terrain.scene.json`（无水面）`heightMin=0.956569 heightRange=0.94047`。
+`GeometrySystemGpu` 的 `[Terrain] batched draw |` 与 `GeometrySystem` 的
+`[Terrain] chunk shading |` 都输出 `heightMin` / `heightRange` / `heightMixed`，
+用于确认所有 chunk 共用同一范围（`heightMixed=0`）。
 
 ### 7.2 GPU 网格与 Model 生命周期
 

@@ -44,7 +44,7 @@
         "sizeZ": 240.0,
         "skirtsEnabled": true,
         "surfaceStyle": 3,
-        "uvTiling": 3.0,
+        "uvTiling": 1.0,
         "version": 5
       },
       "translation": [

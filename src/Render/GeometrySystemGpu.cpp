@@ -379,8 +379,9 @@ void GeometrySystem::prepareTerrainGpuSelection(VkCommandBuffer commandBuffer,
             // the height field; normalising each one by its local min/max makes
             // the same world height map to a different h on either side of a
             // chunk border, so the sand/grass/rock/snow weights jump there.
-            const float terrainMinY = terrain->config.baseHeight;
-            const float terrainHeightRange = std::max(terrain->config.heightScale, 1e-4f);
+            float terrainMinY = terrain->config.baseHeight;
+            float terrainHeightRange = std::max(terrain->config.heightScale, 1e-4f);
+            terrainShadingRange(*terrain, frameInfo.settings, terrainMinY, terrainHeightRange);
             if (!terrainShadingCaptured)
             {
                 terrainShadingCaptured = true;

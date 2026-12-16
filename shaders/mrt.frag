@@ -251,6 +251,15 @@ float terrainFbm(vec2 p)
            0.20 * terrainValueNoise(p2 * 5.11 + vec2(-7.7, 23.4));
 }
 
+// UE-style anti-tiling: 把 UV 旋转约 34° 再配一套不同尺度采样，
+// 两套纹理的重复格子互相错开（和 UE 材质里 rotate + two-scale 的做法一致）。
+vec2 terrainRotUv(vec2 uv)
+{
+    const float c = 0.82904;   // cos(0.593 rad)
+    const float s = 0.55919;   // sin(0.593 rad)
+    return vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
+}
+
 // 你的偏导数法线计算魔法保留在这里！
 // N 由调用方传进来：没有 vn 的 OBJ 顶点法线是零，这里必须用 main 里
 // 从屏幕导数重建出来的几何法线做 TBN 的 N，否则 normalize(0) 会污染整片。
@@ -354,9 +363,16 @@ void main() {
 
 
 
-    // Terrain stage 6: four material layers blended by height, slope and
-    // layer-local height maps. Texture sampling supplies albedo, normal,
-    // height and roughness detail; Surface Style biases the layer weights.
+    // Terrain stage 6: UE-style landscape layer stack.
+    //   1. height / slope weights pushed around by fbm noise, so layer borders
+    //      wander instead of sitting on contour lines;
+    //   2. per-layer height maps feed a UE "Height Blend" contrast;
+    //   3. rock switches to a triplanar projection on steep faces (no stretched
+    //      cliffs);
+    //   4. dual-scale, rotated UV sampling for albedo (anti-tiling);
+    //   5. macro variation tint so distant ground is not one flat carpet;
+    //   6. world-space normal blend from the layer normal maps, faded by the
+    //      pixel footprint so far ground does not sparkle.
     // F2-b: the batched terrain path draws many chunks with one push constant, so
     // each chunk carries its own height range, tiling and surface style in the
     // set 3 instance table instead.
@@ -376,109 +392,219 @@ void main() {
         tMaterialStyle = uint(terrainInst.misc.w + 0.5);
     }
     if (tMode != 0u) {
-        const float h = clamp((fragPosLocal.y - tMinY) /
-                              max(tHeightRange, 1e-4), 0.0, 1.0);
-        const float slope = clamp(1.0 - worldNormal.y, 0.0, 1.0);
+        const vec2 worldXZ = fragPosWorld.xz;
+        const float uvTiling = clamp(tUvTiling, 0.01, 100.0);
+        const float materialStrength = clamp(tDetailStrength, 0.0, 1.0);
 
-        const float sandW = 1.0 - smoothstep(0.08, 0.22, h);
-        const float slopeRockW = smoothstep(0.24, 0.60, slope);
-        const float highRockW = smoothstep(0.62, 0.84, h) * 0.55;
-        const float rockW = max(slopeRockW, highRockW);
-        const float snowW = smoothstep(0.80, 0.94, h) * (1.0 - 0.6 * rockW);
-        const float grassW = clamp(1.0 - sandW - rockW - snowW, 0.0, 1.0);
+        // 1) Elevation + slope. tMinY is the shoreline (or the terrain floor
+        // when the scene has no water) and tHeightRange the relief in metres,
+        // so hRaw * tHeightRange is the real height above the waterline. That
+        // is the UE Landscape model: layer ranges are authored in world units,
+        // not as fractions of the noise range, so a beach always sits at the
+        // water and a snow cap only on ground that is actually high.
+        const float hRaw = clamp((fragPosLocal.y - tMinY) /
+                                 max(tHeightRange, 1e-4), 0.0, 1.0);
+        const float slopeRaw = clamp(1.0 - worldNormal.y, 0.0, 1.0);
+        const float breakLarge = terrainFbm(worldXZ * 0.043 + vec2(4.3, 1.7)) - 0.5;
+        const float breakSmall = terrainFbm(worldXZ * 0.21 + vec2(-2.9, 6.1)) - 0.5;
 
-        vec4 layerWeight = vec4(sandW, grassW, rockW, snowW);
+        // 2) Style picks the beach width, the snow line (metres above the
+        // waterline) and the layer bias / tint. Small terrains stay below the
+        // snow line no matter which style they use.
         vec4 styleBias = vec4(1.0);
         vec3 styleTint = vec3(1.0);
         float styleRoughness = 0.0;
         float styleNormalScale = 1.0;
-        if (tMaterialStyle == 1u) {          // Arid
-            styleBias = vec4(1.35, 0.80, 1.05, 0.45);
-            styleTint = vec3(1.06, 1.01, 0.90);
+        float styleRock = 1.0;
+        float sandTop = 1.1;
+        float snowLine = 18.0;
+        if (tMaterialStyle == 1u) {          // Arid: wide shore, no snow below 40 m
+            styleBias = vec4(1.45, 0.70, 1.05, 0.30);
+            styleTint = vec3(1.07, 1.02, 0.90);
             styleRoughness = 0.035;
-        } else if (tMaterialStyle == 2u) {   // Alpine
-            styleBias = vec4(0.55, 0.75, 1.25, 1.30);
-            styleTint = vec3(0.94, 0.98, 1.06);
+            sandTop = 2.4;
+            snowLine = 40.0;
+            styleRock = 1.20;
+        } else if (tMaterialStyle == 2u) {   // Alpine: snow from 12 m
+            styleBias = vec4(0.55, 0.70, 1.20, 1.40);
+            styleTint = vec3(0.93, 0.98, 1.07);
             styleRoughness = -0.025;
             styleNormalScale = 1.15;
-        } else if (tMaterialStyle == 3u) {   // Lush
-            styleBias = vec4(0.55, 1.40, 0.75, 0.55);
-            styleTint = vec3(0.94, 1.06, 0.90);
+            sandTop = 0.8;
+            snowLine = 12.0;
+            styleRock = 1.15;
+        } else if (tMaterialStyle == 3u) {   // Lush: narrow shore, snow from 26 m
+            styleBias = vec4(0.55, 1.30, 0.70, 0.60);
+            styleTint = vec3(0.95, 1.03, 0.92);
             styleRoughness = 0.02;
             styleNormalScale = 0.90;
+            sandTop = 1.0;
+            snowLine = 26.0;
+            styleRock = 0.85;
         }
-        layerWeight *= styleBias;
+        snowLine = max(snowLine, tHeightRange * 0.42);
+        // A small relief gets a proportionally thinner beach, otherwise the
+        // whole hill top would sit inside the sand band and the terrain turns
+        // into one flat dune.
+        sandTop = clamp(min(sandTop, tHeightRange * 0.12), 0.12, 3.0);
 
-        const vec2 worldXZ = fragPosWorld.xz;
-        const float uvTiling = clamp(tUvTiling, 0.01, 100.0);
-        const vec2 sandUv = worldXZ * (0.65 * uvTiling) + vec2(0.11, 0.37);
-        const vec2 grassUv = worldXZ * (0.85 * uvTiling) + vec2(0.53, 0.17);
-        const vec2 rockUv = worldXZ * (0.48 * uvTiling) + vec2(0.23, 0.71);
-        const vec2 snowUv = worldXZ * (0.36 * uvTiling) + vec2(0.61, 0.43);
+        // 3) Layer weights. The elevation thresholds wander with noise (UE
+        // Landscape per-layer noise input) so the sand / grass / snow borders
+        // meander; rock grows on steep faces and on bare high ground.
+        const float elev = hRaw * tHeightRange;
+        const float elevNoisy = elev + breakLarge * min(3.0, tHeightRange * 0.12) +
+                                breakSmall * 0.30;
+        const float sandW = 1.0 - smoothstep(sandTop * 0.25, sandTop,
+                                             elevNoisy + breakLarge * sandTop * 0.60);
+        const float snowBand = max(1.4, tHeightRange * 0.045);
+        const float snowW = smoothstep(snowLine, snowLine + snowBand, elevNoisy) *
+                            (1.0 - 0.55 * smoothstep(0.14, 0.42, slopeRaw)) *
+                            (1.0 - smoothstep(0.50, 0.85, slopeRaw));
+        // Rock starts around 24 deg of slope (1 - cos 24 = 0.09) so hillsides
+        // show bare stone in the steep bands instead of staying pure grass all
+        // the way up to the snow.
+        const float slopeRockW = smoothstep(0.075, 0.25, slopeRaw + breakSmall * 0.12) *
+                                 styleRock;
+        const float highRockW = smoothstep(0.55, 0.88, hRaw + breakLarge * 0.15) * 0.65;
+        const float rockW = clamp(max(slopeRockW, highRockW), 0.0, 1.0);
+        const float grassW = clamp(1.0 - sandW - rockW - snowW, 0.0, 1.0);
 
+        vec4 layerWeight = vec4(sandW, grassW, rockW, snowW) * styleBias;
+
+        // 4) UVs. The 1K terrain scans carry a few grams of detail per pixel,
+        // so ~1.3-2.2 m of ground per tile is where they still read as real
+        // material instead of noise; uvTiling scales the whole set per scene.
+        const float sandFreq = uvTiling / 1.5;
+        const float grassFreq = uvTiling / 1.9;
+        const float rockFreq = uvTiling / 1.3;
+        const float snowFreq = uvTiling / 2.2;
+        const vec2 sandUv = worldXZ * sandFreq + vec2(0.11, 0.37);
+        const vec2 grassUv = worldXZ * grassFreq + vec2(0.53, 0.17);
+        const vec2 rockUv = worldXZ * rockFreq + vec2(0.23, 0.71);
+        const vec2 snowUv = worldXZ * snowFreq + vec2(0.61, 0.43);
+
+        // 5) Height maps (r) + UE height blend: the layer's own height map gets a
+        // say in the blend, so sand creeps into grass only where the sand tile
+        // is high and the grass tile is low (patchy, organic borders).
         const vec4 packedSand = texture(terrainHeightRoughnessSand, sandUv);
         const vec4 packedGrass = texture(terrainHeightRoughnessGrass, grassUv);
         const vec4 packedRock = texture(terrainHeightRoughnessRock, rockUv);
         const vec4 packedSnow = texture(terrainHeightRoughnessSnow, snowUv);
         const vec4 layerHeight = vec4(packedSand.r, packedGrass.r,
                                       packedRock.r, packedSnow.r);
-        layerWeight *= mix(vec4(0.90), vec4(1.10), layerHeight);
+        // Per-layer contrast: grass and rock keep the full UE height blend,
+        // sand and snow get a much gentler one. A strong height contrast on the
+        // snow displacement scan breaks the cap into speckles, which reads as
+        // white spray rather than a snow field.
+        layerWeight *= mix(vec4(0.72, 0.48, 0.48, 0.80),
+                           vec4(1.28, 1.52, 1.52, 1.20), layerHeight);
         const vec4 layerW = layerWeight / max(dot(layerWeight, vec4(1.0)), 1e-4);
         const float sandN = layerW.x;
         const float grassN = layerW.y;
         const float rockN = layerW.z;
         const float snowN = layerW.w;
 
-        const float patchMask = mix(0.5, terrainFbm(worldXZ * 0.19 + vec2(3.7, 8.1)), 0.35);
-        const vec3 sandAlbedo = mix(
+        // 6) Albedo. Sand / grass / snow: two scales of the same tile (the second
+        // one rotated 34 deg), mixed by a mid-frequency patch mask. Rock: the
+        // flat projection keeps the dual-scale pair, and the two side
+        // projections take over on faces that look along X or Z.
+        const float patchMask = mix(0.5, terrainFbm(worldXZ * 0.19 + vec2(3.7, 8.1)), 0.55);
+        // Screen footprint of a ground pixel: shared by the far-scale albedo
+        // mix (6b) and the normal fade (8).
+        const vec2 footprintVec = fwidth(worldXZ);
+        const float footprint = max(footprintVec.x, footprintVec.y);
+        const float detailFade = 1.0 - smoothstep(0.04, 0.25, footprint);
+        // 6b) A third, ~10x larger sample of the same scan: once the 1.9 m tile
+        // has averaged out to one flat colour at 60-150 m, this slow blob is
+        // what still breaks the carpet. It fades in with distance so it never
+        // washes out the near detail.
+        const float farMix = mix(0.16, 0.42, 1.0 - detailFade);
+        const vec3 sandNear = mix(
             texture(terrainAlbedoSand, sandUv).rgb,
-            texture(terrainAlbedoSand, sandUv * 0.37 + vec2(0.43, 0.19)).rgb,
+            texture(terrainAlbedoSand, terrainRotUv(sandUv) * 0.41 + vec2(0.43, 0.19)).rgb,
+            patchMask);
+        const vec3 sandAlbedo = mix(
+            sandNear, texture(terrainAlbedoSand, sandUv * 0.10 + vec2(0.27, 0.59)).rgb, farMix);
+        const vec3 grassNear = mix(
+            texture(terrainAlbedoGrass, grassUv).rgb,
+            texture(terrainAlbedoGrass, terrainRotUv(grassUv) * 0.41 + vec2(0.17, 0.63)).rgb,
             patchMask);
         const vec3 grassAlbedo = mix(
-            texture(terrainAlbedoGrass, grassUv).rgb,
-            texture(terrainAlbedoGrass, grassUv * 0.39 + vec2(0.17, 0.63)).rgb,
-            patchMask);
-        const vec3 rockAlbedo = mix(
-            texture(terrainAlbedoRock, rockUv).rgb,
-            texture(terrainAlbedoRock, rockUv * 0.43 + vec2(0.71, 0.29)).rgb,
-            patchMask);
+            grassNear, texture(terrainAlbedoGrass, grassUv * 0.10 + vec2(0.29, 0.71)).rgb, farMix);
         const vec3 snowAlbedo = mix(
             texture(terrainAlbedoSnow, snowUv).rgb,
-            texture(terrainAlbedoSnow, snowUv * 0.41 + vec2(0.37, 0.81)).rgb,
+            texture(terrainAlbedoSnow, terrainRotUv(snowUv) * 0.41 + vec2(0.37, 0.81)).rgb,
             patchMask);
+
+        const vec2 rockUvSideX = fragPosWorld.zy * rockFreq + vec2(0.19, 0.33);
+        const vec2 rockUvSideZ = fragPosWorld.xy * rockFreq + vec2(0.07, 0.61);
+        const vec3 triW = pow(abs(worldNormal), vec3(4.0));
+        const vec3 triN = triW / max(triW.x + triW.y + triW.z, 1e-4);
+        const vec3 rockAlbedoFlat = mix(
+            texture(terrainAlbedoRock, rockUv).rgb,
+            texture(terrainAlbedoRock, terrainRotUv(rockUv) * 0.41 + vec2(0.71, 0.29)).rgb,
+            patchMask);
+        const vec3 rockAlbedo = rockAlbedoFlat * triN.y +
+                                texture(terrainAlbedoRock, rockUvSideX).rgb * triN.x +
+                                texture(terrainAlbedoRock, rockUvSideZ).rgb * triN.z;
+
         vec3 albedo = sandN * sandAlbedo + grassN * grassAlbedo +
                       rockN * rockAlbedo + snowN * snowAlbedo;
         albedo *= styleTint;
 
-        const float macro = terrainFbm(worldXZ * 0.50 + vec2(1.3, -2.1));
-        const float materialStrength = clamp(tDetailStrength, 0.0, 1.0);
-        albedo *= mix(1.0, mix(0.94, 1.06, macro), 0.35 + materialStrength * 0.35);
+        // 7) Macro variation (UE Landscape's "Macro Variation" node): a slow
+        // large-scale tint breaks the tiling repeat and the flat-carpet look at
+        // distance, plus dry patches so grass is not one constant green.
+        const float macroLarge = terrainFbm(worldXZ * 0.019 + vec2(1.3, -2.1));
+        const float macroMid = terrainFbm(worldXZ * 0.071 + vec2(-5.7, 3.3));
+        const vec3 macroTint = mix(vec3(0.80, 0.88, 0.74), vec3(1.16, 1.10, 0.96), macroLarge);
+        albedo *= mix(vec3(1.0), macroTint, 0.45 + materialStrength * 0.30);
+        albedo *= mix(1.0, mix(0.92, 1.06, macroMid), 0.35 + materialStrength * 0.25);
+        const float dryPatch = smoothstep(0.52, 0.80, macroMid);
+        albedo = mix(albedo, albedo * vec3(1.14, 1.02, 0.78), dryPatch * grassN * 0.55);
 
-        const vec3 sandNormal = texture(terrainNormalSand, sandUv).xyz * 2.0 - 1.0;
-        const vec3 grassNormal = texture(terrainNormalGrass, grassUv).xyz * 2.0 - 1.0;
-        const vec3 rockNormal = texture(terrainNormalRock, rockUv).xyz * 2.0 - 1.0;
-        const vec3 snowNormal = texture(terrainNormalSnow, snowUv).xyz * 2.0 - 1.0;
-        const vec3 layerNormal = normalize(sandN * sandNormal + grassN * grassNormal +
-                                           rockN * rockNormal + snowN * snowNormal);
+        // 8) Normals, combined in world space so the triplanar rock and the
+        // XZ-projected layers can be added together. normalStrength fades the
+        // small-scale tilt once a pixel covers several texels (no distance
+        // sparkle) and picks up strength on rock.
+        const float normalStrength = materialStrength * mix(0.55, 1.0, detailFade) *
+                                     mix(0.80, 1.25, rockN) * styleNormalScale;
 
-        const vec2 footprintVec = fwidth(worldXZ);
-        const float footprint = max(footprintVec.x, footprintVec.y);
-        const float detailFade = 1.0 - smoothstep(0.04, 0.25, footprint);
-        const float normalStrength = materialStrength * mix(0.25, 1.0, detailFade) *
-                                     mix(0.75, 1.35, rockN) * styleNormalScale;
         const vec3 tangentX = normalize(vec3(1.0, 0.0, 0.0) -
                                         worldNormal * worldNormal.x + vec3(1e-5, 0.0, 0.0));
         const vec3 tangentZ = normalize(cross(tangentX, worldNormal));
-        const vec3 disturbed = normalize(vec3(layerNormal.xy * normalStrength, 1.0));
-        worldNormal = normalize(tangentX * disturbed.x +
-                                tangentZ * disturbed.y +
-                                worldNormal * disturbed.z);
+
+        const vec3 sandNrm = texture(terrainNormalSand, sandUv).xyz * 2.0 - 1.0;
+        const vec3 grassNrm = texture(terrainNormalGrass, grassUv).xyz * 2.0 - 1.0;
+        const vec3 snowNrm = texture(terrainNormalSnow, snowUv).xyz * 2.0 - 1.0;
+        const vec3 rockNrmY = texture(terrainNormalRock, rockUv).xyz * 2.0 - 1.0;
+        const vec3 rockNrmX = texture(terrainNormalRock, rockUvSideX).xyz * 2.0 - 1.0;
+        const vec3 rockNrmZ = texture(terrainNormalRock, rockUvSideZ).xyz * 2.0 - 1.0;
+
+        const vec3 sandWorldN = normalize(tangentX * sandNrm.x + tangentZ * sandNrm.y +
+                                          worldNormal * sandNrm.z);
+        const vec3 grassWorldN = normalize(tangentX * grassNrm.x + tangentZ * grassNrm.y +
+                                           worldNormal * grassNrm.z);
+        const vec3 snowWorldN = normalize(tangentX * snowNrm.x + tangentZ * snowNrm.y +
+                                          worldNormal * snowNrm.z);
+        // Projection swizzles: X side (uv = z,y) and Y flat (uv = x,z) both map
+        // their tangent pair onto world axes swapped (.zyx); the Z side (uv =
+        // x,y) maps straight through (.xyz).
+        const vec3 rockWorldN = normalize(rockNrmX.zyx * triN.x +
+                                          rockNrmY.zyx * triN.y +
+                                          rockNrmZ.xyz * triN.z);
+
+        const vec3 layerNormal = normalize(sandN * sandWorldN + grassN * grassWorldN +
+                                           rockN * rockWorldN + snowN * snowWorldN);
+        worldNormal = normalize(mix(worldNormal, layerNormal, normalStrength));
         outNormal = vec4(worldNormal, 0.0);   // terrain opts out of SSAO
 
+        // 9) Roughness: layer roughness blended by weight, plus the style offset
+        // and a little macro variation so wet / polished patches do not tile.
         const vec4 layerRoughness = vec4(packedSand.g, packedGrass.g,
                                          packedRock.g, packedSnow.g);
         float roughness = clamp(dot(layerW, layerRoughness) +
-                                styleRoughness + (macro - 0.5) * 0.04, 0.45, 1.0);
+                                styleRoughness + (macroMid - 0.5) * 0.08, 0.35, 1.0);
 
         outAlbedo = vec4(albedo, 1.0);
         outPBR = vec4(0.0, roughness, 0.0, 1.0);

@@ -1355,6 +1355,28 @@ void GeometrySystem::recordMeshletCull(VkCommandBuffer commandBuffer, FrameInfo&
                          dstStages[0] | dstStages[1] | dstStages[2], 0u, 3u, barriers, 0u, nullptr, 0u,
                          nullptr);
 }
+void GeometrySystem::terrainShadingRange(const TerrainComponent& terrain,
+                                         const EngineSettings& settings,
+                                         float& outMinY, float& outRange)
+{
+    float minY = terrain.config.baseHeight;
+    float maxY = terrain.config.baseHeight + std::max(terrain.config.heightScale, 1e-4f);
+    const terrain::HeightField* field = terrain.cpuHeightField.get();
+    if (field != nullptr && field->maxValue > field->minValue)
+    {
+        minY = terrain.config.baseHeight + terrain.config.heightScale * field->minValue;
+        maxY = terrain.config.baseHeight + terrain.config.heightScale * field->maxValue;
+    }
+    // 沙层贴着水面：水面落在高度范围内时把水面当作 0 海拔，h=0 就是岸线。
+    if (settings.waterEnabled && settings.waterLevel > minY + 0.05f &&
+        settings.waterLevel < maxY - 0.5f)
+    {
+        minY = settings.waterLevel;
+    }
+    outMinY = minY;
+    outRange = std::max(maxY - minY, 1e-4f);
+}
+
 void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo)
 {
     render(commandBuffer, frameInfo, nullptr);
@@ -1848,8 +1870,11 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
                 // Keep the height normalisation identical for every chunk of a
                 // streaming terrain. Per-chunk local bounds shift the layer
                 // weights at chunk borders (visible as rectangular colour seams).
-                push.terrainMinY = terrain->config.baseHeight;
-                push.terrainHeightRange = std::max(terrain->config.heightScale, 1e-4f);
+                float shadingMinY = terrain->config.baseHeight;
+                float shadingRange = std::max(terrain->config.heightScale, 1e-4f);
+                terrainShadingRange(*terrain, frameInfo.settings, shadingMinY, shadingRange);
+                push.terrainMinY = shadingMinY;
+                push.terrainHeightRange = shadingRange;
                 push.terrainDetailStrength = terrain->config.materialDetailStrength;
                 push.terrainUvTiling = terrain->config.uvTiling;
                 push.terrainMaterialStyle = static_cast<uint32_t>(terrain->config.surfaceStyle);

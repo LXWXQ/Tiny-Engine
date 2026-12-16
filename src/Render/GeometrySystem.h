@@ -12,6 +12,7 @@
 #include <vector>
 
 class SceneGpuBatch;
+struct TerrainComponent;
 
 namespace tiny::meshletrender { class MeshletRenderPath; }
 namespace tiny::meshlet { class MeshletCullPass; }
@@ -245,6 +246,13 @@ private:
     };
     static constexpr uint32_t kTerrainIndirectCapacity = 32768;
     std::array<TerrainIndirectBuffer, kFramesInFlight> terrainIndirectBuffers{};
+
+    // 地形着色归一化：沙/草/岩/雪分层用的海拔锚点与范围（世界米）。
+    // 锚点在水面落在高度范围内时取水面（岸线 = 0），否则取高度场真实最低点；
+    // 范围取高度场真实最高点到锚点。scene 无高度场时退回 baseHeight/heightScale。
+    static void terrainShadingRange(const TerrainComponent& terrain,
+                                    const EngineSettings& settings,
+                                    float& outMinY, float& outRange);
 
 
     // -----------------------------------------------------------------------

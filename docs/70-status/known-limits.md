@@ -134,13 +134,21 @@ updated: 2026-12-15
 - 场景文件加载（`SceneSerializer` / glTF）仍同步；地形实体创建与重建已异步（`Scene::createTerrainEntityAsync`，主线程约 0.28ms）。重复 Generate 会触发 Scene 级协作取消，取消粒度是顶点行，不是硬中断。
 - 地形材质最多 4 个 Set2 材质集，每个 set 固定 12 张纹理（height/roughness
   已打包）。set 0 启动时加载根目录，set 1~3 按需从 `setN/` 加载；16 张 PNG
-  不齐就整套回退程序化纹理，仓库不附带美术资产。
+  不齐就整套回退程序化纹理。仓库只自带 set 0 那套（ambientCG CC0 1K/512 扫描，
+  `Resources/Texture/Terrain/`，15.86 MB，`tools/PrepareTerrainTextures.py` 打包），
+  `set1~3/` 不附带；程序化回退仍是 256²，比扫描糙很多。
 - `TerrainConfig::materialSetIndex` 随场景 JSON 保存；渲染按相邻地形实体的
   material set 变化重绑 Set2，但未按材质集排序/合批，交替材质会增加
   descriptor switch。
-- 地形片元当前约 16 次纹理采样/像素（8 albedo + 4 normal + 4 packed height/roughness）；
-  后续可把四层 albedo 收进 texture array 或降低双尺度采样。
+- 地形片元当前 22 次纹理采样/像素（4 packed height/roughness + 12 albedo
+  （沙/草各 3 = 双尺度 + 远景第三尺度、雪 2、岩 4 = 平面双尺度 + 两个侧面投影）
+  + 6 normal（岩 3））；后续可把四层 albedo 收进 texture array 或降低第三尺度采样。
+- 地形分层阈值是**世界米**且写死在 style 表里（Natural/Arid/Alpine/Lush 的沙顶
+  1.1/2.4/0.8/1.0 m、雪线 18/40/12/26 m），只对 `tHeightRange` 做两条兜底
+  （雪线 ≥ 0.42×range、沙顶 ≤ 0.12×range 且 ∈ [0.12, 3] m）；没有 UE 的图层权重
+  贴图/笔刷层序，陡坡岩石与高处裸岩靠坡度/高度公式硬算，雪帽边缘因此偏软。
 - 地形 Normal.w=0，不参与 SSAO；局部接触阴影留待后续。
+- 地形金标噪声：换 CC0 1024² 高对比扫描贴图后（决策 236），望向地面的机位（`0,3.6,-14,0,0`）在两次独立进程里 over8 0.43~0.57%、mean ≤ 0.16；根因是地形高度场/网格并行构建的 float 末位差被高频贴图放大（临时改回 256² 程序化贴图只有 0.0019%）。`tools/Golden.ps1` 已把 7 条 p9 手写用例与 `taa` 的 over8 阈值放宽到 1.5%（`motion` 5.0%），`view-depth` / `view-normals` 与仰望机位仍 0.000%；地形生成逐位确定性未做。地形片元 22 采样/px 让 `Geometry` pass 的 GPU 基线从 0.393 涨到 0.958 ms（预算 3.0 ms 的 32%）。见决策 237。
 - G-Buffer Position 用 `R32G32B32A32_SFLOAT`（16 B/px）：绝对世界坐标在远距离需要 32F 精度，16F 会让 SSAO 在 |x|≈144 处产生黑色花瓣（见 pitfalls 坑 38）。这是显存/带宽换正确性的取舍。
 - 地形高度场可由 GPU compute 生成；单 chunk 网格组装也在 GPU，但多 chunk
   仍由 CPU builder 生成。CPU 侧保留全分辨率 picking mirror 和 HeightField
