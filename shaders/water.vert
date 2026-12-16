@@ -43,15 +43,26 @@ float bigWaveHeight(vec2 p, float t, float strength)
     return h * strength;
 }
 
+// 顶点网格是按 4032 m 半径烘好的。大世界（远裁剪面 > 5000 m）时把半径向外放大到
+// push.params2.x：近处环距不动（保住浪的轮廓），越靠外拉得越开（t^2 插值），
+// 外圈正好落在远裁剪面上，海平面不会在中途断掉。
+const float kBaseFarRadius = 4032.0;
+
 void main()
 {
     const float t = push.params.x * push.params.w;
-    const vec2 p = inPosition.xz + ubo.cameraPos.xz;
+    const float targetFar = push.params2.x;
+    const float radialScale = targetFar > kBaseFarRadius
+        ? mix(1.0, targetFar / kBaseFarRadius,
+              pow(clamp(length(inPosition.xz) / kBaseFarRadius, 0.0, 1.0), 2.0))
+        : 1.0;
+    const vec2 localXZ = inPosition.xz * radialScale;
+    const vec2 p = localXZ + ubo.cameraPos.xz;
     const float h = bigWaveHeight(p, t, push.params.z);
 
-    vec3 world = vec3(inPosition.x + ubo.cameraPos.x,
+    vec3 world = vec3(localXZ.x + ubo.cameraPos.x,
                       push.params.y + h,
-                      inPosition.z + ubo.cameraPos.z);
+                      localXZ.y + ubo.cameraPos.z);
     fragWorldPos = world;
     gl_Position = ubo.projectionView * vec4(world, 1.0);
 }

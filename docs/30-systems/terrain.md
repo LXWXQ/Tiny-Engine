@@ -16,7 +16,8 @@ updated: 2026-12-16
 高度场、拓扑级边界缝合、可选裙边回退和四层 PBR 材质。B-04 起单 chunk 网格由
 GPU compute 组装，多 chunk 仍保留 CPU builder 作为兼容/回退路径：
 
-- 默认 `257 x 257`，上限 `257 x 257`；Inspector 仍可降到低分辨率；
+- 默认 `257 x 257`，上限 `1025 x 1025`；Inspector 仍可降到低分辨率；大世界模板
+  `terrain.scene.json` 用 1025 x 1025 覆盖 8192 m 见方（格距 8 m，见 §7.3）；
 - 创建/Generate 是显式操作，不在每帧或每次拖参数时重建；高度场通过
   8 槽 GPU compute 异步提交/轮询生成并读回，CPU 网格构建提交给 JobSystem，
   主线程只轮询 fence、做 Model 上传与 ECS 安装；
@@ -42,7 +43,8 @@ GPU compute 组装，多 chunk 仍保留 CPU builder 作为兼容/回退路径�
   材质槽；
 - 阶段 6 增加 height curve / island mask / ridge sharpness / detail frequency，
   以及按高度坡度混合的沙地/草地/岩石/雪 albedo + normal + height + roughness；
-- set 0 纹理由 `TerrainTextureGenerator` 启动时确定性生成；set 1~3 可按需加载外部资产；
+- set 0 纹理是 `Resources/Texture/Terrain/` 的 16 张 CC0 PNG（缺任一张整套回退
+  `TerrainTextureGenerator` 程序化 256²）；set 1~3 可按需从 `setN/` 加载外部 16 PNG；
 - 提供 Natural / Arid / Alpine / Lush 四种 Surface Style；
 - 支持 `Resources/Texture/Terrain/` 与 `setN/` 的 16 张 PNG 按需加载，缺任一张则该 set 回退程序化纹理；
 - 手动创建的地形仍是单实体、单 Model；`createStreamingTerrain()` 可创建
@@ -117,8 +119,8 @@ CPU 模块不 include `Scene/Model.h` 或任何 Vulkan 头。同步入口
 | 字段 | 默认 | 校验 |
 |---|---:|---|
 | `seed` | 12345 | uint32，任意值 |
-| `resolutionX/Z` | 257/257 | `[2, 257]` |
-| `sizeX/Z` | 100/100 | finite, `(0, 10000]` |
+| `resolutionX/Z` | 257/257 | `[2, 1025]` |
+| `sizeX/Z` | 100/100 | finite, `(0, 16384]` |
 | `baseHeight` | 0 | finite, `[-10000, 10000]` |
 | `heightScale` | 25 | finite, `[0, 1000]` |
 | `noiseFrequency` | 0.01 | finite, `[0.0001, 10]` |
@@ -455,6 +457,43 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
 `ssao.frag` 对 `w < 0.5` 的像素输出无遮蔽（1.0）。这比让 SSAO 去压暗
 地形更干净，也避免把 kernel 噪声烘进最终画面。
 
+### 7.3 大世界地形（8192 m 模板）
+
+- 上限：`TerrainConfig::kMaxResolution = 1025`（`resolutionX/Z` 校验 `[2, 1025]`），
+  `sizeX/Z` 校验 `(0, 16384]`。1025² 高度场是 4.2 MB；单 chunk 的 LOD0 约 1.4M 顶点 /
+  8.35M 索引，超过 `TerrainMeshArena` 的单实体容量（1.1M 顶点 / 5.9M 索引）时
+  `Scene` 打印 `[Terrain] chunk has no arena slice | falling back to per-chunk draws`
+  并继续按 per-chunk 绘制（8192 m 模板即走这条，2.17M 三角形）。
+- 流送 arena 容量：`Scene::createStreamingTerrain()` 不再用固定 1700 顶点 / 9000 索引
+  每 chunk，而是按 `TerrainGpuMeshBuilder::computeLayout` 同一套公式逐 LOD 累加
+  （含 skirts），日志 `[Terrain] mesh arena resized | ... perChunkVerts=<v> perChunkIndices=<i>`。
+- 模板：`tools/scenes/templates/terrain.scene.json` 与编辑器 `Create -> Terrain` 默认
+  （`SceneTemplates.cpp buildTerrain`、`EditorLayerDocuments.cpp createTerrainFromUi`）：
+  size 8192、resolution 1025、baseHeight -60、heightScale 700、noiseFrequency 0.00045、
+  ridgeWeight 0.70、ridgeSharpness 2.6、detailWeight 0.3、edgeFalloff 0.3、heightCurve 1.7、
+  islandWeight 0.85、islandRadius 0.48、uvTiling 0.25、surfaceStyle Natural；
+  相机 (0, 760, -3300) pitch 0.30；雾 start 200 / density 0.00010。
+- 远裁剪面：`Scene::update()` 每帧遍历所有 `TerrainComponent`，取地形包围盒
+  （sizeX/Z × baseHeight..baseHeight+heightScale）八角到相机的最大距离 + 256，
+  `cameraFarPlane = max(5000, farthest + 256)`；`> 5000` 时近面抬到
+  `clamp(far * 2e-5, 0.1, 2.0)` 保住深度精度。`Scene::getCameraFarPlane()` 是唯一来源：
+  主投影（`src/Scene/Scene.cpp`）、灯光簇 `clusterParams` 与 CPU/GPU 建簇
+  （`src/Core/ApplicationRender.cpp`）、`FrameInfo::cameraFarPlane`、
+  水面圆盘（`src/Render/WaterPass.cpp`：`waterFarRadius = max(kFarRadius, cameraFarPlane)`，
+  `shaders/water.vert` 按 `t²` 把顶点环外扩到 `params2.x`，近处环距不变）、
+  角色射线 `Scene::raycastTerrain()` 最大距离 `max(5000, cameraFarPlane)`。
+  无地形或地形在 5000 m 内时投影矩阵与改动前逐位相同（近 0.1、远 5000），既有金标不动。
+- 着色：`shaders/mrt.frag` 雪线除世界米阈值外再加分档比例下限
+  `snowLineFrac`（Natural 0.72 / Arid 0.90 / Alpine 0.60 / Lush 0.80）：
+  `snowLine = max(snowLine, tHeightRange * snowLineFrac)`（700 m 起伏时 18 m 世界阈值会把
+  半张地图盖白）；albedo 新增公里级宏观色偏 `macroHuge`（~1.2 km 波长）与 `macroHuge2`
+  （~240 m），避免 8 km 远景是一片单色。
+- 海岸：`TerrainHeightField.cpp` 与 `shaders/terrain_height.comp` 在岛屿遮罩前加低频
+  Perlin 扰动（`coastFreq = 2.5 / max(sizeX, sizeZ)`、`coastFade = 1 - smoothstep01(0.55, 0.95, radial)`、
+  `radial += coastNoise * 0.20 * coastFade`），两条路径逐位一致。
+- 水面：深水 alpha 0.89 → 0.955（`shaders/water.frag`），大世界水下台地不再透出。
+- 读数见 decisions.md 决策 238。
+
 ## 8. 编辑器与命令
 
 - `Create -> Terrain` 菜单和 Hierarchy 的 `Create Terrain` 按钮共用
@@ -463,7 +502,8 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
   `SetTerrainConfigCommand`，只改 `config`，不重建网格。`Surface Detail`
   只影响片元材质，立即生效；`Chunk Grid X/Z`、`LOD Levels` 等几何相关字段
   变化才显示 Generate 提示。`LOD Distance` 只改运行时选层距离。
-- `High Detail 257` 一键把分辨率设为上限，仍需点击 Generate 重建网格。
+- `High Detail 1025` 一键把分辨率设为上限，仍需点击 Generate 重建网格；`Size X/Z`
+  上限 16384。
 - `Generate` 先提交异步 GPU 高度场请求，完成后再把 CPU 网格构建提交给
   JobSystem；生成期间按钮仍可再次点击，用当前参数 supersede 旧任务并触发
   协作取消。UI 显示
@@ -582,7 +622,7 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
 - `[Terrain] selfTest PASS`：同/不同 seed、非法参数、顶点/索引与法线、+Y 绕序、
   chunk/LOD 区间、LOD 递减、局部 AABB、18 条邻接边与 16 张源纹理断言全部通过；
 - `[Terrain] demo entity created`：`--terrain-test` 真正走完 Model 上传；
-- `[Terrain] GPU mesh assembly ready | maxLods=3 maxResolution=257 mode=singleChunk async slots=4`：
+- `[Terrain] GPU mesh assembly ready | maxLods=3 maxResolution=1025 mode=singleChunk async slots=4`：
   单 chunk mesh builder 资源与 4 个异步 slot 就绪；
 - `[Terrain] GPU mesh assembly selfTest PASS | vertices=6691 indices=37824 ...`：
   GPU 顶点/索引与 CPU `TerrainMeshBuilder` 逐项一致；
@@ -592,7 +632,7 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
   流送 chunk 全部通过 GPU mesh 路径；
 - `[Terrain] spatial region query PASS | chunks=9 regions=5x5`：Scene 通过
   XZ region 索引查询当前 manager 的 chunk，不扫描 chunk map；
-- `[Terrain] GPU selection ready | entities=64 records=1024 commandsPerEntity=32
+- `[Terrain] GPU selection ready | entities=1024 records=16384 commandsPerEntity=16
   drawIndirectCount=1`：compute selection 资源就绪；
 - `[Terrain] GPU selection selfTest PASS | matches=3 records=4` 与
   `transition PASS | records=4`：GPU visible/LOD/commandCount 与 CPU mirror 一致，
@@ -605,8 +645,9 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
   主线程轮询上传、revision 递增，默认 2×2 = 4 个逻辑 chunk、3 个 LOD；
 - `[Terrain] sculpt PASS | chunks=9 rebuilt=1` / `character controller PASS | grounded=1`：
   笔刷只重建相交 chunk；角色贴地/跳跃/往返行走稳定；`character serialization PASS` 覆盖组件往返。
-- `[Terrain] material sets PASS | resident=4 max=4 external=1 fallback=3 serialized=1`：
-  4 个 Set2 材质集、外部 16 PNG 加载、程序化回退和 `materialSetIndex` 序列化。
+- `[Terrain] material sets PASS | resident=4 max=4 external=2 fallback=2 serialized=1`：
+  4 个 Set2 材质集（set 0 根目录 + set 1 指定目录都是外部 16 PNG，set 2/3 程序化回退）
+  和 `materialSetIndex` 序列化。
 - `[Scene] ECS/spatial selfTest PASS`：SpatialIndex 增量 upsert/remove、SubMeshCuller AABB、LOD 滞回用例；
 - 渲染路径稳定帧/过渡帧只通过 `vkCmdDrawIndexedIndirectCount` 提交，`Terrain indirect groups: 1`；
 - `[Validation] errors=0 warnings=0` + stderr 0 字节：地形 G-Buffer 渲染路径。
@@ -623,7 +664,7 @@ picking 与 delete/undo/redo。
   多 chunk 与 fallback 走 CPU builder；
 - LOD 边界做拓扑级全分辨率缝合，skirts 是可关闭的保守回退；换层用 0.24s 抖动 cross-fade，
   运动模糊下可能看到短暂噪声；不同 LOD 的粗内部法线/着色仍有正常层级差异；
-- GPU selection 当前容量为 384 terrain entities / 6144 chunk records（F2-d 起），每 entity 16 条命令；
+- GPU selection 当前容量为 1024 terrain entities / 16384 chunk records（`kTerrainGpuChunksPerEntity=16`），每 entity 16 条命令；
   超过容量的实体跳过，不混入 CPU 命令。无 `drawIndirectCount`
   设备回退 CPU 命令构建；GPU stats 是上一已完成帧，UI 允许一帧延迟；
 - 异步 Generate/流送已改用 8 槽 GPU 高度场请求，GPU mesh 组装也已是 4 槽
@@ -632,7 +673,7 @@ picking 与 delete/undo/redo。
 - B-07 已接入轻量 kinematic 角色控制器与地形雕刻：角色使用局部包围盒 + 双线性高度采样，笔刷复用 region 查询只重建相交 chunk；但雕刻只修改运行期 HeightField/Model，不写入场景 JSON；
 - 场景加载仍走同步 `createTerrainEntity`（编辑器创建已异步，见下节）；supersede 用协作取消，
   粒度是每个顶点行，不是硬中断；
-- 地形默认 set0 的 albedo/normal/height/roughness 是启动时生成的程序化纹理；set1~3 可按需加载外部 PNG，但仓库不附带美术资产；
+- 地形默认 set0 的 albedo/normal/height/roughness 是 `Resources/Texture/Terrain/` 的 16 张外部 PNG（ambientCG CC0）；缺图时整套回退程序化 256²；set1~3 可按需加载外部 PNG，但仓库不附带 set1~3 资产；
 - 地形不参与 SSAO；大面积平滑地形使用 AO-neutral 策略，局部接触阴影留给后续；
 - Set2 的纹理数量/加载回退见 [terrain-materials](terrain-materials.md)；
 - `SpatialIndex` 用 Transform/Bounds dirty 队列（setter 自动入队，干净帧不扫描）；

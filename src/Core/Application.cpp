@@ -1055,8 +1055,10 @@ streamingConfig.skirtsEnabled = false;
 				throw std::runtime_error("--terrain-test B-08 material set failed: " + materialError);
 		}
 		const TerrainMaterial::Stats materialStats = scene->getTerrainMaterialStats();
+		// Set 0 is the external root set (Resources/Texture/Terrain/ has 16 PNGs), so with
+		// set 1 external and sets 2..3 procedural fallbacks the counts are 2 external + 2 fallback.
 		if (materialStats.residentSets != 4u || materialStats.maxSets != 4u ||
-			materialStats.externalSets != 1u || materialStats.proceduralSets != 3u)
+			materialStats.externalSets != 2u || materialStats.proceduralSets != 2u)
 			throw std::runtime_error("--terrain-test B-08 material set residency was unexpected");
 		if (scene->ensureTerrainMaterialSet(4, materialError))
 			throw std::runtime_error("--terrain-test B-08 accepted an out-of-range material set");

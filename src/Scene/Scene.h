@@ -144,6 +144,9 @@ public:
     {
         cameraFovDegrees = degrees < 1.0f ? 1.0f : (degrees > 179.0f ? 179.0f : degrees);
     }
+    // 大世界地形：远裁剪面每帧按地形包围盒放大（没有大地形时保持 5000）。
+    // 渲染管线（灯光簇 / 水面圆盘 / 角色射线）读这里，别再各自写死 5000。
+    float getCameraFarPlane() const { return cameraFarPlane; }
     EngineSettings& getSettings() { return engineSettings; }
     RenderTelemetry& getTelemetry() { return currentTelemetry; }
     // B23: 统计面板的「对象」一列。只数实体，不数组件。
@@ -629,6 +632,7 @@ private:
     glm::dvec3 worldOrigin{ 0.0, 0.0, 0.0 };
     uint64_t originRebaseCount = 0;
     float cameraFovDegrees = 60.0f;
+    float cameraFarPlane = 5000.0f;
     float maxLocalCameraDistance = 0.0f;
     double maxTerrainPollMs = 0.0;
     uint64_t terrainPollCount = 0;

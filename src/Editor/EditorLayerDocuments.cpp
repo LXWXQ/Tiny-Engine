@@ -84,7 +84,29 @@ entt::entity EditorLayer::createTerrainFromUi()
     if (!state.services.scene || !state.services.registry)
         return entt::null;
 
+    // 默认就是一块可玩的大世界：8192 m 见方、1025×1025 高度场（格距 8 m）。
+    // chunkGrid=1×1 才会走 GPU 高度场 + GPU 网格装配。
     terrain::TerrainConfig config;
+    config.resolutionX = 1025;
+    config.resolutionZ = 1025;
+    config.sizeX = 8192.0f;
+    config.sizeZ = 8192.0f;
+    config.baseHeight = -60.0f;
+    config.heightScale = 700.0f;
+    config.octaveCount = 6;
+    config.persistence = 0.55f;
+    config.noiseFrequency = 0.00045f;
+    config.ridgeWeight = 0.70f;
+    config.ridgeSharpness = 2.6f;
+    config.detailWeight = 0.3f;
+    config.heightCurve = 1.7f;
+    config.islandWeight = 0.85f;
+    config.islandRadius = 0.48f;
+    config.edgeFalloff = 0.3f;
+    config.uvTiling = 0.25f;
+    config.lodLevelCount = 3;
+    config.chunkGridX = 1;
+    config.chunkGridZ = 1;
     // tech-debt #19：作业系统可用时就异步建 —— 实体当帧出现，几何后台合成，
     // 一帧内的主线程成本只剩"建实体 + 提交作业"。
     const bool asyncBuild = state.services.scene->supportsAsyncTerrainBuild();
@@ -303,7 +325,7 @@ bool EditorLayer::loadExample(const std::string& id)
     {
         // createTerrainFromUi 用相机前方定位地形中心，所以先把相机摆好；
         // 这里不用 requestTerrainCreate 的两帧延迟，否则示例会先显示一帧空场景。
-        placeCamera(glm::vec3(0.0f, 42.0f, 90.0f), glm::vec3(0.42f, kPi, 0.0f));
+        placeCamera(glm::vec3(0.0f, 760.0f, 3300.0f), glm::vec3(0.30f, kPi, 0.0f));
         if (createTerrainFromUi() == entt::null)
             return false;
         state.selection.clear();

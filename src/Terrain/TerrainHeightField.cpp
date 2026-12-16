@@ -73,7 +73,17 @@ bool HeightField::build(const TerrainConfig& config, std::string& errorMessage,
             {
                 const float nx = worldX / (sizeX * 0.5f);
                 const float nz = worldZ / (sizeZ * 0.5f);
-                const float radial = std::sqrt(nx * nx + nz * nz);
+                float radial = std::sqrt(nx * nx + nz * nz);
+                // Coastline lobes: warp the radial distance with one low-frequency
+                // Perlin octave so bays and headlands replace a perfect circle.
+                // The warp fades out toward the square border so the map edge
+                // always stays underwater. Keep identical to terrain_height.comp.
+                const float coastFreq = 2.5f / std::max(sizeX, sizeZ);
+                const float coastNoise = TerrainNoise::perlin(
+                    worldX * coastFreq, worldZ * coastFreq,
+                    TerrainNoise::hash2D(11, 29, config.seed));
+                const float coastFade = 1.0f - smoothstep01(0.55f, 0.95f, radial);
+                radial = radial + coastNoise * 0.20f * coastFade;
                 const float islandMask = 1.0f -
                     smoothstep01(config.islandRadius, 1.0f, radial);
                 normalized *= (1.0f - config.islandWeight) +

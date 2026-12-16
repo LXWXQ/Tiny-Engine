@@ -1180,23 +1180,23 @@ void InspectorPanel::drawTerrain(EditorState& state, entt::entity entity)
 
     int resolutionX = static_cast<int>(edited.resolutionX);
     int resolutionZ = static_cast<int>(edited.resolutionZ);
-    changed |= ImGui::DragInt("Resolution X", &resolutionX, 1.0f, 2, 257);
-    changed |= ImGui::DragInt("Resolution Z", &resolutionZ, 1.0f, 2, 257);
+    changed |= ImGui::DragInt("Resolution X", &resolutionX, 1.0f, 2, static_cast<int>(terrain::TerrainConfig::kMaxResolution));
+    changed |= ImGui::DragInt("Resolution Z", &resolutionZ, 1.0f, 2, static_cast<int>(terrain::TerrainConfig::kMaxResolution));
     edited.resolutionX = static_cast<uint32_t>(resolutionX);
     edited.resolutionZ = static_cast<uint32_t>(resolutionZ);
-    if (ImGui::Button("High Detail 257"))
+    if (ImGui::Button("High Detail 1025"))
     {
-        resolutionX = 257;
-        resolutionZ = 257;
-        edited.resolutionX = 257u;
-        edited.resolutionZ = 257u;
+        resolutionX = static_cast<int>(terrain::TerrainConfig::kMaxResolution);
+        resolutionZ = static_cast<int>(terrain::TerrainConfig::kMaxResolution);
+        edited.resolutionX = terrain::TerrainConfig::kMaxResolution;
+        edited.resolutionZ = terrain::TerrainConfig::kMaxResolution;
         changed = true;
     }
     ImGui::SameLine();
     ImGui::TextDisabled("Use before Generate for near-view geometry.");
 
-    changed |= ImGui::DragFloat("Size X", &edited.sizeX, 0.5f, 0.01f, 10000.0f);
-    changed |= ImGui::DragFloat("Size Z", &edited.sizeZ, 0.5f, 0.01f, 10000.0f);
+    changed |= ImGui::DragFloat("Size X", &edited.sizeX, 0.5f, 0.01f, 16384.0f);
+    changed |= ImGui::DragFloat("Size Z", &edited.sizeZ, 0.5f, 0.01f, 16384.0f);
     changed |= ImGui::DragFloat("Base Height", &edited.baseHeight, 0.1f, -10000.0f, 10000.0f);
     changed |= ImGui::DragFloat("Height Scale", &edited.heightScale, 0.1f, 0.0f, 1000.0f);
 
@@ -1268,7 +1268,7 @@ void InspectorPanel::drawTerrain(EditorState& state, entt::entity entity)
         ImGui::TreePop();
     }
 
-    ImGui::TextDisabled("Near view: raise Resolution X/Z to 193-257.");
+    ImGui::TextDisabled("Near view: raise Resolution X/Z to 193-1025.");
 
     // Parameter edits are undoable but do not rebuild the mesh. The command
     // stack's merge window collapses a drag into one logical undo step.

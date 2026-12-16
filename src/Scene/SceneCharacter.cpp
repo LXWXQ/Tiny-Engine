@@ -574,7 +574,8 @@ bool Scene::raycastTerrain(entt::entity entity, const glm::vec3& rayOrigin,
     // keep a CPU vertex mirror, so there is nothing to fall back to.
     if (terrain->cpuHeightField &&
         raycastHeightField(*terrain->cpuHeightField, worldTransform->matrix,
-                           rayOrigin, direction, 5000.0f, outHitPoint, outDistance))
+                           rayOrigin, direction, std::max(5000.0f, cameraFarPlane),
+                           outHitPoint, outDistance))
         return true;
 
     return false;

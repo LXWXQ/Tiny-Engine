@@ -145,9 +145,21 @@ updated: 2026-12-16
   + 6 normal（岩 3））；后续可把四层 albedo 收进 texture array 或降低第三尺度采样。
 - 地形分层阈值是**世界米**且写死在 style 表里（Natural/Arid/Alpine/Lush 的沙顶
   1.1/2.4/0.8/1.0 m、雪线 18/40/12/26 m），只对 `tHeightRange` 做两条兜底
-  （雪线 ≥ 0.42×range、沙顶 ≤ 0.12×range 且 ∈ [0.12, 3] m）；没有 UE 的图层权重
+  （雪线 ≥ range × `snowLineFrac`（Natural 0.72 / Arid 0.90 / Alpine 0.60 / Lush 0.80，决策 238）、
+  沙顶 ≤ 0.12×range 且 ∈ [0.12, 3] m）；没有 UE 的图层权重
   贴图/笔刷层序，陡坡岩石与高处裸岩靠坡度/高度公式硬算，雪帽边缘因此偏软。
 - 地形 Normal.w=0，不参与 SSAO；局部接触阴影留待后续。
+- 大地形上限：`TerrainConfig::kMaxResolution = 1025`、`sizeX/Z ∈ (0, 16384]`（决策 238）；
+  模板/编辑器默认 8192×8192 m / 1025×1025 / chunkGrid 1×1。1025 单块 3 LOD 的顶点/索引
+  超出 `TerrainMeshArena`（1.1M 顶点 / 5.9M 索引）→ 日志 `[Terrain] chunk has no arena slice`，
+  单块地形退化为 per-chunk 绘制、不合批。道路/河流/样条未做（用户取消）。
+- 远裁剪面：`Scene::update` 每帧按地形包围盒放大 `cameraFarPlane`（`std::max(5000, farthest+256)`，
+  `far>5000` 时 near = `clamp(far*2e-5, 0.1, 2)`），灯光簇 / 水面 / 角色射线都读
+  `Scene::getCameraFarPlane()`；`shaders/water.vert` 在 `params2.x > 4032` 时把圆盘径向拉伸到
+  远裁剪面，水面仍是单水平面网格、无分块。
+- 高度场/网格：GPU compute `terrain_height.comp` 最高 1025×1025（`kMaxResolution` 同步），
+  GPU 网格装配 `TerrainGpuMeshBuilder::supports()` 仍只接 chunkGrid 1×1；多 chunk 走 CPU builder。
+  海岸线用 `radial += coastNoise * 0.20 * coastFade`（CPU/GPU 两份必须逐位一致）。
 - 地形金标噪声：换 CC0 1024² 高对比扫描贴图后（决策 236），望向地面的机位（`0,3.6,-14,0,0`）在两次独立进程里 over8 0.43~0.57%、mean ≤ 0.16；根因是地形高度场/网格并行构建的 float 末位差被高频贴图放大（临时改回 256² 程序化贴图只有 0.0019%）。`tools/Golden.ps1` 已把 7 条 p9 手写用例与 `taa` 的 over8 阈值放宽到 1.5%（`motion` 5.0%），`view-depth` / `view-normals` 与仰望机位仍 0.000%；地形生成逐位确定性未做。地形片元 22 采样/px 让 `Geometry` pass 的 GPU 基线从 0.393 涨到 0.958 ms（预算 3.0 ms 的 32%）。见决策 237。
 - G-Buffer Position 用 `R32G32B32A32_SFLOAT`（16 B/px）：绝对世界坐标在远距离需要 32F 精度，16F 会让 SSAO 在 |x|≈144 处产生黑色花瓣（见 pitfalls 坑 38）。这是显存/带宽换正确性的取舍。
 - 地形高度场可由 GPU compute 生成；单 chunk 网格组装也在 GPU，但多 chunk

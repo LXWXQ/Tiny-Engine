@@ -14,37 +14,37 @@
         1.0
       ],
       "terrain": {
-        "baseHeight": 0.0,
-        "chunkGridX": 2,
-        "chunkGridZ": 2,
-        "detailFrequency": 2.369999885559082,
-        "detailWeight": 0.25,
-        "edgeFalloff": 0.0,
-        "heightCurve": 1.0,
-        "heightScale": 3.0,
-        "islandRadius": 0.800000011920929,
-        "islandWeight": 0.0,
+        "baseHeight": -60.0,
+        "chunkGridX": 1,
+        "chunkGridZ": 1,
+        "detailFrequency": 2.37,
+        "detailWeight": 0.3,
+        "edgeFalloff": 0.3,
+        "heightCurve": 1.7,
+        "heightScale": 700.0,
+        "islandRadius": 0.48,
+        "islandWeight": 0.85,
         "lacunarity": 2.0,
         "localColorRange": true,
         "lodDistanceScale": 1.0,
         "lodLevelCount": 3,
-        "materialDetailStrength": 0.6499999761581421,
+        "materialDetailStrength": 0.65,
         "materialSetIndex": 0,
-        "noiseFrequency": 0.00800000037997961,
-        "octaveCount": 4,
-        "persistence": 0.5,
-        "resolutionX": 257,
-        "resolutionZ": 257,
-        "ridgeSharpness": 1.0,
-        "ridgeWeight": 0.0,
+        "noiseFrequency": 0.00045,
+        "octaveCount": 6,
+        "persistence": 0.55,
+        "resolutionX": 1025,
+        "resolutionZ": 1025,
+        "ridgeSharpness": 2.6,
+        "ridgeWeight": 0.7,
         "sampleOriginX": 0.0,
         "sampleOriginZ": 0.0,
         "seed": 12345,
-        "sizeX": 200.0,
-        "sizeZ": 200.0,
+        "sizeX": 8192.0,
+        "sizeZ": 8192.0,
         "skirtsEnabled": true,
         "surfaceStyle": 0,
-        "uvTiling": 1.0,
+        "uvTiling": 0.25,
         "version": 5
       },
       "translation": [
@@ -58,7 +58,7 @@
       "name": "Camera",
       "parent": -1,
       "rotation": [
-        -0.17453,
+        0.3,
         0.0,
         0.0
       ],
@@ -69,8 +69,32 @@
       ],
       "translation": [
         0.0,
-        12.0,
-        -40.0
+        760.0,
+        -3300.0
+      ]
+    },
+    {
+      "material": {
+        "name": "__EngineDefault"
+      },
+      "mesh": "Models/sphere.obj",
+      "name": "Skybox",
+      "parent": -1,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        100.0,
+        100.0,
+        100.0
+      ],
+      "skybox": true,
+      "translation": [
+        0.0,
+        0.0,
+        0.0
       ]
     }
   ],
@@ -254,22 +278,22 @@
         {
           "name": "enabled",
           "type": "bool",
-          "value": false
+          "value": true
         },
         {
           "name": "level",
           "type": "float",
-          "value": 2.0
+          "value": 0.0
         },
         {
           "name": "waveStrength",
           "type": "float",
-          "value": 1.0
+          "value": 0.6
         },
         {
           "name": "waveSpeed",
           "type": "float",
-          "value": 1.0
+          "value": 0.8
         },
         {
           "name": "planarReflection",
@@ -304,12 +328,12 @@
         {
           "name": "start",
           "type": "float",
-          "value": 80.0
+          "value": 200.0
         },
         {
           "name": "density",
           "type": "float",
-          "value": 0.00044999999227002263
+          "value": 0.0001
         },
         {
           "name": "heightFalloff",

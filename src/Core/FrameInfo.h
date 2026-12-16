@@ -534,4 +534,8 @@ tiny::RenderGraphBlackboard* blackboard = nullptr;
 // 目前是 meshlet 路径的绘制矩阵；剔除、阴影、编辑器叠加仍读未抖动的 projectionMatrix
 // （抖动进了剔除会让包围盒发颤）。
 glm::mat4 renderProjectionMatrix{1.0f};
+
+// 大世界地形：本帧相机远裁剪面（Scene::update 按地形包围盒算出，默认 5000）。
+// 灯光簇、水面圆盘、角色射线等都要跟主投影同一个 far，否则剔除/建簇会错位。
+float cameraFarPlane = 5000.0f;
 };

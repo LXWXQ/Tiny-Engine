@@ -280,7 +280,9 @@ void main()
         color = mix(color, fogColor, clamp(fogAmount, 0.0, 1.0));
     }
 
-    float alpha = mix(0.18, 0.89, depthFactor);
+    // 深水几乎不透：水下地形（含岛屿的方形水下台地）不再透出水面。
+    // 浅水仍保留 0.18 的底色透射，岸边过渡由 depthFactor 控制。
+    float alpha = mix(0.18, 0.955, depthFactor);
     alpha = clamp(alpha + fresnel * 0.55, 0.0, 0.985);
     alpha = max(alpha, foam * 0.90);
 

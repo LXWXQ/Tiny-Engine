@@ -165,7 +165,13 @@ void main()
     {
         const float nx = worldX / (pc.sizeX * 0.5);
         const float nz = worldZ / (pc.sizeZ * 0.5);
-        const float radial = sqrt(nx * nx + nz * nz);
+        float radial = sqrt(nx * nx + nz * nz);
+        // Coastline lobes: keep identical to TerrainHeightField.cpp.
+        const float coastFreq = 2.5 / max(pc.sizeX, pc.sizeZ);
+        const float coastNoise = perlin(worldX * coastFreq, worldZ * coastFreq,
+                                        hash2D(11, 29, pc.seed));
+        const float coastFade = 1.0 - smoothstep01(0.55, 0.95, radial);
+        radial = radial + coastNoise * 0.20 * coastFade;
         const float islandMask = 1.0 - smoothstep01(pc.islandRadius, 1.0, radial);
         normalized *= (1.0 - pc.islandWeight) + pc.islandWeight * islandMask;
         normalized = clamp(normalized, 0.0, 1.0);

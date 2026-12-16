@@ -541,7 +541,46 @@ void Scene::update(float dt, GLFWwindow* window, float aspectRatio, bool allowCa
 
     maybeRebaseWorldOrigin();
     camera.setViewYXZ(cameraTransform.getTranslation(), cameraTransform.getEuler());
-    camera.setPerspectiveProjection(glm::radians(cameraFovDegrees), aspectRatio, 0.1f, 5000.0f);
+
+    // 大世界地形：远裁剪面跟着地形包围盒走。8 km 见方的地图站在岛外看，半个岛在
+    // 5000 m 之外会被直接裁掉；没有地形或地形在 5000 m 内（既有标定场景）就保持
+    // 5000 / 近面 0.1，投影矩阵与改动前逐位一致，金标不受影响。
+    cameraFarPlane = 5000.0f;
+    float cameraNearPlane = 0.1f;
+    {
+        const glm::vec3 cameraPosition = cameraTransform.getTranslation();
+        const auto terrainView = registry.view<TerrainComponent>();
+        for (const entt::entity terrainEntity : terrainView)
+        {
+            const TerrainComponent& terrain = terrainView.get<TerrainComponent>(terrainEntity);
+            const TransformComponent* terrainTransform =
+                registry.try_get<TransformComponent>(terrainEntity);
+            const glm::vec3 center = terrainTransform != nullptr
+                ? terrainTransform->getTranslation() : glm::vec3(0.0f);
+            const terrain::TerrainConfig& terrainConfig = terrain.config;
+            const float halfX = terrainConfig.sizeX * 0.5f;
+            const float halfZ = terrainConfig.sizeZ * 0.5f;
+            const float lowY = terrainConfig.baseHeight;
+            const float highY = terrainConfig.baseHeight +
+                std::max(terrainConfig.heightScale, 1e-4f);
+            float farthest = 0.0f;
+            for (int corner = 0; corner < 8; ++corner)
+            {
+                const glm::vec3 point(
+                    center.x + ((corner & 1) != 0 ? halfX : -halfX),
+                    center.y + ((corner & 2) != 0 ? highY : lowY),
+                    center.z + ((corner & 4) != 0 ? halfZ : -halfZ));
+                farthest = std::max(farthest, glm::length(point - cameraPosition));
+            }
+            cameraFarPlane = std::max(cameraFarPlane, farthest + 256.0f);
+        }
+        // 远裁剪面拉远后深度精度按 far/near 同比变差：近面跟着抬高一点，
+        // 5000 m 处的地形/水面深度分辨率才够用（默认场景仍是 0.1）。
+        if (cameraFarPlane > 5000.0f)
+            cameraNearPlane = std::clamp(cameraFarPlane * 2.0e-5f, 0.1f, 2.0f);
+    }
+    camera.setPerspectiveProjection(glm::radians(cameraFovDegrees), aspectRatio,
+                                    cameraNearPlane, cameraFarPlane);
 
     // F2 收尾：分阶段计时（默认关闭，计时器在关闭时也被跳过）。
     double streamingMs = 0.0;

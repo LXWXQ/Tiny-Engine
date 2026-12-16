@@ -298,6 +298,10 @@ renderResources->skyVisibilityEnabled = false;
 // P1-2：到达目标帧时请求 RenderDoc 抓帧。
 if (renderDoc.shouldCapture(renderer->getFrameNumber()))
 renderDoc.triggerCapture();
+		// 大世界地形：远裁剪面每帧由 Scene 依地形包围盒算出（无大地形时仍是 5000 / 0.1）。
+		const float cameraFarPlane = scene->getCameraFarPlane();
+		const float cameraNearPlane = cameraFarPlane > 5000.0f
+			? std::clamp(cameraFarPlane * 2.0e-5f, 0.1f, 2.0f) : 0.1f;
 		const EngineSettings& settings = scene->getSettings();
 
 		// TAA：先取本帧的亚像素抖动，再抖一份投影给实际光栅化用。抖动只进 UBO
@@ -755,7 +759,7 @@ if (lightSources.empty() && diagnosticsOptions.lightStress > 0)
 				<< " capacity=" << kMaxPointLights << std::endl;
 		}
 
-		ubo.clusterParams = glm::vec4(0.0f, 0.1f, 5000.0f, 0.0f);
+		ubo.clusterParams = glm::vec4(0.0f, cameraNearPlane, cameraFarPlane, 0.0f);
 ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.unlit") ? 1.0f : 0.0f,
     0.0f, 0.0f, 0.0f);
 
@@ -773,13 +777,13 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			if (clusterOnGpu)
 			{
 				clusteredLighting.prepareParams(scene->getCamera().getView(), unjitteredProjection,
-					0.1f, 5000.0f, renderExtent.width, renderExtent.height,
+					cameraNearPlane, cameraFarPlane, renderExtent.width, renderExtent.height,
 					static_cast<uint32_t>(pointLights.size()));
 			}
 			else
 			{
 				clusteredLighting.build(pointLights, scene->getCamera().getView(), unjitteredProjection,
-					0.1f, 5000.0f, renderExtent.width, renderExtent.height);
+					cameraNearPlane, cameraFarPlane, renderExtent.width, renderExtent.height);
 			}
 
 			const auto& clusterParams = clusteredLighting.params();
@@ -826,7 +830,7 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 				std::fprintf(stderr, "[Clusters] 暂存区四段落在了不同 buffer，本帧退回 CPU 建簇\n");
 				clusterBuildPassPtr->setEnabled(false);
 				clusteredLighting.build(pointLights, scene->getCamera().getView(),
-					unjitteredProjection, 0.1f, 5000.0f, renderExtent.width, renderExtent.height);
+					unjitteredProjection, cameraNearPlane, cameraFarPlane, renderExtent.width, renderExtent.height);
 				std::memcpy(rangesBlock.mapped, clusterRanges.data(), rangesBytes);
 				if (!clusterIndices.empty())
 					std::memcpy(indicesBlock.mapped, clusterIndices.data(),
@@ -845,7 +849,7 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			binding.lightsSize = lightsBlock.size;
 			descriptorManager->updateClusterBindings(frameInFlight, binding);
 
-			ubo.clusterParams = glm::vec4(1.0f, 0.1f, 5000.0f, 0.0f);
+			ubo.clusterParams = glm::vec4(1.0f, cameraNearPlane, cameraFarPlane, 0.0f);
 		}
 		ubo.exposure = scene->getSettings().exposure;
 
@@ -1019,6 +1023,7 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			&scene->getCameraTransform(),
 			&scene->getCameraController()
 		};
+		frameInfo.cameraFarPlane = scene->getCameraFarPlane();
 
 		// A4（决策 185）：后处理体积 —— 相机在盒内的软边权重把 bloom / 曝光 / 雾乘到本帧设置上。
 		// 求值放 CPU（每帧一次）：这三项本来就是每帧一个标量，GPU 化只会多一次 UBO 与三个分支。

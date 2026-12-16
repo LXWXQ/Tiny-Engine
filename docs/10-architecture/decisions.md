@@ -2733,3 +2733,34 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - 放宽后仍能抓住"整片地形变色/消失/图层错位"级回归（mean 会超 1.0、over8 到几十 %），抓不住 1% 级的小规模贴图退化。
 - 地形生成逐位确定性未做（并行高度场/法线构建的 float 累加顺序不固定）；要做得给构建加确定性归约，判据是两次 unlit 都 0.000%。
 - 地形片元成本未做优化（22 采样/px + 4 次 fbm）：`Geometry` 基线涨到 0.958 ms（预算 3.0 ms 的 32%）；后续可把四层 albedo 收进 texture array、按 `detailFade` 跳过远景的第三尺度采样。
+
+## 决策 238：大世界地形 —— 8192 m 模板（1025×1025 上限）+ 远裁剪面/水面/海岸线跟随 + 雪线分档与公里级色偏（2026-12-16）
+
+**背景**：用户（m12367）要求地形能到 8192×8192、别那么单调，起初还要道路与河流。先试过在高度场里压出走廊当道路/河流（新增 road/river 字段 + `terrain_height.comp`/`TerrainHeightField.cpp` 的走廊掩码 + `mrt.frag` 第 7b/8b 段 + 编辑器 UI 与校验），用户（m14963）：「我看你开始为了做河流把地形强行弄一个横跨地形的凹陷条出来当河流，我现在取消河流和道路的需求，现在专心做8192*8192的大地图即可。」→ 道路/河流相关字段、掩码、着色分支、UI、校验全部 `git checkout` 回退，本决策只保留大世界所需改动。
+
+**做法**：
+- 上限：`src/Terrain/TerrainConfig.h:36` `kMaxResolution` 257 → 1025；`validateResolution` 错误串改 `"resolutionX must be in [2, 1025]"` / `"resolutionZ must be in [2, 1025]"`；`validateExtent` 改 `"sizeX must be finite and in (0, 16384]"` / sizeZ 同（原 10000）。257 硬编码点同步：`src/Editor/panels/InspectorPanel.cpp:1182-1200`（DragInt 上限取 `kMaxResolution`、按钮 `"High Detail 1025"`、Size 上限 16384、提示 `"Near view: raise Resolution X/Z to 193-1025."`）、`src/Editor/panels/InspectorPanel.cpp:1271`、`src/Editor/EditorLayerSupport.h:283`（`"大世界地形 8192 m"`）、`src/Editor/SceneTemplates.cpp:25`、`:108-139`（`buildTerrain`）、`src/Editor/EditorLayerDocuments.cpp:87-111`（`createTerrainFromUi`）。
+- 模板/编辑器默认地形：8192×8192 m、1025×1025 高度场（格距 8 m）、chunkGrid 1×1（走 `terrain_height.comp` GPU 高度场 + `TerrainGpuMeshBuilder` GPU 网格装配）、baseHeight -60、heightScale 700、octaveCount 6、persistence 0.55、noiseFrequency 0.00045、ridgeWeight 0.70、ridgeSharpness 2.6、detailWeight 0.3、heightCurve 1.7、islandWeight 0.85、islandRadius 0.48、edgeFalloff 0.3、uvTiling 0.25、lodLevelCount 3；相机 `(0,760,-3300)` pitch 0.30 rad（JSON yaw 0，编辑器示例 yaw π）。`tools/scenes/templates/terrain.scene.json` 由 `--write-scene-templates` 重生成。
+- 远裁剪面跟地形走：`src/Scene/Scene.cpp:544-582` 每帧取每个 `TerrainComponent` 的包围盒 8 角（`sizeX/Z` × `baseHeight..baseHeight+heightScale` × Transform）到相机的最大距离，`cameraFarPlane = std::max(5000.0f, farthest + 256.0f)`；`far > 5000` 时 `cameraNearPlane = std::clamp(far * 2.0e-5f, 0.1f, 2.0f)`，否则 0.1（没有地形或地形都在 5000 m 内的标定场景投影矩阵与改动前逐位一致，金标不受影响）。新增 `float Scene::getCameraFarPlane() const`（`src/Scene/Scene.h:147`，成员 `float cameraFarPlane = 5000.0f;` `src/Scene/Scene.h:635`），并写入 `FrameInfo::cameraFarPlane`（`src/Core/FrameInfo.h:540`，`src/Core/ApplicationRender.cpp:1026` 赋值）。消费方全部改读它：主投影、灯光簇 `clusterParams`/`prepareParams`/`build`（`src/Core/ApplicationRender.cpp:759/782/785/833/852`）、水面 push（`src/Render/WaterPass.cpp:310-317`）、角色射线（`src/Scene/SceneCharacter.cpp:577`，`std::max(5000.0f, cameraFarPlane)`）。
+- 水面圆盘：`shaders/water.vert:46-64` 新增 `const float kBaseFarRadius = 4032.0;`，`push.params2.x > 4032` 时 `radialScale = mix(1.0, targetFar / kBaseFarRadius, pow(clamp(length(inPosition.xz) / kBaseFarRadius, 0.0, 1.0), 2.0))` 并作用到 `localXZ`，近处环距不动、越靠外越疏、外圈落在远裁剪面上（否则 8 km 海洋在 4 km 处断掉）。`shaders/water.frag:283` 深水 alpha `mix(0.18, 0.89, depthFactor)` → `mix(0.18, 0.955, depthFactor)`（水下方形台地不再透出；浅水 0.18 与 `fresnel * 0.55` 不变）。
+- 海岸线：`src/Terrain/TerrainHeightField.cpp:73-88` 与 `shaders/terrain_height.comp:165-177`（两份必须逐位一致）：`coastFreq = 2.5 / max(sizeX, sizeZ)`、`coastNoise = perlin(worldX * coastFreq, worldZ * coastFreq, hash2D(11, 29, seed))`、`coastFade = 1 - smoothstep01(0.55, 0.95, radial)`、`radial += coastNoise * 0.20 * coastFade` → 岸线有海湾/岬角，方形边界仍保持在水下。
+- 着色（`shaders/mrt.frag`）：(1) 雪线兜底 `snowLine = max(snowLine, tHeightRange * 0.42)` 改为分档 `snowLineFrac`：Natural 0.72 / Arid 0.90 / Alpine 0.60 / Lush 0.80（700 m 起伏下固定 18 m 世界雪线会把半张地图盖白）；(2) 公里级色偏 `macroHuge = terrainFbm(worldXZ * 0.00085 + vec2(3.1, 7.7))`（~1.2 km）与 `macroHuge2 = terrainFbm(worldXZ * 0.0042 + vec2(-2.4, 5.9))`（~240 m）：`albedo *= mix(vec3(1.0), mix(vec3(0.86, 0.90, 0.80), vec3(1.12, 1.07, 0.92), macroHuge), 0.55);`、`albedo *= mix(1.0, mix(0.94, 1.08, macroHuge2), 0.30);`（原只有 ~50 m 的 macroLarge/macroMid）。
+- 流送 arena：`src/Scene/SceneTerrain.cpp:430-465` 原按 `ringChunks * 1700` / `ringChunks * 9000` 估，高分辨率 chunk 会低估；改为与 `TerrainGpuMeshBuilder::computeLayout` 同公式（`innerSegments`、skirt 计 `outerRing`）累加每 chunk 顶点/索引，再以 8M 顶点 / 42M 索引封顶；resize 日志追加 `perChunkVerts` / `perChunkIndices`。
+- B-08 自检：`src/Core/Application.cpp:1058-1060` 材质集统计期望 `externalSets == 1u && proceduralSets == 3u` → `externalSets == 2u && proceduralSets == 2u`（set 0 根目录 16 张 PNG 算外部，set 1 外部，set 2/3 程序化回退）。
+- 金标重录 8 条（地形观感有意变更波及）：`p7-far-geometry`（mean 5.14；4000 m 探针地形雪线 18 m → 0.72×80 = 57.6 m）、`p7-cloud-sun-occlusion`（8.29）、`p9-effect-motion-on`（1.14）、`p9-effect-npr-on`/`-off`（1.18/1.15）、`p9-effect-ssgi-on`/`-off`（1.15/1.11）、`p9-showcase`（over8 1.02%）。命令：`tools\Golden.ps1 -BuildDir build-ninja -CaptureDir .tmp\golden-big1update -Update -Only "p7-far-geometry,p7-cloud-sun-occlusion,p9-showcase,p9-effect-motion-on,p9-effect-npr-on,p9-effect-npr-off,p9-effect-ssgi-on,p9-effect-ssgi-off"` → `updated=8`。
+- 文档：`docs/30-systems/terrain.md` 新增 §7.3「大世界地形（8192 m 模板）」+ 上限/流送/远裁剪面/日志行更新；`docs/30-systems/terrain-materials.md` 记 `snowLineFrac` 与 `macroHuge`/`macroHuge2`；`docs/50-validation/test-matrix.md:78` 改 `external=2 fallback=2`。
+
+**读数**（`build-ninja\Release`，1920×1080）：
+- 模板 `tools/scenes/templates/terrain.scene.json` 截图（相机 `0,760,-3300,0.30,0`）：`[Terrain] chunk shading | heightCaptured=1 heightMin=0 heightRange=472.984 heightMixed=0`、`[Terrain] GPU selection ready | entities=1024 records=16384 commandsPerEntity=16 drawIndirectCount=1`、`[SelfTest] telemetry: draw calls 3 | desc binds 3 | triangles 2174784 | vertices 6371329`、`60.6 FPS`，`[Validation] errors=0 warnings=0`；启动日志 `[Terrain] GPU compute heightfield generator ready | slots=8 max 1025x1025`、`[Terrain] GPU mesh assembly ready | maxLods=3 maxResolution=1025 mode=singleChunk async slots=4`。
+- 1025 单块 3 LOD 的顶点/索引超出 `TerrainMeshArena`（`vertexCapacity=1100000 indexCapacity=5900000`）→ `[Terrain] chunk has no arena slice`，单块地形走 per-chunk 绘制（功能正常、无合批）。
+- `--terrain-test --selftest 5 --hidden` → `[Terrain] material sets PASS | resident=4 max=4 external=2 fallback=2 serialized=1`，exit 0。
+- 全量金标（重录后）：`tools\Golden.ps1 -BuildDir build-ninja -Diff` → `cases=82 passed=82 failed=0 updated=0 goldens=82 elapsed=302.1s`，`RESULT: PASS`（日志 `.tmp/golden_big2.log`，采集 `.tmp/golden-big2`）。
+- 构建 `[build] Release ok`。
+
+**边界与遗留**：
+- 道路/河流/样条全部取消（用户 m14963），地形仍是「岛屿 + fbm + 山脊」单套高度场，没有 UE 的图层权重贴图/多高度场拼接。
+- 单块 1025 超出 arena，不能合批 indirect draw；要合批得把大地形拆 chunk（chunkGrid 2×2 走 CPU builder，或流送半径让单 chunk 分辨率降下来）。
+- 1025² 高度场 4.2 MB，GPU 生成结果与 CPU picking mirror 全量驻留；还没有 UE Landscape 式分块多分辨率。
+- `snowLineFrac` 让雪线落在高度范围 60~90% 以上，矮地形（<30 m）几乎不出雪（设计如此）。
+- 水面仍是单个水平面 + 顶点径向拉伸到远裁剪面，没有分块海面/深度；远景色偏之外没有额外纹理层。
+- 金标阈值沿用决策 237，本次重录 8 条未改任何阈值。

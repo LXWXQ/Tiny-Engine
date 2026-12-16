@@ -22,7 +22,7 @@ constexpr float kPi = 3.14159265358979323846f;
 const std::vector<SceneTemplateInfo> kTemplates = {
     { "blank", "空白", "只有相机、天空和一套默认设置，从零开始搭" },
     { "showcase", "展示", "PBR 球体阵列 + 地形 + 水面，调材质和灯光的标定场景" },
-    { "terrain", "地形", "程序化地形 + 相机俯瞰，练笔刷和地形材质" },
+    { "terrain", "地形", "大世界地形（8192 m，1025×1025 高度场）+ 相机俯瞰，练笔刷和地形材质" },
     { "water", "水面", "水面平面 + 水下/焦散参数，调水体和反射" },
     { "indoor", "室内", "封闭房间 + 两盏点光源，调近距离光照和阴影" },
 };
@@ -105,16 +105,30 @@ bool buildTerrain(Scene& scene, std::string& error)
     scene.clearEntities();
     scene.resetSceneComponentsFromSettings();
 
+    // 大世界地形模板：8192 m 见方、1025×1025 高度场（格距 8 m）、3 级 LOD。
+    // chunkGrid 用 1×1，GPU 高度场 + GPU 网格装配（TerrainGpuMeshBuilder）才会接管。
     terrain::TerrainConfig config;
     config.seed = 12345;
-    config.resolutionX = 257;
-    config.resolutionZ = 257;
-    config.sizeX = 200.0f;
-    config.sizeZ = 200.0f;
-    config.heightScale = 3.0f;
-    config.octaveCount = 4;
-    config.noiseFrequency = 0.008f;
+    config.resolutionX = 1025;
+    config.resolutionZ = 1025;
+    config.sizeX = 8192.0f;
+    config.sizeZ = 8192.0f;
+    config.baseHeight = -60.0f;
+    config.heightScale = 700.0f;
+    config.octaveCount = 6;
+    config.persistence = 0.55f;
+    config.noiseFrequency = 0.00045f;
+    config.ridgeWeight = 0.70f;
+    config.ridgeSharpness = 2.6f;
+    config.detailWeight = 0.3f;
+    config.heightCurve = 1.7f;
+    config.islandWeight = 0.85f;
+    config.islandRadius = 0.48f;
+    config.edgeFalloff = 0.3f;
+    config.uvTiling = 0.25f;
     config.lodLevelCount = 3;
+    config.chunkGridX = 1;
+    config.chunkGridZ = 1;
 
     if (scene.createTerrainEntity(config, "Terrain", glm::vec3(0.0f, -2.0f, 0.0f)) == entt::null)
     {
@@ -122,7 +136,7 @@ bool buildTerrain(Scene& scene, std::string& error)
         return false;
     }
     scene.waitForTerrainGeneration();
-    placeCamera(scene, glm::vec3(0.0f, 8.0f, -60.0f), glm::vec3(-0.09f, 0.0f, 0.0f));
+    placeCamera(scene, glm::vec3(0.0f, 760.0f, -3300.0f), glm::vec3(0.30f, 0.0f, 0.0f));
     return true;
 }
 

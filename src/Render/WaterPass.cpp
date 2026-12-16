@@ -307,10 +307,14 @@ void WaterPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                                 0, 1, &globalSet, 0, nullptr);
 
+        // 大世界：远裁剪面超过默认 5000 m 时，水面圆盘在顶点着色器里拉大到远裁剪面，
+        // 否则 8 km 地图的海洋会在 4 km 处凭空断掉。默认场景仍推 kFarRadius，画面不变。
+        const float waterFarRadius = frameInfo.cameraFarPlane > 5000.0f
+            ? std::max(kFarRadius, frameInfo.cameraFarPlane) : kFarRadius;
         WaterPushConstantData push{};
         push.params = glm::vec4(timeSeconds, settings.waterLevel,
                                 settings.waterWaveStrength, settings.waterWaveSpeed);
-        push.params2 = glm::vec4(kFarRadius, 1.0f,
+        push.params2 = glm::vec4(waterFarRadius, 1.0f,
                                  settings.fogEnabled ? std::max(settings.fogStart, 0.0f) : 0.0f,
                                  settings.fogEnabled ? std::max(settings.fogDensity, 0.0f) : 0.0f);
         push.params3 = glm::vec4(planarReflection ? 1.0f : 0.0f,

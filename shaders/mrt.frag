@@ -251,6 +251,7 @@ float terrainFbm(vec2 p)
            0.20 * terrainValueNoise(p2 * 5.11 + vec2(-7.7, 23.4));
 }
 
+
 // UE-style anti-tiling: 把 UV 旋转约 34° 再配一套不同尺度采样，
 // 两套纹理的重复格子互相错开（和 UE 材质里 rotate + two-scale 的做法一致）。
 vec2 terrainRotUv(vec2 uv)
@@ -442,7 +443,16 @@ void main() {
             snowLine = 26.0;
             styleRock = 0.85;
         }
-        snowLine = max(snowLine, tHeightRange * 0.42);
+        // Fractional snow-line floor: style values are metres above the
+        // shoreline, so on a small relief they already sit near the top.
+        // On a large world the style value would leave half the map white,
+        // so each style also caps the snow band at a share of the relief
+        // (Alpine starts highest of the styles, Arid only on the peaks).
+        float snowLineFrac = 0.72;
+        if (tMaterialStyle == 1u) snowLineFrac = 0.90;
+        else if (tMaterialStyle == 2u) snowLineFrac = 0.60;
+        else if (tMaterialStyle == 3u) snowLineFrac = 0.80;
+        snowLine = max(snowLine, tHeightRange * snowLineFrac);
         // A small relief gets a proportionally thinner beach, otherwise the
         // whole hill top would sit inside the sand band and the terrain turns
         // into one flat dune.
@@ -562,6 +572,13 @@ void main() {
         albedo *= mix(1.0, mix(0.92, 1.06, macroMid), 0.35 + materialStrength * 0.25);
         const float dryPatch = smoothstep(0.52, 0.80, macroMid);
         albedo = mix(albedo, albedo * vec3(1.14, 1.02, 0.78), dryPatch * grassN * 0.55);
+        // Kilometre-scale tint so an 8 km landscape does not read as one flat
+        // tone from the air (wavelength ~1.2 km + ~240 m, independent of the
+        // ~50 m macroLarge band above).
+        const float macroHuge = terrainFbm(worldXZ * 0.00085 + vec2(3.1, 7.7));
+        const float macroHuge2 = terrainFbm(worldXZ * 0.0042 + vec2(-2.4, 5.9));
+        albedo *= mix(vec3(1.0), mix(vec3(0.86, 0.90, 0.80), vec3(1.12, 1.07, 0.92), macroHuge), 0.55);
+        albedo *= mix(1.0, mix(0.94, 1.08, macroHuge2), 0.30);
 
         // 8) Normals, combined in world space so the triplanar rock and the
         // XZ-projected layers can be added together. normalStrength fades the
@@ -597,6 +614,7 @@ void main() {
         const vec3 layerNormal = normalize(sandN * sandWorldN + grassN * grassWorldN +
                                            rockN * rockWorldN + snowN * snowWorldN);
         worldNormal = normalize(mix(worldNormal, layerNormal, normalStrength));
+
         outNormal = vec4(worldNormal, 0.0);   // terrain opts out of SSAO
 
         // 9) Roughness: layer roughness blended by weight, plus the style offset

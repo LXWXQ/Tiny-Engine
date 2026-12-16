@@ -75,8 +75,10 @@ Landscape 的图层栈重排的：
 2. **Style 表**（`surfaceStyle`）：每档给 `sandTop`（岸线以上多宽是沙，米）、
    `snowLine`（雪线，米）、`styleRock`、`styleBias`（四层权重偏置）、
    `styleTint`、`styleRoughness`、`styleNormalScale`。Natural 1.1/18、
-   Arid 2.4/40、Alpine 0.8/12、Lush 1.0/26。两次兜底：
-   `snowLine = max(snowLine, tHeightRange * 0.42)`、
+   Arid 2.4/40、Alpine 0.8/12、Lush 1.0/26。两条兜底：
+   `snowLine = max(snowLine, tHeightRange * snowLineFrac)`（分档比例：Natural 0.72、
+   Arid 0.90、Alpine 0.60、Lush 0.80；700 m 起伏的 8 km 大世界下 18 m 世界阈值会把
+   半张地图盖白，故每档再以高度范围占比封顶）、
    `sandTop = clamp(min(sandTop, tHeightRange * 0.12), 0.12, 3.0)` ——
    起伏只有 0.9 m 的模板地形不会整屏落进沙层，也不会在 1 m 的丘上盖雪。
    **阈值是世界米**（不是归一化 0..1），旧版把 0.06~0.20 当沙、0.78+ 当雪，
@@ -103,7 +105,10 @@ Landscape 的图层栈重排的：
    陡坡不拉伸。
 7. **宏观变化**：`macroLarge`（52 m 波长）调 `macroTint`、`macroMid`（14 m）调亮度，
    `dryPatch = smoothstep(0.52, 0.80, macroMid)` 给草地加枯黄斑；幅度随
-   `materialDetailStrength` 放大。
+   `materialDetailStrength` 放大。再叠公里级色偏：`macroHuge = terrainFbm(worldXZ * 0.00085 + vec2(3.1, 7.7))`
+   （~1.2 km 波长，`albedo *= mix(vec3(1), mix(vec3(0.86,0.90,0.80), vec3(1.12,1.07,0.92), macroHuge), 0.55)`）
+   与 `macroHuge2 = terrainFbm(worldXZ * 0.0042 + vec2(-2.4, 5.9))`（~240 m，幅度 0.30）——
+   8 km 远景从空中看不再是一片单色（决策 238）。
 8. **法线**：层法线解码 → 切线基（XZ 平面上 `tangentX` 由几何法线构造）→ 世界空间
    按权重混合；`normalStrength = materialDetailStrength * mix(0.55, 1.0, detailFade)
    * mix(0.80, 1.25, rockN) * styleNormalScale`（远端保底 0.55，不再降到 0.30，

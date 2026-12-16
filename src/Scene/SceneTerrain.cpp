@@ -427,8 +427,45 @@ entt::entity Scene::createStreamingTerrain(const terrain::TerrainConfig& chunkCo
     const int32_t resolvedRadius = std::clamp<int32_t>(loadRadius, 1, kMaxTerrainStreamingRadius);
     const uint64_t ringChunks = static_cast<uint64_t>(2 * resolvedRadius + 1) *
                                 static_cast<uint64_t>(2 * resolvedRadius + 1);
-    const uint32_t wantVertices = static_cast<uint32_t>(std::min<uint64_t>(ringChunks * 1700ull, 8000000ull));
-    const uint32_t wantIndices = static_cast<uint32_t>(std::min<uint64_t>(ringChunks * 9000ull, 42000000ull));
+    // 每个 chunk 的顶点/索引预算按真实分辨率与 LOD 数推导（与
+    // TerrainGpuMeshBuilder::computeLayout 同一套公式），高分辨率 chunk 不再低估。
+    const auto innerSegments = [](uint32_t span, uint32_t step) -> uint32_t
+    {
+        if (span == 0u)
+            return 1u;
+        return std::clamp((span + step / 2u) / step, 1u, span);
+    };
+    const uint32_t chunkCellsX = config.resolutionX - 1u;
+    const uint32_t chunkCellsZ = config.resolutionZ - 1u;
+    const uint32_t chunkLodCount = std::clamp(config.lodLevelCount, 1u, 3u);
+    uint64_t vertsPerChunk = 0u;
+    uint64_t idxPerChunk = 0u;
+    for (uint32_t lod = 0u; lod < chunkLodCount; ++lod)
+    {
+        const uint32_t step = 1u << lod;
+        const uint32_t outerRing = 2u * (chunkCellsX + chunkCellsZ);
+        uint32_t surfaceVerts = 0u;
+        uint32_t surfaceIdx = 0u;
+        if (chunkCellsX > 2u * step && chunkCellsZ > 2u * step)
+        {
+            const uint32_t innerX = innerSegments(chunkCellsX - 2u * step, step);
+            const uint32_t innerZ = innerSegments(chunkCellsZ - 2u * step, step);
+            surfaceVerts = static_cast<uint32_t>((innerX + 1u) * (innerZ + 1u)) + outerRing;
+            surfaceIdx = innerX * innerZ * 6u +
+                2u * (chunkCellsX + chunkCellsZ + innerX + innerZ) * 3u;
+        }
+        else
+        {
+            surfaceVerts = (chunkCellsX + 1u) * (chunkCellsZ + 1u);
+            surfaceIdx = chunkCellsX * chunkCellsZ * 6u;
+        }
+        vertsPerChunk += surfaceVerts + (config.skirtsEnabled ? outerRing : 0u);
+        idxPerChunk += surfaceIdx + (config.skirtsEnabled ? outerRing * 6u : 0u);
+    }
+    const uint32_t wantVertices = static_cast<uint32_t>(
+        std::min<uint64_t>(ringChunks * vertsPerChunk, 8000000ull));
+    const uint32_t wantIndices = static_cast<uint32_t>(
+        std::min<uint64_t>(ringChunks * idxPerChunk, 42000000ull));
     if (terrainMeshArena && device)
     {
         const uint32_t haveVertices = terrainMeshArena->getVertexCapacity();
@@ -440,7 +477,9 @@ entt::entity Scene::createStreamingTerrain(const terrain::TerrainConfig& chunkCo
             std::cout << "[Terrain] mesh arena resized | radius=" << resolvedRadius
                       << " chunks=" << ringChunks
                       << " vertexCapacity=" << wantVertices
-                      << " indexCapacity=" << wantIndices << std::endl;
+                      << " indexCapacity=" << wantIndices
+                      << " perChunkVerts=" << vertsPerChunk
+                      << " perChunkIndices=" << idxPerChunk << std::endl;
         }
     }
 

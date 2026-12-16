@@ -280,7 +280,7 @@ inline const ExampleEntry kEditorExamples[] =
 {
     { "voxel-glass", "体素玻璃（V-01）", false },
     { "voxel-world", "体素世界（3×3 chunk）", false },
-    { "terrain", "程序化地形 257×257", true },
+    { "terrain", "大世界地形 8192 m", true },
     { "streaming", "流送地形（围绕相机加载）", false },
 };
 

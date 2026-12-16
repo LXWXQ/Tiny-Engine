@@ -33,7 +33,8 @@ inline const char* terrainSurfaceStyleLabel(uint32_t style)
 struct TerrainConfig
 {
     static constexpr uint32_t kMinResolution = 2;
-    static constexpr uint32_t kMaxResolution = 257;
+    // 1025 同时覆盖 8192 m 大世界的近景细节（格距 ~8 m）。
+    static constexpr uint32_t kMaxResolution = 1025;
 
     uint32_t seed = 12345;
 
@@ -153,18 +154,18 @@ private:
 
     bool validateResolution(std::string& errorMessage) const
     {
-        return requireRange(errorMessage, "resolutionX must be in [2, 257]",
+        return requireRange(errorMessage, "resolutionX must be in [2, 1025]",
                             resolutionX, kMinResolution, kMaxResolution)
-            && requireRange(errorMessage, "resolutionZ must be in [2, 257]",
+            && requireRange(errorMessage, "resolutionZ must be in [2, 1025]",
                             resolutionZ, kMinResolution, kMaxResolution);
     }
 
     bool validateExtent(std::string& errorMessage) const
     {
-        return requireAbove(errorMessage, "sizeX must be finite and in (0, 10000]",
-                            sizeX, 0.0f, 10000.0f)
-            && requireAbove(errorMessage, "sizeZ must be finite and in (0, 10000]",
-                            sizeZ, 0.0f, 10000.0f)
+        return requireAbove(errorMessage, "sizeX must be finite and in (0, 16384]",
+                            sizeX, 0.0f, 16384.0f)
+            && requireAbove(errorMessage, "sizeZ must be finite and in (0, 16384]",
+                            sizeZ, 0.0f, 16384.0f)
             && requireRange(errorMessage, "sampleOriginX/Z must be finite and in [-1e12, 1e12]",
                             sampleOriginX, -1.0e12f, 1.0e12f)
             && requireRange(errorMessage, "sampleOriginX/Z must be finite and in [-1e12, 1e12]",
