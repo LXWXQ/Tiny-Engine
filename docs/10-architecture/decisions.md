@@ -4,7 +4,7 @@ title: 关键设计决策（当前、151 之后）
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~1793 行
+size: ~2649 行
 updated: 2026-12-16
 ---
 
@@ -2621,3 +2621,29 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - 云仍是单次散射 + 4 步太阳自阴影，没有 UE 的多重散射与「形状/细节两层 erosion」的完整做法；仰视云底依然偏平（没有银边/透光）。
 - 相机进云层（`--camera -40,200,52,-0.3,2.37365`、`-40,260,52,-0.3,2.37365`）仍是一整屏均匀白雾（std 0.05–0.15），本轮没做云内体积感。
 - 噪声尺度是按默认 `thickness = 110 m` 配的：`scene.clouds.thickness` 调到几百米时，7 倍频那层会显得过细。
+
+## 决策 234：Bloom 降/上采样的 UV 换算是错的 —— 源纹素坐标当 UV 用，边缘被 clamp 拖成竖亮带（2026-12-16）
+
+**背景**：用户编辑器截图里除了「一整团灰白光晕」，还有 3 条细长的竖亮线；我们自己在 `lake-valley` 复现时也是同样两条竖带（x≈970 / x≈1000，y 从 572 一直到画面底部）。
+
+**排查**（全部用 `--hidden --scene ... --selftest 60 --screenshot ... --camera -40,13.795,52,-1.0,2.717 --set r.ui.panels=false --set r.atmosphere.enabled=0`，自定义调试 shader 直接覆盖 `build-ninja\shaders\*.spv`）：
+
+- 竖带不在 `hdrScene`（= `taaOutput`）：把 `present.frag` 的输出换成 `texture(hdrScene, inUV).rgb * 0.25` 后，画面只有日盘 bbox `(1100..1138, 1071..1079)`，x 950..1016 全 0。
+- 竖带在 bloom 输出里：`texture(bloomTex, inUV).rgb * 0.5` 的 row 700 与 row 1000 读数完全一致（`964:0.238 970:0.882 994:0.592 1000:1.000`）。
+- 逐级二分：`bloom_up` 全 0 时竖带消失（levels[0] 干净）；`bloom_down` 换成 `T(inUV)` 拷贝时竖带也消失；把 down 换成常量 0.25 时 levels[1] 均匀 0.125、bright 换成常量 0.5 时 levels[1] 均匀 0.251 —— 说明 down 确实在整张读 levels[0]、也没有别的 pass 注入。
+- 直接把 `bloomResult` 临时指到 `levels[N]` dump：levels[0] 只有画面底部边缘一坨 39x10 px、峰值 6.61（`log2(x+1)/16` 编码解出）；levels[1..3] 却带着 x≈256..263、y≈200..269 的饱和竖带；与太阳无关（有太阳/无太阳场景逐像素相同）。
+- 根因在 `shaders/bloom_down.frag` 与 `shaders/bloom_up.frag` 的 `vec2 uv = inUV * 2.0 - 0.5;`：这是把「源纹素坐标」当成了 UV。src 是 dest 的 2 倍时，dest 像素中心在 src 的 UV 域里位置不变（`inUV`），而 `inUV * 2 - 0.5` 会把整幅图放大 2 倍，写到 [0,1] 之外的部分被 `CLAMP_TO_EDGE` 压回图像边缘 —— 画面边缘的亮物体（底部那坨 6.6 的高光）于是被拖成贯穿全图的竖亮带，bloom 的采样尺度也整体错了一倍。
+- 推常量核对：C++ 侧 `push.srcTexelSize = 1/srcExtent`（down0 = 1/960 x 1/540）、`karisAverage = (i==0)`，数据本身是对的（用阈值编码的调试 shader 逐位读出 `w>720` 为真、`karisAverage != 0` 为真）。
+
+**做法**：
+
+- `shaders/bloom_down.frag`：`vec2 uv = inUV;` 并把 13 抽样按 Jimenez 的原始位置重排（`a..i` 是 9 个角点双线性抽样，偏移 `±2 * srcTexelSize`；`j..m` 是中心 2x2 的四个纹素中心，偏移 `±0.5 * srcTexelSize`）；Karis 分支改成 `center = KarisWeighted(j,k,l,m); result = center * 0.5 + (g1+g2+g3+g4) * 0.125`（四个象限各 0.25），非 Karis 分支 `e*0.125 + (a+c+g+i)*0.03125 + (b+d+f+h)*0.0625 + (j+k+l+m)*0.125`，两分支权重和都为 1。
+- `shaders/bloom_up.frag`：同样改成 `vec2 uv = inUV;`（3x3 帐篷偏移仍以源纹素为单位）。
+- 修完 dump bloom 输出：竖带消失，只剩以日盘为中心的平滑光晕（峰值在日盘处，向地形/水面衰减）；`lake-valley` 展示机位 mean (0.445,0.553,0.441) → (0.498,0.603,0.488)。
+- 全量金标 `cases=82 passed=82 failed=0 elapsed=217.1s`（现有金标大多 bloom 在阈值以下，没有一条因此漂移，无需重录）。
+
+**边界与遗留**：
+
+- `bloom_bright.frag` 仍然是单次双线性采样做 2 倍降采样（1920x1080 → levels[0] 960x540），有半像素级别的欠采样；本轮只修 UV，没有改成 4 抽样盒式提取。
+- 低画质档（`r.quality.bloom`）下 `setIndex = setBase + 1 + downs + i` 的 up 描述符索引与 `downs` 不一致，属潜在 bug，本轮未动。
+- 「抬头看云是一整团光滑灰白」是决策 233 的云层问题，与 bloom 无关；用户截图里的大团光晕主要是云底叠 bloom + 相机位置导致，本轮不涉及。

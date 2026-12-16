@@ -23,9 +23,9 @@ vec3 T(vec2 uv) { return texture(srcTex, uv).rgb; }
 
 void main()
 {
-    // 与 bloom_down 相同的坐标系换算：dest 半纹素 == src 一纹素，
-    // 用 -0.5 .. +0.5 的偏移表示"源纹素中心到目标像素中心"的距离
-    vec2 uv = inUV * 2.0 - 0.5;
+    // src 是粗一级（分辨率一半），dest 的像素中心在 src 的 UV 域里位置不变，
+    // 直接 uv = inUV 即可；偏移量 t 以「源纹素」为单位（见 bloom_down 的说明）。
+    vec2 uv = inUV;
     vec2 t  = pc.srcTexelSize * pc.radius;
 
     // 3x3 帐篷权重：角 1/16，边 1/8，心 1/4（和为 1）

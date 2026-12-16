@@ -30,8 +30,8 @@ updated: 2026-12-16
 | `ssao_blur.frag` | frag | SSAO 模糊 |
 | `lighting.vert` / `lighting.frag` | vert/frag | HDR 光照；天空分支 = 大气 LUT 单次+多重散射（`r.atmosphere.*`）+ 日盘（`AtmoLightDiskLuminance`，UE `GetLightDiskLuminance`，决策 232）；天空射线由 `inUV` 经 `inverse(projectionView)` 反投影 |
 | `bloom_bright.frag` | frag | 亮部提取 |
-| `bloom_down.frag` | frag | 降采样 |
-| `bloom_up.frag` | frag | 升采样（加法混合） |
+| `bloom_down.frag` | frag | 13 抽样降采样（`uv = inUV`，偏移以源纹素为单位；决策 234） |
+| `bloom_up.frag` | frag | 3x3 帐篷升采样（`uv = inUV`；加法混合；决策 234） |
 | `present.frag` | frag | tonemap + ImGui 前合成（Bloom 开） |
 | `present_no_bloom.frag` | frag | 单输入 tonemap（Bloom 关） |
 | `taa.frag` | frag | 时域抗锯齿：反投影上一帧、AABB clamp 历史、写当前颜色与世界半径到双附件 |

@@ -7,10 +7,12 @@
 //   上采样之后就是一圈圈的"光栅化摩尔纹"。13 抽样核在 [1,2] 与 [2,3] 倍
 //   奈奎斯特区间都有衰减，模糊质量高得多，而且只需要 5 个双线性采样点。
 //
-// 坐标换算：目标 UV -> 源 UV
-//   dest 的半个纹素 == src 的 1 个纹素（因为 src 恰好是 dest 的 2 倍）
-//   于是 srcUV = (inUV - 0.5) * 2.0 + 0.5 = inUV * 2.0 - 0.5
-// 下式的 A/B 就构造在这个坐标系里：A = 1 个源纹素，B = 2 个源纹素。
+// 坐标换算：src 恰好是 dest 的 2 倍，所以 dest 的像素中心（inUV）在 src 里
+// 正好落在 2x2 源纹素的交界（四纹素角点）上 —— 两者的 UV 域完全相同，
+// 采样源不需要任何缩放，直接 uv = inUV 即可。
+// 下式的 A/B 是「源纹素」单位：A = 1 个源纹素，B = 2 个源纹素。
+// （历史教训：这里曾写成 uv = inUV * 2.0 - 0.5，把整幅图当成源纹素坐标放大 2 倍，
+//   超出的部分被 CLAMP_TO_EDGE 拉到图像边缘，画面边缘的亮物体就被拖成贯穿全图的竖亮带。）
 
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
@@ -38,26 +40,28 @@ vec3 KarisWeighted(vec3 a, vec3 b, vec3 c, vec3 d)
 
 void main()
 {
-    vec2 uv = inUV * 2.0 - 0.5;
+    vec2 uv = inUV;
     vec2 A  = pc.srcTexelSize;          // 1 个源纹素
     vec2 B  = pc.srcTexelSize * 2.0;    // 2 个源纹素
 
-    // 13 个抽样的标准位置（相对源像素中心）
-    vec3 a = T(uv - B + vec2(0.0, A.y));
-    vec3 b = T(uv - vec2(0.0, A.y));
-    vec3 c = T(uv + B - vec2(0.0, A.y));
-    vec3 d = T(uv - A);
-    vec3 e = T(uv + A);
-    vec3 f = T(uv - vec2(B.x, 0.0));
-    vec3 g = T(uv);
-    vec3 h = T(uv + vec2(B.x, 0.0));
-    vec3 i = T(uv - B + vec2(0.0, A.y));
-    vec3 j = T(uv + B - vec2(0.0, A.y));
-    vec3 k = T(uv - B);
-    vec3 l = T(uv + vec2(0.0, B.y));
-    vec3 m = T(uv + B);
+    // 13 个抽样的标准位置（相对源纹素角点）：
+    //   a..i 是 9 个「角点」双线性抽样（每次 = 2x2 源纹素的平均，覆盖 6x6 纹素）
+    //   j..m 是中心 2x2 的四个独立纹素（偏移半纹素 = 落在纹素中心）
+    vec3 a = T(uv + vec2(-B.x,  B.y));
+    vec3 b = T(uv + vec2( 0.0,  B.y));
+    vec3 c = T(uv + vec2( B.x,  B.y));
+    vec3 d = T(uv + vec2(-B.x,  0.0));
+    vec3 e = T(uv);
+    vec3 f = T(uv + vec2( B.x,  0.0));
+    vec3 g = T(uv + vec2(-B.x, -B.y));
+    vec3 h = T(uv + vec2( 0.0, -B.y));
+    vec3 i = T(uv + vec2( B.x, -B.y));
+    vec3 j = T(uv + vec2(-0.5 * A.x,  0.5 * A.y));
+    vec3 k = T(uv + vec2( 0.5 * A.x,  0.5 * A.y));
+    vec3 l = T(uv + vec2(-0.5 * A.x, -0.5 * A.y));
+    vec3 m = T(uv + vec2( 0.5 * A.x, -0.5 * A.y));
 
-    // 13 个抽样按到中心的距离分成三档：角 1/32、边 2/32、心 4/32（权重和为 1）。
+    // 13 个抽样按到中心的距离分成三档：角 1/32、边 2/32、心 4/32（权重和 = 1）。
     // Karis 分支把中心的 2x2 单独拿出来再做一次亮度加权，
     // 这是原始论文为了同时兼顾"抗锯齿"和"抗萤火虫"的折中。
     vec3 result;
@@ -65,20 +69,20 @@ void main()
     {
         // 中心 2x2 用亮度加权，外围 9 个抽样按角/边分组做盒式平均。
         // 权重仍然是 0.5 : 0.125 x 4，只是中心那一组的成员被换成了加权版本。
-        vec3 center = KarisWeighted(d, e, i, j);
-        vec3 g1 = (a + b + g + f) * 0.25;
-        vec3 g2 = (b + c + h + g) * 0.25;
-        vec3 g3 = (f + g + l + k) * 0.25;
-        vec3 g4 = (g + h + m + l) * 0.25;
+        vec3 center = KarisWeighted(j, k, l, m);
+        vec3 g1 = (a + b + e + d) * 0.25;
+        vec3 g2 = (b + c + f + e) * 0.25;
+        vec3 g3 = (d + e + h + g) * 0.25;
+        vec3 g4 = (e + f + i + h) * 0.25;
 
         result = center * 0.5 + (g1 + g2 + g3 + g4) * 0.125;
     }
     else
     {
-        result  = g * 0.125;                        // 心
-        result += (a + c + k + m) * 0.03125;        // 角
-        result += (b + f + h + l) * 0.0625;         // 边
-        result += (d + e + i + j) * 0.125;          // 中心 2x2 的四个双线性点
+        result  = e * 0.125;                        // 心
+        result += (a + c + g + i) * 0.03125;        // 角
+        result += (b + d + f + h) * 0.0625;         // 边
+        result += (j + k + l + m) * 0.125;          // 中心 2x2 的四个纹素
     }
 
     outColor = vec4(result, 1.0);
