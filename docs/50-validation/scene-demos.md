@@ -5,12 +5,12 @@ type: validation
 scope: tools/SceneDemos.ps1, tools/templates/scene-demos.csv
 read-when: 想「看一眼某个效果」、给美术/评审演示、或怀疑某个效果没了
 size: ~57 行
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # 效果演示场景包（G4）
 
-> 由 `tools\SceneDemos.ps1 -Update` 生成（2026-12-15 18:00），表格来源 `tools/templates/scene-demos.csv`。
+> 由 `tools\SceneDemos.ps1 -Update` 生成（2026-12-16 10:15），表格来源 `tools/templates/scene-demos.csv`。
 > 每一行的「一条命令」都是 `TinyEngine.exe --scene <场景> --camera 0,3.6,-14,12,135 <额外参数> --set r.ui.panels=false --selftest 40 --screenshot <out.png>`。
 
 **为什么不是「一个效果一个新场景文件」**：27 个效果里大部分只是 CVar 开关，在 showcase 上就能看；

@@ -5,7 +5,7 @@ type: system
 scope: src/Scene/Scene.h, src/Scene/Scene.cpp, src/Scene/Components.h, src/Scene/ComponentTypes.h, src/Scene/ComponentRegistry.h, src/Scene/SystemScheduler.h, src/Scene/FeatureComponents.h, src/Scene/NativeComponents.h, src/Scene/SceneComponents.h, src/Scene/SceneComponents.cpp, src/Scene/SpatialIndex.h, src/Scene/GLTFLoader.cpp, src/Scene/Model.cpp
 read-when: 修改场景结构、增删组件、注册新组件/系统、改变换传播或剔除逻辑
 size: ~390 行
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # 场景、ECS、Transform 层级与空间索引
@@ -202,7 +202,7 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 | `scene.sun` | 太阳光晕 | 大气 | `intensity` / `angularRadius` / `glow` / `flareIntensity` / `flareGhosts` / `occlusion` / `color` |
 | `scene.vegetation` | 地形植被 | 地形 | `grassDensity` / `grassDistance` / `grassHeight` / `treeDensity` / `treeDistance` / `treeHeight` / `windStrength` / `seed` / `grassColor` / `treeColor` / `trunkColor` |
 
-`scene.clouds` 不挂系统：它只把 10 个参数同步到 `EngineSettings`，由 `CloudPass` 在 Lighting 后做全屏 raymarch（默认关闭，`enabled=true` 才注册）。噪声是启动时 CPU 生成的 64³ RGBA8 可平铺体素，上传为 `VK_IMAGE_TYPE_3D`；参数范围与默认值见“体积云”里程碑。
+`scene.clouds` 不挂系统：它只把 10 个参数同步到 `EngineSettings`，由 `CloudPass` 在 Lighting 后做全屏 raymarch（默认关闭，`enabled=true` 才注册）。噪声是启动时 CPU 生成的 64³ RGBA8 可平铺体素，上传为 `VK_IMAGE_TYPE_3D`；采样时叠一层 7 倍频细节侵蚀（决策 233，sigma 同时降到 0.026），所以 thickness 大幅超过默认 110 m 时细节会偏细。参数范围与默认值见“体积云”里程碑。
 
 `scene.vegetation` 也不挂系统：它把 12 个参数同步到 `EngineSettings`，由 `VegetationGenerator` 在地形上确定性放置草/树、`VegetationPass` 在 Geometry 后写 G-Buffer（默认关闭，`enabled=true` 才放置/绘制）；放置去抖与地形/坡度筛选见 [vegetation](vegetation.md)。
 

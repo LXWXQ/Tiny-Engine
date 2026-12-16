@@ -5,7 +5,7 @@ type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
 size: ~1793 行
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # 关键设计决策
@@ -2593,3 +2593,31 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - 散景不做 UE 的逐源像素能量归一化（UE 按 tile 把源像素一次画完，这里改成 gather 16 抽样），`LensFlareIntensity` 能量不守恒。
 - `sun.angularRadius` 语义是**半顶角**（度），不是 UE 的全角 `LightSourceAngle`；`sun.flareGhosts` 随旧实现失效（属性仍在、配置里仍序列化，`sun.occlusion` 同样只进 `EngineSettings`）。
 
+
+## 决策 233：云层补一层 7 倍频细节侵蚀（`cloud.frag` + `cloudshadow.frag`）—— 治「抬头看云是一整块光滑灰团」（2026-12-16）
+
+**背景**：用户报「太阳光晕还有 bug，如果不是跟太阳有关系，很有可能跟 bloom 有关系」（2026-12-15 18:26，编辑器截图 = 视口里一整团光滑灰白云状物，截图 Stats 为 `draw calls 7 | triangles 613848`）。排查下来与太阳/bloom 无关：
+
+- 把机位改成仰视（`--camera -40,13.795,52,-1.2,2.37365`，场景 lake-valley）就复现同一团：`[SelfTest] telemetry: draw calls 7 | triangles 629904`（用户那张是 7 draws / 613848 tris，差额来自机位不同引起的地形 chunk 与草叶剔除），画面 = 一整屏灰白云团 + 左下角绿色地形 + 左上黑天，灰度 std 0.199、高频能量 highpass-std 0.0056。
+- 根因：64³ 噪声的平铺尺度是 `1/0.00055 ≈ 1818 m`，而云层 slab 只有 110 m 厚（`baseHeight 170 / thickness 110`）。仰视光线穿过云层的路径约 120–250 m，低频形状几乎不变，`smoothstep(threshold, threshold + 0.22, shape)` 在同一团里处处饱和；再加上 `sigma = density * 0.045 * stepSize` 走完 118 m 光学厚度约 5 → 不透明实心板。
+- 只加高频细节、不减不透明度几乎没用：v1 实测 highpass-std 只从 0.0056 到 0.0070。
+
+**做法**（两处 `sampleDensity` 保持同一套；`shaders/cloud.frag` 与 `shaders/cloudshadow.frag`）：
+
+- 再采一层 7 倍频噪声 `vec4 d = texture(uNoise, p * 0.00055 * 7.0 + wind * 7.0 + vec3(0.37, 0.11, 0.73));`（瓦片约 260 m）。
+- 云底权重更强的侵蚀：`hp = clamp((p.y - base) / thickness, 0, 1)`、`erosion = mix(0.62, 0.10, smoothstep(0.0, 0.55, hp))`、`shape -= erosion * d.g`、`shape += (d.b - 0.5) * 0.22`；`density = smoothstep(threshold, threshold + 0.18, shape)`；`density *= mix(0.45, 1.0, mix(n.g, d.g, 0.5))`（原来只乘 `n.g`）。
+- 单步不透明度 `sigma = density * 0.026 * stepSize`（由 0.045 降下来），让云层半透明、能透出后面的云与天。
+- 阴影图同步：只改 `cloud.frag` 时云影仍按旧密度积分，与看到的云对不上（`p7-cloud-sun-occlusion` 偏差 1.27）；`cloudshadow.frag` 用同一套 shape/erosion 后该金标又动了一次并重录。
+
+**读数**（`build-ninja\Release`，lake-valley，1920x1080）：
+
+- 仰视 `--camera -40,13.795,52,-1.2,2.37365`：灰度 mean 0.536 → **0.269**、std 0.199 → **0.255**、highpass-std 0.0056 → **0.0144**（实心白板 → 暗天 + 絮状云块）。
+- 展示机位（场景 Camera 实体 `-40,13.795,52,-0.06109,2.37365`）：mean (0.355,0.444,0.327) std 0.184；正对太阳 `--camera -40,13.795,52,-0.25,2.8798`：mean (0.276,0.341,0.256) std 0.213。
+- 全量金标：改 `cloud.frag` 后 `cases=82 passed=75 failed=7`（`p6-2m-plain`、`p6-2m-replace`、`p6-2m-lod2`、`p6-2m-lodbase8`、`p6-multi-replace` 各 mean 2.2–3.3；`p7-cloud-sun-occlusion` 1.27；`p9-effect-clouds-on` 22.77）；补 `cloudshadow.frag` 后再跑 `cases=82 passed=81 failed=1`（只剩 `p7-cloud-sun-occlusion` 0.47），重录这 7 条后抽检 `p7-cloud-sun-occlusion / p9-effect-clouds-on / p6-2m-plain` 全 PASS。
+- 缩略图 `tools/scenes/showcase/thumbnails/lake-valley.png` → 3,636,944 B；`tools\SceneDemos.ps1 -Update` → `docs/50-validation/scene-demos.md` 27 行（只有日期与生成时间变）。
+
+**边界与遗留**：
+
+- 云仍是单次散射 + 4 步太阳自阴影，没有 UE 的多重散射与「形状/细节两层 erosion」的完整做法；仰视云底依然偏平（没有银边/透光）。
+- 相机进云层（`--camera -40,200,52,-0.3,2.37365`、`-40,260,52,-0.3,2.37365`）仍是一整屏均匀白雾（std 0.05–0.15），本轮没做云内体积感。
+- 噪声尺度是按默认 `thickness = 110 m` 配的：`scene.clouds.thickness` 调到几百米时，7 倍频那层会显得过细。

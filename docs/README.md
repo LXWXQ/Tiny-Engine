@@ -5,7 +5,7 @@ type: meta
 scope: docs/
 read-when: 第一次接触本项目、或要新增/移动/删除文档
 size: ~284 行
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 # 文档系统总纲
 
@@ -74,7 +74,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── descriptors.md             Set0 全局 + Set1 bindless
     │   ├── gpu-driven-submission.md   实例缓冲 / compute 剔除 / 间接绘制
     │   ├── world-origin.md            浮动原点 / 大世界坐标 / 地形噪声锚点
-    │   ├── decisions.md               83 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
+    │   ├── decisions.md               84 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
     │   └── weak-points.md             架构薄弱点（按影响排序）
     ├── 20-pipeline/
     │   ├── README.md

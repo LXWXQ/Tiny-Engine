@@ -51,12 +51,21 @@ float sampleDensity(vec3 p)
     float speed = push.params1.x;
     vec3 wind = vec3(push.params2.x * speed, 0.0, push.params2.x * speed * 0.35) * 0.00055;
     vec4 n = texture(uNoise, p * 0.00055 + wind);
+    // 云层厚度（约 110 m）远小于单个噪声瓦片（约 1800 m）：只用低频形状时，
+    // 抬头看云底会得到一整块光滑灰团。再采一层 7 倍频的细节做侵蚀，
+    // 让云底/云边出现絮状结构（与 UE 体积云的 shape + detail erosion 同构）。
+    vec4 d = texture(uNoise, p * 0.00055 * 7.0 + wind * 7.0 + vec3(0.37, 0.11, 0.73));
 
     float coverage = clamp(push.params0.x * mix(0.62, 1.22, n.a), 0.0, 1.0);
     float threshold = 1.0 - coverage;
     float shape = n.r * 0.85 + n.b * 0.15;
-    float density = smoothstep(threshold, threshold + 0.22, shape);
-    density *= mix(0.45, 1.0, n.g);
+    float hp = clamp((p.y - push.params0.z) / max(push.params0.w, 1.0), 0.0, 1.0);
+    // 云底（hp 小）侵蚀更强：从下方看得到絮状边缘，而不是一整块实心灰板。
+    float erosion = mix(0.62, 0.10, smoothstep(0.0, 0.55, hp));
+    shape -= erosion * d.g;
+    shape += (d.b - 0.5) * 0.22;
+    float density = smoothstep(threshold, threshold + 0.18, shape);
+    density *= mix(0.45, 1.0, mix(n.g, d.g, 0.5));
     density *= heightProfile(p);
     return density * push.params0.y;
 }
@@ -148,7 +157,7 @@ void main()
             vec3 ambientColor = mix(vec3(0.30, 0.38, 0.55), vec3(0.72, 0.80, 0.92), h);
             vec3 stepColor = tint * (sunColor * sunTransmittance * phase * 0.85 +
                                      ambientColor * ambient * 1.1);
-            float sigma = density * 0.045 * stepSize;
+            float sigma = density * 0.026 * stepSize;
             float alpha = 1.0 - exp(-sigma);
 
             scattered += transmittance * alpha * stepColor;

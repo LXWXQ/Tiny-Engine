@@ -5,7 +5,7 @@ type: pipeline
 scope: shaders/, CMakeLists.txt 的 shader 编译段, tools/SpirvReflect.cpp
 read-when: 增删 shader、编译报错、改 GLSL 版本或编译选项；或处理 binding / 块布局不一致
 size: ~201 行
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # Shader 清单与编译管线
@@ -21,7 +21,7 @@ updated: 2026-12-15
 | `vegetation_shadow.vert` | vert | 树实例的 CSM 深度 pass；只读 position、顶点色与实例 3 个 vec4，复用可见 pass 的实例变换/风摆逻辑 |
 | `particle.vert` / `particle.frag` | vert/frag | 粒子 billboard：6 顶点四边形按相机 right/up 展开；实例带 materialId，frag 从 set1 bindless 数组采 sprite，0xFFFFFFFF 时回退程序化圆形软遮罩；前向 alpha 混合 |
 | `ssr.frag` | frag | 半分辨率屏幕空间反射：读 HDR + G-Buffer 世界位置，48 步追踪后用命中置信度与平面反射/IBL 混合 |
-| `cloud.frag` | frag | 体积云：读 G-Buffer 世界位置与 64³ 3D 噪声，全屏 raymarch + 4 步太阳自阴影，预乘 alpha 写 HDR |
+| `cloud.frag` | frag | 体积云：读 G-Buffer 世界位置与 64³ 3D 噪声，全屏 raymarch + 4 步太阳自阴影，预乘 alpha 写 HDR；密度 = 低频形状减 7 倍频细节侵蚀（云底权重更强，决策 233），sigma = density*0.026*stepSize |
 | `fog_volume.frag` | frag | 局部体积雾：读 G-Buffer 世界位置截断射线，逐盒 slab 相交，盒内高度衰减/边缘淡出/32³ 噪声/HG 相函数累积散射，预乘 alpha 写 HDR |
 | `sunflare.frag` | frag | 镜头光晕（决策 232 照 UE `PostProcessLensFlares` 的 gather 写法）：读 `hdrScene`，16 抽样黄金角螺旋圆形散景（阈值 = `bloom.threshold`，权重 `(1-t)^2`），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；纯加色写 `taaOutput` |
 | `grid_mrt.vert` / `grid_mrt.frag` | vert/frag | 网格线写 G-Buffer（当前无实体触发） |
@@ -52,7 +52,7 @@ updated: 2026-12-15
 | `editor_overlay.vert` / `.frag` | vert/frag | 编辑器选中框/辅助线叠加 |
 
 | `cluster_build.comp` | comp | TM-13 第二步：把聚簇建簇从 CPU 挪到 GPU |
-| `cloudshadow.frag` | frag | A27 云影投射：把体积云积分成俯视透射率图（1 = 太阳照得到） |
+| `cloudshadow.frag` | frag | A27 云影投射：把体积云积分成俯视透射率图（1 = 太阳照得到）；sampleDensity 与 cloud.frag 同一套（含决策 233 的细节侵蚀） |
 | `distance_field_bake.comp` | comp | 决策 157（P7-1b）：GPU 侧距离场烘烤（暴力最近三角形 + 奇偶判定取符号） |
 | `distance_field_sky_occlusion.comp` | comp | 决策 160（P7-2）：用距离体积算天空可见度 |
 | `exposure_reduce.comp` | comp | F6-02 自动曝光第一步：全屏 HDR 平均对数亮度统计 |

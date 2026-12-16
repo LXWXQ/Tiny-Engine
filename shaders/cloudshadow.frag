@@ -37,12 +37,19 @@ float sampleDensity(vec3 p)
     float speed = pc.params1.x;
     vec3 wind = vec3(pc.params2.x * speed, 0.0, pc.params2.x * speed * 0.35) * 0.00055;
     vec4 n = texture(uNoise, p * 0.00055 + wind);
+    // 与 cloud.frag 的 sampleDensity 保持同一套（决策 233）：7 倍频细节侵蚀 +
+    // 云底权重更强的侵蚀，否则阴影图还是按「实心灰板」算，和看到的云对不上。
+    vec4 d = texture(uNoise, p * 0.00055 * 7.0 + wind * 7.0 + vec3(0.37, 0.11, 0.73));
 
     float coverage = clamp(pc.params0.x * mix(0.62, 1.22, n.a), 0.0, 1.0);
     float threshold = 1.0 - coverage;
     float shape = n.r * 0.85 + n.b * 0.15;
-    float density = smoothstep(threshold, threshold + 0.22, shape);
-    density *= mix(0.45, 1.0, n.g);
+    float hp = clamp((p.y - pc.params0.z) / max(pc.params0.w, 1.0), 0.0, 1.0);
+    float erosion = mix(0.62, 0.10, smoothstep(0.0, 0.55, hp));
+    shape -= erosion * d.g;
+    shape += (d.b - 0.5) * 0.22;
+    float density = smoothstep(threshold, threshold + 0.18, shape);
+    density *= mix(0.45, 1.0, mix(n.g, d.g, 0.5));
     return density * heightProfile(p.y) * pc.params0.y;
 }
 

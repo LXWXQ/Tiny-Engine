@@ -5,7 +5,7 @@ type: meta
 scope: src/, shaders/, tools/, CMakeLists.txt, main.cpp
 read-when: 改动任何源文件 / shader / 脚本之前
 size: ~254 行
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # 代码 <-> 文档反查表
@@ -75,7 +75,7 @@ updated: 2026-12-15
 | `WaterPass.*` / `water.vert` / `water.frag` | 相机中心径向网格、波浪位移、Fresnel/环境反射/厚度吸收/泡沫，HDR 前向混合 | [water](../30-systems/water.md)、[pass-order](../20-pipeline/pass-order.md) | water、pass-order |
 | `VegetationPass.*` / `vegetation.vert` / `vegetation.frag` | 实例化草/树写 G-Buffer（Geometry 后、SSAO 前），地形高度/坡度放置、风摆、草片元 alpha-test discard | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) | vegetation、pass-order |
 | `ParticlePass.*` / `particle.vert` / `particle.frag` | 每帧 host-visible 粒子实例、billboard、圆形软遮罩，Water 后/TAA 前前向混合 HDR，按相机距离排序 | [particles](../30-systems/particles.md)、[scene-ecs](../30-systems/scene-ecs.md)、[pass-order](../20-pipeline/pass-order.md) | particles、scene-ecs、pass-order |
-| `CloudPass.*` / `cloud.frag` | 全屏体积云：读 G-Buffer 世界位置截断 + 64³ 3D 噪声，4 步太阳自阴影，预乘 alpha 写 HDR；Lighting 后/反射前 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
+| `CloudPass.*` / `cloud.frag` | 全屏体积云：读 G-Buffer 世界位置截断 + 64³ 3D 噪声（低频形状 + 7 倍频细节侵蚀，决策 233），4 步太阳自阴影，预乘 alpha 写 HDR；Lighting 后/反射前 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `FogVolumePass.*` / `fog_volume.frag` | 可摆放局部体积雾：逐实体雾盒（最多 8 个）slab 相交 + 盒内步进，32³ 3D 噪声/高度衰减/边缘淡出/HG 相函数，预乘 alpha 写 HDR；Cloud 后/反射前 | [fog-volume](../30-systems/fog-volume.md)、[pass-order](../20-pipeline/pass-order.md) | fog-volume、pass-order |
 | `SunFlarePass.*` / `sunflare.frag` | 镜头光晕（决策 232 照 UE `PostProcessLensFlares`）：读 `hdrScene`，亮度超过 Bloom 阈值的像素各撒一个 `KernelSize` 的圆形散景斑（16 抽样黄金角螺旋 gather、权重 (1-t)^2），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；TAA 后/Bloom 前纯加色写 HDR。日盘不在这个 Pass，在 `lighting.frag` 的天空分支（`AtmoLightDiskLuminance`） | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `BloomPass.*` | Bright + 3 down + 3 up 金字塔 | [intermediate](../20-pipeline/intermediate.md) | intermediate |
@@ -169,7 +169,7 @@ updated: 2026-12-15
 | `ssao.frag`、`ssao_blur.frag` | SSAO 与模糊 | [pass-order](../20-pipeline/pass-order.md) |
 | `lighting.frag/.vert` | HDR 光照、5x5 PCF / blocker-search PCSS 阴影滤波分派 | [pass-order](../20-pipeline/pass-order.md)、[shadow](../20-pipeline/shadow.md) |
 | `ssr.frag` | 半分辨率水面屏幕空间反射 | [pass-order](../20-pipeline/pass-order.md) |
-| `cloud.frag` | 全屏体积云 raymarch（64³ 噪声 + 4 步太阳自阴影） | [pass-order](../20-pipeline/pass-order.md) |
+| `cloud.frag` | 全屏体积云 raymarch（64³ 噪声 + 7 倍频细节侵蚀 + 4 步太阳自阴影，决策 233） | [pass-order](../20-pipeline/pass-order.md) |
 | `fog_volume.frag` | 局部雾盒 raymarch：读 G-Buffer 位置截断、逐盒 slab、32³ 噪声、高度衰减与 HG 相函数 | [fog-volume](../30-systems/fog-volume.md)、[pass-order](../20-pipeline/pass-order.md) |
 | `sunflare.frag` | 镜头光晕：读 `hdrScene` 在 `KernelSize` 圆盘上取 16 个黄金角螺旋样本做散景（阈值 = Bloom 阈值，权重 (1-t)^2）+ `DiscMask` 收边 | [pass-order](../20-pipeline/pass-order.md) |
 | `vegetation.vert/.frag` | 植被实例变换、风摆、草叶 alpha-test、树冠 shade/接触圆盘、G-Buffer 四输出 | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) |
