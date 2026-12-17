@@ -23,6 +23,102 @@ constexpr VkDeviceSize kTreeInstanceBytes =
     static_cast<VkDeviceSize>(vegetation::kMaxTreeInstances) *
     sizeof(vegetation::Instance);
 
+float smoothStep(float edge0, float edge1, float x)
+{
+    const float t = glm::clamp((x - edge0) / glm::max(edge1 - edge0, 1e-6f), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Mirrors terrainHash21 / terrainValueNoise / terrainFbm in shaders/mrt.frag
+// so the scatter follows the same climate fields the terrain shader uses to
+// paint the biome colours.
+float terrainHash21(const glm::vec2& p)
+{
+    glm::vec2 q = glm::fract(p * glm::vec2(127.1f, 311.7f));
+    q += glm::dot(q, glm::vec2(q.y, q.x) + 34.23f);
+    return glm::fract(q.x * q.y);
+}
+
+float terrainValueNoise(const glm::vec2& p)
+{
+    const glm::vec2 i = glm::floor(p);
+    const glm::vec2 f = glm::fract(p);
+    const glm::vec2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+    const float a = terrainHash21(i);
+    const float b = terrainHash21(i + glm::vec2(1.0f, 0.0f));
+    const float c = terrainHash21(i + glm::vec2(0.0f, 1.0f));
+    const float d = terrainHash21(i + glm::vec2(1.0f, 1.0f));
+    return glm::mix(glm::mix(a, b, u.x), glm::mix(c, d, u.x), u.y);
+}
+
+float terrainFbm(const glm::vec2& p)
+{
+    const glm::vec2 r1(0.80f, 0.60f);
+    const glm::vec2 r2(-0.60f, 0.80f);
+    const glm::vec2 p1(glm::dot(p, r1), glm::dot(p, glm::vec2(-r1.y, r1.x)));
+    const glm::vec2 p2(glm::dot(p, r2), glm::dot(p, glm::vec2(-r2.y, r2.x)));
+    return 0.50f * terrainValueNoise(p) +
+        0.30f * terrainValueNoise(p1 * 2.03f + glm::vec2(17.1f, 9.2f)) +
+        0.20f * terrainValueNoise(p2 * 5.11f + glm::vec2(-7.7f, 23.4f));
+}
+
+// Same anchor/range as GeometrySystem::terrainShadingRange (private there):
+// shoreline at the water level when it sits inside the heightfield.
+void terrainShadingRangeLocal(const TerrainComponent& terrain, const EngineSettings& settings,
+                              float& outMinY, float& outRange)
+{
+    float minY = terrain.config.baseHeight;
+    float maxY = terrain.config.baseHeight + std::max(terrain.config.heightScale, 1e-4f);
+    const terrain::HeightField* field = terrain.cpuHeightField.get();
+    if (field != nullptr && field->maxValue > field->minValue)
+    {
+        minY = terrain.config.baseHeight + terrain.config.heightScale * field->minValue;
+        maxY = terrain.config.baseHeight + terrain.config.heightScale * field->maxValue;
+    }
+    if (settings.waterEnabled && settings.waterLevel > minY + 0.05f &&
+        settings.waterLevel < maxY - 0.5f)
+    {
+        minY = settings.waterLevel;
+    }
+    outMinY = minY;
+    outRange = std::max(maxY - minY, 1e-4f);
+}
+
+// Biome density for a candidate scatter point: wet belts carry forest, dry
+// belts carry scattered trees / thin meadow, beach and alpine rock stay bare.
+float vegetationBiomeWeight(const glm::vec2& worldXZ, float height, float minY,
+                            float heightRange, bool tree)
+{
+    const float range = glm::max(heightRange, 1e-4f);
+    const float hRaw = glm::clamp((height - minY) / range, 0.0f, 1.0f);
+    const float climateMid = terrainFbm(worldXZ * 0.0047f + glm::vec2(-4.1f, 9.2f));
+    const float climateMoist = terrainFbm(
+        (worldXZ + (climateMid - 0.5f) * 1500.0f) * 0.0011f + glm::vec2(7.3f, -2.9f));
+    const float climateFine = terrainFbm(
+        (worldXZ + (climateMoist - 0.5f) * 420.0f + (climateMid - 0.5f) * 160.0f) * 0.0170f +
+        glm::vec2(3.6f, 1.4f));
+    const float wetness = climateMoist + (climateMid - 0.5f) * 0.30f +
+        (climateFine - 0.5f) * 0.12f;
+    const float beltWet = smoothStep(0.485f, 0.575f, wetness);
+    const float beltDry = smoothStep(0.485f, 0.575f, 1.0f - wetness);
+    const float altLow = 1.0f - smoothStep(0.40f, 0.66f, hRaw);
+    if (tree)
+    {
+        const float forest = beltWet * (0.20f + 1.05f * climateFine) * altLow;
+        const float scatter = beltDry * (0.10f + 0.60f * (1.0f - climateFine)) * altLow * 0.45f;
+        return glm::clamp(forest + scatter, 0.0f, 1.0f);
+    }
+    // Grass never grows on the beach band or in the alpine zone; bare-soil
+    // climate thins it and the wet belts thicken it.
+    const float beachTop = glm::clamp(range * 0.016f, 0.12f, 24.0f) * 0.60f;
+    if (hRaw * range < beachTop || hRaw > 0.72f)
+        return 0.0f;
+    const float bareSoil = smoothStep(0.56f, 0.72f, climateFine * 0.55f + climateMid * 0.45f);
+    const float thin = glm::mix(1.0f, 0.22f, bareSoil);
+    const float belt = glm::mix(0.35f, 1.0f, glm::max(beltWet, 1.0f - beltDry * 0.5f));
+    return glm::clamp(thin * belt * (0.40f + 0.60f * altLow), 0.0f, 1.0f);
+}
+
 bool sameParams(const vegetation::Params& a, const vegetation::Params& b)
 {
     return a.grassDensity == b.grassDensity &&
@@ -485,6 +581,30 @@ void VegetationPass::updatePlacement(FrameInfo& frameInfo,
     params.trunkColor = frameInfo.settings.vegetationTrunkColor;
     params.waterEnabled = frameInfo.settings.waterEnabled;
     params.waterLevel = frameInfo.settings.waterLevel;
+
+    // Biome gate: mirror the terrain shader's climate split so trees claim the
+    // wet belts, dry belts stay sparse, and the beach / alpine zones stay bare.
+    float biomeMinY = 0.0f;
+    float biomeRange = 1.0f;
+    bool hasBiome = false;
+    {
+        auto terrainView = frameInfo.registry.view<TerrainComponent>();
+        for (const entt::entity entity : terrainView)
+        {
+            terrainShadingRangeLocal(terrainView.get<TerrainComponent>(entity),
+                                     frameInfo.settings, biomeMinY, biomeRange);
+            hasBiome = true;
+            break;
+        }
+    }
+    if (hasBiome)
+    {
+        params.biomeWeight = [biomeMinY, biomeRange](float x, float z, float height,
+                                                     bool tree) -> float
+        {
+            return vegetationBiomeWeight(glm::vec2(x, z), height, biomeMinY, biomeRange, tree);
+        };
+    }
 
     const uint64_t signature = terrainSignature(frameInfo.registry);
     sinceLastPlacement += frameInfo.frameTime;

@@ -39,6 +39,11 @@ struct Params
     glm::vec4 trunkColor{ 0.22f, 0.14f, 0.08f, 1.0f };
     bool waterEnabled = true;
     float waterLevel = 2.0f;
+    // Optional biome density mask: (worldX, worldZ, groundHeight, isTree) ->
+    // [0, 1]. Candidates stay on the original lattice and are rejected at
+    // random with probability 1 - weight, so a belt can thin out or claim whole
+    // areas without shifting the per-cell jitter. Empty = accept everything.
+    std::function<float(float, float, float, bool)> biomeWeight;
 };
 
 inline constexpr uint32_t kMaxGrassInstances = 49152;

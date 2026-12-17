@@ -67,8 +67,8 @@ normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU �
 ## 5. 片元着色器的地形分支
 
 `shaders/mrt.frag` 在真实几何法线写入 G-Buffer 后进入地形分支
-（`push.terrainMode != 0`，当前 394~763 行；合批时 `push.terrainBatched != 0`
-从 set 3 的实例表读同一组字段）。最坏 45 处 `texture()`（旧四层 25 处）—— 新四层
+（`push.terrainMode != 0`，当前 394~822 行；合批时 `push.terrainBatched != 0`
+从 set 3 的实例表读同一组字段）。最坏 42 处 `texture()`（旧四层 25 处）—— 八层
 每个采样都由 `layerWeight > 0.002` 的 if 守卫，只看到一两种层的像素不会多付。
 顺序是照 UE Landscape 的图层栈重排的：
 
@@ -85,29 +85,45 @@ normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU �
    `snowLine = max(snowLine, tHeightRange * snowLineFrac)`（分档比例：Natural 0.72、
    Arid 0.90、Alpine 0.60、Lush 0.80；700 m 起伏的 8 km 大世界下 18 m 世界阈值会把
    半张地图盖白，故每档再以高度范围占比封顶）、
-   `sandTop = clamp(min(sandTop, tHeightRange * 0.12), 0.12, 3.0)` ——
-   起伏只有 0.9 m 的模板地形不会整屏落进沙层，也不会在 1 m 的丘上盖雪。
+   `sandTop = clamp(max(min(sandTop, tHeightRange * 0.12), tHeightRange * 0.008), 0.12, 16.0)` ——
+   大起伏（8 km 岛 ~470 m 高差）海滩带约 3.8 m（0.016 的旧值会把沿海低地大范围染成
+   沙、远景发白）；小起伏地形仍先按 `min(style, 0.12 * 高差)` 收窄（showcase 200 m /
+   3 m 起伏 → 0.36 m；直接取 style 的 1.1 m 会把低地整片染成沙），
+   也不会在 1 m 的丘上盖雪。
    **阈值是世界米**（不是归一化 0..1），旧版把 0.06~0.20 当沙、0.78+ 当雪，
    与真实高度范围（lake-valley 距水面 0~31 m）对不上，沙/雪几乎永不出现。
 3. **层权重**：`elev = hRaw * tHeightRange` 是离水面的真实米数；
+   `elevNoisy = elev + breakLarge * min(3.0, tHeightRange * 0.12) + breakSmall * 0.30`、
    `sandW = 1 - smoothstep(sandTop * 0.25, sandTop, elevNoisy + breakLarge * sandTop * 0.60)`、
+   `wetShore = 1 - smoothstep(sandTop * 0.10, sandTop * 0.80, elevNoisy)`（水线以上的湿岸带：
+   albedo 向 0.62 压暗、roughness 乘 0.55 且不低于 0.22）、
    `snowBand = max(1.4, tHeightRange * 0.045)`、
    `snowW = smoothstep(snowLine, snowLine + snowBand, elevNoisy) *
    (1 - 0.55 * smoothstep(0.14, 0.42, slopeRaw)) * (1 - smoothstep(0.50, 0.85, slopeRaw))`
    （太陡挂不住雪）、`slopeRockW = smoothstep(0.075, 0.25, slopeRaw + breakSmall * 0.12) * styleRock`
    （约 24° 起裸岩）、`highRockW = smoothstep(0.55, 0.88, hRaw + breakLarge * 0.15) * 0.65`、
+   岩露头 `outcropW = smoothstep(0.64, 0.80, climateFine * 0.55 + climateMid * 0.45) *
+   smoothstep(0.05, 0.16, slopeRaw + breakSmall * 0.06) * 0.90`（中等坡度上的裸岩斑块；
+   climate 三条声明因此排在 rock 之前）、
+   `rockW = clamp(max(max(slopeRockW, highRockW), outcropW), 0, 1)`、
    `grassArea = clamp(1 - sandW - rockW - snowW, 0, 1)`。
-   **第二组（只从 `grassArea` 里切，不碰沙/岩/雪）** 由三条慢噪声决定：
-   `climateMoist = terrainFbm(worldXZ * 0.0011 + vec2(7.3, -2.9))`（~900 m 湿度带）、
-   `climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2))`、`climateFine = terrainFbm(worldXZ * 0.0170 + vec2(3.6, 1.4))`，
-   `gentle = 1 - smoothstep(0.12, 0.34, slopeRaw)`、`wetness = climateMoist + (climateMid - 0.5) * 0.30`，
-   四个 share（相对草 = 1）：`forestShare = smoothstep(0.46, 0.70, wetness) * gentle`（阴湿缓坡）、
-   `dryShare = smoothstep(0.30, 0.58, 1 - wetness) * (1 - smoothstep(0.30, 0.62, hRaw))`（干热低地枯草）、
-   `gravelShare = smoothstep(0.60, 0.84, climateFine + (climateMid - 0.5) * 0.35) * (1 - 0.5 * gentle) * (1 - smoothstep(0.55, 0.80, hRaw))`（砾石/碎石）、
-   `dirtShare = smoothstep(0.52, 0.78, climateFine * 0.55 + (1 - climateMoist) * 0.45 + slopeRaw * 0.35) * (1 - smoothstep(0.32, 0.60, hRaw))`（裸土）。
-   `layerWeightA = vec4(sandW, grassArea, rockW, snowW) * styleBias`、
-   `layerWeightB = grassArea * vec4(dirtShare, forestShare, gravelShare, dryShare) * styleBias2`，
-   两组一起归一化（`layerSum = dot(layerWeightA, 1) + dot(layerWeightB, 1)`）。
+   **第二组（只从 `grassArea` 里切，不碰沙/岩/雪）** 由三条带域扭曲的慢噪声决定：
+   `climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2))`（~200 m）、
+   `climateMoist = terrainFbm((worldXZ + (climateMid - 0.5) * 1500) * 0.0011 + vec2(7.3, -2.9))`（~900 m 湿度带，被 mid 扭曲）、
+   `climateFine = terrainFbm((worldXZ + (climateMoist - 0.5) * 420 + (climateMid - 0.5) * 160) * 0.0170 + vec2(3.6, 1.4))`
+   （~60 m，被 moist/mid 扭曲，否则 value-noise 的轴向格子会画成块状边界）、
+   `wetness = climateMoist + (climateMid - 0.5) * 0.30 + (climateFine - 0.5) * 0.12`、
+   `beltWet = smoothstep(0.485, 0.575, wetness)`、`beltDry = smoothstep(0.485, 0.575, 1 - wetness)`、
+   `altLow = 1 - smoothstep(0.40, 0.66, hRaw)`（林线/高山带以下），
+   四个 share（相对 `grassArea` = 1；`styleBias2`：Arid 1.25/0.45/1.25/1.45、Alpine 0.85/0.55/1.20/1.05、Lush 0.70/1.35/0.75/0.60）：
+   `forestShare = beltWet * altLow * (1 - smoothstep(0.20, 0.38, slopeRaw)) * (0.30 + 1.05 * climateFine) * 1.55`（湿带缓坡林地）、
+   `dryShare = beltDry * altLow * (0.30 + 1.05 * (1 - climateFine)) * 1.15`（干带枯草）、
+   `dirtShare = smoothstep(0.56, 0.72, climateFine * 0.55 + climateMid * 0.45 + slopeRaw * 1.20) * (1 - smoothstep(0.55, 0.80, hRaw)) * 1.15`（裸土）、
+   `gravelShare = smoothstep(0.40, 0.66, hRaw) * (1 - smoothstep(0.78, 0.90, hRaw)) * smoothstep(0.30, 0.55, climateFine * 0.75 + (climateMid - 0.5) * 0.40) * 1.15`（约 40% 起伏以上的碎石带）。
+   份额和超过 1 时按 `shareScale = min(1 / shareSum, 1)` 等比缩回，剩 `grassRemain = 1 - shareSum * shareScale` 归草：
+   `layerWeightA = vec4(sandW, grassArea * grassRemain, rockW, snowW) * styleBias`、
+   `layerWeightB = grassArea * shareB * shareScale`，两组一起归一化
+   （`layerSum = dot(layerWeightA, 1) + dot(layerWeightB, 1)`）。
 4. **UV 按米铺**：`sandFreq = uvTiling / 1.5`、`grassFreq = uvTiling / 1.9`、
    `rockFreq = uvTiling / 1.3`、`snowFreq = uvTiling / 2.2`；第二组 `dirtFreq / 2.6`、
    `forestFreq / 3.1`、`gravelFreq / 1.15`、`dryFreq / 2.0`（各自带不同的 UV 相位偏移；
@@ -123,9 +139,19 @@ normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU �
    （`farMix = mix(0.16, 0.42, 1 - detailFade)`）—— 1.9 m 的铺法到 60~150 m 已平均成
    一片平色，远景靠它破地毯感，近景权重低不糊细节。岩石是 XZ 平面双尺度 + X/Y 两个
    侧面投影，权重 `triN = pow(|N|, 4)` 归一化，陡坡不拉伸。
-7. **宏观变化**：`macroLarge`（52 m 波长）调 `macroTint`、`macroMid`（14 m）调亮度，
-   `dryPatch = smoothstep(0.52, 0.80, macroMid)` 给草地加枯黄斑；幅度随
-   `materialDetailStrength` 放大。再叠公里级色偏：`macroHuge = terrainFbm(worldXZ * 0.00085 + vec2(3.1, 7.7))`
+    各层再乘自己的色调：`grassTint = mix(vec3(1.12,1.02,0.72), vec3(0.88,1.04,0.76), smoothstep(0.42,0.62,wetness))`
+    （干带偏麦秆、湿带偏深绿）、`forestTint = vec3(0.58,0.80,0.50)`、`dryTint = vec3(1.04,1.06,1.40)`、
+    `dirtTint = vec3(0.92,0.84,0.76)`、`gravelTint = vec3(0.90,0.92,0.96)`；
+    岩石再乘 `rockTint = mix(vec3(0.80,0.84,0.92), vec3(1.16,1.06,0.92), strata)`，
+    `strata = terrainFbm(vec2(worldXZ.x * 0.012 + worldXZ.y * 0.008, fragPosWorld.y * 0.060) + vec2(1.7, 5.3))`
+    是世界高度上的水平岩层带（UE Landscape strata 输入）；
+    草甸再叠 `meadowDry = smoothstep(0.56, 0.70, terrainFbm(worldXZ * 0.033 + vec2(-8.3, 4.9)))`
+    把草色推向枯黄（`grassTone = mix(grassTint, dryTint, meadowDry * 0.75)`）。
+7. **宏观变化**：`macroLarge`（52 m 波长）调 `macroTint = mix(vec3(0.76,0.86,0.70), vec3(1.20,1.12,0.94), macroLarge)`、
+   `macroMid`（14 m）调亮度（0.90–1.08），幅度 = `0.55 + materialDetailStrength * 0.35` 与
+   `0.40 + materialDetailStrength * 0.30`；`mesoTint = terrainFbm(worldXZ * 0.16 + vec2(-3.1, 6.4))`（~6 m）
+   以 `mix(vec3(0.86,0.92,0.80), vec3(1.14,1.08,0.94), mesoTint)` 混 0.30–0.60，让 5~30 m 尺度
+   在贴图细节平均掉之后仍有斑驳；`dryPatch = smoothstep(0.52, 0.80, macroMid)` 给草地加枯黄斑。再叠公里级色偏：`macroHuge = terrainFbm(worldXZ * 0.00085 + vec2(3.1, 7.7))`
    （~1.2 km 波长，`albedo *= mix(vec3(1), mix(vec3(0.86,0.90,0.80), vec3(1.12,1.07,0.92), macroHuge), 0.55)`）
    与 `macroHuge2 = terrainFbm(worldXZ * 0.0042 + vec2(-2.4, 5.9))`（~240 m，幅度 0.30）——
    8 km 远景从空中看不再是一片单色（决策 238）。
@@ -134,7 +160,8 @@ normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU �
    * mix(0.80, 1.25, clamp(rockN + gravelN * 0.5, 0, 1)) * styleNormalScale`（远端保底 0.55，
    不再降到 0.30，远景仍有起伏明暗）；岩石两侧投影按 `.zyx` / `.xyz` swizzle 后进同一个混合。
 9. **输出**：`roughness = clamp(dot(layerW, layerRoughness) + styleRoughness +
-   (macroMid - 0.5) * 0.08, 0.35, 1.0)`、metallic 固定 0、
+   (macroMid - 0.5) * 0.08, 0.35, 1.0)`，再 `mix(roughness, max(roughness * 0.55, 0.22), wetShore)`、
+   metallic 固定 0、
    `outAlbedo = vec4(albedo, 1)`、`outPBR = vec4(0, roughness, 0, 1)`、
    `outNormal.w = 0` 保持 SSAO policy mask（地形继续跳过 SSAO）。
 

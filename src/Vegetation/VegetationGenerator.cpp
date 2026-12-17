@@ -364,6 +364,12 @@ Placement generate(const glm::vec3& camera, const Params& params,
                 float height = 0.0f;
                 if (!ground(x, z, height) || height < waterLevel + 0.05f)
                     continue;
+                if (params.biomeWeight)
+                {
+                    const float weight = params.biomeWeight(x, z, height, false);
+                    if (weight <= 0.001f || hash01(h ^ 0x4f1bbcdcU) >= weight)
+                        continue;
+                }
                 // 草不逐株做四向坡度采样：10k 株草会因此多出 40k 次地形
                 // 查询，是生成卡顿的主要来源。改为整体下沉，允许草长在坡上；
                 // 下沉量要能盖住坡面高差，否则卡片根部仍会悬空。
@@ -445,6 +451,12 @@ Placement generate(const glm::vec3& camera, const Params& params,
                 const float slope = sampleSlopeDegrees(x, z, height, ground);
                 if (slope > 32.0f)
                     continue;
+                if (params.biomeWeight)
+                {
+                    const float weight = params.biomeWeight(x, z, height, true);
+                    if (weight <= 0.001f || hash01(h ^ 0x6b2f1e9aU) >= weight)
+                        continue;
+                }
 
                 const float shape = hash01(h ^ 0x7f4a7c15U);
                 const float scale = params.treeHeight * (0.74f + 0.52f * shape);

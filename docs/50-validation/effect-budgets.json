@@ -1,23 +1,23 @@
 {
     "note":  "G2 per-pass GPU budget baseline (ms, 1080p / showcase / camera 0,3.6,-14,12,135, median after frame 30)",
-    "generated":  "2026-12-17 11:55",
+    "generated":  "2026-12-17 14:47",
     "config":  "Release",
     "tolerance":  1.25,
     "baselines":  {
-                      "Lighting":  0.51,
+                      "Lighting":  0.495,
                       "SSAO":  0.059,
                       "SSAOBlur":  0.217,
-                      "SSGI":  2.701,
+                      "SSGI":  2.499,
                       "SunFlare":  0.292,
-                      "TAA":  0.331,
-                      "Present":  0.078,
+                      "TAA":  0.451,
+                      "Present":  0.076,
                       "PresentTransition":  0,
-                      "Geometry":  1.54,
+                      "Geometry":  2.992,
                       "Shadow":  0.017,
                       "Vegetation":  0.002,
-                      "Particle":  0,
+                      "Particle":  0.001,
                       "Glass":  0.001,
                       "SceneGpuCull":  0.011,
-                      "TerrainGpuSelection":  0.012
+                      "TerrainGpuSelection":  0.011
                   }
 }

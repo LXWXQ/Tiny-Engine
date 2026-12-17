@@ -2800,3 +2800,24 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **验证**：`[build] Release ok`；`TinyEngine.exe --selftest 20 --empty-scene --terrain-test` exit 0，`[TerrainMaterial] set 0 ready | external 32 PNG`、`[Terrain] material sets PASS | resident=4 max=4 external=2 fallback=2 serialized=1`、`[Validation] errors=0 warnings=0`；目检 `.tmp/t9_*.png`（降雾副本 `t9.scene.json`）可见绿草地/枯草斑/暗绿林带/裸土/砾石与湖/雪顶分层。金标结果见提交说明。
 
 **边界与遗留**：新四层仍是「按程序化气候噪声分区」，不是 UE 的 splat/图层权重贴图，也不能像 UE 那样用画笔逐层涂抹；没有纹理数组（8 层是 24 个独立 binding，再加层要再扩 Set2 并同步 3 个静态步长）；drygrass 是合成（改染）而非独立扫描；`test.scene.json` 的雾密度对目检过重（默认 0.003/m，>1 km 全白），未改场景文件。
+
+## 决策 241：地形「离开草地毯」第二轮 —— 生物群落划分式着色 + 露头/岩层/草甸色差 + 植被按同一气候门控（2026-12-17）
+
+**背景**：用户（m18873，原文）：「地形还是太单调了，入眼全是绿地和雪地,在帮我优化一下地形的效果吗？我想系统性的优化下，可以借鉴UE或者其他引擎的成熟的地形方案」（附编辑器截图 m18871，1936×1119）。决策 240 的四个 share 是软门槛 + 总量归一化，草仍然始终拿 60% 以上，林带与枯草在画面上只是草色偏 —— 用户看到的仍是「一片绿」。
+
+**做法**：
+- `shaders/mrt.frag` 地形分支（当前 394~822 行，仍 42 处 `texture()`）：
+  - 气候场域扭曲：`climateMid`（~200 m）位移 `climateMoist`（~900 m），两者再位移 `climateFine`（~60 m）；`wetness = climateMoist + (climateMid - 0.5) * 0.30 + (climateFine - 0.5) * 0.12`。
+  - 草区四层改「划分式」（UE Landscape auto-material 思路）：`beltWet / beltDry = smoothstep(0.485, 0.575, wetness / 1 - wetness)`、`altLow = 1 - smoothstep(0.40, 0.66, hRaw)`；`shareB = clamp(vec4(dirt, forest, gravel, dry) * styleBias2, 0, 1)`，`shareSum`、`shareScale = min(1 / max(shareSum, 1e-4), 1)`、`grassRemain = 1 - shareSum * shareScale`；`layerWeightA = vec4(sandW, grassArea * grassRemain, rockW, snowW) * styleBias`、`layerWeightB = grassArea * shareB * shareScale`。
+  - 裸岩露头：`outcropW = smoothstep(0.64, 0.80, climateFine * 0.55 + climateMid * 0.45) * smoothstep(0.05, 0.16, slopeRaw + breakSmall * 0.06) * 0.90` 并入 `rockW`（气候三条声明因此移到 rock 之前）。
+  - 分层色调：草/枯草/泥土/森林/砾石各自 tint、草甸 `meadowDry` 推枯黄、岩石 `strata = terrainFbm(vec2(worldXZ.x * 0.012 + worldXZ.y * 0.008, fragPosWorld.y * 0.060) + vec2(1.7, 5.3))` 在冷灰↔暖褐之间变化；新增 `mesoTint = terrainFbm(worldXZ * 0.16 + vec2(-3.1, 6.4))`（~6 m，混 0.30~0.60）、`macroTint` 混 0.55 + detailStrength * 0.35、`macroMid` 亮度混 0.40 + detailStrength * 0.30。
+  - 海滩/湿岸：`sandTop = clamp(max(min(sandTop, tHeightRange * 0.12), tHeightRange * 0.008), 0.12, 16.0)`（大起伏按 0.008 放宽，8 km 岛 ~3.8 m；小起伏仍按 min(style, 0.12 * 高差) 收窄，showcase 200 m / 3 m 起伏 → 0.36 m，不把低地整片染成沙）；`wetShore = 1 - smoothstep(sandTop * 0.10, sandTop * 0.80, elevNoisy)`（albedo 向 0.62 压暗、roughness 混向 max(roughness * 0.55, 0.22)）。
+- 植被与地形共用同一气候场（`src/Render/VegetationPass.cpp` 匿名命名空间）：新增 `terrainHash21 / terrainValueNoise / terrainFbm / terrainShadingRangeLocal / vegetationBiomeWeight`（复刻 `GeometrySystem::terrainShadingRange` 的 private 逻辑）；`src/Vegetation/VegetationGenerator.h` 的 `Params` 新增 `std::function<float(float, float, float, bool)> biomeWeight`，`generate()` 用 `hash01(h ^ 0x4f1bbcdcU)`（草）/ `hash01(h ^ 0x6b2f1e9aU)`（树）随机淘汰 → 湿带长树、旱带稀疏、海滩与雪线以上不长草、裸土带草变稀。
+- 用户场景 `Resources/Scenes/test.scene.json`：`scene.vegetation` 启用（草密度 1.3 / 60 m、树 3.0 / 180 m、seed 2024、grass 0.30/0.42/0.12、tree 0.10/0.22/0.07）。
+- 金标：全量 30 PASS / 52 FAIL（p7 2 + p9 50，均为 showcase/p7 地形场景；非地形区域逐 120 行 diff = 0，根因为新的地形着色），`Golden.ps1 -Update -Only` 重录 52 张。`p9-effect-motion-on` 重录后仍 mean 1.03 > 1.0 —— 该用例的模糊采样种子取 `frameNumber`（金标等待期间多渲的帧数不定），两次跑互差 mean ~1.03 / over8 ~2.2%；仿决策 205 的 over8 放宽，在 `tools/Golden.ps1` 新增 `$JitteryEffectMean = @{ "motion" = 2.0 }`（实测 ON 相对 OFF mean 4.15 / over8 8.7%，模糊整体消失仍会被抓）。
+
+**验证**：`[build] Release ok`（3.0 s）；`TinyEngine.exe --selftest 20 --empty-scene --terrain-test` exit 0、`[Validation] errors=0 warnings=0`；`Golden.ps1 -BuildDir build-ninja` 全量 `cases=82 passed=82 failed=0`（299 s）；`DocCheck PASS`（311 篇）；`EffectBudgetCheck.ps1 -Config Release -Update` 重取基线（Geometry 1.540 → 2.992 ms，占 3.00 ms 预算 100%，TAA 0.331 → 0.451，SSGI 2.701 → 2.499），复跑 `RESULT: PASS`；`PipelineCache` 更新后 `Golden.ps1` 复跑仍是 82/82。
+
+**边界与遗留**：仍是程序化气候分区，没有 UE 的 splat 权重图/画笔层序；地形每像素多付 2 次 `terrainFbm`（mesoTint、strata；climate 三条决策 240 已有）；植被门控是逐候选随机淘汰（同一格内候选可能被淘汰）、且只有草/树两类，没有物种按海拔/湿度分层；`docs/30-systems/terrain-materials.md`、`docs/30-systems/vegetation.md` 已同步（`updated: 2026-12-17`）。
+
+---

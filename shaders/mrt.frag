@@ -470,48 +470,80 @@ void main() {
         // A small relief gets a proportionally thinner beach, otherwise the
         // whole hill top would sit inside the sand band and the terrain turns
         // into one flat dune.
-        sandTop = clamp(min(sandTop, tHeightRange * 0.12), 0.12, 3.0);
+        // Beach width. On a large world the style's sandTop (1-2 m) is a
+        // ~20 m sliver that disappears at 8 km, so the beach also scales with
+        // the relief (0.016 * heightRange = 7.5 m on the 8 km island). A small
+        // relief keeps its style value.
+        sandTop = clamp(max(min(sandTop, tHeightRange * 0.12),
+                           tHeightRange * 0.008), 0.12, 16.0);
 
         // 3) Layer weights. The elevation thresholds wander with noise (UE
         // Landscape per-layer noise input) so the sand / grass / snow borders
         // meander; rock grows on steep faces and on bare high ground.
         const float elev = hRaw * tHeightRange;
+        // The elevation thresholds wander further on a large relief so the
+        // beach and snow borders meander by real distances instead of a few
+        // centimetres of height.
         const float elevNoisy = elev + breakLarge * min(3.0, tHeightRange * 0.12) +
                                 breakSmall * 0.30;
+        // Soaked band right above the water line: darkens and glosses before
+        // the dry sand further up the beach.
+        const float wetShore = 1.0 - smoothstep(sandTop * 0.10, sandTop * 0.80,
+                                                elevNoisy);
         const float sandW = 1.0 - smoothstep(sandTop * 0.25, sandTop,
                                              elevNoisy + breakLarge * sandTop * 0.60);
         const float snowBand = max(1.4, tHeightRange * 0.045);
         const float snowW = smoothstep(snowLine, snowLine + snowBand, elevNoisy) *
                             (1.0 - 0.55 * smoothstep(0.14, 0.42, slopeRaw)) *
                             (1.0 - smoothstep(0.50, 0.85, slopeRaw));
+        const float climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2));
+        const float climateMoist = terrainFbm(
+            (worldXZ + (climateMid - 0.5) * 1500.0) * 0.0011 + vec2(7.3, -2.9));
+        const float climateFine = terrainFbm(
+            (worldXZ + (climateMoist - 0.5) * 420.0 + (climateMid - 0.5) * 160.0) * 0.0170 +
+            vec2(3.6, 1.4));
         // Rock starts around 24 deg of slope (1 - cos 24 = 0.09) so hillsides
         // show bare stone in the steep bands instead of staying pure grass all
         // the way up to the snow.
         const float slopeRockW = smoothstep(0.075, 0.25, slopeRaw + breakSmall * 0.12) *
                                  styleRock;
         const float highRockW = smoothstep(0.55, 0.88, hRaw + breakLarge * 0.15) * 0.65;
-        const float rockW = clamp(max(slopeRockW, highRockW), 0.0, 1.0);
+        // Outcrops: noise-driven bare rock knobs on moderate slopes so even
+        // the gentle belts get stone breaks instead of one continuous carpet.
+        const float outcropW = smoothstep(0.64, 0.80, climateFine * 0.55 + climateMid * 0.45) *
+                               smoothstep(0.05, 0.16, slopeRaw + breakSmall * 0.06) * 0.90;
+        const float rockW = clamp(max(max(slopeRockW, highRockW), outcropW), 0.0, 1.0);
         const float grassArea = clamp(1.0 - sandW - rockW - snowW, 0.0, 1.0);
 
-        // 3b) Biome split of the vegetated ground. Three slow noise fields pick
-        // where the grass carpet gives way to bare soil (dirt), leaf litter under
-        // woods (forest), scree (gravel) and sun-bleached straw (dry grass).
-        // Shares are relative to grass = 1 and renormalised below, so these
-        // layers only carve pieces out of grassArea and never touch sand / rock / snow.
-        const float climateMoist = terrainFbm(worldXZ * 0.0011 + vec2(7.3, -2.9));
-        const float climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2));
-        const float climateFine = terrainFbm(worldXZ * 0.0170 + vec2(3.6, 1.4));
-        const float gentle = 1.0 - smoothstep(0.12, 0.34, slopeRaw);
-        const float wetness = climateMoist + (climateMid - 0.5) * 0.30;
-        const float forestShare = smoothstep(0.46, 0.70, wetness) * gentle;
-        const float dryShare = smoothstep(0.30, 0.58, 1.0 - wetness) *
-                               (1.0 - smoothstep(0.30, 0.62, hRaw));
-        const float gravelShare = smoothstep(0.60, 0.84, climateFine + (climateMid - 0.5) * 0.35) *
-                                  (1.0 - 0.5 * gentle) * (1.0 - smoothstep(0.55, 0.80, hRaw));
-        const float dirtShare = smoothstep(0.52, 0.78,
-                                           climateFine * 0.55 + (1.0 - climateMoist) * 0.45 +
-                                           slopeRaw * 0.35) *
-                                (1.0 - smoothstep(0.32, 0.60, hRaw));
+        // 3b) Biome split of the vegetated ground (UE Landscape "auto material"
+        // idea). climateMoist picks wet and dry belts (hundreds of metres to a
+        // kilometre wide), climateFine breaks their borders, and the four share
+        // masks form a partition of grassArea instead of small additive tints:
+        // a belt forest claims is really woodland, not a 30% green smear, and
+        // grass keeps whatever ground the other layers leave.
+        // Domain warp: the mid (≈200 m) field displaces the belt field and both
+        // displace the fine (≈60 m) one, so the biome borders meander instead
+        // of tracing the axis-aligned value-noise lattice (blocky rectangles).
+        const float wetness = climateMoist + (climateMid - 0.5) * 0.30 +
+                              (climateFine - 0.5) * 0.12;
+        const float beltWet = smoothstep(0.485, 0.575, wetness);
+        const float beltDry = smoothstep(0.485, 0.575, 1.0 - wetness);
+        const float altLow = 1.0 - smoothstep(0.40, 0.66, hRaw);
+        const float forestShare = beltWet * altLow *
+                                  (1.0 - smoothstep(0.20, 0.38, slopeRaw)) *
+                                  (0.30 + 1.05 * climateFine) * 1.55;
+        const float dryShare = beltDry * altLow *
+                               (0.30 + 1.05 * (1.0 - climateFine)) * 1.15;
+        // Bare soil: erosion patches of the mid-frequency climate (plus a weak
+        // slope term for soil creep) below the alpine zone.
+        const float dirtShare = smoothstep(0.56, 0.72, climateFine * 0.55 +
+                                                     climateMid * 0.45 + slopeRaw * 1.20) *
+                                (1.0 - smoothstep(0.55, 0.80, hRaw)) * 1.15;
+        // Scree belt: above ~40% of the relief, broken up by the fine climate.
+        const float gravelShare = smoothstep(0.40, 0.66, hRaw) *
+                                  (1.0 - smoothstep(0.78, 0.90, hRaw)) *
+                                  smoothstep(0.30, 0.55, climateFine * 0.75 +
+                                                        (climateMid - 0.5) * 0.40) * 1.15;
 
         // Style bias for the second group (dirt, forest, gravel, dry grass).
         vec4 styleBias2 = vec4(1.0);
@@ -519,8 +551,15 @@ void main() {
         else if (tMaterialStyle == 2u) styleBias2 = vec4(0.85, 0.55, 1.20, 1.05);  // Alpine
         else if (tMaterialStyle == 3u) styleBias2 = vec4(0.70, 1.35, 0.75, 0.60);  // Lush
 
-        vec4 layerWeightA = vec4(sandW, grassArea, rockW, snowW) * styleBias;
-        vec4 layerWeightB = grassArea * vec4(dirtShare, forestShare, gravelShare, dryShare) * styleBias2;
+        vec4 shareB = clamp(vec4(dirtShare, forestShare, gravelShare, dryShare) * styleBias2,
+                            0.0, 1.0);
+        // Partition: when the biome layers claim more than the whole vegetated
+        // ground they are scaled down proportionally and grass takes the rest.
+        const float shareSum = shareB.x + shareB.y + shareB.z + shareB.w;
+        const float shareScale = min(1.0 / max(shareSum, 1e-4), 1.0);
+        const float grassRemain = 1.0 - shareSum * shareScale;
+        vec4 layerWeightA = vec4(sandW, grassArea * grassRemain, rockW, snowW) * styleBias;
+        vec4 layerWeightB = grassArea * shareB * shareScale;
 
         // 4) UVs. The 1K terrain scans carry a few grams of detail per pixel,
         // so ~1.3-2.2 m of ground per tile is where they still read as real
@@ -629,35 +668,59 @@ void main() {
                                 texture(terrainAlbedoRock, rockUvSideX).rgb * triN.x +
                                 texture(terrainAlbedoRock, rockUvSideZ).rgb * triN.z;
 
-        vec3 albedo = sandN * sandAlbedo + grassN * grassAlbedo +
-                      rockN * rockAlbedo + snowN * snowAlbedo;
+        // Per-layer tint so each biome reads as its own material: woodland is
+        // dark green (the scan itself is neutral leaf litter), steppe is straw,
+        // bare soil warm brown, scree pale grey, and the meadow shifts from
+        // straw-green in the dry belts to deep green in the wet ones.
+        const vec3 grassTint = mix(vec3(1.12, 1.02, 0.72), vec3(0.88, 1.04, 0.76),
+                                   smoothstep(0.42, 0.62, wetness));
+        const vec3 forestTint = vec3(0.58, 0.80, 0.50);
+        const vec3 dryTint = vec3(1.04, 1.06, 1.40);
+        const vec3 dirtTint = vec3(0.92, 0.84, 0.76);
+        const vec3 gravelTint = vec3(0.90, 0.92, 0.96);
+        // Cliff strata: horizontal bands in world height (UE landscape strata
+        // input) so rock faces read as layered stone instead of one flat grey.
+        const float strata = terrainFbm(vec2(worldXZ.x * 0.012 + worldXZ.y * 0.008,
+                                             fragPosWorld.y * 0.060) + vec2(1.7, 5.3));
+        const vec3 rockTint = mix(vec3(0.80, 0.84, 0.92), vec3(1.16, 1.06, 0.92), strata);
+        // Dry meadow patches: within the grassy ground a ~30 m noise field
+        // pushes the tone toward straw so a meadow never reads as one flat green.
+        const float meadowDry = smoothstep(0.56, 0.70,
+            terrainFbm(worldXZ * 0.033 + vec2(-8.3, 4.9)));
+        const vec3 grassTone = mix(grassTint, dryTint, meadowDry * 0.75);
+        vec3 albedo = sandN * sandAlbedo + grassN * grassAlbedo * grassTone +
+                      rockN * rockAlbedo * rockTint + snowN * snowAlbedo;
         if (dirtN > 0.003) {
             const vec3 near = mix(
                 texture(terrainAlbedoDirt, dirtUv).rgb,
                 texture(terrainAlbedoDirt, terrainRotUv(dirtUv) * 0.41 + vec2(0.59, 0.13)).rgb,
                 patchMask);
-            albedo += dirtN * mix(near, texture(terrainAlbedoDirt, dirtUv * 0.10 + vec2(0.61, 0.23)).rgb, farMix);
+            albedo += dirtN * dirtTint *
+                      mix(near, texture(terrainAlbedoDirt, dirtUv * 0.10 + vec2(0.61, 0.23)).rgb, farMix);
         }
         if (forestN > 0.003) {
             const vec3 near = mix(
                 texture(terrainAlbedoForest, forestUv).rgb,
                 texture(terrainAlbedoForest, terrainRotUv(forestUv) * 0.41 + vec2(0.31, 0.47)).rgb,
                 patchMask);
-            albedo += forestN * mix(near, texture(terrainAlbedoForest, forestUv * 0.10 + vec2(0.43, 0.67)).rgb, farMix);
+            albedo += forestN * forestTint *
+                      mix(near, texture(terrainAlbedoForest, forestUv * 0.10 + vec2(0.43, 0.67)).rgb, farMix);
         }
         if (gravelN > 0.003) {
             const vec3 near = mix(
                 texture(terrainAlbedoGravel, gravelUv).rgb,
                 texture(terrainAlbedoGravel, terrainRotUv(gravelUv) * 0.41 + vec2(0.83, 0.37)).rgb,
                 patchMask);
-            albedo += gravelN * mix(near, texture(terrainAlbedoGravel, gravelUv * 0.10 + vec2(0.17, 0.53)).rgb, farMix);
+            albedo += gravelN * gravelTint *
+                      mix(near, texture(terrainAlbedoGravel, gravelUv * 0.10 + vec2(0.17, 0.53)).rgb, farMix);
         }
         if (dryN > 0.003) {
             const vec3 near = mix(
                 texture(terrainAlbedoDryGrass, dryUv).rgb,
                 texture(terrainAlbedoDryGrass, terrainRotUv(dryUv) * 0.41 + vec2(0.13, 0.79)).rgb,
                 patchMask);
-            albedo += dryN * mix(near, texture(terrainAlbedoDryGrass, dryUv * 0.10 + vec2(0.71, 0.41)).rgb, farMix);
+            albedo += dryN * dryTint *
+                      mix(near, texture(terrainAlbedoDryGrass, dryUv * 0.10 + vec2(0.71, 0.41)).rgb, farMix);
         }
         albedo *= styleTint;
 
@@ -666,9 +729,14 @@ void main() {
         // distance, plus dry patches so grass is not one constant green.
         const float macroLarge = terrainFbm(worldXZ * 0.019 + vec2(1.3, -2.1));
         const float macroMid = terrainFbm(worldXZ * 0.071 + vec2(-5.7, 3.3));
-        const vec3 macroTint = mix(vec3(0.80, 0.88, 0.74), vec3(1.16, 1.10, 0.96), macroLarge);
-        albedo *= mix(vec3(1.0), macroTint, 0.45 + materialStrength * 0.30);
-        albedo *= mix(1.0, mix(0.92, 1.06, macroMid), 0.35 + materialStrength * 0.25);
+        const vec3 macroTint = mix(vec3(0.76, 0.86, 0.70), vec3(1.20, 1.12, 0.94), macroLarge);
+        albedo *= mix(vec3(1.0), macroTint, 0.55 + materialStrength * 0.35);
+        albedo *= mix(1.0, mix(0.90, 1.08, macroMid), 0.40 + materialStrength * 0.30);
+        // Meso-scale (~6 m) hue drift: keeps the ground mottled in the 5-30 m
+        // range where the tile detail has already averaged out.
+        const float mesoTint = terrainFbm(worldXZ * 0.16 + vec2(-3.1, 6.4));
+        albedo *= mix(vec3(1.0), mix(vec3(0.86, 0.92, 0.80), vec3(1.14, 1.08, 0.94), mesoTint),
+                      0.30 + materialStrength * 0.30);
         const float dryPatch = smoothstep(0.52, 0.80, macroMid);
         albedo = mix(albedo, albedo * vec3(1.14, 1.02, 0.78),
                      dryPatch * clamp(grassN * 0.55 + dryN * 0.20 + forestN * 0.15, 0.0, 1.0));
@@ -679,6 +747,8 @@ void main() {
         const float macroHuge2 = terrainFbm(worldXZ * 0.0042 + vec2(-2.4, 5.9));
         albedo *= mix(vec3(1.0), mix(vec3(0.86, 0.90, 0.80), vec3(1.12, 1.07, 0.92), macroHuge), 0.55);
         albedo *= mix(1.0, mix(0.94, 1.08, macroHuge2), 0.30);
+        // Soaked shoreline: the band just above the water line darkens.
+        albedo *= mix(1.0, 0.62, wetShore * 0.85);
 
         // 8) Normals, combined in world space so the triplanar rock and the
         // XZ-projected layers can be added together. normalStrength fades the
@@ -743,6 +813,8 @@ void main() {
                                       packedGravel.g, packedDry.g);
         float roughness = clamp(dot(layerA, layerRoughA) + dot(layerB, layerRoughB) +
                                 styleRoughness + (macroMid - 0.5) * 0.08, 0.35, 1.0);
+        // Wet sand and soil at the water line are glossier.
+        roughness = mix(roughness, max(roughness * 0.55, 0.22), wetShore);
 
         outAlbedo = vec4(albedo, 1.0);
         outPBR = vec4(0.0, roughness, 0.0, 1.0);

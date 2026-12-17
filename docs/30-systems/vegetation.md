@@ -5,7 +5,7 @@ type: system
 scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert
 read-when: 改草/树的分布、外观、风摆、阴影，或排查植被不出现、长在水下/陡坡上、修改地形后不更新、帧率骤降
 size: ~170 行
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 # 地形植被
@@ -70,6 +70,15 @@ SSAO、级联阴影和延迟光照；树通过独立的深度 pipeline 投入 CS
 - 每个候选点通过 `TerrainHeightSampler` 查高度；它只接受 `TerrainComponent`
   的地面，**不会长在体素 chunk 上**。
 - 水面以下（`height < waterLevel + 0.05`）跳过。
+- 生物群落门（`Params::biomeWeight`，可选回调）：候选点先算权重 `w`，再以
+  `hash01(h ^ 0x4f1bbcdcU) >= w` 随机淘汰（树用 `0x6b2f1e9aU`）—— 格点与抖动不变，
+  只是按群落稀疏/成片。`VegetationPass` 注入的回调用与 `shaders/mrt.frag` 逐字一致的
+  `terrainHash21/terrainValueNoise/terrainFbm` 复刻同一套气候场（mid 0.0047 / moist 0.0011 /
+  fine 0.0170 + 域扭曲、`wetness`、`beltWet/beltDry`、`altLow`），海拔范围取与地形着色相同的
+  锚点（水面在高度场内时 `minY = waterLevel`、`range = maxY - minY`）：树＝湿带林地
+  `beltWet * (0.20 + 1.05 * climateFine) * altLow` + 干带少量散树 `beltDry * (0.10 + 0.60 * (1 - climateFine)) * altLow * 0.45`，
+  林线以上与海滩为 0；草＝海滩带（`clamp(range * 0.016, 0.12, 24) * 0.60`）与 `hRaw > 0.72` 为 0，
+  裸土气候 `smoothstep(0.56, 0.72, climateFine * 0.55 + climateMid * 0.45)` 处降到 0.22，湿带加到 1。
 - 不再逐株做四向坡度查询；统一把根部下沉 `height -= 0.11f`，实例再
   `positionScale.y = height - 0.015f`。这是性能与贴地之间的折中，极陡坡仍可能
   露出局部缝隙。
