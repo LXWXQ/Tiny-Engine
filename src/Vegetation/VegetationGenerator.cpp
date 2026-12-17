@@ -34,288 +34,513 @@ uint32_t cellSeed(int seed, int ix, int iz, uint32_t salt)
 }
 
 Vertex vertex(const glm::vec3& position, const glm::vec3& normal,
-              const glm::vec2& uv, float canopyMask, float shade)
+              const glm::vec2& uv, float canopyMask, float shade, float shadowDisc = 0.0f)
 {
     Vertex out{};
     out.position = position;
     out.normal = normal;
     out.uv = uv;
-    // r = canopy mask (tree only), g = vertical shade used by the fragment shader.
-    out.color = glm::vec3(canopyMask, shade, 0.0f);
+    // r = canopy mask (tree only), g = shade (tree) / blade random (grass),
+    // b = shadow disc flag (tree only).
+    out.color = glm::vec3(canopyMask, shade, shadowDisc);
     return out;
 }
 
-void addQuad(MeshData& mesh, const glm::vec3& a, const glm::vec3& b,
-             const glm::vec3& c, const glm::vec3& d, const glm::vec3& normal,
-             float canopyMask, float shade)
-{
-    const uint32_t baseIndex = static_cast<uint32_t>(mesh.vertices.size());
-    mesh.vertices.push_back(vertex(a, normal, { 0.0f, 0.0f }, canopyMask, shade));
-    mesh.vertices.push_back(vertex(b, normal, { 1.0f, 0.0f }, canopyMask, shade));
-    mesh.vertices.push_back(vertex(c, normal, { 1.0f, 1.0f }, canopyMask, shade));
-    mesh.vertices.push_back(vertex(d, normal, { 0.0f, 1.0f }, canopyMask, shade));
-    mesh.indices.insert(mesh.indices.end(),
-                        { baseIndex, baseIndex + 1, baseIndex + 2,
-                          baseIndex, baseIndex + 2, baseIndex + 3 });
-}
+// ---------------------------------------------------------------------------
+// 草：一簇多片「弯曲锥形叶片」（真几何，不靠片元裁形）。每片叶带弧度、尖部下垂，
+// 叶根宽、叶尖收成细尖；uv.x 横跨叶宽，uv.y 从叶根 0 到叶尖 1。
+// ---------------------------------------------------------------------------
 
-void addTriangle(MeshData& mesh, const glm::vec3& a, const glm::vec3& b,
-                 const glm::vec3& c, const glm::vec3& normal, float canopyMask,
-                 float shade)
+void addGrassBlade(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                   uint32_t bladeSeed, int segments, float widthMul)
 {
-    const uint32_t baseIndex = static_cast<uint32_t>(mesh.vertices.size());
-    const glm::vec2 uv0(0.0f, 0.0f);
-    const glm::vec2 uv1(1.0f, 0.0f);
-    const glm::vec2 uv2(0.5f, 1.0f);
-    mesh.vertices.push_back(vertex(a, normal, uv0, canopyMask, shade));
-    mesh.vertices.push_back(vertex(b, normal, uv1, canopyMask, shade));
-    mesh.vertices.push_back(vertex(c, normal, uv2, canopyMask, shade));
-    mesh.indices.insert(mesh.indices.end(),
-                        { baseIndex, baseIndex + 1, baseIndex + 2 });
-}
+    const float yaw = kTwoPi * hash01(bladeSeed ^ 0x9e3779b9U);
+    const float radial = 0.020f + 0.30f * std::sqrt(hash01(bladeSeed ^ 0x7f4a7c15U));
+    const float height = 0.46f + 0.62f * hash01(bladeSeed ^ 0x94d049bbU);
+    const float lean = 0.16f + 0.74f * hash01(bladeSeed ^ 0x2545f491U);
+    const float width = (0.026f + 0.024f * hash01(bladeSeed ^ 0x1b56c4e9U)) * widthMul;
+    const float bladeRand = hash01(bladeSeed ^ 0x4f1bbcdcU);
+    const float twist = hash01(bladeSeed ^ 0x3c6ef372U) - 0.5f;
 
-void addTrunk(MeshData& mesh, int sides, float bottomRadius, float topRadius,
-              float height, float shade)
-{
-    for (int side = 0; side < sides; ++side)
+    const glm::vec3 dir(std::cos(yaw), 0.0f, std::sin(yaw));
+    const glm::vec3 side(-dir.z, 0.0f, dir.x);
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 bendDir = glm::normalize(dir + side * twist * 0.9f);
+    const glm::vec3 base = dir * radial;
+    const glm::vec3 normal = glm::normalize(up * 0.72f + dir * 0.42f + bendDir * 0.22f);
+
+    const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
+    for (int s = 0; s <= segments; ++s)
     {
-        const float a0 = kTwoPi * static_cast<float>(side) / static_cast<float>(sides);
-        const float a1 = kTwoPi * static_cast<float>(side + 1) / static_cast<float>(sides);
-        const glm::vec3 d0(std::cos(a0), 0.0f, std::sin(a0));
-        const glm::vec3 d1(std::cos(a1), 0.0f, std::sin(a1));
-        const glm::vec3 n = glm::normalize(d0 + d1);
-        const glm::vec3 b0 = d0 * bottomRadius;
-        const glm::vec3 b1 = d1 * bottomRadius;
-        const glm::vec3 t0 = d0 * topRadius + glm::vec3(0.0f, height, 0.0f);
-        const glm::vec3 t1 = d1 * topRadius + glm::vec3(0.0f, height, 0.0f);
-        addQuad(mesh, b0, b1, t1, t0, n, 0.0f, shade);
+        const float t = static_cast<float>(s) / static_cast<float>(segments);
+        const float curve = t * t * (1.15f - 0.15f * t);
+        glm::vec3 center = base + up * (height * t) + bendDir * (lean * 0.62f * curve * height);
+        center.y -= lean * 0.30f * curve * height;   // 叶尖向下垂
+        const float w = width * (1.0f - 0.93f * std::pow(t, 1.35f)) + 0.0012f;
+        // 中段略宽、基部收窄，像真实草叶的「披针形」轮廓。
+        const float wMid = w * (0.72f + 0.42f * std::sin(kPi * std::min(1.0f, t * 1.35f)));
+        verts.push_back(vertex(center - side * wMid, normal, { 0.0f, t }, 0.0f, bladeRand));
+        verts.push_back(vertex(center + side * wMid, normal, { 1.0f, t }, 0.0f, bladeRand));
+    }
+    for (int s = 0; s < segments; ++s)
+    {
+        const uint32_t a = baseVertex + static_cast<uint32_t>(s) * 2u;
+        indices.insert(indices.end(), { a, a + 1u, a + 3u, a, a + 3u, a + 2u });
     }
 }
 
-void addShadowDisc(MeshData& mesh, float radius, float y)
+void buildGrassLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                   uint32_t lod, LodRange& range)
 {
-    // A cheap contact-shadow card. It is part of the tree mesh, so it follows
-    // every instance and breaks up the "floating tree" look even when the
-    // directional shadow map does not cover the tree.
+    static const int kBlades[kGrassLodCount] = { 18, 8, 4 };
+    static const int kSegments[kGrassLodCount] = { 4, 2, 1 };
+    static const float kWidthMul[kGrassLodCount] = { 1.0f, 1.35f, 2.05f };
+    range.indexOffset = static_cast<uint32_t>(indices.size());
+    for (int b = 0; b < kBlades[lod]; ++b)
+    {
+        const uint32_t bladeSeed = 0x51ed270bU + static_cast<uint32_t>(b) * 0x9e3779b9U +
+                                    lod * 0x7f4a7c15U;
+        addGrassBlade(verts, indices, bladeSeed, kSegments[lod], kWidthMul[lod]);
+    }
+    range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
+}
+
+// ---------------------------------------------------------------------------
+// 树共用部件
+// ---------------------------------------------------------------------------
+
+void addShadowDisc(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                   float radius, float y)
+{
+    // 接触阴影圆盘：CSM/VSM 没覆盖到的树脚下也有一块压暗，避免「浮空树」。
     constexpr int kSides = 12;
-    const uint32_t centerIndex = static_cast<uint32_t>(mesh.vertices.size());
-    Vertex center = vertex(glm::vec3(0.0f, y, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
-                           glm::vec2(0.5f), 0.0f, 0.0f);
-    center.color.b = 1.0f;
-    mesh.vertices.push_back(center);
+    const uint32_t centerIndex = static_cast<uint32_t>(verts.size());
+    verts.push_back(vertex(glm::vec3(0.0f, y, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+                           glm::vec2(0.5f), 0.0f, 0.0f, 1.0f));
     for (int side = 0; side < kSides; ++side)
     {
         const float angle = kTwoPi * static_cast<float>(side) / static_cast<float>(kSides);
         const float cx = std::cos(angle);
         const float cz = std::sin(angle);
-        Vertex rim = vertex(glm::vec3(cx * radius, y, cz * radius),
-                            glm::vec3(0.0f, 1.0f, 0.0f),
-                            glm::vec2(0.5f + 0.5f * cx, 0.5f + 0.5f * cz), 0.0f, 0.0f);
-        rim.color.b = 1.0f;
-        mesh.vertices.push_back(rim);
+        verts.push_back(vertex(glm::vec3(cx * radius, y, cz * radius),
+                               glm::vec3(0.0f, 1.0f, 0.0f),
+                               glm::vec2(0.5f + 0.5f * cx, 0.5f + 0.5f * cz),
+                               0.0f, 0.0f, 1.0f));
     }
     for (int side = 0; side < kSides; ++side)
     {
         const uint32_t a = centerIndex + 1u + static_cast<uint32_t>(side);
         const uint32_t b = centerIndex + 1u + static_cast<uint32_t>((side + 1) % kSides);
-        mesh.indices.insert(mesh.indices.end(), { centerIndex, a, b });
+        indices.insert(indices.end(), { centerIndex, a, b });
     }
 }
 
-void buildGrassMesh(MeshData& grass)
+void addTrunkTube(std::vector<Vertex>& verts, std::vector<uint32_t>& indices, int sides,
+                  float baseRadius, float topY, float topRadius, float bendX, float bendZ)
 {
-    // Six crossed cards give the clump volume from every view direction.
-    // Offset each card along its normal so the clump has a little footprint
-    // instead of every blade growing from one exact point.
-    for (int plane = 0; plane < 6; ++plane)
+    const int rings = 3;
+    const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
+    for (int r = 0; r < rings; ++r)
     {
-        const float angle = kPi * static_cast<float>(plane) / 6.0f;
-        const glm::vec3 axis(std::cos(angle), 0.0f, std::sin(angle));
-        const glm::vec3 normal(axis.z, 0.0f, -axis.x);
-        const glm::vec3 offset = normal * 0.11f;
-        const glm::vec3 bl = axis * -0.5f + offset;
-        const glm::vec3 br = axis * 0.5f + offset;
-        addQuad(grass, bl, br, br + glm::vec3(0.0f, 1.0f, 0.0f),
-                bl + glm::vec3(0.0f, 1.0f, 0.0f), normal, 0.0f, 0.0f);
-    }
-}
-
-void addBlob(MeshData& mesh, const glm::vec3& center, const glm::vec3& radii,
-             float shade)
-{
-    const size_t firstVertex = mesh.vertices.size();
-    constexpr int kSides = 10;
-    constexpr int kRings = 4;
-    auto point = [&](int ring, int side)
-    {
-        const float theta = kPi * static_cast<float>(ring) / static_cast<float>(kRings);
-        const float phi = kTwoPi * static_cast<float>(side) / static_cast<float>(kSides);
-        const float ringRadius = std::sin(theta);
-        return center + glm::vec3(std::cos(phi) * radii.x * ringRadius,
-                                  std::cos(theta) * radii.y,
-                                  std::sin(phi) * radii.z * ringRadius);
-    };
-    auto normalAt = [&](const glm::vec3& p)
-    {
-        const glm::vec3 q = p - center;
-        return glm::normalize(glm::vec3(q.x / (radii.x * radii.x),
-                                        q.y / (radii.y * radii.y),
-                                        q.z / (radii.z * radii.z)));
-    };
-
-    const glm::vec3 top = center + glm::vec3(0.0f, radii.y, 0.0f);
-    const glm::vec3 bottom = center + glm::vec3(0.0f, -radii.y, 0.0f);
-    for (int side = 0; side < kSides; ++side)
-    {
-        const int next = (side + 1) % kSides;
-        const glm::vec3 p0 = point(1, side);
-        const glm::vec3 p1 = point(1, next);
-        addTriangle(mesh, top, p0, p1, normalAt((top + p0 + p1) / 3.0f), 1.0f, shade);
-    }
-    for (int ring = 1; ring < kRings - 1; ++ring)
-    {
-        for (int side = 0; side < kSides; ++side)
+        const float t = static_cast<float>(r) / static_cast<float>(rings - 1);
+        const float y = topY * t;
+        const float flare = r == 0 ? 1.28f : 1.0f;
+        const float radius = glm::mix(baseRadius, topRadius, t) * flare;
+        const glm::vec3 center(bendX * t * t, y, bendZ * t * t);
+        for (int side = 0; side < sides; ++side)
         {
-            const int next = (side + 1) % kSides;
-            const glm::vec3 p0 = point(ring, side);
-            const glm::vec3 p1 = point(ring, next);
-            const glm::vec3 p2 = point(ring + 1, next);
-            const glm::vec3 p3 = point(ring + 1, side);
-            addQuad(mesh, p0, p1, p2, p3,
-                    normalAt((p0 + p1 + p2 + p3) / 4.0f), 1.0f, shade);
+            const float a0 = kTwoPi * static_cast<float>(side) / static_cast<float>(sides);
+            const glm::vec3 d(std::cos(a0), 0.0f, std::sin(a0));
+            verts.push_back(vertex(center + d * radius, d,
+                                   { static_cast<float>(side) / static_cast<float>(sides), t },
+                                   0.0f, 0.26f + 0.26f * t));
         }
     }
-    for (int side = 0; side < kSides; ++side)
+    for (int r = 0; r < rings - 1; ++r)
     {
-        const int next = (side + 1) % kSides;
-        const glm::vec3 p0 = point(kRings - 1, side);
-        const glm::vec3 p1 = point(kRings - 1, next);
-        addTriangle(mesh, bottom, p1, p0, normalAt((bottom + p0 + p1) / 3.0f), 1.0f, shade);
-    }
-
-    // 每个三角形的顶点分别使用椭球法线，避免整面共享一个法线导致树冠
-    // 像多面体球；共享位置的顶点法线一致，视觉上更接近叶团。
-    for (size_t i = firstVertex; i < mesh.vertices.size(); ++i)
-        mesh.vertices[i].normal = normalAt(mesh.vertices[i].position);
-}
-
-void buildConiferMesh(MeshData& conifer)
-{
-    addTrunk(conifer, 6, 0.045f, 0.028f, 0.56f, 0.05f);
-    addShadowDisc(conifer, 0.26f, 0.012f);
-
-    // Six overlapping, slightly irregular tiers. The jitter breaks the
-    // perfectly circular silhouette that made the old trees read as cones.
-    constexpr int kCanopySides = 10;
-    struct CanopyLayer
-    {
-        float baseY;
-        float radius;
-        float topY;
-    };
-    const CanopyLayer layers[6] = {
-        { 0.14f, 0.39f, 0.40f },
-        { 0.26f, 0.35f, 0.56f },
-        { 0.38f, 0.30f, 0.72f },
-        { 0.50f, 0.25f, 0.86f },
-        { 0.62f, 0.19f, 0.95f },
-        { 0.72f, 0.13f, 1.00f },
-    };
-    const size_t canopyStart = conifer.vertices.size();
-    for (int layerIndex = 0; layerIndex < 6; ++layerIndex)
-    {
-        const CanopyLayer& layer = layers[layerIndex];
-        const float shade = std::min(1.0f, 0.20f + 0.16f * static_cast<float>(layerIndex));
-        const glm::vec3 apex(std::cos(static_cast<float>(layerIndex) * 2.1f) * 0.025f,
-                             layer.topY,
-                             std::sin(static_cast<float>(layerIndex) * 1.7f) * 0.025f);
-        for (int side = 0; side < kCanopySides; ++side)
+        for (int side = 0; side < sides; ++side)
         {
-            const int next = (side + 1) % kCanopySides;
-            const float a0 = kTwoPi * static_cast<float>(side) / static_cast<float>(kCanopySides);
-            const float a1 = kTwoPi * static_cast<float>(next) / static_cast<float>(kCanopySides);
-            const float wobble0 = 0.84f + 0.30f * hash01(static_cast<uint32_t>(
-                layerIndex * 131 + side * 17 + 7));
-            const float wobble1 = 0.84f + 0.30f * hash01(static_cast<uint32_t>(
-                layerIndex * 131 + next * 17 + 7));
-            const glm::vec3 p0(std::cos(a0) * layer.radius * wobble0, layer.baseY,
-                               std::sin(a0) * layer.radius * wobble0);
-            const glm::vec3 p1(std::cos(a1) * layer.radius * wobble1, layer.baseY,
-                               std::sin(a1) * layer.radius * wobble1);
-            glm::vec3 n = glm::normalize(glm::cross(p1 - p0, apex - p0));
-            const glm::vec3 outward((p0.x + p1.x) * 0.5f, 0.0f,
-                                    (p0.z + p1.z) * 0.5f);
-            if (glm::dot(n, outward) < 0.0f)
-                n = -n;
-            addTriangle(conifer, p0, p1, apex, n, 1.0f, shade);
+            const int next = (side + 1) % sides;
+            const uint32_t a = baseVertex + static_cast<uint32_t>(r * sides + side);
+            const uint32_t b = baseVertex + static_cast<uint32_t>(r * sides + next);
+            const uint32_t c = baseVertex + static_cast<uint32_t>((r + 1) * sides + next);
+            const uint32_t d = baseVertex + static_cast<uint32_t>((r + 1) * sides + side);
+            indices.insert(indices.end(), { a, b, c, a, c, d });
         }
     }
+}
 
-    // 锥层同样使用平滑的径向法线；否则每层只有 10 个大平面，近看很硬。
-    for (size_t i = canopyStart; i < conifer.vertices.size(); ++i)
+void addBranchTube(std::vector<Vertex>& verts, std::vector<uint32_t>& indices, int sides,
+                   const glm::vec3& from, const glm::vec3& to, float r0, float r1)
+{
+    const glm::vec3 dir = glm::normalize(to - from);
+    const glm::vec3 ref = std::abs(dir.y) < 0.9f ? glm::vec3(0.0f, 1.0f, 0.0f)
+                                                 : glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 u = glm::normalize(glm::cross(dir, ref));
+    const glm::vec3 v = glm::cross(dir, u);
+    const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
+    for (int ring = 0; ring < 2; ++ring)
     {
-        Vertex& v = conifer.vertices[i];
-        if (v.color.b > 0.5f)
-            continue;
-        v.normal = glm::normalize(glm::vec3(v.position.x, 0.45f, v.position.z));
+        const float t = static_cast<float>(ring);
+        const glm::vec3 center = glm::mix(from, to, t);
+        const float radius = glm::mix(r0, r1, t);
+        for (int side = 0; side < sides; ++side)
+        {
+            const float a0 = kTwoPi * static_cast<float>(side) / static_cast<float>(sides);
+            const glm::vec3 n = u * std::cos(a0) + v * std::sin(a0);
+            verts.push_back(vertex(center + n * radius, n,
+                                   { static_cast<float>(side) / static_cast<float>(sides), 0.5f },
+                                   0.0f, 0.42f));
+        }
+    }
+    for (int side = 0; side < sides; ++side)
+    {
+        const int next = (side + 1) % sides;
+        const uint32_t a = baseVertex + static_cast<uint32_t>(side);
+        const uint32_t b = baseVertex + static_cast<uint32_t>(next);
+        const uint32_t c = baseVertex + static_cast<uint32_t>(sides + next);
+        const uint32_t d = baseVertex + static_cast<uint32_t>(sides + side);
+        indices.insert(indices.end(), { a, b, c, a, c, d });
     }
 }
 
-void buildBroadleafMesh(MeshData& broadleaf)
-{
-    addTrunk(broadleaf, 6, 0.050f, 0.034f, 0.52f, 0.05f);
-    addShadowDisc(broadleaf, 0.32f, 0.012f);
+// ---------------------------------------------------------------------------
+// 针叶树：弯干 + 多层锯齿垂枝裙（每层外向垂落的裙边 + 收向树尖的内环）
+// ---------------------------------------------------------------------------
+// 针叶树零件：树梢收尖锥 + 轮生垂枝（见 addConiferBranch）
+// ---------------------------------------------------------------------------
 
-    // Seven overlapping low-poly crown clusters; this reads as a broadleaf
-    // canopy instead of another stacked cone.
-    struct Blob
+void addConiferTier(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                    float baseY, float radius, float apexY, int sides, uint32_t seed,
+                    float droop, float tierShade, bool simple)
+{
+    const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
+    const float phase = kTwoPi * hash01(seed ^ 0x1234567U);
+    auto wobble = [&](int side)
+    {
+        return 0.62f + 0.62f * hash01(seed + static_cast<uint32_t>(side) * 2654435761U);
+    };
+    for (int side = 0; side < sides; ++side)
+    {
+        const float a = phase + kTwoPi * static_cast<float>(side) / static_cast<float>(sides);
+        const float wob = wobble(side);
+        const float drop = droop * (0.35f + 0.95f *
+            hash01(seed + static_cast<uint32_t>(side) * 2246822519U));
+        const glm::vec3 p(std::cos(a) * radius * wob, baseY - drop,
+                          std::sin(a) * radius * wob);
+        const float outer = (wob - 0.62f) / 0.62f;
+        verts.push_back(vertex(p, glm::normalize(glm::vec3(p.x, 0.42f, p.z)),
+                               { static_cast<float>(side) / static_cast<float>(sides), 0.0f },
+                               1.0f,
+                               glm::clamp(0.34f + 0.50f * outer * (0.70f + 0.30f * tierShade),
+                                          0.0f, 1.0f)));
+    }
+    const uint32_t apexIndex = static_cast<uint32_t>(verts.size());
+    if (simple)
+    {
+        verts.push_back(vertex(glm::vec3(0.0f, apexY, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+                               { 0.5f, 1.0f }, 1.0f,
+                               glm::clamp(0.18f + 0.22f * tierShade, 0.0f, 1.0f)));
+        for (int side = 0; side < sides; ++side)
+        {
+            const int next = (side + 1) % sides;
+            indices.insert(indices.end(), { baseVertex + static_cast<uint32_t>(side),
+                                            baseVertex + static_cast<uint32_t>(next), apexIndex });
+        }
+        return;
+    }
+    // 内环：把锥裙分成「垂落外沿 → 收拢中环 → 树尖」三段，轮廓更圆润。
+    const uint32_t midStart = static_cast<uint32_t>(verts.size());
+    for (int side = 0; side < sides; ++side)
+    {
+        const float a = phase + kTwoPi * static_cast<float>(side) / static_cast<float>(sides);
+        const float wob = wobble(side);
+        const float midY = glm::mix(baseY - droop, apexY, 0.50f);
+        const glm::vec3 p(std::cos(a) * radius * wob * 0.50f, midY,
+                          std::sin(a) * radius * wob * 0.50f);
+        verts.push_back(vertex(p, glm::normalize(glm::vec3(p.x, 0.95f, p.z)),
+                               { static_cast<float>(side) / static_cast<float>(sides), 0.55f },
+                               1.0f,
+                               glm::clamp(0.22f + 0.30f * tierShade, 0.0f, 1.0f)));
+    }
+    const uint32_t midApex = static_cast<uint32_t>(verts.size());
+    verts.push_back(vertex(glm::vec3(0.0f, apexY, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+                           { 0.5f, 1.0f }, 1.0f,
+                           glm::clamp(0.16f + 0.20f * tierShade, 0.0f, 1.0f)));
+    for (int side = 0; side < sides; ++side)
+    {
+        const int next = (side + 1) % sides;
+        const uint32_t r0 = baseVertex + static_cast<uint32_t>(side);
+        const uint32_t r1 = baseVertex + static_cast<uint32_t>(next);
+        const uint32_t m0 = midStart + static_cast<uint32_t>(side);
+        const uint32_t m1 = midStart + static_cast<uint32_t>(next);
+        indices.insert(indices.end(), { r0, r1, m1, r0, m1, m0, m0, m1, midApex });
+    }
+}
+
+void addConiferBranch(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                      float baseY, float angle, float length, float lift, float droop,
+                      float widthRoot, uint32_t seed, float tierShade, int sections,
+                      float radialStart = 0.0f);
+
+void buildConiferLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                     uint32_t lod, LodRange& range)
+{
+    range.indexOffset = static_cast<uint32_t>(indices.size());
+    const bool simple = lod > 0;
+    const int trunkSides = simple ? 5 : 8;
+    addTrunkTube(verts, indices, trunkSides, 0.024f, 0.94f, 0.005f, 0.012f, -0.010f);
+    addShadowDisc(verts, indices, simple ? 0.10f : 0.14f, 0.010f);
+
+    // 轮生层：每层 3~6 根向外下方垂落的针叶枝，层间留空（可以看到树干与枝间空隙），
+    // 轮廓由「一根根枝」而不是「一圈圆锥裙」构成。
+    const int tiers = simple ? 7 : 12;
+    const int sections = simple ? 2 : 3;
+    const int maxBranches = simple ? 5 : 8;
+    for (int i = 0; i < tiers; ++i)
+    {
+        const float t = static_cast<float>(i) / static_cast<float>(tiers - 1);
+        const uint32_t seed = 0x4a1b3c5dU + static_cast<uint32_t>(i) * 0x9e3779b9U +
+                              lod * 0x51ed270bU;
+        const float baseY = 0.14f + 0.04f * hash01(seed ^ 0x11U) + 0.78f * t;
+        const float taper = std::pow(1.0f - t, 0.86f);
+        const float radius = 0.42f * taper * (0.80f + 0.36f * hash01(seed ^ 0x77U)) + 0.018f;
+        const int count = std::max(3, static_cast<int>(std::lround(
+            static_cast<float>(maxBranches) * (0.72f + 0.45f * hash01(seed ^ 0x2bU)))));
+        const float phase = kTwoPi * hash01(seed ^ 0x3dU);
+        for (int b = 0; b < count; ++b)
+        {
+            const uint32_t bs = seed + static_cast<uint32_t>(b) * 2654435761U;
+            const float angle = phase + kTwoPi * static_cast<float>(b) / static_cast<float>(count) +
+                                0.40f * (hash01(bs ^ 0x91U) - 0.5f);
+            const float len = radius * (0.56f + 0.42f * hash01(bs ^ 0x57U));
+            const float lift = 0.040f + 0.070f * hash01(bs ^ 0x6aU) + 0.05f * t;
+            const float droop = len * (0.34f + 0.36f * hash01(bs ^ 0x8cU)) + 0.02f;
+            const float width = len * (0.15f + 0.08f * hash01(bs ^ 0xafU)) + 0.007f;
+            addConiferBranch(verts, indices, baseY, angle, len, lift, droop,
+                             width, bs, t, sections);
+            if (!simple)
+            {
+                // 侧枝：主枝中段左右各分出一根小枝，形成羽状分叉的树冠轮廓。
+                for (int sb = 0; sb < 2; ++sb)
+                {
+                    const uint32_t ss = bs ^ (0x3b9aca07U +
+                        static_cast<uint32_t>(sb) * 0x27d4eb2dU);
+                    const float sideSign = sb == 0 ? -1.0f : 1.0f;
+                    const float subAngle = angle +
+                        sideSign * (0.42f + 0.30f * hash01(ss ^ 0xd1U));
+                    const float frac = 0.24f + 0.22f * hash01(ss ^ 0xe4U);
+                    const float subStart = len * frac;
+                    const float subLen = len * (0.50f + 0.26f * hash01(ss ^ 0xf7U));
+                    const float subBase = baseY + lift * frac -
+                                          droop * std::pow(frac, 1.65f) * 0.55f;
+                    addConiferBranch(verts, indices, subBase, subAngle, subLen,
+                                     lift * 0.40f, droop * 0.70f, width * 0.72f, ss, t, 2,
+                                     subStart);
+                }
+            }
+        }
+    }
+    // 树梢：小号收尖锥，补上最上层枝中间的空洞。
+    addConiferTier(verts, indices, 0.88f, 0.036f, 1.16f, simple ? 4 : 6,
+                   0x7c1e5a3bU, 0.010f, 1.0f, true);
+    range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
+}
+
+// 单根针叶枝：沿 dir 伸出 length，基部略抬、外梢下垂；截面 3 顶点（左缘-中脊-右缘），
+// 中脊抬起成 V 形，受光有明暗对比。uv.x = 0/0.5/1 横跨枝宽，uv.y = 0..1 沿枝长。
+void addConiferBranch(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                      float baseY, float angle, float length, float lift, float droop,
+                      float widthRoot, uint32_t seed, float tierShade, int sections,
+                      float radialStart)
+{
+    const glm::vec3 dir(std::cos(angle), 0.0f, std::sin(angle));
+    const glm::vec3 side(-dir.z, 0.0f, dir.x);
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const float wobble = 0.86f + 0.28f * hash01(seed ^ 0x51u);
+    const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
+
+    auto spine = [&](float t, glm::vec3& out, float& halfWidth, float& shade)
+    {
+        const float radial = radialStart + 0.010f + length * t * wobble;
+        const float y = baseY + lift * t - droop * std::pow(t, 1.65f);
+        out = dir * radial + up * y;
+        halfWidth = widthRoot * std::pow(1.0f - t, 0.70f) + 0.004f;
+        shade = glm::clamp(0.26f + 0.66f * t * (0.74f + 0.32f * tierShade), 0.0f, 1.0f);
+    };
+
+    for (int s = 0; s < sections; ++s)
+    {
+        const float t = static_cast<float>(s) / static_cast<float>(sections);
+        glm::vec3 c;
+        float w = 0.0f;
+        float sh = 0.0f;
+        spine(t, c, w, sh);
+        const float ridge = w * 0.55f + 0.004f;
+        const glm::vec3 nL = glm::normalize(up * 1.05f - side * 0.55f + dir * 0.28f);
+        const glm::vec3 nC = glm::normalize(up * 1.15f + dir * 0.25f);
+        const glm::vec3 nR = glm::normalize(up * 1.05f + side * 0.55f + dir * 0.28f);
+        verts.push_back(vertex(c - side * w, nL, { 0.0f, t }, 1.0f, sh));
+        verts.push_back(vertex(c + up * ridge, nC, { 0.5f, t }, 1.0f,
+                               std::min(1.0f, sh * 1.08f)));
+        verts.push_back(vertex(c + side * w, nR, { 1.0f, t }, 1.0f, sh));
+    }
+    const uint32_t tipIndex = static_cast<uint32_t>(verts.size());
+    {
+        glm::vec3 c;
+        float w = 0.0f;
+        float sh = 0.0f;
+        spine(1.0f, c, w, sh);
+        verts.push_back(vertex(c + up * 0.002f, glm::normalize(up * 1.1f + dir * 0.4f),
+                               { 0.5f, 1.0f }, 1.0f, glm::clamp(sh + 0.08f, 0.0f, 1.0f)));
+    }
+    for (int s = 0; s < sections; ++s)
+    {
+        const uint32_t r = baseVertex + static_cast<uint32_t>(s) * 3u;
+        if (s + 1 < sections)
+        {
+            const uint32_t r2 = r + 3u;
+            indices.insert(indices.end(), { r, r + 1u, r2 + 1u, r, r2 + 1u, r2 });
+            indices.insert(indices.end(), { r + 1u, r + 2u, r2 + 2u, r + 1u, r2 + 2u, r2 + 1u });
+        }
+        else
+        {
+            indices.insert(indices.end(), { r, r + 1u, tipIndex });
+            indices.insert(indices.end(), { r + 1u, r + 2u, tipIndex });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 阔叶树：弯干 + 主枝 + 叶团卡片（卡片在片元里用程序化叶片簇蒙版裁形）
+// ---------------------------------------------------------------------------
+
+void addLeafCard(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                 const glm::vec3& center, float size, const glm::vec3& faceNormal,
+                 const glm::vec3& clumpCenter, uint32_t seed, float shadeBase)
+{
+    const glm::vec3 n = glm::normalize(faceNormal);
+    glm::vec3 tangent = glm::cross(n, glm::vec3(0.0f, 1.0f, 0.0f));
+    if (glm::dot(tangent, tangent) < 1e-4f)
+        tangent = glm::cross(n, glm::vec3(1.0f, 0.0f, 0.0f));
+    tangent = glm::normalize(tangent);
+    const glm::vec3 bitangent = glm::normalize(glm::cross(n, tangent));
+    const float roll = kTwoPi * hash01(seed ^ 0x2bU);
+    const glm::vec3 ax = tangent * std::cos(roll) + bitangent * std::sin(roll);
+    const glm::vec3 ay = bitangent * std::cos(roll) - tangent * std::sin(roll);
+    const float sx = size * (0.82f + 0.36f * hash01(seed ^ 0x4dU));
+    const float sy = size * (0.78f + 0.36f * hash01(seed ^ 0x6eU));
+
+    const glm::vec3 corners[4] = {
+        center - ax * sx - ay * sy,
+        center + ax * sx - ay * sy,
+        center + ax * sx + ay * sy,
+        center - ax * sx + ay * sy,
+    };
+    const glm::vec2 uvs[4] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+    const float cornerShade[4] = { 0.30f, 0.30f, 0.92f, 0.92f };
+    const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
+    for (int c = 0; c < 4; ++c)
+    {
+        // 法线做成「球状叶团」方向：外 + 上，让叶团整体像一团圆润的叶冠受光。
+        const glm::vec3 outward = glm::normalize(corners[c] - clumpCenter + glm::vec3(1e-4f, 0.0f, 0.0f));
+        const glm::vec3 nv = glm::normalize(outward * 0.50f + glm::vec3(0.0f, 0.86f, 0.0f) +
+                                             n * 0.12f);
+        const float cardVar = 0.84f + 0.32f * hash01(seed ^ 0x99U);
+        const float shade = glm::clamp((shadeBase * 0.55f + 0.50f * cornerShade[c]) * cardVar,
+                                      0.0f, 1.0f);
+        verts.push_back(vertex(corners[c], nv, uvs[c], 1.0f, shade, 0.0f));
+    }
+    indices.insert(indices.end(), { baseVertex, baseVertex + 1u, baseVertex + 2u,
+                                    baseVertex, baseVertex + 2u, baseVertex + 3u });
+}
+
+void buildBroadleafLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                       uint32_t lod, LodRange& range)
+{
+    range.indexOffset = static_cast<uint32_t>(indices.size());
+    const bool simple = lod > 0;
+    struct ClumpDef
     {
         glm::vec3 center;
-        glm::vec3 radii;
+        float radius;
         float shade;
     };
-    const Blob blobs[7] = {
-        { {  0.00f, 0.72f,  0.00f }, { 0.30f, 0.22f, 0.28f }, 0.58f },
-        { {  0.21f, 0.76f,  0.06f }, { 0.23f, 0.18f, 0.21f }, 0.76f },
-        { { -0.19f, 0.74f, -0.07f }, { 0.22f, 0.17f, 0.20f }, 0.66f },
-        { {  0.03f, 0.90f,  0.02f }, { 0.21f, 0.17f, 0.20f }, 0.94f },
-        { { -0.02f, 0.62f, -0.02f }, { 0.26f, 0.16f, 0.24f }, 0.44f },
-        { {  0.18f, 0.66f,  0.16f }, { 0.17f, 0.12f, 0.16f }, 0.52f },
-        { { -0.16f, 0.64f,  0.17f }, { 0.16f, 0.11f, 0.15f }, 0.48f },
+    const ClumpDef detailClumps[9] = {
+        { {  0.00f, 0.88f,  0.00f }, 0.22f, 0.74f },
+        { {  0.24f, 0.80f,  0.05f }, 0.20f, 0.82f },
+        { { -0.23f, 0.78f, -0.05f }, 0.19f, 0.68f },
+        { {  0.05f, 0.66f,  0.20f }, 0.18f, 0.50f },
+        { { -0.07f, 0.68f, -0.20f }, 0.17f, 0.48f },
+        { {  0.02f, 1.02f, -0.02f }, 0.17f, 0.96f },
+        { {  0.30f, 0.70f, -0.18f }, 0.16f, 0.60f },
+        { { -0.30f, 0.72f,  0.16f }, 0.16f, 0.58f },
+        { {  0.02f, 0.62f,  0.00f }, 0.18f, 0.42f },
     };
-    for (const Blob& blob : blobs)
-        addBlob(broadleaf, blob.center, blob.radii, blob.shade);
+    const ClumpDef simpleClumps[5] = {
+        { {  0.00f, 0.86f,  0.00f }, 0.27f, 0.70f },
+        { {  0.22f, 0.78f,  0.06f }, 0.24f, 0.82f },
+        { { -0.21f, 0.76f, -0.05f }, 0.23f, 0.64f },
+        { {  0.02f, 0.98f,  0.00f }, 0.21f, 0.96f },
+        { {  0.28f, 0.70f, -0.16f }, 0.19f, 0.58f },
+    };
+    const ClumpDef* clumps = simple ? simpleClumps : detailClumps;
+    const int clumpCount = simple ? 5 : 9;
+
+    const int trunkSides = simple ? 5 : 8;
+    addTrunkTube(verts, indices, trunkSides, 0.030f, 0.55f, 0.014f, -0.010f, 0.010f);
+    addShadowDisc(verts, indices, simple ? 0.11f : 0.15f, 0.010f);
+
+    for (int c = 0; c < clumpCount; ++c)
+        addBranchTube(verts, indices, simple ? 3 : 4, glm::vec3(0.0f, 0.42f, 0.0f),
+                      glm::vec3(clumps[c].center.x * 0.80f, clumps[c].center.y * 0.90f,
+                                clumps[c].center.z * 0.80f),
+                      0.012f, 0.004f);
+
+    for (int c = 0; c < clumpCount; ++c)
+    {
+        const int cards = simple ? 10 : 34;
+        for (int k = 0; k < cards; ++k)
+        {
+            const uint32_t seed = 0x7b1e2d3fU + static_cast<uint32_t>(c) * 0x9e3779b9U +
+                                  static_cast<uint32_t>(k) * 0x85ebca6bU + lod * 0x3c6ef372U;
+            const float zc = 2.0f * hash01(seed ^ 0x11U) - 1.0f;
+            const float ang = kTwoPi * hash01(seed ^ 0x22U);
+            const float rr = std::sqrt(std::max(0.0f, 1.0f - zc * zc));
+            const glm::vec3 d(rr * std::cos(ang), zc, rr * std::sin(ang));
+            const float dist = clumps[c].radius * (0.22f + 0.88f * hash01(seed ^ 0x33U));
+            const glm::vec3 pos = clumps[c].center + d * dist + glm::vec3(0.0f, 0.02f, 0.0f);
+            const float size = clumps[c].radius * (0.11f + 0.12f * hash01(seed ^ 0x44U));
+            // 卡片朝向随机化（整体仍偏外/偏上），避免叶团看起来像一层层水平搁板。
+            const glm::vec3 rnd(hash01(seed ^ 0x55U) - 0.5f,
+                                hash01(seed ^ 0x66U) - 0.5f,
+                                hash01(seed ^ 0x77U) - 0.5f);
+            const glm::vec3 face = glm::normalize(d * 0.65f + rnd * 1.15f +
+                                                  glm::vec3(0.0f, 0.30f, 0.0f));
+            addLeafCard(verts, indices, pos, size, face, clumps[c].center, seed,
+                        clumps[c].shade);
+        }
+    }
+    range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
 }
 
-float sampleSlopeDegrees(float x, float z, float height,
-                         const std::function<bool(float, float, float&)>& ground)
-{
-    constexpr float epsilon = 0.75f;
-    float left = 0.0f, right = 0.0f, back = 0.0f, front = 0.0f;
-    if (!ground(x - epsilon, z, left) || !ground(x + epsilon, z, right) ||
-        !ground(x, z - epsilon, back) || !ground(x, z + epsilon, front))
-        return 180.0f;
-    const float slopeX = (right - left) / (2.0f * epsilon);
-    const float slopeZ = (front - back) / (2.0f * epsilon);
-    return glm::degrees(std::atan(std::sqrt(slopeX * slopeX + slopeZ * slopeZ)));
-}
 } // namespace
 
-bool buildMeshes(MeshData& grass, MeshData& conifer, MeshData& broadleaf,
-                 std::string* errorMessage)
+bool buildMeshes(MeshSet& meshes, std::string* errorMessage)
 {
-    grass.vertices.clear();
-    grass.indices.clear();
-    conifer.vertices.clear();
-    conifer.indices.clear();
-    broadleaf.vertices.clear();
-    broadleaf.indices.clear();
-    buildGrassMesh(grass);
-    buildConiferMesh(conifer);
-    buildBroadleafMesh(broadleaf);
-    if (grass.vertices.empty() || grass.indices.empty() ||
-        conifer.vertices.empty() || conifer.indices.empty() ||
-        broadleaf.vertices.empty() || broadleaf.indices.empty())
+    meshes = MeshSet{};
+    for (uint32_t lod = 0; lod < kGrassLodCount; ++lod)
+        buildGrassLod(meshes.grassVertices, meshes.grassIndices, lod, meshes.grassLods[lod]);
+    for (uint32_t lod = 0; lod < kTreeLodCount; ++lod)
+    {
+        buildConiferLod(meshes.coniferVertices, meshes.coniferIndices, lod,
+                        meshes.coniferLods[lod]);
+        buildBroadleafLod(meshes.broadleafVertices, meshes.broadleafIndices, lod,
+                          meshes.broadleafLods[lod]);
+    }
+    if (meshes.grassVertices.empty() || meshes.grassIndices.empty() ||
+        meshes.coniferVertices.empty() || meshes.coniferIndices.empty() ||
+        meshes.broadleafVertices.empty() || meshes.broadleafIndices.empty())
     {
         if (errorMessage)
             *errorMessage = "vegetation mesh generation produced empty geometry";
@@ -324,162 +549,155 @@ bool buildMeshes(MeshData& grass, MeshData& conifer, MeshData& broadleaf,
     return true;
 }
 
-Placement generate(const glm::vec3& camera, const Params& params,
-                   const std::function<bool(float, float, float&)>& ground)
+void generateChunk(int chunkX, int chunkZ, const Params& params,
+                   const std::function<bool(float, float, float&)>& ground,
+                   bool wantGrass, bool wantTrees, ChunkData& out)
 {
-    Placement placement;
-    if (!ground)
-        return placement;
+    out.grass.clear();
+    out.trees.clear();
+    if (!ground || (!wantGrass && !wantTrees))
+        return;
 
     const int seed = params.seed;
     const float waterLevel = params.waterEnabled ? params.waterLevel : -1.0e9f;
+    const float chunkMinX = static_cast<float>(chunkX) * kChunkSize;
+    const float chunkMinZ = static_cast<float>(chunkZ) * kChunkSize;
 
-    const float grassRadius = std::max(params.grassDistance, 1.0f);
-    const float grassDensity = std::max(params.grassDensity, 0.0f);
-    if (grassDensity > 0.0001f)
+    auto slopeAt = [&ground](float x, float z, float h, float& slopeRaw) -> bool
     {
-        const float spacing = 1.0f / std::sqrt(grassDensity);
-        const int cells = static_cast<int>(std::ceil(grassRadius / spacing));
-        const int cameraCellX = static_cast<int>(std::floor(camera.x / spacing));
-        const int cameraCellZ = static_cast<int>(std::floor(camera.z / spacing));
-        const float radiusSq = grassRadius * grassRadius;
-        for (int dz = -cells; dz <= cells; ++dz)
-        {
-            for (int dx = -cells; dx <= cells; ++dx)
-            {
-                if (placement.grass.size() >= kMaxGrassInstances)
-                    break;
-                const int ix = cameraCellX + dx;
-                const int iz = cameraCellZ + dz;
-                const uint32_t h = cellSeed(seed, ix, iz, 0x51ed270bU);
-                const float jitterX = hash01(h ^ 0x68bc21ebU);
-                const float jitterZ = hash01(h ^ 0x02e5be93U);
-                const float x = (static_cast<float>(ix) + jitterX) * spacing;
-                const float z = (static_cast<float>(iz) + jitterZ) * spacing;
-                const float distX = x - camera.x;
-                const float distZ = z - camera.z;
-                if (distX * distX + distZ * distZ > radiusSq)
-                    continue;
+        constexpr float e = 1.0f;
+        float hx = 0.0f;
+        float hz = 0.0f;
+        if (!ground(x + e, z, hx) || !ground(x, z + e, hz))
+            return false;
+        const float dx = (hx - h) / e;
+        const float dz = (hz - h) / e;
+        const float inv = 1.0f / std::sqrt(dx * dx + 1.0f + dz * dz);
+        slopeRaw = glm::clamp(1.0f - inv, 0.0f, 1.0f);
+        return true;
+    };
 
+    if (wantGrass && params.grassDensity > 0.0001f)
+    {
+        // 生态门平均接受率约 0.35：候选格点加密，让最终密度贴近 grassDensity。
+        constexpr float kCandidateOversample = 2.8f;
+        const float spacing = 1.0f / std::sqrt(params.grassDensity * kCandidateOversample);
+        const int ix0 = static_cast<int>(std::ceil(chunkMinX / spacing));
+        const int ix1 = static_cast<int>(std::ceil((chunkMinX + kChunkSize) / spacing)) - 1;
+        const int iz0 = static_cast<int>(std::ceil(chunkMinZ / spacing));
+        const int iz1 = static_cast<int>(std::ceil((chunkMinZ + kChunkSize) / spacing)) - 1;
+        for (int iz = iz0; iz <= iz1; ++iz)
+        {
+            for (int ix = ix0; ix <= ix1; ++ix)
+            {
+                const uint32_t h = cellSeed(seed, ix, iz, 0x51ed270bU);
+                const float x = (static_cast<float>(ix) + hash01(h ^ 0x68bc21ebU)) * spacing;
+                const float z = (static_cast<float>(iz) + hash01(h ^ 0x02e5be93U)) * spacing;
                 float height = 0.0f;
                 if (!ground(x, z, height) || height < waterLevel + 0.05f)
                     continue;
+                float slopeRaw = 0.0f;
+                if (!slopeAt(x, z, height, slopeRaw) || slopeRaw > 0.52f)
+                    continue;
+                float weight = 1.0f;
                 if (params.biomeWeight)
                 {
-                    const float weight = params.biomeWeight(x, z, height, false);
+                    weight = params.biomeWeight(x, z, height, slopeRaw, false);
                     if (weight <= 0.001f || hash01(h ^ 0x4f1bbcdcU) >= weight)
                         continue;
                 }
-                // 草不逐株做四向坡度采样：10k 株草会因此多出 40k 次地形
-                // 查询，是生成卡顿的主要来源。改为整体下沉，允许草长在坡上；
-                // 下沉量要能盖住坡面高差，否则卡片根部仍会悬空。
-                height -= 0.11f;
 
                 const float shape = hash01(h ^ 0x7f4a7c15U);
-                const float scale = params.grassHeight * (0.72f + 0.56f * shape);
+                // 生态权重也调制草高：群落边缘/稀疏带更矮，成片核心更高。
+                const float scale = params.grassHeight * (0.50f + 0.80f * shape) *
+                                    (0.84f + 0.36f * weight);
+                const float sink = 0.04f + 0.22f * scale * slopeRaw;
                 const float tint = 0.78f + 0.34f * hash01(h ^ 0x94d049bbU);
                 const float warmth = hash01(h ^ 0x2c1b3c6dU);
+                const float width = 0.82f + 0.40f * hash01(h ^ 0x6b74b1d3U);
 
                 Instance instance;
-                instance.positionScale = glm::vec4(x, height - 0.015f, z, scale);
+                instance.positionScale = glm::vec4(x, height - sink, z, scale);
                 instance.rotationTint = glm::vec4(
-                    kTwoPi * hash01(h ^ 0x1b56c4e9U), 1.0f,
+                    kTwoPi * hash01(h ^ 0x1b56c4e9U), width,
                     kTwoPi * hash01(h ^ 0x2545f491U), tint);
                 instance.color = glm::vec4(
-                    params.grassColor.r * tint * (0.92f + 0.14f * warmth),
-                    params.grassColor.g * tint * (0.94f + 0.10f * (1.0f - warmth)),
-                    params.grassColor.b * tint, 1.0f);
-                placement.grass.push_back(instance);
+                    params.grassColor.r * tint * (0.90f + 0.18f * warmth),
+                    params.grassColor.g * tint * (0.92f + 0.12f * (1.0f - warmth)),
+                    params.grassColor.b * tint, hash01(h ^ 0x1c9d4e35U));
+                out.grass.push_back(instance);
             }
         }
     }
 
-    const float treeRadius = std::max(params.treeDistance, 1.0f);
-    const float treeDensity = std::max(params.treeDensity, 0.0f);
-    if (treeDensity > 0.0001f)
+    if (wantTrees && params.treeDensity > 0.0001f)
     {
-        const float spacing = std::sqrt(1000.0f / treeDensity);
-        const int cells = static_cast<int>(std::ceil(treeRadius / spacing));
-        const int cameraCellX = static_cast<int>(std::floor(camera.x / spacing));
-        const int cameraCellZ = static_cast<int>(std::floor(camera.z / spacing));
-        const float radiusSq = treeRadius * treeRadius;
+        constexpr float kCandidateOversample = 6.0f;
+        const float spacing = std::sqrt(1000.0f / (params.treeDensity * kCandidateOversample));
+        const int ix0 = static_cast<int>(std::ceil(chunkMinX / spacing));
+        const int ix1 = static_cast<int>(std::ceil((chunkMinX + kChunkSize) / spacing)) - 1;
+        const int iz0 = static_cast<int>(std::ceil(chunkMinZ / spacing));
+        const int iz1 = static_cast<int>(std::ceil((chunkMinZ + kChunkSize) / spacing)) - 1;
 
-        // Tree roots need a little more care than grass: sample the four
-        // cardinal neighbours and use the lowest ground point, then sink the
-        // root slightly. This keeps trunks planted on slopes instead of
-        // hovering above downhill terrain.
+        // 树根按四向邻点取最低地面，再下沉一点：坡上的树干不会悬空。
         auto treeGround = [&](float x, float z, float& height) -> bool
         {
             if (!ground(x, z, height))
                 return false;
-            constexpr float r = 0.45f;
-            const float offsets[4][2] = {
-                { r, 0.0f }, { -r, 0.0f }, { 0.0f, r }, { 0.0f, -r }
-            };
+            constexpr float r = 0.5f;
+            const float offsets[4][2] = { { r, 0.0f }, { -r, 0.0f }, { 0.0f, r }, { 0.0f, -r } };
             for (const auto& offset : offsets)
             {
                 float neighbour = 0.0f;
                 if (ground(x + offset[0], z + offset[1], neighbour))
                     height = std::min(height, neighbour);
             }
-            height -= 0.04f;
+            height -= 0.06f;
             return true;
         };
 
-        for (int dz = -cells; dz <= cells; ++dz)
+        for (int iz = iz0; iz <= iz1; ++iz)
         {
-            for (int dx = -cells; dx <= cells; ++dx)
+            for (int ix = ix0; ix <= ix1; ++ix)
             {
-                if (placement.trees.size() >= kMaxTreeInstances)
-                    break;
-                const int ix = cameraCellX + dx;
-                const int iz = cameraCellZ + dz;
                 const uint32_t h = cellSeed(seed, ix, iz, 0x9e3779b9U);
-                const float jitterX = hash01(h ^ 0x3c6ef372U);
-                const float jitterZ = hash01(h ^ 0x5a17b1a3U);
-                const float x = (static_cast<float>(ix) + jitterX) * spacing;
-                const float z = (static_cast<float>(iz) + jitterZ) * spacing;
-                const float distX = x - camera.x;
-                const float distZ = z - camera.z;
-                const float distSq = distX * distX + distZ * distZ;
-                if (distSq > radiusSq || distSq < 9.0f)
-                    continue;
-
+                const float x = (static_cast<float>(ix) + hash01(h ^ 0x3c6ef372U)) * spacing;
+                const float z = (static_cast<float>(iz) + hash01(h ^ 0x5a17b1a3U)) * spacing;
                 float height = 0.0f;
                 if (!treeGround(x, z, height) || height < waterLevel + 0.10f)
                     continue;
-                const float slope = sampleSlopeDegrees(x, z, height, ground);
-                if (slope > 32.0f)
+                float slopeRaw = 0.0f;
+                if (!slopeAt(x, z, height, slopeRaw) || slopeRaw > 0.34f)
                     continue;
                 if (params.biomeWeight)
                 {
-                    const float weight = params.biomeWeight(x, z, height, true);
+                    const float weight = params.biomeWeight(x, z, height, slopeRaw, true);
                     if (weight <= 0.001f || hash01(h ^ 0x6b2f1e9aU) >= weight)
                         continue;
                 }
 
                 const float shape = hash01(h ^ 0x7f4a7c15U);
-                const float scale = params.treeHeight * (0.74f + 0.52f * shape);
+                const float scale = params.treeHeight * (0.68f + 0.70f * shape);
                 const float tint = 0.78f + 0.34f * hash01(h ^ 0x94d049bbU);
                 const float warmth = hash01(h ^ 0x6a09e667U);
-                const bool broadleaf = hash01(h ^ 0x3c6ef372U) < 0.38f;
+                const float width = 0.84f + 0.32f * hash01(h ^ 0x52dce729U);
+                const bool broadleaf = hash01(h ^ 0x0b5e5a7dU) < 0.38f;   // 独立盐值，避免与 x 抖动哈希相关
 
                 Instance instance;
                 instance.positionScale = glm::vec4(x, height, z, scale);
                 instance.rotationTint = glm::vec4(
-                    kTwoPi * hash01(h ^ 0x1b56c4e9U), 0.88f + 0.24f * shape,
+                    kTwoPi * hash01(h ^ 0x1b56c4e9U), width,
                     kTwoPi * hash01(h ^ 0x2545f491U), tint);
+                const float cool = hash01(h ^ 0x3f84d5b5U);
                 instance.color = glm::vec4(
-                    params.treeColor.r * tint * (0.90f + 0.16f * warmth),
-                    params.treeColor.g * tint * (0.92f + 0.12f * (1.0f - warmth)),
-                    params.treeColor.b * tint * 1.04f,
+                    params.treeColor.r * tint * (0.82f + 0.26f * warmth),
+                    params.treeColor.g * tint * (0.90f + 0.14f * (1.0f - warmth)),
+                    params.treeColor.b * tint * (0.78f + 0.36f * cool),
                     broadleaf ? 1.0f : 0.0f);
-                placement.trees.push_back(instance);
+                out.trees.push_back(instance);
             }
         }
     }
-
-    return placement;
 }
 
 } // namespace vegetation

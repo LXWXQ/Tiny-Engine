@@ -4,10 +4,12 @@ layout(location = 0) in vec3 fragWorldPos;
 layout(location = 1) in vec3 fragNormal;
 layout(location = 2) in vec2 fragUV;
 layout(location = 3) in vec3 fragTint;
-layout(location = 4) in float fragGradient;
-layout(location = 5) in float fragPhase;
-layout(location = 6) in float fragLayer;
-layout(location = 7) in float fragShadowDisc;
+layout(location = 4) in float fragShade;
+layout(location = 5) in float fragCanopy;
+layout(location = 6) in float fragShadowDisc;
+layout(location = 7) in float fragLocalY;
+layout(location = 8) in float fragPhase;
+layout(location = 9) in float fragTreeType;   // 0 = conifer, 1 = broadleaf (only meaningful in tree mode)
 
 layout(location = 0) out vec4 outPosition;
 layout(location = 1) out vec4 outNormal;
@@ -15,81 +17,163 @@ layout(location = 2) out vec4 outAlbedo;
 layout(location = 3) out vec4 outPBR;
 layout(location = 4) out vec2 outVelocity;
 
+layout(set = 0, binding = 0) uniform GlobalUbo {
+    mat4 projectionView;
+    vec4 ambientLightColor;
+    vec4 lightDirection;
+    vec4 lightColor;
+    vec4 cameraPos;
+} ubo;
+
 layout(push_constant) uniform Push {
-    vec4 timeWind;
+    vec4 timeWind;   // x=time, y=wind, z=mode, w=grass draw radius
     vec4 grassColor;
     vec4 treeColor;
     vec4 trunkColor;
 } push;
 
-float hash11(float n)
+float hash21(vec2 p)
 {
-    return fract(sin(n * 127.1 + 311.7) * 43758.5453);
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p)
+{
+    const vec2 i = floor(p);
+    const vec2 f = fract(p);
+    const vec2 u = f * f * (3.0 - 2.0 * f);
+    const float a = hash21(i);
+    const float b = hash21(i + vec2(1.0, 0.0));
+    const float c = hash21(i + vec2(0.0, 1.0));
+    const float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 void main()
 {
     vec3 albedo;
     vec3 normal;
+    float roughness;
+    // G-buffer 法线 alpha 在本引擎里是 SSAO 的「参与策略掩码」（0 = 跳过）。
+    // 草叶与假阴影片跳过 GTAO：草像素占屏大、叠了 GTAO 每帧多花约 2 ms 却几乎看不出差别。
+    float ssaoMask = 1.0;
+
+    const vec3 sunDir = normalize(-ubo.lightDirection.xyz);
+    const vec3 viewDir = normalize(fragWorldPos - ubo.cameraPos.xyz);
 
     if (push.timeWind.z < 0.5)
     {
-        // Each quad is cut into four blades. Width, height and lean all vary
-        // per blade so a clump no longer reads as a flat green card.
-        float cell = floor(fragUV.x * 4.0);
-        float local = fract(fragUV.x * 4.0) - 0.5;
-        float rnd = hash11(cell + floor(fragPhase * 91.0) * 7.0 + 1.0);
-        float bladeHeight = 0.54 + 0.42 * rnd;
-        float bend = (fragUV.y * fragUV.y) * (rnd - 0.5) * 0.62;
-        float width = mix(0.40, 0.070, fragUV.y);
-        float distanceToStem = abs(local + bend);
-        float blade = 1.0 - smoothstep(width * 0.50, width, distanceToStem);
-        blade *= step(fragUV.y, bladeHeight);
-
-        if (blade < 0.28)
+        // ---- 草：真几何叶片，uv.y 从叶根 0 到叶尖 1 ----
+        // 距离抖动淡出：草半径外缘用 4x4 Bayer 网点渐渐散掉，不再是一条被切齐的圆边。
+        const float distToCam = length(fragWorldPos - ubo.cameraPos.xyz);
+        const float fadeStart = push.timeWind.w * 0.84;
+        if (distToCam > fadeStart)
+        {
+            const float fadeT = clamp((distToCam - fadeStart) /
+                                      max(push.timeWind.w * 0.16, 0.01), 0.0, 1.0);
+            const vec2 px = floor(mod(gl_FragCoord.xy, 4.0));
+            const float b2 = (mod(px.x, 2.0) * 2.0 + mod(px.y, 2.0) * 3.0) * 0.25;
+            if (b2 < fadeT)
+                discard;
+        }
+        const float t = clamp(fragUV.y, 0.0, 1.0);
+        const float ao = mix(0.30, 1.0, smoothstep(0.0, 0.40, t));
+        // 叶脉：中脉亮、叶缘暗 + 横向细脉
+        const float edge = 1.0 - abs(fragUV.x * 2.0 - 1.0);
+        const float grain = 0.5 * valueNoise(fragWorldPos.xz * 21.0 + vec2(fragWorldPos.y * 17.0)) +
+            0.5 * valueNoise(fragWorldPos.xz * 46.0 + vec2(-fragWorldPos.y * 33.0));
+        const float vein = smoothstep(0.55, 0.95, edge);
+        albedo = fragTint * vec3(0.90, 1.04, 0.80) * mix(0.44, 1.16, t) * ao * mix(0.82, 1.10, edge);
+        albedo *= 0.84 + 0.32 * grain;
+        albedo *= mix(0.94, 1.08, vein);
+        // 叶尖偏黄（轻微干尖），让草丛顶层有层次。
+        albedo = mix(albedo, albedo * vec3(1.26, 1.12, 0.68) + vec3(0.020, 0.016, 0.0),
+                     smoothstep(0.60, 1.0, t) * 0.42);
+        // 透光：逆光时叶尖发亮
+        const float back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 3.0);
+        albedo *= 0.92 + 0.42 * back * t;
+        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.30));
+        roughness = 0.86;
+        ssaoMask = 0.0;
+    }
+    else if (fragShadowDisc > 0.5)
+    {
+        // 树脚接触阴影盘：压暗根部周围，避免「浮空树」。
+        const float radial = length((fragUV - vec2(0.5)) * 2.0);
+        const float fall = 1.0 - smoothstep(0.10, 1.0, radial);
+        // 逐像素哈希抖动把不透明圆盘读成柔和散点阴影（G-buffer 不做 alpha 混合）。
+        const float dither = hash21(gl_FragCoord.xy + fragPhase * 31.0);
+        if (fall * 0.62 < dither)
             discard;
-
-        float gradient = 0.50 + 0.58 * fragUV.y;
-        albedo = fragTint * gradient * (0.86 + 0.26 * rnd);
-        albedo *= vec3(0.92 + 0.16 * rnd, 1.0, 0.86 + 0.12 * rnd);
-        // A little cool shadow at the root keeps the clump from looking like
-        // a glowing green blob in overcast light.
-        albedo *= mix(0.86, 1.0, smoothstep(0.0, 0.35, fragUV.y));
-        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.62));
+        albedo = fragTint * 0.22;
+        normal = vec3(0.0, 1.0, 0.0);
+        roughness = 1.0;
+        ssaoMask = 0.0;
+    }
+    else if (fragCanopy > 0.5 && fragTreeType > 0.5)
+    {
+        // ---- 阔叶叶团卡片：程序化叶片簇裁形 ----
+        const vec2 q = fragUV * 2.0 - 1.0;
+        const float r = length(q);
+        const vec2 wq = fragWorldPos.xz + vec2(fragWorldPos.y * 0.71, -fragWorldPos.y * 0.53);
+        const float n1 = valueNoise(wq * 9.0);
+        const float n2 = valueNoise(wq * 23.0 + vec2(7.3, 2.1));
+        const float n3 = valueNoise(wq * 47.0 + vec2(-3.1, 12.7));
+        const float sil = r + (0.5 - n1) * 0.80 + (0.5 - n2) * 0.40 + (0.5 - n3) * 0.22;
+        if (sil > 0.68)
+            discard;
+        const float leaf = smoothstep(0.32, 0.72, n2 * 0.6 + n1 * 0.4);
+        const float shade = mix(0.42, 1.08, clamp(fragShade, 0.0, 1.0));
+        const float up = clamp(fragNormal.y * 0.5 + 0.5, 0.0, 1.0);
+        albedo = fragTint * vec3(0.94, 1.04, 0.88) * shade * mix(0.48, 1.10, up) *
+                 mix(0.72, 1.26, leaf);
+        const float back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 2.0);
+        albedo *= 0.90 + 0.45 * back * (1.0 - leaf * 0.5);
+        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.35));
+        roughness = 0.82;
+    }
+    else if (fragCanopy > 0.5)
+    {
+        // ---- 针叶枝条：V 形中脊 + 锯齿状针叶轮廓 + 细针纹理 ----
+        const float side = fragUV.x * 2.0 - 1.0;
+        const float edgeDist = 1.0 - abs(side);
+        const float needleEdge = valueNoise(fragWorldPos.xz * 6.2 + fragWorldPos.y * 5.1) * 0.40 +
+            valueNoise(fragWorldPos.xz * 19.0 + vec2(fragWorldPos.y * 15.0)) * 0.30;
+        if (edgeDist < 0.10 + needleEdge * 0.38)
+            discard;
+        const float ridge = edgeDist;   // 0 在枝缘，1 在中脊
+        const float shade = mix(0.34, 1.08, clamp(fragShade, 0.0, 1.0));
+        const float up = clamp(fragNormal.y * 0.5 + 0.5, 0.0, 1.0);
+        const float clump = valueNoise(fragWorldPos.xz * 2.2 + fragWorldPos.y * 1.9);
+        const float needle = 0.5 * valueNoise(fragWorldPos.xz * 24.0 + vec2(fragWorldPos.y * 18.0)) +
+            0.5 * valueNoise(fragWorldPos.xz * 55.0 + vec2(-fragWorldPos.y * 41.0));
+        albedo = fragTint * vec3(0.90, 1.02, 0.88) * shade * mix(0.46, 1.08, up) *
+                 mix(0.54, 1.24, smoothstep(0.22, 0.78, clump)) * (0.78 + 0.42 * needle) *
+                 mix(0.80, 1.10, ridge);
+        const float back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 2.5);
+        albedo *= 0.90 + 0.40 * back * (1.0 - ridge * 0.45);
+        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.18));
+        roughness = 0.84;
     }
     else
     {
-        // color.r is the canopy mask (0 trunk, 1 canopy), color.g is a
-        // per-cluster vertical shade baked by the generator, color.b marks the
-        // flat contact-shadow card at the root.
-        if (fragShadowDisc > 0.5)
-        {
-            const float radial = length(fragUV - vec2(0.5)) * 2.0;
-            const float edge = smoothstep(0.25, 1.0, radial);
-            albedo = vec3(0.035, 0.050, 0.022) * mix(0.55, 1.0, edge);
-            normal = vec3(0.0, 1.0, 0.0);
-        }
-        else if (fragGradient > 0.5)
-        {
-            float crownShade = 0.72 + 0.28 * clamp(fragLayer, 0.0, 1.0);
-            float grain = 0.94 + 0.10 * hash11(dot(fragWorldPos.xz, vec2(3.1, 2.7)));
-            albedo = fragTint * crownShade *
-                     (0.80 + 0.28 * clamp(fragNormal.y, 0.0, 1.0)) * grain;
-            normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.30));
-        }
-        else
-        {
-            albedo = push.trunkColor.rgb * (0.70 + 0.30 * fragUV.y);
-            normal = normalize(fragNormal);
-        }
+        // ---- 树干与枝：沿周向拉长的树皮纹理 + 根部压暗 ----
+        const float around = atan(fragNormal.x, fragNormal.z);
+        const float bark = valueNoise(vec2(around * 2.6, fragLocalY * 11.0));
+        const float barkFine = valueNoise(vec2(around * 9.0, fragLocalY * 46.0));
+        const float up = clamp(fragNormal.y * 0.5 + 0.5, 0.0, 1.0);
+        albedo = push.trunkColor.rgb * (0.56 + 0.46 * bark) * (0.78 + 0.28 * up) *
+                 (0.90 + 0.18 * barkFine);
+        albedo *= mix(0.60, 1.0, smoothstep(0.0, 0.30, fragLocalY));
+        normal = normalize(fragNormal);
+        roughness = 0.92;
     }
 
     outPosition = vec4(fragWorldPos, 1.0);
-    outNormal = vec4(normal, 1.0);
+    outNormal = vec4(normal, ssaoMask);
     outAlbedo = vec4(albedo, 1.0);
-
-    float roughness = push.timeWind.z < 0.5 ? 0.90 : 0.80;
     outPBR = vec4(0.0, roughness, 0.0, 1.0);
-    // 这一类几何不产生屏幕空间运动（顶点随相机一起动，或本身就是无限远）。
     outVelocity = vec2(0.0);
 }

@@ -17,8 +17,8 @@ updated: 2026-12-17
 | `mrt.vert` / `mrt.frag` | vert/frag | 普通网格 / 地形写 G-Buffer；`terrainMode` 分支采样当前地形材质集 Set2（4 个描述符集，按 `materialSetIndex` 重绑）的八层 albedo/normal/packed heightRoughness：世界米制沙/草/岩/雪分层（水面锚点 + Surface Style 表）+ 草区内按湿度/坡度/海拔切出的泥土/森林/砾石/枯草（`climateMoist/climateMid/climateFine`，权重 `> 0.002` 的 if 守卫采样）、两组各自高度混合、双/三尺度 albedo + 岩石三平面、宏观变化、世界空间法线加权与 footprint 淡出（最坏 45 次采样，近景常见 10~20 次），并在 LOD 过渡帧用 IGN 抖动 mask 混合两级 |
 | `glass.vert` / `glass.frag` | vert/frag | 体素玻璃前向着色；采样图集、输出 `SRC_ALPHA/ONE_MINUS_SRC_ALPHA`，不写深度 |
 | `water.vert` / `water.frag` | vert/frag | 水面前向混合；相机中心径向网格、4 个大波位移、解析法线、环境反射、厚度吸收与泡沫 |
-| `vegetation.vert` / `vegetation.frag` | vert/frag | 植被实例变换 + 风摆；写 G-Buffer 四输出；草按 UV 程序化 4 叶并 alpha-test `discard`，树按顶点色 r 区分树冠/树干/阴影圆盘 |
-| `vegetation_shadow.vert` | vert | 树实例的 CSM 深度 pass；只读 position、顶点色与实例 3 个 vec4，复用可见 pass 的实例变换/风摆逻辑 |
+| `vegetation.vert` / `vegetation.frag` | vert/frag | 植被实例变换 + 逐株连续哈希（拉伸/扭转/倾斜）+ 风摆；写 G-Buffer 四输出；草为披针形叶片（边缘收窄 + 距离抖动淡出）、阔叶用三层 value noise 裁叶团轮廓 `discard`、针叶裁枝缘、树干树皮噪声、接触圆盘哈希抖动；按 `fragTreeType`（实例色 a：0 针叶/1 阔叶）分支 |
+| `vegetation_shadow.vert` | vert | 树实例的 CSM 深度 pass；复用可见 pass 的实例变换、逐株连续哈希与风摆（80 B push：lightVP + timeWind），只输出 `lightVP * world`（接触圆盘片元另按哈希抖动裁圆） |
 | `particle.vert` / `particle.frag` | vert/frag | 粒子 billboard：6 顶点四边形按相机 right/up 展开；实例带 materialId，frag 从 set1 bindless 数组采 sprite，0xFFFFFFFF 时回退程序化圆形软遮罩；前向 alpha 混合 |
 | `ssr.frag` | frag | 半分辨率屏幕空间反射：读 HDR + G-Buffer 世界位置，48 步追踪后用命中置信度与平面反射/IBL 混合 |
 | `cloud.frag` | frag | 体积云：读 G-Buffer 世界位置与 64³ 3D 噪声，全屏 raymarch + 4 步太阳自阴影，预乘 alpha 写 HDR；密度 = 低频形状减 7 倍频细节侵蚀（云底权重更强，决策 233），sigma = density*0.026*stepSize |

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -23,6 +24,9 @@ constexpr VkDeviceSize kGrassInstanceBytes =
 constexpr VkDeviceSize kTreeInstanceBytes =
     static_cast<VkDeviceSize>(vegetation::kMaxTreeInstances) *
     sizeof(vegetation::Instance);
+
+// 每帧最多补齐多少个 16m 分块：相机瞬移时把补块摊到多帧里，避免卡顿。
+constexpr size_t kChunksPerPrepare = 6;
 
 float smoothStep(float edge0, float edge1, float x)
 {
@@ -90,13 +94,14 @@ void terrainShadingRangeLocal(const TerrainComponent& terrain, const EngineSetti
     outRange = std::max(maxY - minY, 1e-4f);
 }
 
-// Biome density for a candidate scatter point: wet belts carry forest, dry
-// belts carry scattered trees / thin meadow, beach and alpine rock stay bare.
+// 生态密度：与 shaders/mrt.frag 用同一套气候/坡度/岩石/沙地/裸土掩码。
+// 返回候选格点被接受的概率（0 = 这里不该长草/长树）。
 float vegetationBiomeWeight(const glm::vec2& worldXZ, float height, float minY,
-                            float heightRange, bool tree)
+                            float heightRange, float slopeRaw, bool isTree)
 {
     const float range = glm::max(heightRange, 1e-4f);
     const float hRaw = glm::clamp((height - minY) / range, 0.0f, 1.0f);
+
     const float climateMid = terrainFbm(worldXZ * 0.0047f + glm::vec2(-4.1f, 9.2f));
     const float climateMoist = terrainFbm(
         (worldXZ + (climateMid - 0.5f) * 1500.0f) * 0.0011f + glm::vec2(7.3f, -2.9f));
@@ -108,21 +113,56 @@ float vegetationBiomeWeight(const glm::vec2& worldXZ, float height, float minY,
     const float beltWet = smoothStep(0.485f, 0.575f, wetness);
     const float beltDry = smoothStep(0.485f, 0.575f, 1.0f - wetness);
     const float altLow = 1.0f - smoothStep(0.40f, 0.66f, hRaw);
-    if (tree)
+
+    const float breakLarge = terrainFbm(worldXZ * 0.043f + glm::vec2(4.3f, 1.7f)) - 0.5f;
+    const float breakSmall = terrainFbm(worldXZ * 0.21f + glm::vec2(-2.9f, 6.1f)) - 0.5f;
+
+    // 岩石 / 沙地 / 裸土（与地形着色同阈值），植被不长在这些地方。
+    const float slopeRockW = smoothStep(0.075f, 0.25f, slopeRaw + breakSmall * 0.12f);
+    const float highRockW = smoothStep(0.55f, 0.88f, hRaw + breakLarge * 0.15f) * 0.65f;
+    const float outcropW = smoothStep(0.64f, 0.80f, climateFine * 0.55f + climateMid * 0.45f) *
+        smoothStep(0.05f, 0.16f, slopeRaw + breakSmall * 0.06f) * 0.90f;
+    const float rockW = glm::clamp(glm::max(glm::max(slopeRockW, highRockW), outcropW), 0.0f, 1.0f);
+    const float sandTop = glm::clamp(glm::max(glm::min(range * 0.12f, 16.0f), range * 0.008f),
+                                     0.12f, 16.0f);
+    const float elevNoisy = hRaw * range + breakLarge * glm::min(8.0f, range * 0.018f) +
+        breakSmall * 0.30f;
+    const float sandW = 1.0f - smoothStep(sandTop * 0.25f, sandTop,
+                                          elevNoisy + breakLarge * sandTop * 0.60f);
+    const float dirtShare = smoothStep(0.56f, 0.72f,
+        climateFine * 0.55f + climateMid * 0.45f + slopeRaw * 1.20f) *
+        (1.0f - smoothStep(0.55f, 0.80f, hRaw));
+
+    if (isTree)
     {
-        const float forest = beltWet * (0.20f + 1.05f * climateFine) * altLow;
-        const float scatter = beltDry * (0.10f + 0.60f * (1.0f - climateFine)) * altLow * 0.45f;
-        return glm::clamp(forest + scatter, 0.0f, 1.0f);
+        // 森林：湿润带 + 低海拔 + 缓坡 + 林窗（climateFine 高的地方林冠更密）。
+        const float canopy = smoothStep(0.30f, 0.62f, climateFine + breakLarge * 0.20f);
+        const float bare = glm::clamp(glm::max(rockW, glm::max(sandW, dirtShare * 0.80f)), 0.0f, 1.0f);
+        const float forest = beltWet * altLow * (1.0f - smoothStep(0.16f, 0.34f, slopeRaw)) *
+            (1.0f - bare) * (0.42f + 0.88f * canopy);
+        // 干旱带零星树，沿缓坡/沟谷成小群。
+        const float scatter = beltDry * altLow * (1.0f - smoothStep(0.14f, 0.28f, slopeRaw)) *
+            (1.0f - bare) * (0.05f + 0.30f * (1.0f - climateFine)) * 0.55f;
+        // 高山林线：0.60~0.76 之间渐隐，雪线以上无树。
+        const float treeline = 1.0f - smoothStep(0.60f, 0.76f, hRaw + breakLarge * 0.10f);
+        return glm::clamp((forest + scatter) * treeline, 0.0f, 1.0f);
     }
-    // Grass never grows on the beach band or in the alpine zone; bare-soil
-    // climate thins it and the wet belts thicken it.
-    const float beachTop = glm::clamp(range * 0.016f, 0.12f, 24.0f) * 0.60f;
-    if (hRaw * range < beachTop || hRaw > 0.72f)
+
+    // 草：沙滩 / 岩面 / 裸土不长；雪线以上不长。
+    if (sandW > 0.55f || rockW > 0.55f || dirtShare > 0.65f)
         return 0.0f;
-    const float bareSoil = smoothStep(0.56f, 0.72f, climateFine * 0.55f + climateMid * 0.45f);
-    const float thin = glm::mix(1.0f, 0.22f, bareSoil);
-    const float belt = glm::mix(0.35f, 1.0f, glm::max(beltWet, 1.0f - beltDry * 0.5f));
-    return glm::clamp(thin * belt * (0.40f + 0.60f * altLow), 0.0f, 1.0f);
+    const float alpine = 1.0f - smoothStep(0.66f, 0.86f, hRaw + breakLarge * 0.12f);
+    if (alpine <= 0.0f)
+        return 0.0f;
+    const float open = 1.0f - smoothStep(0.35f, 0.60f, glm::max(glm::max(rockW, sandW), dirtShare * 0.8f));
+    // 成簇：细尺度噪声让草一丛丛地长，留出裸地/泥土间隙（不再是均匀铺满）。
+    // 斑块：~12 m 尺度的成丛噪声 × 细气候 → 一片片草丛，中间露出裸土/碎草，
+    // 不再均匀铺满。
+    const float patch = terrainFbm(worldXZ * 0.085f + glm::vec2(13.7f, -6.1f));
+    const float clump = smoothStep(0.34f, 0.58f, patch * 0.62f + climateFine * 0.38f);
+    const float lush = glm::mix(0.55f, 1.0f, beltWet * (0.6f + 0.4f * climateFine));
+    const float dryThin = glm::mix(1.0f, 0.32f, beltDry * (0.5f + 0.5f * (1.0f - climateFine)));
+    return glm::clamp(open * alpine * clump * lush * dryThin, 0.0f, 1.0f);
 }
 
 bool sameParams(const vegetation::Params& a, const vegetation::Params& b)
@@ -272,6 +312,98 @@ uint64_t terrainSignature(const entt::registry& registry)
     }
     return signature;
 }
+
+uint64_t chunkKey(int32_t cx, int32_t cz)
+{
+    return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
+        static_cast<uint32_t>(cz);
+}
+
+int32_t chunkKeyX(uint64_t key)
+{
+    return static_cast<int32_t>(static_cast<uint32_t>(key >> 32));
+}
+
+int32_t chunkKeyZ(uint64_t key)
+{
+    return static_cast<int32_t>(static_cast<uint32_t>(key & 0xFFFFFFFFull));
+}
+
+struct FrustumPlanes
+{
+    glm::vec4 planes[6];
+};
+
+// 与 SubMeshCuller（SubMeshCulling.cpp）同一套 Vulkan [0,1] 深度口径：
+// near = row2，far = row3 - row2，其余 row3 ± row0/row1。
+FrustumPlanes makeFrustum(const glm::mat4& viewProjection)
+{
+    const glm::vec4 row0(viewProjection[0][0], viewProjection[1][0], viewProjection[2][0], viewProjection[3][0]);
+    const glm::vec4 row1(viewProjection[0][1], viewProjection[1][1], viewProjection[2][1], viewProjection[3][1]);
+    const glm::vec4 row2(viewProjection[0][2], viewProjection[1][2], viewProjection[2][2], viewProjection[3][2]);
+    const glm::vec4 row3(viewProjection[0][3], viewProjection[1][3], viewProjection[2][3], viewProjection[3][3]);
+
+    FrustumPlanes frustum{};
+    frustum.planes[0] = row3 + row0;
+    frustum.planes[1] = row3 - row0;
+    frustum.planes[2] = row3 + row1;
+    frustum.planes[3] = row3 - row1;
+    frustum.planes[4] = row2;
+    frustum.planes[5] = row3 - row2;
+    return frustum;
+}
+
+bool sphereVisible(const FrustumPlanes& frustum, const glm::vec3& center, float radius)
+{
+    for (const glm::vec4& plane : frustum.planes)
+    {
+        if (plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w < -radius)
+            return false;
+    }
+    return true;
+}
+
+void computeChunkBounds(const vegetation::ChunkData& data, glm::vec3& outCenter,
+                        float& outRadius, bool& outHasBounds)
+{
+    glm::vec3 lo(std::numeric_limits<float>::max());
+    glm::vec3 hi(std::numeric_limits<float>::lowest());
+    bool any = false;
+    auto expand = [&](const vegetation::Instance& instance, float horizontal, float top)
+    {
+        const glm::vec3 p(instance.positionScale.x, instance.positionScale.y, instance.positionScale.z);
+        const float s = instance.positionScale.w;
+        const float extent = horizontal * s + 0.5f;
+        lo = glm::min(lo, glm::vec3(p.x - extent, p.y - 0.5f, p.z - extent));
+        hi = glm::max(hi, glm::vec3(p.x + extent, p.y + s * top, p.z + extent));
+        any = true;
+    };
+    for (const vegetation::Instance& grass : data.grass)
+        expand(grass, 0.75f, 1.15f);
+    for (const vegetation::Instance& tree : data.trees)
+        expand(tree, 0.65f, 1.35f);
+
+    outHasBounds = any;
+    if (!any)
+    {
+        outCenter = glm::vec3(0.0f);
+        outRadius = 0.0f;
+        return;
+    }
+    outCenter = (lo + hi) * 0.5f;
+    outRadius = glm::length(hi - lo) * 0.5f + 0.5f;
+}
+
+float chunkNearestDistance(const glm::vec3& cameraPosition, int32_t cx, int32_t cz)
+{
+    const float chunkSize = vegetation::kChunkSize;
+    const float centerX = (static_cast<float>(cx) + 0.5f) * chunkSize;
+    const float centerZ = (static_cast<float>(cz) + 0.5f) * chunkSize;
+    const float dx = glm::max(glm::abs(cameraPosition.x - centerX) - chunkSize * 0.5f, 0.0f);
+    const float dz = glm::max(glm::abs(cameraPosition.z - centerZ) - chunkSize * 0.5f, 0.0f);
+    return std::sqrt(dx * dx + dz * dz);
+}
+
 } // namespace
 
 VegetationPass::VegetationPass(Device& device, RenderGraph& graph,
@@ -281,8 +413,8 @@ VegetationPass::VegetationPass(Device& device, RenderGraph& graph,
     : device(device), renderGraph(graph), resources(resources), scene(scene),
       globalSetLayout(globalSetLayout), depthFormat(depthFormat)
 {
-    placement.grass.reserve(vegetation::kMaxGrassInstances);
-    placement.trees.reserve(vegetation::kMaxTreeInstances);
+    grassPack.reserve(vegetation::kMaxGrassInstances);
+    treePack.reserve(vegetation::kMaxTreeInstances);
 }
 
 VegetationPass::~VegetationPass()
@@ -339,57 +471,31 @@ void VegetationPass::createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usag
 
 void VegetationPass::createBuffers()
 {
-    vegetation::MeshData grassMesh;
-    vegetation::MeshData coniferMesh;
-    vegetation::MeshData broadleafMesh;
     std::string error;
-    if (!vegetation::buildMeshes(grassMesh, coniferMesh, broadleafMesh, &error))
+    if (!vegetation::buildMeshes(meshes, &error))
         throw std::runtime_error("VegetationPass: " + error);
 
-    createHostBuffer(static_cast<VkDeviceSize>(grassMesh.vertices.size()) *
-                         sizeof(Vertex),
-                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                     "Vegetation.GrassVertices", grassVertexBuffer);
-    std::memcpy(grassVertexBuffer.mapped, grassMesh.vertices.data(),
-                grassMesh.vertices.size() * sizeof(Vertex));
+    auto uploadVertices = [this](const std::vector<Vertex>& vertices, const char* name,
+                                 GpuBuffer& out)
+    {
+        createHostBuffer(static_cast<VkDeviceSize>(vertices.size()) * sizeof(Vertex),
+                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, name, out);
+        std::memcpy(out.mapped, vertices.data(), vertices.size() * sizeof(Vertex));
+    };
+    auto uploadIndices = [this](const std::vector<uint32_t>& indices, const char* name,
+                                GpuBuffer& out)
+    {
+        createHostBuffer(static_cast<VkDeviceSize>(indices.size()) * sizeof(uint32_t),
+                         VK_BUFFER_USAGE_INDEX_BUFFER_BIT, name, out);
+        std::memcpy(out.mapped, indices.data(), indices.size() * sizeof(uint32_t));
+    };
 
-    createHostBuffer(static_cast<VkDeviceSize>(grassMesh.indices.size()) *
-                         sizeof(uint32_t),
-                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                     "Vegetation.GrassIndices", grassIndexBuffer);
-    std::memcpy(grassIndexBuffer.mapped, grassMesh.indices.data(),
-                grassMesh.indices.size() * sizeof(uint32_t));
-    grassIndexCount = static_cast<uint32_t>(grassMesh.indices.size());
-
-    createHostBuffer(static_cast<VkDeviceSize>(coniferMesh.vertices.size()) *
-                         sizeof(Vertex),
-                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                     "Vegetation.ConiferVertices", treeVertexBuffer);
-    std::memcpy(treeVertexBuffer.mapped, coniferMesh.vertices.data(),
-                coniferMesh.vertices.size() * sizeof(Vertex));
-
-    createHostBuffer(static_cast<VkDeviceSize>(coniferMesh.indices.size()) *
-                         sizeof(uint32_t),
-                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                     "Vegetation.ConiferIndices", treeIndexBuffer);
-    std::memcpy(treeIndexBuffer.mapped, coniferMesh.indices.data(),
-                coniferMesh.indices.size() * sizeof(uint32_t));
-    treeIndexCount = static_cast<uint32_t>(coniferMesh.indices.size());
-
-    createHostBuffer(static_cast<VkDeviceSize>(broadleafMesh.vertices.size()) *
-                         sizeof(Vertex),
-                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                     "Vegetation.BroadleafVertices", broadleafVertexBuffer);
-    std::memcpy(broadleafVertexBuffer.mapped, broadleafMesh.vertices.data(),
-                broadleafMesh.vertices.size() * sizeof(Vertex));
-
-    createHostBuffer(static_cast<VkDeviceSize>(broadleafMesh.indices.size()) *
-                         sizeof(uint32_t),
-                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                     "Vegetation.BroadleafIndices", broadleafIndexBuffer);
-    std::memcpy(broadleafIndexBuffer.mapped, broadleafMesh.indices.data(),
-                broadleafMesh.indices.size() * sizeof(uint32_t));
-    broadleafIndexCount = static_cast<uint32_t>(broadleafMesh.indices.size());
+    uploadVertices(meshes.grassVertices, "Vegetation.GrassVertices", grassVertexBuffer);
+    uploadIndices(meshes.grassIndices, "Vegetation.GrassIndices", grassIndexBuffer);
+    uploadVertices(meshes.coniferVertices, "Vegetation.ConiferVertices", coniferVertexBuffer);
+    uploadIndices(meshes.coniferIndices, "Vegetation.ConiferIndices", coniferIndexBuffer);
+    uploadVertices(meshes.broadleafVertices, "Vegetation.BroadleafVertices", broadleafVertexBuffer);
+    uploadIndices(meshes.broadleafIndices, "Vegetation.BroadleafIndices", broadleafIndexBuffer);
 
     static const char* const grassNames[kFramesInFlight] = {
         "Vegetation.GrassInstances.Frame0", "Vegetation.GrassInstances.Frame1"
@@ -405,12 +511,14 @@ void VegetationPass::createBuffers()
                          treeNames[frame], treeInstanceBuffers[frame]);
     }
 
-    std::cout << "[Vegetation] meshes | grassVerts=" << grassMesh.vertices.size()
-              << " grassIndices=" << grassMesh.indices.size()
-              << " coniferVerts=" << coniferMesh.vertices.size()
-              << " coniferIndices=" << coniferMesh.indices.size()
-              << " broadleafVerts=" << broadleafMesh.vertices.size()
-              << " broadleafIndices=" << broadleafMesh.indices.size()
+    std::cout << "[Vegetation] meshes | grassVerts=" << meshes.grassVertices.size()
+              << " grassIndices=" << meshes.grassIndices.size()
+              << " coniferVerts=" << meshes.coniferVertices.size()
+              << " coniferIndices=" << meshes.coniferIndices.size()
+              << " broadleafVerts=" << meshes.broadleafVertices.size()
+              << " broadleafIndices=" << meshes.broadleafIndices.size()
+              << " grassLods=" << vegetation::kGrassLodCount
+              << " treeLods=" << vegetation::kTreeLodCount
               << " maxGrass=" << vegetation::kMaxGrassInstances
               << " maxTrees=" << vegetation::kMaxTreeInstances << "\n";
 }
@@ -425,8 +533,8 @@ void VegetationPass::destroyBuffers()
     };
     destroy(grassVertexBuffer);
     destroy(grassIndexBuffer);
-    destroy(treeVertexBuffer);
-    destroy(treeIndexBuffer);
+    destroy(coniferVertexBuffer);
+    destroy(coniferIndexBuffer);
     destroy(broadleafVertexBuffer);
     destroy(broadleafIndexBuffer);
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
@@ -497,8 +605,7 @@ void VegetationPass::createPipeline()
     config.colorBlendInfo.attachmentCount = 5;
     config.colorBlendInfo.pAttachments = config.colorBlendAttachments.data();
 
-    // 植被必须遮挡后面的几何，也参与深度测试；alpha test 在片元里 discard，
-    // 所以不需要按透明物体排序，也不会污染 G-Buffer 的深度。
+    // 植被必须遮挡后面的几何，也参与深度测试；草叶是锥形真几何不需要 alpha test。
     config.depthStencilInfo.depthTestEnable = VK_TRUE;
     config.depthStencilInfo.depthWriteEnable = VK_TRUE;
     config.depthStencilInfo.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
@@ -534,8 +641,7 @@ void VegetationPass::createShadowPipeline()
     bindings[1].stride = sizeof(vegetation::Instance);
     bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 
-    // The shadow shader only consumes position plus the instance transform;
-    // color.r is still needed there as the trunk/canopy wind mask.
+    // 阴影只消费位置 + 实例变换；color.r 仍要在场当树冠/树干的受风权重。
     VkVertexInputAttributeDescription attributes[4]{};
     attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
                       static_cast<uint32_t>(offsetof(Vertex, position)) };
@@ -567,10 +673,291 @@ void VegetationPass::createShadowPipeline()
         TINY_SHADER_DIR "shadow.frag.spv", config);
 }
 
-void VegetationPass::updatePlacement(FrameInfo& frameInfo,
-                                     const glm::vec3& cameraPosition)
+void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                                     const vegetation::Params& params)
 {
-    if (scene == nullptr)
+    const float grassR = params.grassDensity > 0.0001f ? glm::max(params.grassDistance, 0.0f) : 0.0f;
+    const float treeR = params.treeDensity > 0.0001f ? glm::max(params.treeDistance, 0.0f) : 0.0f;
+    const float maxR = glm::max(grassR, treeR);
+
+    if (maxR <= 0.01f)
+    {
+        if (!chunks.empty())
+        {
+            chunks.clear();
+            drawStateValid = false;
+        }
+        return;
+    }
+
+    const float chunkSize = vegetation::kChunkSize;
+    const int32_t cx0 = static_cast<int32_t>(std::floor((cameraPosition.x - maxR) / chunkSize));
+    const int32_t cx1 = static_cast<int32_t>(std::floor((cameraPosition.x + maxR) / chunkSize));
+    const int32_t cz0 = static_cast<int32_t>(std::floor((cameraPosition.z - maxR) / chunkSize));
+    const int32_t cz1 = static_cast<int32_t>(std::floor((cameraPosition.z + maxR) / chunkSize));
+
+    struct Job
+    {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        float distance = 0.0f;
+        bool needGrass = false;
+    };
+    std::vector<Job> jobs;
+    for (int32_t cz = cz0; cz <= cz1; ++cz)
+    {
+        for (int32_t cx = cx0; cx <= cx1; ++cx)
+        {
+            const float nearest = chunkNearestDistance(cameraPosition, cx, cz);
+            if (nearest > maxR)
+                continue;
+            const bool needGrass = grassR > 0.01f && nearest <= grassR;
+            const auto it = chunks.find(chunkKey(cx, cz));
+            const bool missing = it == chunks.end();
+            const bool upgrade = !missing && needGrass && !it->second.hasGrass;
+            if (missing || upgrade)
+                jobs.push_back(Job{ cx, cz, nearest, needGrass });
+        }
+    }
+
+    // 回收跑出半径的分块（留滞后带，避免边界来回抖动）。
+    bool removed = false;
+    const float keepR = maxR + chunkSize * 2.0f;
+    for (auto it = chunks.begin(); it != chunks.end();)
+    {
+        const float nearest = chunkNearestDistance(cameraPosition, chunkKeyX(it->first),
+                                                   chunkKeyZ(it->first));
+        if (nearest > keepR)
+        {
+            it = chunks.erase(it);
+            removed = true;
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    if (removed)
+        drawStateValid = false;
+
+    if (jobs.empty())
+        return;
+
+    std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b)
+    {
+        return a.distance < b.distance;
+    });
+    const size_t count = std::min(jobs.size(), kChunksPerPrepare);
+
+    const TerrainHeightSampler sampler(frameInfo.registry);
+    if (sampler.surfaces.empty())
+        return;
+
+    for (size_t i = 0; i < count; ++i)
+    {
+        const Job& job = jobs[i];
+        vegetation::ChunkData data;
+        vegetation::generateChunk(job.cx, job.cz, params,
+            [&sampler](float x, float z, float& height)
+            {
+                return sampler.sample(x, z, height);
+            },
+            job.needGrass, treeR > 0.01f, data);
+
+        Chunk chunk;
+        chunk.data = std::move(data);
+        chunk.hasGrass = job.needGrass;
+        computeChunkBounds(chunk.data, chunk.center, chunk.radius, chunk.hasBounds);
+        chunks[chunkKey(job.cx, job.cz)] = std::move(chunk);
+        drawStateValid = false;
+    }
+}
+
+void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                                    const vegetation::Params& params)
+{
+    for (uint32_t lod = 0; lod < vegetation::kGrassLodCount; ++lod)
+        grassTemp[lod].clear();
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+    {
+        coniferTemp[lod].clear();
+        broadleafTemp[lod].clear();
+    }
+    grassPack.clear();
+    treePack.clear();
+    for (uint32_t lod = 0; lod < vegetation::kGrassLodCount; ++lod)
+        grassGroups[lod] = {};
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+    {
+        coniferGroups[lod] = {};
+        broadleafGroups[lod] = {};
+    }
+
+    const float grassR = params.grassDensity > 0.0001f ? params.grassDistance : 0.0f;
+    const float treeR = params.treeDensity > 0.0001f ? params.treeDistance : 0.0f;
+    const float grassR2 = grassR * grassR;
+    const float treeR2 = treeR * treeR;
+    const float grassLod0 = vegetation::grassLod0Distance(grassR);
+    const float grassLod1 = vegetation::grassLod1Distance(grassR);
+    const float treeLod0 = vegetation::treeLod0Distance(treeR);
+    const FrustumPlanes frustum = makeFrustum(frameInfo.projectionMatrix * frameInfo.viewMatrix);
+
+    for (const auto& entry : chunks)
+    {
+        const Chunk& chunk = entry.second;
+
+        // 草：整块做视锥剔除（球体），再按距离分 LOD + 远环按实例哈希稀疏。
+        if (chunk.hasGrass && grassR > 0.01f && !chunk.data.grass.empty())
+        {
+            const bool visible = !chunk.hasBounds ||
+                sphereVisible(frustum, chunk.center, chunk.radius);
+            if (visible)
+            {
+                for (const vegetation::Instance& instance : chunk.data.grass)
+                {
+                    const float dx = instance.positionScale.x - cameraPosition.x;
+                    const float dz = instance.positionScale.z - cameraPosition.z;
+                    const float d2 = dx * dx + dz * dz;
+                    if (d2 > grassR2)
+                        continue;
+                    const float d = std::sqrt(d2);
+                    uint32_t lod = 0;
+                    if (d >= grassLod1)
+                        lod = vegetation::kGrassLodCount - 1;
+                    else if (d >= grassLod0)
+                        lod = 1;
+                    if (lod == vegetation::kGrassLodCount - 1)
+                    {
+                        // color.a 是稳定的实例哈希 [0,1]：远景只保留哈希落在
+                        // 保留率以内的实例，同一棵草不会随相机移动忽隐忽现。
+                        const float keep = vegetation::grassFarKeep(d, grassR);
+                        if (instance.color.a >= keep)
+                            continue;
+                    }
+                    grassTemp[lod].push_back(instance);
+                }
+            }
+        }
+
+        // 树：数量少（半径内几百棵），只按距离筛选/分 LOD，不做分块视锥剔除，
+        // 以免视锥外但树影落在画面里的树被剔掉。
+        if (treeR > 0.01f && !chunk.data.trees.empty())
+        {
+            for (const vegetation::Instance& instance : chunk.data.trees)
+            {
+                const float dx = instance.positionScale.x - cameraPosition.x;
+                const float dz = instance.positionScale.z - cameraPosition.z;
+                const float d2 = dx * dx + dz * dz;
+                if (d2 > treeR2 || d2 < 2.25f) // < 1.5 m 不画，避免树穿镜头
+                    continue;
+                const float d = std::sqrt(d2);
+                const uint32_t lod = d < treeLod0 ? 0u : 1u;
+                // 单株视锥剔除（球体）：树冠半径按实例高度保守放大。
+                const float trunkH = instance.positionScale.w;
+                const glm::vec3 treeCenter(instance.positionScale.x,
+                                           instance.positionScale.y + trunkH * 0.55f,
+                                           instance.positionScale.z);
+                if (!sphereVisible(frustum, treeCenter, trunkH * 0.72f))
+                    continue;
+                if (instance.color.a >= 0.5f)
+                    broadleafTemp[lod].push_back(instance);
+                else
+                    coniferTemp[lod].push_back(instance);
+            }
+        }
+    }
+
+    // 打包：草的实例按 LOD 从近到远排；树按（LOD, 类型）排成
+    // [针叶0][阔叶0][针叶1][阔叶1]，各 draw 用 firstInstance 取自己的区间。
+    uint32_t grassRemaining = vegetation::kMaxGrassInstances;
+    for (uint32_t lod = 0; lod < vegetation::kGrassLodCount; ++lod)
+    {
+        const uint32_t available = static_cast<uint32_t>(grassTemp[lod].size());
+        const uint32_t take = std::min(available, grassRemaining);
+        grassGroups[lod].first = static_cast<uint32_t>(grassPack.size());
+        grassGroups[lod].count = take;
+        grassPack.insert(grassPack.end(), grassTemp[lod].begin(),
+                         grassTemp[lod].begin() + take);
+        grassRemaining -= take;
+    }
+    grassTotal = static_cast<uint32_t>(grassPack.size());
+
+    uint32_t treeRemaining = vegetation::kMaxTreeInstances;
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+    {
+        const uint32_t coniferAvailable = static_cast<uint32_t>(coniferTemp[lod].size());
+        const uint32_t coniferTake = std::min(coniferAvailable, treeRemaining);
+        coniferGroups[lod].first = static_cast<uint32_t>(treePack.size());
+        coniferGroups[lod].count = coniferTake;
+        treePack.insert(treePack.end(), coniferTemp[lod].begin(),
+                        coniferTemp[lod].begin() + coniferTake);
+        treeRemaining -= coniferTake;
+
+        const uint32_t broadleafAvailable = static_cast<uint32_t>(broadleafTemp[lod].size());
+        const uint32_t broadleafTake = std::min(broadleafAvailable, treeRemaining);
+        broadleafGroups[lod].first = static_cast<uint32_t>(treePack.size());
+        broadleafGroups[lod].count = broadleafTake;
+        treePack.insert(treePack.end(), broadleafTemp[lod].begin(),
+                        broadleafTemp[lod].begin() + broadleafTake);
+        treeRemaining -= broadleafTake;
+    }
+    coniferTotal = coniferGroups[0].count + coniferGroups[1].count;
+    broadleafTotal = broadleafGroups[0].count + broadleafGroups[1].count;
+
+    const uint32_t grassCount = grassTotal;
+    const uint32_t treeCount = coniferTotal + broadleafTotal;
+    const uint32_t chunkCount = static_cast<uint32_t>(chunks.size());
+    if (grassCount != lastLoggedGrass || treeCount != lastLoggedTrees ||
+        chunkCount != lastLoggedChunks)
+    {
+        std::cout << "[Vegetation] placed | grass=" << grassCount
+                  << " trees=" << treeCount
+                  << " grassRadius=" << params.grassDistance
+                  << " treeRadius=" << params.treeDistance
+                  << " seed=" << params.seed
+                  << " chunks=" << chunkCount << "\n";
+        lastLoggedGrass = grassCount;
+        lastLoggedTrees = treeCount;
+        lastLoggedChunks = chunkCount;
+    }
+    if (grassCount >= vegetation::kMaxGrassInstances)
+        std::cout << "[Vegetation] warning: grass instance cap reached ("
+                  << vegetation::kMaxGrassInstances << ")\n";
+    if (treeCount >= vegetation::kMaxTreeInstances)
+        std::cout << "[Vegetation] warning: tree instance cap reached ("
+                  << vegetation::kMaxTreeInstances << ")\n";
+}
+
+void VegetationPass::uploadInstances(uint32_t frame)
+{
+    if (frame >= kFramesInFlight)
+        return;
+
+    if (!grassPack.empty())
+    {
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(grassPack.size()) *
+                                   sizeof(vegetation::Instance);
+        std::memcpy(grassInstanceBuffers[frame].mapped, grassPack.data(), bytes);
+        vmaFlushAllocation(device.getVmaAllocator(), grassInstanceBuffers[frame].allocation,
+                           0, bytes);
+    }
+    if (!treePack.empty())
+    {
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(treePack.size()) *
+                                   sizeof(vegetation::Instance);
+        std::memcpy(treeInstanceBuffers[frame].mapped, treePack.data(), bytes);
+        vmaFlushAllocation(device.getVmaAllocator(), treeInstanceBuffers[frame].allocation,
+                           0, bytes);
+    }
+}
+
+void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                                  uint32_t frame)
+{
+    if (scene == nullptr || frame >= kFramesInFlight)
+        return;
+    // 同帧内 prepareShadow 与 record 都会走到这里，只准备一次。
+    if (preparedFrameValid && preparedFrame == frameInfo.frameNumber)
         return;
 
     vegetation::Params params;
@@ -588,138 +975,60 @@ void VegetationPass::updatePlacement(FrameInfo& frameInfo,
     params.waterEnabled = frameInfo.settings.waterEnabled;
     params.waterLevel = frameInfo.settings.waterLevel;
 
-    // Biome gate: mirror the terrain shader's climate split so trees claim the
-    // wet belts, dry belts stay sparse, and the beach / alpine zones stay bare.
-    float biomeMinY = 0.0f;
-    float biomeRange = 1.0f;
-    bool hasBiome = false;
+    // 生态门：用与地形着色同一套气候/坡度场决定哪里长草、哪里成林。
+    auto terrainView = frameInfo.registry.view<TerrainComponent>();
+    for (const entt::entity entity : terrainView)
     {
-        auto terrainView = frameInfo.registry.view<TerrainComponent>();
-        for (const entt::entity entity : terrainView)
+        float minY = 0.0f;
+        float range = 1.0f;
+        terrainShadingRangeLocal(terrainView.get<TerrainComponent>(entity),
+                                 frameInfo.settings, minY, range);
+        params.biomeWeight = [minY, range](float x, float z, float height, float slopeRaw,
+                                           bool isTree) -> float
         {
-            terrainShadingRangeLocal(terrainView.get<TerrainComponent>(entity),
-                                     frameInfo.settings, biomeMinY, biomeRange);
-            hasBiome = true;
-            break;
-        }
-    }
-    if (hasBiome)
-    {
-        params.biomeWeight = [biomeMinY, biomeRange](float x, float z, float height,
-                                                     bool tree) -> float
-        {
-            return vegetationBiomeWeight(glm::vec2(x, z), height, biomeMinY, biomeRange, tree);
+            return vegetationBiomeWeight(glm::vec2(x, z), height, minY, range, slopeRaw, isTree);
         };
+        break;
     }
 
     const uint64_t signature = terrainSignature(frameInfo.registry);
-    sinceLastPlacement += frameInfo.frameTime;
-    if (!hasTerrainSignature || signature != lastTerrainSignature)
+    const bool paramsChanged = !paramsValid || !sameParams(params, lastParams);
+    const bool terrainChanged = !hasTerrainSignature || signature != lastTerrainSignature;
+    if (paramsChanged || terrainChanged)
     {
-        // 流送期间 chunk 一直在增删：短暂等签名稳定再重排。连续编辑/流送时
-        // 不能无限等待，下面的 forceRefresh 会保证最迟 0.5 秒刷新一次。
+        chunks.clear();
+        drawStateValid = false;
+        lastParams = params;
+        paramsValid = true;
         lastTerrainSignature = signature;
         hasTerrainSignature = true;
-        terrainStableSeconds = 0.0f;
     }
-    else
-    {
-        terrainStableSeconds += frameInfo.frameTime;
-    }
+
+    updateStreaming(frameInfo, cameraPosition, params);
 
     const bool moved = !hasLastCamera ||
-        glm::distance(cameraPosition, lastCameraPosition) > 6.0f;
-    const bool paramsChanged = !sameParams(params, lastParams);
-    const bool placementStale = !placementValid || moved || paramsChanged ||
-        signature != placedTerrainSignature;
-    const bool settled = terrainStableSeconds >= 0.15f;
-    const bool forceRefresh = signature != placedTerrainSignature &&
-        sinceLastPlacement >= 0.5f;
-    if (!placementStale || (!settled && !forceRefresh))
-        return;
-
-    const TerrainHeightSampler sampler(frameInfo.registry);
-    placement = vegetation::generate(
-        cameraPosition, params,
-        [&sampler](float x, float z, float& height)
-        {
-            return sampler.sample(x, z, height);
-        });
-
-    std::cout << "[Vegetation] regenerated | grass=" << placement.grass.size()
-              << " trees=" << placement.trees.size()
-              << " surfaces=" << sampler.surfaces.size() << "\n";
-
-    sinceLastPlacement = 0.0f;
-    lastParams = params;
-    lastCameraPosition = cameraPosition;
-    hasLastCamera = true;
-    placedTerrainSignature = signature;
-    placementValid = true;
-
-    const uint32_t grassCount = static_cast<uint32_t>(placement.grass.size());
-    const uint32_t treeCount = static_cast<uint32_t>(placement.trees.size());
-    if (grassCount != lastLoggedGrass || treeCount != lastLoggedTrees)
+        glm::distance(cameraPosition, lastCameraPosition) > 0.05f;
+    if (!drawStateValid || moved)
     {
-        std::cout << "[Vegetation] placed | grass=" << grassCount
-                  << " trees=" << treeCount
-                  << " grassRadius=" << params.grassDistance
-                  << " treeRadius=" << params.treeDistance
-                  << " seed=" << params.seed << "\n";
-        lastLoggedGrass = grassCount;
-        lastLoggedTrees = treeCount;
+        buildDrawState(frameInfo, cameraPosition, params);
+        drawStateValid = true;
+        lastCameraPosition = cameraPosition;
+        hasLastCamera = true;
     }
-    if (grassCount >= vegetation::kMaxGrassInstances)
-        std::cout << "[Vegetation] warning: grass instance cap reached ("
-                  << vegetation::kMaxGrassInstances << ")\n";
-    if (treeCount >= vegetation::kMaxTreeInstances)
-        std::cout << "[Vegetation] warning: tree instance cap reached ("
-                  << vegetation::kMaxTreeInstances << ")\n";
-}
 
-void VegetationPass::uploadTreeInstances(uint32_t frame)
-{
-    if (frame >= kFramesInFlight)
-        return;
-
-    sortedTrees.clear();
-    sortedTrees.reserve(placement.trees.size());
-    for (const vegetation::Instance& instance : placement.trees)
-    {
-        if (instance.color.a < 0.5f)
-            sortedTrees.push_back(instance);
-    }
-    shadowConiferCount = static_cast<uint32_t>(sortedTrees.size());
-    for (const vegetation::Instance& instance : placement.trees)
-    {
-        if (instance.color.a >= 0.5f)
-            sortedTrees.push_back(instance);
-    }
-    shadowBroadleafCount = static_cast<uint32_t>(sortedTrees.size()) - shadowConiferCount;
-
-    if (!sortedTrees.empty())
-    {
-        std::memcpy(treeInstanceBuffers[frame].mapped, sortedTrees.data(),
-                    sortedTrees.size() * sizeof(vegetation::Instance));
-        vmaFlushAllocation(device.getVmaAllocator(),
-                           treeInstanceBuffers[frame].allocation, 0,
-                           static_cast<VkDeviceSize>(sortedTrees.size()) *
-                               sizeof(vegetation::Instance));
-    }
+    uploadInstances(frame);
+    preparedFrame = frameInfo.frameNumber;
+    preparedFrameValid = true;
 }
 
 void VegetationPass::prepareShadow(FrameInfo& frameInfo, uint32_t frame)
 {
-    shadowConiferCount = 0;
-    shadowBroadleafCount = 0;
     if (!frameInfo.settings.vegetationEnabled || frame >= kFramesInFlight)
         return;
-
     const glm::vec3 cameraPosition = frameInfo.cameraTransform != nullptr
         ? frameInfo.cameraTransform->getTranslation()
         : glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
-    updatePlacement(frameInfo, cameraPosition);
-    uploadTreeInstances(frame);
+    prepareFrame(frameInfo, cameraPosition, frame);
 }
 
 void VegetationPass::recordShadow(VkCommandBuffer cmd, const glm::mat4& lightViewProjection,
@@ -727,11 +1036,8 @@ void VegetationPass::recordShadow(VkCommandBuffer cmd, const glm::mat4& lightVie
 {
     if (shadowPipeline == nullptr || frame >= kFramesInFlight)
         return;
-    const uint32_t coniferCount = shadowConiferCount;
-    const uint32_t broadleafCount = shadowBroadleafCount;
-    if (coniferCount == 0 && broadleafCount == 0)
+    if (coniferTotal == 0 && broadleafTotal == 0)
         return;
-
 
     shadowPipeline->bind(cmd);
     VegetationShadowPushConstantData push{};
@@ -740,27 +1046,26 @@ void VegetationPass::recordShadow(VkCommandBuffer cmd, const glm::mat4& lightVie
     vkCmdPushConstants(cmd, shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                        sizeof(push), &push);
 
-    if (coniferCount > 0)
+    auto draw = [&](const GpuBuffer& vertexBuffer, const GpuBuffer& indexBuffer,
+                    const vegetation::LodRange& lod, const DrawRange& range)
     {
-        VkBuffer vertexBuffers[] = { treeVertexBuffer.buffer,
-                                     treeInstanceBuffers[frame].buffer };
+        if (range.count == 0 || lod.indexCount == 0)
+            return;
+        VkBuffer vertexBuffers[] = { vertexBuffer.buffer, treeInstanceBuffers[frame].buffer };
         VkDeviceSize offsets[] = { 0, 0 };
         vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
-        vkCmdBindIndexBuffer(cmd, treeIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, treeIndexCount, coniferCount, 0, 0, 0);
+        vkCmdBindIndexBuffer(cmd, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, lod.indexCount, range.count, lod.indexOffset, 0, range.first);
         drawCalls += 1;
-        triangles += coniferCount * (treeIndexCount / 3u);
-    }
-    if (broadleafCount > 0)
+        triangles += range.count * (lod.indexCount / 3u);
+    };
+
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
     {
-        VkBuffer vertexBuffers[] = { broadleafVertexBuffer.buffer,
-                                     treeInstanceBuffers[frame].buffer };
-        VkDeviceSize offsets[] = { 0, 0 };
-        vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
-        vkCmdBindIndexBuffer(cmd, broadleafIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, broadleafIndexCount, broadleafCount, 0, 0, coniferCount);
-        drawCalls += 1;
-        triangles += broadleafCount * (broadleafIndexCount / 3u);
+        draw(coniferVertexBuffer, coniferIndexBuffer, meshes.coniferLods[lod],
+             coniferGroups[lod]);
+        draw(broadleafVertexBuffer, broadleafIndexBuffer, meshes.broadleafLods[lod],
+             broadleafGroups[lod]);
     }
 }
 
@@ -772,27 +1077,12 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
     const glm::vec3 cameraPosition = frameInfo.cameraTransform != nullptr
         ? frameInfo.cameraTransform->getTranslation()
         : glm::vec3(glm::inverse(frameInfo.viewMatrix)[3]);
+    prepareFrame(frameInfo, cameraPosition, frame);
 
-    updatePlacement(frameInfo, cameraPosition);
-
-    const uint32_t grassCount = static_cast<uint32_t>(std::min<size_t>(
-        placement.grass.size(), vegetation::kMaxGrassInstances));
-    uploadTreeInstances(frame);
-    const uint32_t coniferCount = shadowConiferCount;
-    const uint32_t broadleafCount = shadowBroadleafCount;
-    const uint32_t treeCount = coniferCount + broadleafCount;
-    if (grassCount == 0 && treeCount == 0)
+    const uint32_t treeCount = coniferTotal + broadleafTotal;
+    if (grassTotal == 0 && treeCount == 0)
         return;
 
-    if (grassCount > 0)
-    {
-        std::memcpy(grassInstanceBuffers[frame].mapped, placement.grass.data(),
-                    static_cast<size_t>(grassCount) * sizeof(vegetation::Instance));
-        vmaFlushAllocation(device.getVmaAllocator(),
-                           grassInstanceBuffers[frame].allocation, 0,
-                           static_cast<VkDeviceSize>(grassCount) *
-                               sizeof(vegetation::Instance));
-    }
     vegetationPipeline->bind(cmd);
 
     const VkDescriptorSet globalSet =
@@ -802,73 +1092,79 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
 
     VegetationPushConstantData push{};
     push.timeWind = glm::vec4(elapsedTime, frameInfo.settings.vegetationWindStrength,
-                              0.0f, 0.0f);
+                              0.0f, frameInfo.settings.vegetationGrassDistance);
     push.grassColor = frameInfo.settings.vegetationGrassColor;
     push.treeColor = frameInfo.settings.vegetationTreeColor;
     push.trunkColor = frameInfo.settings.vegetationTrunkColor;
 
-    if (grassCount > 0)
+    uint32_t drawCount = 0;
+    uint32_t triangleCount = 0;
+    uint32_t indexCountTotal = 0;
+
+    if (grassTotal > 0)
     {
         push.timeWind.z = 0.0f;
         vkCmdPushConstants(cmd, pipelineLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
-        VkBuffer vertexBuffers[] = { grassVertexBuffer.buffer,
-                                     grassInstanceBuffers[frame].buffer };
-        VkDeviceSize offsets[] = { 0, 0 };
-        vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
-        vkCmdBindIndexBuffer(cmd, grassIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, grassIndexCount, grassCount, 0, 0, 0);
+        for (uint32_t lod = 0; lod < vegetation::kGrassLodCount; ++lod)
+        {
+            const DrawRange& range = grassGroups[lod];
+            const vegetation::LodRange& mesh = meshes.grassLods[lod];
+            if (range.count == 0 || mesh.indexCount == 0)
+                continue;
+            VkBuffer vertexBuffers[] = { grassVertexBuffer.buffer,
+                                         grassInstanceBuffers[frame].buffer };
+            VkDeviceSize offsets[] = { 0, 0 };
+            vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
+            vkCmdBindIndexBuffer(cmd, grassIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, mesh.indexCount, range.count, mesh.indexOffset, 0, range.first);
+            drawCount += 1;
+            triangleCount += range.count * (mesh.indexCount / 3u);
+            indexCountTotal += range.count * mesh.indexCount;
+        }
     }
 
-    if (coniferCount > 0 || broadleafCount > 0)
+    if (treeCount > 0)
     {
         push.timeWind.z = 1.0f;
         vkCmdPushConstants(cmd, pipelineLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(push), &push);
-    }
-    if (coniferCount > 0)
-    {
-        VkBuffer vertexBuffers[] = { treeVertexBuffer.buffer,
-                                     treeInstanceBuffers[frame].buffer };
-        VkDeviceSize offsets[] = { 0, 0 };
-        vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
-        vkCmdBindIndexBuffer(cmd, treeIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, treeIndexCount, coniferCount, 0, 0, 0);
-    }
-    if (broadleafCount > 0)
-    {
-        VkBuffer vertexBuffers[] = { broadleafVertexBuffer.buffer,
-                                     treeInstanceBuffers[frame].buffer };
-        VkDeviceSize offsets[] = { 0, 0 };
-        vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
-        vkCmdBindIndexBuffer(cmd, broadleafIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, broadleafIndexCount, broadleafCount, 0, 0,
-                         coniferCount);
+        auto drawTrees = [&](const GpuBuffer& vertexBuffer, const GpuBuffer& indexBuffer,
+                             const vegetation::LodRange& lod, const DrawRange& range)
+        {
+            if (range.count == 0 || lod.indexCount == 0)
+                return;
+            VkBuffer vertexBuffers[] = { vertexBuffer.buffer, treeInstanceBuffers[frame].buffer };
+            VkDeviceSize offsets[] = { 0, 0 };
+            vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
+            vkCmdBindIndexBuffer(cmd, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, lod.indexCount, range.count, lod.indexOffset, 0, range.first);
+            drawCount += 1;
+            triangleCount += range.count * (lod.indexCount / 3u);
+            indexCountTotal += range.count * lod.indexCount;
+        };
+        for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+        {
+            drawTrees(coniferVertexBuffer, coniferIndexBuffer, meshes.coniferLods[lod],
+                      coniferGroups[lod]);
+            drawTrees(broadleafVertexBuffer, broadleafIndexBuffer, meshes.broadleafLods[lod],
+                      broadleafGroups[lod]);
+        }
     }
 
-    frameInfo.telemetry.drawCalls += (grassCount > 0 ? 1u : 0u) +
-                                     (coniferCount > 0 ? 1u : 0u) +
-                                     (broadleafCount > 0 ? 1u : 0u);
-    frameInfo.telemetry.triangles +=
-        grassCount * (grassIndexCount / 3u) +
-        coniferCount * (treeIndexCount / 3u) +
-        broadleafCount * (broadleafIndexCount / 3u);
-    frameInfo.telemetry.vertices +=
-        grassCount * (grassVertexBuffer.size / sizeof(Vertex)) +
-        coniferCount * (treeVertexBuffer.size / sizeof(Vertex)) +
-        broadleafCount * (broadleafVertexBuffer.size / sizeof(Vertex));
+    frameInfo.telemetry.drawCalls += drawCount;
+    frameInfo.telemetry.triangles += triangleCount;
+    frameInfo.telemetry.vertices += indexCountTotal;
     frameInfo.telemetry.descriptorBinds += 1;
 
     if (!loggedFirstDraw)
     {
-        std::cout << "[Vegetation] first draw | grass=" << grassCount
-                  << " conifers=" << coniferCount
-                  << " broadleaf=" << broadleafCount << " draws="
-                  << ((grassCount > 0 ? 1 : 0) + (coniferCount > 0 ? 1 : 0) +
-                      (broadleafCount > 0 ? 1 : 0))
-                  << "\n";
+        std::cout << "[Vegetation] first draw | grass=" << grassTotal
+                  << " conifers=" << coniferTotal
+                  << " broadleaf=" << broadleafTotal
+                  << " draws=" << drawCount << "\n";
         loggedFirstDraw = true;
     }
 }

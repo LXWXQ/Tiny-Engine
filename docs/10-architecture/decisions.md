@@ -4,7 +4,7 @@ title: 关键设计决策（当前、151 之后）
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~2710 行
+size: ~2760 行
 updated: 2026-12-17
 ---
 
@@ -2841,5 +2841,25 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **验证**：`[build] Release ok`；`TinyEngine.exe --selftest 20 --empty-scene --terrain-test` exit 0（`[Terrain] GPU selection selfTest PASS | matches=3 records=4`；若用户编辑器写过 `config/engine.json`，该用例会 FAIL —— 相机/设置变化导致 GPU 与 CPU 选择记录不一致，`git checkout -- config/engine.json` 即过，非 bug）；`Golden.ps1 -BuildDir build-ninja` 82/82；`EffectBudgetCheck.ps1 -BuildDir build-ninja -Config Release` PASS；`DocCheck.ps1`、`RepoGuards.ps1`、`PreCommit.ps1 -Mode Standard` PASS；截图确认枯草/林带为有机曲线、矩形直边消失。
 
 **边界与遗留**：梯度噪声仍有微弱轴向统计各向异性（三倍频已旋转）；仍是程序化气候分区、没有 splat 权重图；`docs/30-systems/terrain-materials.md`、`docs/30-systems/vegetation.md` 已同步（`updated: 2026-12-17`）。
+
+## 决策 243：植被系统按 UE 思路重做 —— 分块流送 / 三级 LOD / 生态门控 / 连续哈希形态随机（2026-12-17）
+
+**背景**（用户 2026-12-17）：草近看像纸片、分布铺满全图（陡坡水面雪顶都长）、可见性没有剔除、树远看近看都像 20 年前的模型且每棵一模一样。
+
+**取舍**：
+
+- 放弃"整批重排 + 每帧全量放置"（旧 `updatePlacement` 相机移动 6 m 或参数变化就重算所有实例）：改为 **16 m 世界分块缓存**，`updateStreaming()` 每帧最多补 6 个新进入半径的分块（最近优先），回收带 `keepR = R + 32 m`；相机移动只重建 draw state（剔除/LOD 打包），不再重生成。
+- 放弃"草 = 6 张交叉卡片 + 按 UV 4 叶"：改为 **披针形叶片簇**（LOD0 18 叶×4 段，叶宽 `(0.026 + 0.024r) * widthMul`，中段加宽 `0.72 + 0.42 * sin`），LOD1/LOD2 降叶数与段数（8×2、4×1）并加宽补偿轮廓；片元距离抖动淡出 + 逆光。
+- 放弃"针叶 = 6 层锥、阔叶 = 7 团簇椭球"：针叶改为 **12/7 层 V 形中脊垂枝**（每层 3~8 根）+ 每主枝 **2 根侧枝** + 树梢锥；阔叶改为 **4/3 棱柱树干 + 3 主枝 + 4 次枝 + 9/5 叶团 × 34/10 张四顶点卡片**（卡片朝向 = 外 + 上混合 + 随机三轴），片元用三层 value noise（频率 9/23/47）裁叶团轮廓（`sil > 0.68 discard`）。
+- 放弃"每株只有偏航/高/宽三项随机"：在顶点着色器里对每株算**连续哈希**（`cellHash = hash21(xz * 1.37 + (phase*17.3, phase*9.1))`）驱动高度拉伸 0.80~1.24、扭转 ±0.65、倾斜 0.02~0.17、色相/明度；**阴影顶点着色器同步同一公式**（旧 shadow 用 `floor(xz/7)` 网格哈希，与可见树形不一致）。
+- 放弃"只有水面与坡度两道规则"：加 **生态门控** `vegetationBiomeWeight`（`src/Render/VegetationPass.cpp`），与 `shaders/mrt.frag` 逐字一致的气候场（`climateMid/Moist/Fine` + 域扭曲，`beltWet/beltDry` 阈值 0.485/0.575）与裸地掩码（岩石/沙滩/裸土），树按湿润带成林 / 干旱带零星散树 / 林线渐隐 / 裸地不长，草按成簇斑块（约 12 m `patch` 噪声）+ 湿带加密 + 干带变稀；候选点按权重随机接受（`hash01(h ^ salt) >= w` 淘汰）。
+- 放弃"统一下沉 0.11 m"：草按 `sink = 0.04 + 0.22 * scale * slopeRaw` 陡坡深埋，斜率门 `slopeRaw > 0.52`；树根取四邻最低值 -0.06，坡度门 0.34（约 32°），距相机 < 1.5 m 不画。
+- 放弃"整批 3 个 draw"：每帧打包按 草 LOD0→1→2 + 树 `[针叶0][阔叶0][针叶1][阔叶1]` 分组，草做**分块球体视锥剔除** + 距离 LOD + 远环按 `instance.color.a`（株级哈希）稀疏（`keep = mix(1.0, 0.22, t)`），树做单株球体视锥剔除（中心 `y + 0.55h`，半径 `0.72h`）。
+
+**代价**：实例上限抬到草 65536 / 树 8192（每帧 memcpy 3.1 MB + 0.39 MB）；分块缓存字典在缓存命中时仍每帧遍历全部块（流送半径内约数百块）做剔除；参数/种子变化或地形签名变化当帧清空重生成（一次峰值）；相机快速移动每帧最多补 6 块，边界 1~2 帧空窗；植被仍不进入平面反射，草不投影。
+
+**验证**：`cmd /c ".tmp\run_build.bat"` Release OK（1.1 s 增量）；`--scene Resources\Scenes\test.scene.json --selftest 20` 与 `--selftest 90 --empty-scene --streaming-world 3 --vegetation-demo` 均 `[Validation] errors=0 warnings=0`（后者 77.9 FPS）；`[Vegetation] meshes | grassVerts=244 grassIndices=552 coniferVerts=2389 coniferIndices=6576 broadleafVerts=1591 broadleafIndices=2670 grassLods=3 treeLods=2 maxGrass=65536 maxTrees=8192`；截图确认针叶垂枝 + 侧枝、阔叶碎叶簇、草成丛与裸地间隙。`DocCheck.ps1`、`RepoGuards.ps1`、`PreCommit.ps1 -Mode Standard` PASS。
+
+**边界与遗留**：仍无外部模型/贴图资产、风场贴图、alpha-to-coverage、物种谱系；阔叶叶团是随机卡片 + 噪声裁形，近看仍是程序化风格；`docs/30-systems/vegetation.md`、`docs/70-status/known-limits.md`、`docs/50-validation/test-matrix.md`（用例 77）、`docs/20-pipeline/shaders.md`、`docs/00-meta/doc-map.md` 已同步。
 
 ---

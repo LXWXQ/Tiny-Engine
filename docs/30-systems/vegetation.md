@@ -3,8 +3,8 @@ id: systems/vegetation
 title: 地形植被
 type: system
 scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert
-read-when: 改草/树的分布、外观、风摆、阴影，或排查植被不出现、长在水下/陡坡上、修改地形后不更新、帧率骤降
-size: ~170 行
+read-when: 改草/树的分布、外观、风摆、阴影、分块流送与 LOD，或排查植被不出现、长在水下/陡坡/雪顶上、修改地形后不更新、帧率骤降
+size: ~230 行
 updated: 2026-12-17
 ---
 
@@ -13,22 +13,26 @@ updated: 2026-12-17
 F6-07 给程序化地形加了一层**程序化**草与树：没有外部模型/贴图资产，全部在
 `VegetationGenerator` 里生成网格和实例，由 `VegetationPass` 在
 **Geometry 之后、SSAO 之前**以实例化方式写进同一套 G-Buffer。草和树能接收
-SSAO、级联阴影和延迟光照；树通过独立的深度 pipeline 投入 CSM，草不投影，
-用树根处的接触圆盘做视觉兜底；两者都不进入平面反射。
+SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM，草不投影；两者都不进入平面反射。
 
 植被是**场景级组件** `scene.vegetation`，不是实体组件：它描述「这张场景的地表
 植被」，挂在隐藏的场景设置实体上，随场景 v4 的 `sceneComponents` 存读；添加/
 启用/调参/移除即功能开关，默认关闭（`EngineSettings::vegetationEnabled = false`）。
 
+2026-12-17 按 UE 植被系统的做法重做了一轮（参考 UE5 的「分块 + LOD + 生态门控 + 形态随机」）：
+- 草换成**披针形叶片 + 成簇/斑块生态门控**（12~18 叶簇、近中远 3 级 LOD）；
+- 树拆成**针叶（垂枝层叠 + 侧枝 + 树梢）与阔叶（枝干 + 叶团 + 随机朝向卡片）**，两套 2 级 LOD；
+- 放置从「整批重排」改为 **16 m 分块流式缓存**，每帧只做视锥剔除 / 距离 LOD / 远环稀疏；
+- 形态随机性由**每株连续哈希**给出（高矮、粗细、倾斜、扭转、叶色），可见与阴影 shader 同一公式。
+
 ## 1. 为什么是独立 Pass
 
-- 草/树是**实例化**的：当前一簇草 24 顶点、一棵树 217~1017 顶点，但实例有上万；
+- 草/树是**实例化**的：一簇草 244 顶点起，针叶 2389、阔叶 1591，但实例上万；
   走普通 `GeometrySystem` 会把它们塞进场景 ECS 的可见集合，既浪费 CPU 剔除，
   也不方便按地形变化整体重排。
-- 草叶需要**逐片元 alpha-test**（`discard`），不能写进普通不透明 G-Buffer 管线；
-  专用管线可以在片元里裁形状，同时保持不透明深度。
-- 植被必须写 G-Buffer 才能被 SSAO/阴影/延迟光照正确着色；如果放在 Lighting 后
-  做前向透明，会失去与地形一致的受光，也会被水面/玻璃的排序干扰。
+- 草叶/叶团/针叶需要**逐片元 alpha-test**（`discard`），不能写进普通不透明
+  G-Buffer 管线；专用管线可以在片元里裁形状，同时保持不透明深度。
+- 植被必须写 G-Buffer 才能被 SSAO/阴影/延迟光照正确着色。
 - 放在 Geometry 后面可以用 `LOAD` 保留地形已写好的四张颜色和深度，只追加植被，
   不用重画地形；放在 SSAO 前，SSAO 能把草/树的接触阴影算进去。
 
@@ -42,111 +46,109 @@ SSAO、级联阴影和延迟光照；树通过独立的深度 pipeline 投入 CS
 | 属性 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | false（引擎默认）/ true（手动添加时） | 总开关；关闭时 Pass 早退，不放置、不绘制 |
-| `grassDensity` | 0.8 | 每平方米草簇数；间距 = `1 / sqrt(density)` |
-| `grassDistance` | 50 m | 草的放置半径（围绕相机） |
-| `grassHeight` | 0.55 m | 草簇高度基数；实例再乘 0.72–1.28 的随机 |
-| `treeDensity` | 1.2 | 每 1000 m² 树的数量；间距 = `sqrt(1000 / density)` |
-| `treeDistance` | 120 m | 树的放置半径 |
-| `treeHeight` | 7 m | 树高基数；实例再乘 0.74–1.26 的随机 |
+| `grassDensity` | 0.8 | 每平方米草**接受**数；候选间距 = `1 / sqrt(density * 2.8)`，再按生态权重随机接受 |
+| `grassDistance` | 50 m | 草的放置半径（围绕相机）；`LOD0 = min(13, 0.26R)`、`LOD1 = min(28, 0.52R)` |
+| `grassHeight` | 0.55 m | 草簇高度基数；单簇再乘 `(0.50 + 0.80 * shape) * (0.84 + 0.36 * weight)` |
+| `treeDensity` | 1.2 | 每 1000 m² 树**接受**数；候选间距 = `sqrt(1000 / (density * 6.0))` |
+| `treeDistance` | 120 m | 树的放置半径；`LOD0 = min(52, 0.38R)` |
+| `treeHeight` | 7 m | 树高基数；实例再乘 0.68–1.38 |
 | `windStrength` | 0.6 | 风摆幅度；0 时完全静止 |
-| `seed` | 1337 | 确定性种子；换种子会换整片分布 |
-| `grassColor` | (0.24, 0.36, 0.10) | 草的基础色，实例再乘 0.78–1.12 的亮度扰动 |
-| `treeColor` | (0.12, 0.24, 0.08) | 树冠基础色 |
+| `seed` | 1337 | 确定性种子；换种子会换整片分布与单株形态 |
+| `grassColor` | (0.24, 0.36, 0.10) | 草的基础色；每株再作色相/亮度扰动、叶尖偏黄 |
+| `treeColor` | (0.12, 0.24, 0.08) | 树冠基础色；每株色相/明度随机 |
 | `trunkColor` | (0.22, 0.14, 0.08) | 树干基础色 |
 
 `EngineSettings` 用同名的 `vegetation*` 字段保存这些值，`syncSceneSettings()`
 把它们写回；`engine.json` 的顶层 `vegetation` 节点与场景 v4 都按这 12 项存读。
 命令行 `--vegetation-demo` 只负责创建/启用组件并摆一个取景位，不改变默认配置。
 
-## 3. 放置规则
+## 3. 放置规则（分块 + 生态门控）
 
-`VegetationGenerator::generate()` 是纯 CPU、确定性的：给定相机位置、参数和一个
-「只查地形」的高度回调，返回两组 `Instance`。
+`VegetationGenerator` 是纯 CPU、确定性的：**每个 16 m 分块的内容只由
+`params`/`seed` 与世界坐标决定，与相机无关**。`VegetationPass::updateStreaming()`
+每帧补 6 个新进入半径的分块、回收超出 `keepR = R + 32 m` 的分块；相机移动只影响
+补块与每帧的可见集合。
 
-**草**围绕相机铺一个圆盘：
+**草（`generateChunk`）**：
 
-- 抖动网格：单元大小 `spacing = 1 / sqrt(grassDensity)`，每格中心加两个 hash
-  抖动，再做圆形距离剔除；相机附近也有草，不会出现空心。
-- 每个候选点通过 `TerrainHeightSampler` 查高度；它只接受 `TerrainComponent`
-  的地面，**不会长在体素 chunk 上**。
-- 水面以下（`height < waterLevel + 0.05`）跳过。
-- 生物群落门（`Params::biomeWeight`，可选回调）：候选点先算权重 `w`，再以
-  `hash01(h ^ 0x4f1bbcdcU) >= w` 随机淘汰（树用 `0x6b2f1e9aU`）—— 格点与抖动不变，
-  只是按群落稀疏/成片。`VegetationPass` 注入的回调用与 `shaders/mrt.frag` 逐字一致的
-  `terrainHash21/terrainValueNoise/terrainFbm`（梯度噪声基元，`0.567 + n * 0.95` 校准）复刻同一套气候场（mid 0.0047 / moist 0.0011 /
-  fine 0.0170 + 域扭曲、`wetness`、`beltWet/beltDry`、`altLow`），海拔范围取与地形着色相同的
-  锚点（水面在高度场内时 `minY = waterLevel`、`range = maxY - minY`）：树＝湿带林地
-  `beltWet * (0.20 + 1.05 * climateFine) * altLow` + 干带少量散树 `beltDry * (0.10 + 0.60 * (1 - climateFine)) * altLow * 0.45`，
-  林线以上与海滩为 0；草＝海滩带（`clamp(range * 0.016, 0.12, 24) * 0.60`）与 `hRaw > 0.72` 为 0，
-  裸土气候 `smoothstep(0.56, 0.72, climateFine * 0.55 + climateMid * 0.45)` 处降到 0.22，湿带加到 1。
-- 不再逐株做四向坡度查询；统一把根部下沉 `height -= 0.11f`，实例再
-  `positionScale.y = height - 0.015f`。这是性能与贴地之间的折中，极陡坡仍可能
-  露出局部缝隙。
-- 每簇随机偏航、0.72–1.28 的高度、0.78–1.12 的颜色扰动。
+- 抖动网格：格距 `1 / sqrt(grassDensity * 2.8)`（2.8 倍过采样），两轴随机抖动；
+- 高度由 `TerrainHeightSampler` 在 16 m 分块上采样（只接受 `TerrainComponent`，不落在体素上）；
+- 水面以下（`height < waterLevel + 0.05`）跳过；
+- **坡度**：分块中心五点估算，`slopeRaw > 0.52` 跳过；
+- **生态门**：`biomeWeight(x, z, height, slopeRaw, false)`，候选以 `hash01(h ^ 0x4f1bbcdcU) >= w` 淘汰；
+- 根部下沉 `sink = 0.04 + 0.22 * scale * slopeRaw`（陡坡埋得更深）；
+- 偏航随机、高度 `0.50~1.30`、宽度随机；`color.a` 存株级哈希（远环保留优先级）。
 
-**树**用更稀的网格：
+**树**：
 
-- `spacing = sqrt(1000 / treeDensity)`，同样抖动 + 圆形剔除；
-- 距相机小于 3 m 的候选跳过，避免树贴在镜头上；
-- 水面以下（`waterLevel + 0.10`）跳过；
-- 坡度仍按中心点 ±0.75 m 四点高度差估算，超过 **32°** 跳过；
-- 树根高度取中心 + 四个 0.45 m 邻点的**最低值**再 `-0.04`，降低坡地悬空；
-- 树高随机 0.74–1.26，宽度 0.88–1.12，偏航随机；
-- `hash01(...) < 0.38` 的树是阔叶，写入 `Instance.color.a`；其余是针叶。
+- 候选间距 `sqrt(1000 / (treeDensity * 6.0))`，6 倍过采样后按生态权重接受；
+- 水面以下（`waterLevel + 0.10`）跳过；距相机 < 1.5 m 不画（避免树贴镜头）；
+- 坡度 `slopeRaw > 0.34`（约 32°）跳过；
+- 树根取中心 + 四邻（0.5 m）**最低值**再 `-0.06`，降低坡地悬空；
+- `hash01(h ^ 0x0b5e5a7dU) < 0.38` 为阔叶（`color.a = 1`），其余针叶；
+- 高 `0.68~1.38`、宽 `0.84~1.16`、偏航/扭转随机。
 
-实例上限是硬保护：草 **49152**、树 **4096**；达到上限会打印
-`[Vegetation] warning: ... instance cap reached`。
+**生态门 `vegetationBiomeWeight`**（`src/Render/VegetationPass.cpp`，与
+`shaders/mrt.frag` 逐字一致：梯度噪声基元 `terrainValueNoise` / `terrainFbm` 三倍频旋转）：
 
-## 4. 程序化网格
+- 气候场：`climateMid = fbm(p * 0.0047)`，`climateMoist = fbm((p + (mid-0.5)*1500) * 0.0011)`，
+  `climateFine = fbm((p + (moist-0.5)*420 + (mid-0.5)*160) * 0.0170)`，
+  `wetness = moist + (mid-0.5)*0.30 + (fine-0.5)*0.12`；
+- 带：`beltWet = smoothStep(0.485, 0.575, wetness)`、`beltDry = smoothStep(0.485, 0.575, 1 - wetness)`；
+- 海拔：`altLow = 1 - smoothStep(0.40, 0.66, hRaw)`，`hRaw = (height - minY) / range`（锚点与地形着色同：水面在高度场内时 `minY = waterLevel`）；
+- 裸地：`rockW = max(slopeRockW, highRockW, outcropW)`、`sandW`（海滩带）、`dirtShare`（裸土气候），阈值与地形着色同；
+- **树**：`(beltWet * altLow * (1 - smoothStep(0.16, 0.34, slopeRaw)) * (1 - bare) * (0.42 + 0.88 * canopy) + beltDry * altLow * (1 - smoothStep(0.14, 0.28, slopeRaw)) * (1 - bare) * (0.05 + 0.30 * (1 - climateFine)) * 0.55) * treeline`，
+  `canopy = smoothStep(0.30, 0.62, climateFine + breakLarge * 0.20)`，
+  `treeline = 1 - smoothStep(0.60, 0.76, hRaw + breakLarge * 0.10)`；
+  即**湿润带成林、干旱带零星散树、林线以上无树、岩石/沙滩/裸土不长**；
+- **草**：`sandW > 0.55 | rockW > 0.55 | dirtShare > 0.65` → 0；`alpine = 1 - smoothStep(0.66, 0.86, hRaw + breakLarge * 0.12)` → 0；
+  成簇 `clump = smoothStep(0.34, 0.58, patch * 0.62 + climateFine * 0.38)`（`patch = terrainFbm(p * 0.085 + (13.7, -6.1))`，约 12 m 斑块）；
+  `lush = mix(0.55, 1.0, beltWet * (0.6 + 0.4 * climateFine))`；`dryThin = mix(1.0, 0.32, beltDry * (0.5 + 0.5 * (1 - climateFine)))`；
+  返回 `open * alpine * clump * lush * dryThin`。
 
-`buildMeshes()` 建三份静态网格，所有实例共享：
+实例上限是硬保护：草 **65536**、树 **8192**；超限截断。
+
+## 4. 程序化网格（`buildMeshes()`）
 
 | 网格 | 组成 | 顶点 / 索引 |
 |---|---|---|
-| 草 | 6 张绕 Y 每 60° 的竖直 quad，每张沿自身法线偏移 0.11，高 1、宽 1，UV.y 从根到梢 | 24 / 36 |
-| 针叶树 | 6 棱柱树干（底半径 0.045、顶 0.028、高 0.56）+ 6 层 10 边不规则锥形树冠（base/radius/top = 0.14/0.39/0.40、0.26/0.35/0.56、0.38/0.30/0.72、0.50/0.25/0.86、0.62/0.19/0.95、0.72/0.13/1.00）+ 接触阴影圆盘 | 217 / 252 |
-| 阔叶树 | 6 棱柱树干 + 7 个 10 边 × 4 环低模椭球团簇 + 接触阴影圆盘 | 1017 / 1332 |
+| 草 LOD0 | 18 片披针形叶（4 段，中段加宽 `0.72 + 0.42 * sin`，叶宽 `(0.026 + 0.024r) * widthMul`） | 244 / 552 |
+| 草 LOD1 | 8 片叶 × 2 段，`widthMul 1.35` | 约半 |
+| 草 LOD2 | 4 片叶 × 1 段，`widthMul 2.05` | 最少 |
+| 针叶 LOD0 | 3 棱柱树干 + 12 层 V 形中脊垂枝（每层 3~8 根）+ **每主枝 2 根侧枝** + 树梢锥 + 接触圆盘 | 2389 / 6576 |
+| 针叶 LOD1 | 7 层、至多 5 根/层、无侧枝 + 树梢 + 圆盘 | 约半 |
+| 阔叶 LOD0 | 4 棱柱树干 + 3 根主枝 + 4 根次枝 + 9 叶团 × 34 张四顶点卡片（朝向 = 外+上混合） + 圆盘 | 1591 / 2670 |
+| 阔叶 LOD1 | 3 棱柱树干 + 5 叶团 × 10 张卡片 + 圆盘 | 约半 |
 
-顶点色约定：
+顶点色约定：`color.r` = 植被/树干权重（风摆权重，树冠 1、树干 0），`color.g` = 叶片 shade/竖向明暗，`color.b` = 接触圆盘标记。实例 48 B：`positionScale`(xyz=世界基点, w=高度缩放)、`rotationTint`(x=偏航, y=宽度缩放, z=风相位, w=色相)，`color`(albedo 乘色 + 类型：a=0 针叶 / 1 阔叶 / 草=株哈希)。
 
-- `color.r` = 树冠遮罩（树干/草/圆盘为 0，树冠为 1）；
-- `color.g` = 垂直明暗层（0~1，供片元做树冠层次）；
-- `color.b` = 接触阴影圆盘标记（1 = 圆盘）；
-- 实例 `color.rgb` 是 albedo 乘色，`color.a` 是树类型（0 针叶 / 1 阔叶，草忽略）。
-
-接触圆盘是 12 边三角扇：针叶半径 0.26、阔叶 0.32，y=0.012，rim UV 用径向坐标；
-它跟随树实例变换，在坡地上大致贴地，不是真实方向光阴影。
+接触圆盘是 12 边三角扇（针叶半径 0.10，阔叶 0.11，y=0.012），片元用哈希抖动 alpha 裁成柔和圆斑，只在树根处压暗。
 
 ## 5. GPU 路径
 
-`VegetationPass` 的构造参数是
+`VegetationPass` 构造参数是
 `(Device&, RenderGraph&, RenderResources&, VkDescriptorSetLayout globalSetLayout, VkFormat depthFormat, Scene*)`；
-`init()` 先建网格/实例缓冲，再建可见管线与阴影管线。
+`init()` 建网格与实例缓冲，再建可见管线与阴影管线。
 
 **缓冲**
 
-- 静态顶点/索引：host-visible + mapped，`init()` 上传一次；
-- 每帧槽位（`kFramesInFlight` 份）各一组草/树实例缓冲：
-  `49152 × 48 B` 与 `4096 × 48 B`，每帧 `memcpy` + `vmaFlushAllocation`；
-- 实例 48 B：`positionScale`(xyz=世界基点, w=高度缩放)、
-  `rotationTint`(x=偏航, y=宽度缩放, z=风相位, w=颜色抖动)、`color`(albedo 乘色 + 类型)。
+- 静态顶点/索引：host-visible + mapped，`init()` 上传一次（草/针叶/阔叶各 2 套 LOD 共享顶点缓冲）；
+- 每帧槽位（`kFramesInFlight`）各一组草/树实例缓冲：`65536 × 48 B` 与 `8192 × 48 B`，每帧 `memcpy` + `vmaFlushAllocation`。
 
 **可见管线**
 
 - 4 个颜色附件 = `GBufferFormat::Position/Normal/Albedo/Pbr`，1 个深度附件；
 - 无混合；深度测试 `LESS_OR_EQUAL`、深度写 **开**、`cullMode = NONE`；
 - 顶点输入 binding 0 = `Vertex`（44 B），binding 1 = 实例（48 B，`INSTANCE`）；
-- 描述符 set0 = GlobalUbo；push constant 64 B：
-  `timeWind`(x=时间, y=风强, z=模式 0 草/1 树)、`grassColor`、`treeColor`、`trunkColor`；
-- 草、针叶、阔叶各一次 `vkCmdDrawIndexed`，共 **3 个 draw call**；阔叶用
-  `firstInstance = coniferCount` 复用同一份树实例缓冲。
+- 描述符 set0 = GlobalUbo；push constant 64 B：`timeWind`(x=时间, y=风强, z=模式 0 草/1 树, w=草绘制半径)；`grassColor/treeColor/trunkColor` 保留（颜色由实例色承载）；
+- 每帧 draw 数 = 可见草 LOD 组（≤3）+ 树 LOD 组（≤4：针/阔 × 2 级）；打包顺序：草 LOD0→1→2，树 `[针叶0][阔叶0][针叶1][阔叶1]`。
 
 **阴影管线**
 
-- `VegetationPass::prepareShadow(frameInfo, frame)` 更新放置并上传树实例；
-- `VegetationPass::recordShadow(cmd, lightVP, frame, drawCalls, triangles)` 只画树，
-  针叶/阔叶各一次；push constant 80 B（lightVP + timeWind）；
-- `ShadowPass` 在每级 cascade 画完普通网格后调用它；草不投影。
+- `prepareShadow(frameInfo, frame)` 在 `prepareFrame` 后调用，复用同一份树实例缓冲；
+- `recordShadow(cmd, lightVP, frame, drawCalls, triangles)` 每级联每个树 LOD 各画针叶/阔叶（≤4 draw），push constant 80 B（`lightVP` + `timeWind{x=time, y=1, z=1}`）；
+- `recordShadow` 只画树；草不投影。
+- `shaders/vegetation_shadow.vert` 与可见 shader 共享每株连续哈希与风摆（阴影片元按哈希抖动裁圆盘）。
 
 **图注册**
 
@@ -155,72 +157,59 @@ SSAO、级联阴影和延迟光照；树通过独立的深度 pipeline 投入 CS
 
 ## 6. 着色
 
-顶点着色器做实例变换、绕 Y 偏航和风摆：
+顶点着色器（`shaders/vegetation.vert`）：
 
-- 草整簇摆；树冠摆，树干权重为 0（`weight *= max(顶点色.r, 0.0)`）；
-- 摆幅随 `顶点色.r²` 增大，避免根部漂移；
-- 树的摆幅乘 1.45，相位由实例的 `rotationTint.z` 决定，位置项加一点世界坐标，
-  整片不会同步摆动。
+- 实例变换 + 每株连续哈希：`cellHash = hash21(xz * 1.37 + (phase * 17.3, phase * 9.1))`；
+  高度拉伸 `0.80~1.24`、扭转 `±0.65`、倾斜 `0.02~0.17`；
+- 风摆：草整簇摆、树冠摆（权重 = `color.r`，`weight *= color.r²` 防根部漂移），阵风项叠加；
+- 输出 `fragTreeType = instanceColor.a`（树类型/草哈希）。
 
-片元着色器写 G-Buffer 四输出：
+片元着色器（`shaders/vegetation.frag`）写 G-Buffer 四输出：
 
-- `outPosition = vec4(worldPos, 1)`；
-- `outNormal = vec4(normal, 1)`：草把法线向 +Y 混 62%，树冠混 30%，让大片草/树冠
-  不至于一半面全黑；
-- `outAlbedo = vec4(albedo, 1)`；
-- `outPBR = vec4(0, roughness, 0, 1)`：草 0.88、树 0.80，metallic 0。
+- `outPosition = vec4(worldPos, 1)`；`outNormal = vec4(normal, 1)`（草法线向 +Y 混 62%、树冠 30%，`outNormal.a = ssaoMask`）；
+- `outAlbedo = vec4(albedo, 1)`；`outPBR = vec4(0, roughness, 0, 1)`（草 0.86、阔叶 0.82、针叶 0.84、树干 0.92，metallic 0）；
+- **草**：叶片由 UV 参数化成披针形（`edge` 收窄），2×2 抖动 + 距离淡出（`fadeStart = push.timeWind.w * 0.84`），ao/叶脉/颗粒纹理，叶尖偏黄，逆光 `back = pow(dot(viewDir, -sunDir), 3)`；
+- **阔叶**：用 `wq = xz + (y * 0.71, -y * 0.53)` 的 3 层 value noise（频率 9/23/47）裁叶团轮廓 `sil = r + (0.5-n1)*0.80 + (0.5-n2)*0.40 + (0.5-n3)*0.22 > 0.68 discard`，并做叶面 shade/向光/逆光；
+- **针叶**：`edgeDist < 0.10 + needleEdge * 0.38` 裁掉枝缘，叶簇噪声 + 中脊亮度；
+- **树干**：周向树皮噪声、根部压暗；
+- **接触圆盘**：`if (fall * 0.62 < dither) discard`，`dither = hash21(gl_FragCoord.xy + phase * 31)`，`albedo = tint * 0.22`。
 
-草的形状：每张卡片 UV.x 分 **4 根**叶片，宽度从根到梢收窄，hash 决定高度、
-弯曲和 RGB 差异；`blade` 低于阈值 0.28 的片元 `discard`，根部额外压暗。
-树冠用 `fragLayer` 做垂直明暗，加世界坐标 hash 的细颗粒；树干用 `trunkColor`。
-接触圆盘在树分支最前判定，输出深绿灰 albedo 与朝上的法线。
+## 7. 流送、剔除与性能
 
-## 7. 重排与性能
+`prepareFrame()` 每帧：
 
-放置是 CPU 同步完成的，不能每帧做。`updatePlacement()` 在以下情况重排：
+1. 从 `FrameInfo::settings` 取 `vegetation*` 12 项 + `waterEnabled/waterLevel` 组成 `Params`；
+2. `terrainSignature(registry)` 变化（流送/雕刻/换地形）时清空分块缓存；
+3. `updateStreaming()`：半径 `max(grassDistance, treeDistance)`，每帧最多 **6** 个新分块（按距相机最近优先）；
+4. 相机移动 > 0.05 m 或参数/地形变化时 `buildDrawState()`：
+   - 草：**分块球体视锥剔除** + 距离分 3 级 LOD + 远环 `instance.color.a >= keep`（`keep = mix(1.0, 0.22, t)`，t 为 LOD1 边界到 grassDistance 的归一化）；
+   - 树：距离分 2 级 LOD + **单株球体视锥剔除**（中心 `y + 0.55 * h`，半径 `0.72 * h`）。
 
-- 第一次放置；
-- 相机水平移动超过 **6 m**；
-- 12 个参数任意变化；
-- 地形签名变化：先等 `terrainStableSeconds >= 0.15s`；如果签名持续变化（流送/
-  连续雕刻），`sinceLastPlacement >= 0.5s` 时强制刷新，避免永远等不到稳定。
+地形高度查询由 `TerrainHeightSampler` 提供（`VegetationPass.cpp`）：构造时快照所有
+`TerrainComponent + WorldTransformComponent`（world/inverse/halfExtent/HeightField），
+用 **32 m 世界网格**索引分块，查询只检查覆盖该格的 1~4 个分块。
 
-地形高度查询由 `TerrainHeightSampler` 缓存：
-
-- 构造时快照所有 `TerrainComponent + WorldTransformComponent` 的 world/inverse/
-  halfExtent/HeightField；
-- 用 **32 m 世界网格** 建 `Surface` 索引，查询只检查覆盖该格的 1~4 个 chunk；
-- 不再每点遍历 registry、不再重复 `glm::inverse`。
-
-实测（Debug，`--empty-scene --vegetation-demo --streaming-world 3`）：
-
-- 旧实现首次放置 **1416.1 ms**；
-- 采样器 + 空间索引后，仍有逐株坡度查询时约 39~42 ms；
-- 移除草的逐株四向坡度查询后降到 **8.8~11.1 ms**；主场景 7782 草约 5.5~6.7 ms；
-- 最终 demo 约 128 FPS、239k triangles、10,930 草、117 棵树（74 针叶 / 43 阔叶）。
-
-日志会打印
-`[Vegetation] placed | grass=... trees=... grassRadius=... treeRadius=... seed=...`
-与 `regenerated` 计数。
+日志：`[Vegetation] meshes | grassVerts=... coniferVerts=... broadleafVerts=... maxGrass=65536 maxTrees=8192`、
+`[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=...`。
 
 ## 8. 已知边界
 
-- 树通过 `recordShadow()` 投 CSM；草不投影，树根接触圆盘是近似兜底。
-- 不进入 **PlanarReflection**：反射通道只重画普通几何，水面倒影里没有植被。
-- 没有 LOD、没有 alpha-to-coverage、没有外部模型/贴图；草是 6 张交叉卡片，
-  近看是程序化叶片，远景仍偏平。
-- 草/树的颜色是顶点色 × 组件颜色，没有季节/湿度/生物群系分布。
-- 实例上限是硬上限（49152 / 4096），超过会截断并打 warning。
+- 树投 CSM（每级联 4 draw），草不投影；树根接触圆盘是近似兜底。
+- 不进入 **PlanarReflection**：水面倒影里没有植被。
+- 没有外部模型/贴图资产，草/树都是程序化网格 + 片元噪声裁形；远看是合理的植被色块
+  与轮廓，近看仍能识别为程序化样式。
+- 无 alpha-to-coverage、无虚拟纹理/风场贴图；风是正弦 + 阵风项。
+- 草/树的颜色是实例色 × 组件颜色，生态门控只做「长/不长 + 概率」，没有物种谱系。
 - 只长在 `TerrainComponent` 上；体素世界的地面不会自动长草/树。
-- 放置是整批重排，仍有约 9 ms 单帧峰值；当前没有分帧/异步放置。
-- 草的贴地是统一下沉 + 邻点最低值近似，极陡坡可能仍有局部悬空/穿插。
+- 分块按参数/种子生成，切 `seed` 或调密度会重生成所有分块（当帧一次峰值）；相机快速
+  移动时每帧最多补 6 块，边界处可能出现 1~2 帧的植被空窗。
 
 ## 9. 相关文件
 
-- `src/Vegetation/VegetationGenerator.{h,cpp}`：纯 CPU 放置与三套网格；
-- `src/Render/VegetationPass.{h,cpp}`：缓冲、可见/阴影管线、图注册、重排、地形采样缓存；
-- `shaders/vegetation.vert/.frag`：实例变换、风摆、叶片 alpha-test、G-Buffer 输出；
-- `shaders/vegetation_shadow.vert`：树实例的 CSM 深度 pass；
+- `src/Vegetation/VegetationGenerator.{h,cpp}`：分块放置、生态门控回调接口、草/针叶/阔叶三套网格与 LOD；
+- `src/Render/VegetationPass.{h,cpp}`：分块流送、视锥剔除/LOD 打包、可见/阴影管线、地形采样与生态门实现；
+- `shaders/vegetation.vert/.frag`：实例变换、逐株连续哈希、风摆、叶片/叶团/针叶裁形、G-Buffer 输出；
+- `shaders/vegetation_shadow.vert`：树实例 CSM 深度 pass（与可见 shader 同形态随机）；
 - `src/Render/ShadowPass.{h,cpp}`：调用 `prepareShadow`/`recordShadow`；
 - `src/Scene/SceneComponents.{h,cpp}`：`scene.vegetation` 的注册/同步/存读；
 - `src/Scene/Scene.{h,cpp}`：`sampleTerrainOnlyGroundHeightWorld()`；

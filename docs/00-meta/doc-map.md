@@ -146,7 +146,7 @@ updated: 2026-12-17
 
 | 源文件 | 内容 | 必读文档 | 回写 |
 |---|---|---|---|
-| `VegetationGenerator.*` | 纯 CPU：确定性抖动网格放置、树根邻点最低高度、草/针叶/阔叶三套程序化网格与接触圆盘 | [vegetation](../30-systems/vegetation.md) | vegetation |
+| `VegetationGenerator.*` | 纯 CPU：16 m 分块放置 + 生态门控回调、树根邻点最低高度、草（3 级 LOD，披针形叶片）/针叶（垂枝 + 侧枝，2 级 LOD）/阔叶（枝 + 叶团随机卡片，2 级 LOD）网格 | [vegetation](../30-systems/vegetation.md) | vegetation |
 
 ## 5. 音频层（`src/Audio/`）
 
@@ -172,8 +172,8 @@ updated: 2026-12-17
 | `cloud.frag` | 全屏体积云 raymarch（64³ 噪声 + 7 倍频细节侵蚀 + 4 步太阳自阴影，决策 233） | [pass-order](../20-pipeline/pass-order.md) |
 | `fog_volume.frag` | 局部雾盒 raymarch：读 G-Buffer 位置截断、逐盒 slab、32³ 噪声、高度衰减与 HG 相函数 | [fog-volume](../30-systems/fog-volume.md)、[pass-order](../20-pipeline/pass-order.md) |
 | `sunflare.frag` | 镜头光晕：读 `hdrScene` 在 `KernelSize` 圆盘上取 16 个黄金角螺旋样本做散景（阈值 = Bloom 阈值，权重 (1-t)^2）+ `DiscMask` 收边 | [pass-order](../20-pipeline/pass-order.md) |
-| `vegetation.vert/.frag` | 植被实例变换、风摆、草叶 alpha-test、树冠 shade/接触圆盘、G-Buffer 四输出 | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) |
-| `vegetation_shadow.vert` | 树木深度-only 阴影；复用实例变换/风公式，只输出 `lightVP * world` | [shadow](../20-pipeline/shadow.md)、[vegetation](../30-systems/vegetation.md) |
+| `vegetation.vert/.frag` | 植被实例变换、逐株连续哈希、风摆、草叶/阔叶叶团/针叶裁形、树皮与接触圆盘、G-Buffer 四输出 | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) |
+| `vegetation_shadow.vert` | 树木深度-only 阴影；复用实例变换、连续哈希与风公式，只输出 `lightVP * world` | [shadow](../20-pipeline/shadow.md)、[vegetation](../30-systems/vegetation.md) |
 | `particle.vert` / `particle.frag` | 粒子 billboard 与圆形软遮罩、前向透明混合 | [pass-order](../20-pipeline/pass-order.md) |
 | `bloom_bright/down/up.frag` | Bloom 金字塔 | [intermediate](../20-pipeline/intermediate.md) |
 | `present.frag`、`present_no_bloom.frag` | tonemap + ImGui 前合成 | [pass-order](../20-pipeline/pass-order.md) |

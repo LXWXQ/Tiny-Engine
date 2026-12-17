@@ -13,19 +13,22 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class Scene;
 struct FrameInfo;
 
-// F6-07：地形植被。在 Geometry 之后、SSAO 之前把草和树写进 G-Buffer，
-// 这样延迟光照、SSAO、阴影采样和反射都能直接看到植被，而不需要额外一套
-// 前向着色。树/草程序化生成，无外部模型和贴图。
+// F6-07：地形植被（草 + 树）。在 Geometry 之后、SSAO 之前写进 G-Buffer，
+// 延迟光照/SSAO/阴影/反射都能直接看到植被。
+// 草与树按 16 m 世界分块流式生成（分块内容只由 params/seed 决定，相机移动
+// 只补新进入半径的分块），每帧做草分块视锥剔除 + 距离分 LOD（草 3 级、树 2 级）
+// + 远环按实例哈希稀疏。
 struct VegetationPushConstantData
 {
-    alignas(16) glm::vec4 timeWind{ 0.0f };       // x=time, y=wind, z=mode
-    alignas(16) glm::vec4 grassColor{ 0.0f };    // 保留：草色由实例色承载
-    alignas(16) glm::vec4 treeColor{ 0.0f };     // 保留：树冠色由实例色承载
+    alignas(16) glm::vec4 timeWind{ 0.0f };     // x=time, y=wind, z=mode(0 草 / 1 树)
+    alignas(16) glm::vec4 grassColor{ 0.0f };   // 保留：草颜色由实例色承载
+    alignas(16) glm::vec4 treeColor{ 0.0f };    // 保留：树冠颜色由实例色承载
     alignas(16) glm::vec4 trunkColor{ 0.0f };
 };
 
@@ -41,9 +44,8 @@ public:
     void addToGraph(RenderGraph& graph, FrameInfo& frameInfo) override;
     std::string getName() const override { return "Vegetation"; }
 
-    // ShadowPass calls these once per frame / once per cascade. Trees are the
-    // only vegetation that casts shadows: grass shadows are sub-pixel at the
-    // 2048 shadow-map resolution and would only add noise.
+    // ShadowPass 每帧调用一次 prepareShadow，每个启用的级联调用一次 recordShadow。
+    // 只有树投影：草的阴影在 2048 阴影图上只有亚像素级，只会增加噪点。
     void prepareShadow(FrameInfo& frameInfo, uint32_t frame);
     void recordShadow(VkCommandBuffer cmd, const glm::mat4& lightViewProjection,
                       uint32_t frame, uint32_t& drawCalls, uint32_t& triangles);
@@ -57,14 +59,34 @@ private:
         VkDeviceSize size = 0;
     };
 
+    struct DrawRange
+    {
+        uint32_t first = 0;
+        uint32_t count = 0;
+    };
+
+    // 一个 16 m 分块内的稳定实例集合（由 params/seed 决定，与相机无关）。
+    struct Chunk
+    {
+        vegetation::ChunkData data;
+        glm::vec3 center{ 0.0f };
+        float radius = 0.0f;
+        bool hasBounds = false;
+        bool hasGrass = false;
+    };
+
     void createPipeline();
     void createShadowPipeline();
     void createBuffers();
     void destroyBuffers();
     void createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                           const char* name, GpuBuffer& out);
-    void updatePlacement(FrameInfo& frameInfo, const glm::vec3& cameraPosition);
-    void uploadTreeInstances(uint32_t frame);
+    void prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraPosition, uint32_t frame);
+    void updateStreaming(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                         const vegetation::Params& params);
+    void buildDrawState(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                        const vegetation::Params& params);
+    void uploadInstances(uint32_t frame);
     void record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t frame);
 
     Device& device;
@@ -80,37 +102,45 @@ private:
     VkPipelineLayout shadowPipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> shadowPipeline;
 
+    vegetation::MeshSet meshes;
+
     GpuBuffer grassVertexBuffer;
     GpuBuffer grassIndexBuffer;
-    GpuBuffer treeVertexBuffer;
-    GpuBuffer treeIndexBuffer;
+    GpuBuffer coniferVertexBuffer;
+    GpuBuffer coniferIndexBuffer;
     GpuBuffer broadleafVertexBuffer;
     GpuBuffer broadleafIndexBuffer;
-    uint32_t grassIndexCount = 0;
-    uint32_t treeIndexCount = 0;
-    uint32_t broadleafIndexCount = 0;
-    uint32_t shadowConiferCount = 0;
-    uint32_t shadowBroadleafCount = 0;
 
     std::array<GpuBuffer, kFramesInFlight> grassInstanceBuffers{};
     std::array<GpuBuffer, kFramesInFlight> treeInstanceBuffers{};
 
-    vegetation::Placement placement;
-    // Trees are partitioned by type when uploaded so one instance buffer can
-    // feed two draw calls (conifer / broadleaf) without a second allocation.
-    std::vector<vegetation::Instance> sortedTrees;
+    std::unordered_map<uint64_t, Chunk> chunks;
+    std::vector<vegetation::Instance> grassPack;
+    std::vector<vegetation::Instance> treePack;
+    std::vector<vegetation::Instance> grassTemp[vegetation::kGrassLodCount];
+    std::vector<vegetation::Instance> coniferTemp[vegetation::kTreeLodCount];
+    std::vector<vegetation::Instance> broadleafTemp[vegetation::kTreeLodCount];
+
+    DrawRange grassGroups[vegetation::kGrassLodCount];
+    DrawRange coniferGroups[vegetation::kTreeLodCount];
+    DrawRange broadleafGroups[vegetation::kTreeLodCount];
+    uint32_t grassTotal = 0;
+    uint32_t coniferTotal = 0;
+    uint32_t broadleafTotal = 0;
+
     vegetation::Params lastParams{};
-    bool placementValid = false;
+    bool paramsValid = false;
+    uint64_t lastTerrainSignature = 0;
+    bool hasTerrainSignature = false;
+    bool drawStateValid = false;
     bool hasLastCamera = false;
     glm::vec3 lastCameraPosition{ 0.0f };
-    uint64_t lastTerrainSignature = 0;
-    uint64_t placedTerrainSignature = 0;
-    bool hasTerrainSignature = false;
-    float terrainStableSeconds = 0.0f;
-    float sinceLastPlacement = 0.0f;
+    uint64_t preparedFrame = 0;
+    bool preparedFrameValid = false;
 
     float elapsedTime = 0.0f;
     uint32_t lastLoggedGrass = 0xFFFFFFFFu;
     uint32_t lastLoggedTrees = 0xFFFFFFFFu;
+    uint32_t lastLoggedChunks = 0xFFFFFFFFu;
     bool loggedFirstDraw = false;
 };
