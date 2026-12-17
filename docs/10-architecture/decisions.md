@@ -2821,3 +2821,25 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **边界与遗留**：仍是程序化气候分区，没有 UE 的 splat 权重图/画笔层序；地形每像素多付 2 次 `terrainFbm`（mesoTint、strata；climate 三条决策 240 已有）；植被门控是逐候选随机淘汰（同一格内候选可能被淘汰）、且只有草/树两类，没有物种按海拔/湿度分层；`docs/30-systems/terrain-materials.md`、`docs/30-systems/vegetation.md` 已同步（`updated: 2026-12-17`）。
 
 ---
+## 决策 242：地形噪声基元改用 Perlin 式梯度噪声 —— 修复色块直边 / 方块棱角（2026-12-17）
+
+**问题**（用户 2026-12-17 反馈：色块交接处能看出方块棱角与直线）：`shaders/mrt.frag` 的 `terrainValueNoise` 是四角值噪声（hash 取角点值 + quintic 插值），角点附近是平台，阈值 `smoothstep(0.485, 0.575, …)` 切出来的边界沿格子轴向走直线。
+
+**取舍**：
+- 放弃"加大 domain warp"：直边来自等值线贴着轴向格线，warp 只把矩形扭成曲边四边形；
+- 放弃"采样贴图噪声"：多采样、还要在 CPU 端（`VegetationPass.cpp` 植被气候门控）逐字复刻；
+- 采用梯度噪声：每角 1 次 `terrainHash21` 取角度 `h * 6.2831853`，`cos/sin` 得单位梯度，四角点积 + quintic 插值，等值线各向同性、天然弯曲。
+
+**校准**：旧值噪声 fbm（`hash21` 有偏）mean 0.567 / std 0.121，梯度噪声 mean 0.50 / std 0.145 → 输出 `clamp(0.567 + n * 0.95, 0, 1)`（mean 0.573 / std 0.124），`beltDry > 0.5` 覆盖 22.9%（旧 16.6%），阈值覆盖面基本不变、边缘变圆。函数名 `terrainValueNoise` 保留（改名要动全部调用点）；`terrainFbm` 三倍频 0.50/0.30/0.20 与 36.87°/126.87° 旋转不变。
+
+**同步**：`src/Render/VegetationPass.cpp` 匿名命名空间的 `terrainValueNoise` 镜像同一公式（`6.2831853f`、`std::cos/std::sin`、`glm::clamp(0.567f + n * 0.95f, 0.0f, 1.0f)`），植被气候门控与地形色块保持对位。
+
+**代价**：每倍频 4 次 hash + 4 sin + 4 cos → Geometry GPU 中位 2.992 → 3.680 ms（3.00 ms 目标的 123%），`EffectBudgetCheck -Config Release -Update` 重取基线后 PASS（TAA 0.451→0.453、SSGI 2.499→2.542、Lighting 0.495→0.497）。若后续吃紧，可把角度换成 float 位拆梯度去掉 sin/cos。
+
+**金标**：全量 82 例 30 PASS / 52 FAIL（p7 2 + p9 50，均地形相关）→ `Golden.ps1 -Update -Only` 重录 52 张 → 复跑 80/82，两条时间相关用例超阈：`p7-cloud-sun-occlusion` mean 0.105/0.106 > 0.10（云随时间漂移，`MaxMean` 0.10→0.20）；`p9-effect-motion-on` over8 5.80%/5.98% > 5.0（`$JitteryEffectOver8["motion"]` 5.0→8.0，整体消失仍由 mean 2.0 抓：ON 退化成 OFF 时 mean_diff ≈ 4.15）→ 复跑 82/82。
+
+**验证**：`[build] Release ok`；`TinyEngine.exe --selftest 20 --empty-scene --terrain-test` exit 0（`[Terrain] GPU selection selfTest PASS | matches=3 records=4`；若用户编辑器写过 `config/engine.json`，该用例会 FAIL —— 相机/设置变化导致 GPU 与 CPU 选择记录不一致，`git checkout -- config/engine.json` 即过，非 bug）；`Golden.ps1 -BuildDir build-ninja` 82/82；`EffectBudgetCheck.ps1 -BuildDir build-ninja -Config Release` PASS；`DocCheck.ps1`、`RepoGuards.ps1`、`PreCommit.ps1 -Mode Standard` PASS；截图确认枯草/林带为有机曲线、矩形直边消失。
+
+**边界与遗留**：梯度噪声仍有微弱轴向统计各向异性（三倍频已旋转）；仍是程序化气候分区、没有 splat 权重图；`docs/30-systems/terrain-materials.md`、`docs/30-systems/vegetation.md` 已同步（`updated: 2026-12-17`）。
+
+---

@@ -7,6 +7,7 @@
 #include "Vegetation/VegetationGenerator.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iostream>
@@ -44,11 +45,16 @@ float terrainValueNoise(const glm::vec2& p)
     const glm::vec2 i = glm::floor(p);
     const glm::vec2 f = glm::fract(p);
     const glm::vec2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
-    const float a = terrainHash21(i);
-    const float b = terrainHash21(i + glm::vec2(1.0f, 0.0f));
-    const float c = terrainHash21(i + glm::vec2(0.0f, 1.0f));
-    const float d = terrainHash21(i + glm::vec2(1.0f, 1.0f));
-    return glm::mix(glm::mix(a, b, u.x), glm::mix(c, d, u.x), u.y);
+    const float ha = terrainHash21(i) * 6.2831853f;
+    const float hb = terrainHash21(i + glm::vec2(1.0f, 0.0f)) * 6.2831853f;
+    const float hc = terrainHash21(i + glm::vec2(0.0f, 1.0f)) * 6.2831853f;
+    const float hd = terrainHash21(i + glm::vec2(1.0f, 1.0f)) * 6.2831853f;
+    const float a = std::cos(ha) * f.x + std::sin(ha) * f.y;
+    const float b = std::cos(hb) * (f.x - 1.0f) + std::sin(hb) * f.y;
+    const float c = std::cos(hc) * f.x + std::sin(hc) * (f.y - 1.0f);
+    const float d = std::cos(hd) * (f.x - 1.0f) + std::sin(hd) * (f.y - 1.0f);
+    const float n = glm::mix(glm::mix(a, b, u.x), glm::mix(c, d, u.x), u.y);
+    return glm::clamp(0.567f + n * 0.95f, 0.0f, 1.0f);
 }
 
 float terrainFbm(const glm::vec2& p)

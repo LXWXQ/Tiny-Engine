@@ -107,11 +107,16 @@ normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU �
    climate 三条声明因此排在 rock 之前）、
    `rockW = clamp(max(max(slopeRockW, highRockW), outcropW), 0, 1)`、
    `grassArea = clamp(1 - sandW - rockW - snowW, 0, 1)`。
+   **噪声基元**：`terrainValueNoise` 是 Perlin 式梯度噪声（每角 1 次 `terrainHash21` 取角度
+   `h * 6.2831853`，`cos/sin` 求单位梯度，quintic fade 插值，输出 `clamp(0.567 + n * 0.95, 0, 1)`
+   对齐旧值噪声的均值 0.567 / 标准差 0.12，所以下面所有阈值覆盖度不变）；`terrainFbm` = 三倍频
+   0.50 / 0.30 / 0.20（后两频旋转 36.87°/126.87°）。旧的四角值噪声带轴向平台，阈值切过去会画出
+   带直边的矩形群落块，梯度噪声的等值线是有机的曲线（决策 242）。
    **第二组（只从 `grassArea` 里切，不碰沙/岩/雪）** 由三条带域扭曲的慢噪声决定：
    `climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2))`（~200 m）、
    `climateMoist = terrainFbm((worldXZ + (climateMid - 0.5) * 1500) * 0.0011 + vec2(7.3, -2.9))`（~900 m 湿度带，被 mid 扭曲）、
    `climateFine = terrainFbm((worldXZ + (climateMoist - 0.5) * 420 + (climateMid - 0.5) * 160) * 0.0170 + vec2(3.6, 1.4))`
-   （~60 m，被 moist/mid 扭曲，否则 value-noise 的轴向格子会画成块状边界）、
+   （~60 m，被 moist/mid 扭曲）、
    `wetness = climateMoist + (climateMid - 0.5) * 0.30 + (climateFine - 0.5) * 0.12`、
    `beltWet = smoothstep(0.485, 0.575, wetness)`、`beltDry = smoothstep(0.485, 0.575, 1 - wetness)`、
    `altLow = 1 - smoothstep(0.40, 0.66, hRaw)`（林线/高山带以下），

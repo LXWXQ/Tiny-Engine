@@ -240,18 +240,27 @@ float terrainHash21(vec2 p)
     return fract(p.x * p.y);
 }
 
+// Perlin-style gradient noise. Value noise (four corner values) leaves
+// axis-aligned plateaus, and the climate thresholds cutting through them turned
+// into rectangular biome patches with straight vertical edges on the ground.
+// Gradient noise keeps one hash per corner and gives organic iso-contours.
 float terrainValueNoise(vec2 p)
 {
     vec2 i = floor(p);
     vec2 f = fract(p);
-    // Quintic fade gives a continuous second derivative, so finite-difference
-    // bump lighting does not expose square lattice cells.
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    float a = terrainHash21(i);
-    float b = terrainHash21(i + vec2(1.0, 0.0));
-    float c = terrainHash21(i + vec2(0.0, 1.0));
-    float d = terrainHash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    float ha = terrainHash21(i) * 6.2831853;
+    float hb = terrainHash21(i + vec2(1.0, 0.0)) * 6.2831853;
+    float hc = terrainHash21(i + vec2(0.0, 1.0)) * 6.2831853;
+    float hd = terrainHash21(i + vec2(1.0, 1.0)) * 6.2831853;
+    float a = cos(ha) * f.x + sin(ha) * f.y;
+    float b = cos(hb) * (f.x - 1.0) + sin(hb) * f.y;
+    float c = cos(hc) * f.x + sin(hc) * (f.y - 1.0);
+    float d = cos(hd) * (f.x - 1.0) + sin(hd) * (f.y - 1.0);
+    float n = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    // Calibrated against the old value noise (mean 0.567, std 0.12) so every
+    // threshold below (0.485/0.575, 0.56/0.72, 0.64/0.80) keeps its coverage.
+    return clamp(0.567 + n * 0.95, 0.0, 1.0);
 }
 
 float terrainFbm(vec2 p)

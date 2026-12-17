@@ -73,7 +73,7 @@ SSAO、级联阴影和延迟光照；树通过独立的深度 pipeline 投入 CS
 - 生物群落门（`Params::biomeWeight`，可选回调）：候选点先算权重 `w`，再以
   `hash01(h ^ 0x4f1bbcdcU) >= w` 随机淘汰（树用 `0x6b2f1e9aU`）—— 格点与抖动不变，
   只是按群落稀疏/成片。`VegetationPass` 注入的回调用与 `shaders/mrt.frag` 逐字一致的
-  `terrainHash21/terrainValueNoise/terrainFbm` 复刻同一套气候场（mid 0.0047 / moist 0.0011 /
+  `terrainHash21/terrainValueNoise/terrainFbm`（梯度噪声基元，`0.567 + n * 0.95` 校准）复刻同一套气候场（mid 0.0047 / moist 0.0011 /
   fine 0.0170 + 域扭曲、`wetness`、`beltWet/beltDry`、`altLow`），海拔范围取与地形着色相同的
   锚点（水面在高度场内时 `minY = waterLevel`、`range = maxY - minY`）：树＝湿带林地
   `beltWet * (0.20 + 1.05 * climateFine) * altLow` + 干带少量散树 `beltDry * (0.10 + 0.60 * (1 - climateFine)) * altLow * 0.45`，
