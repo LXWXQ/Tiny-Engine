@@ -5,7 +5,7 @@ type: system
 scope: 没有有效材质槽位 / 没有 albedo 贴图时的程序化棋盘格
 read-when: 新建物体显示纯白、棋盘格发白、改 G-Buffer 着色或加材质相关逻辑
 size: ~200 行
-updated: 2026-11-03
+updated: 2026-12-17
 ---
 
 # 占位材质的棋盘格着色
@@ -157,7 +157,7 @@ dpdy.x -= round(dpdy.x);
 ## 地形分支不是棋盘格
 
 `mrt.frag` 的 `push.terrainMode != 0` 分支发生在材质下标判断之前。
-地形没有 `MaterialComponent`，但会采样启动时创建的 Set2 四层 albedo/normal/heightRoughness 纹理，并计算自己的高度坡度权重与 Surface Style；
+地形没有 `MaterialComponent`，但会采样启动时创建的 Set2 八层 albedo/normal/heightRoughness 纹理（决策 240），并计算自己的高度坡度权重与 Surface Style；
 因此它不会落入没有材质槽位时的棋盘格路径，也不会触发对应的单次警告。
 ## 材质 factor 怎么进 GPU（E3）
 

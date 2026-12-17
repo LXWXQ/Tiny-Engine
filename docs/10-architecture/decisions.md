@@ -5,7 +5,7 @@ type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
 size: ~2710 行
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 关键设计决策
@@ -2764,3 +2764,39 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - `snowLineFrac` 让雪线落在高度范围 60~90% 以上，矮地形（<30 m）几乎不出雪（设计如此）。
 - 水面仍是单个水平面 + 顶点径向拉伸到远裁剪面，没有分块海面/深度；远景色偏之外没有额外纹理层。
 - 金标阈值沿用决策 237，本次重录 8 条未改任何阈值。
+
+## 决策 239：仅由 CVar 驱动的效果补成 scene 组件 + 天空球可重建（2026-12-17）
+
+**背景**：用户 m16365：「帮我补上创建天空球的组件还有我们之前实现的很多效果能补组件也经量补上吧。」天空球是 `Scene` 构造时自动创建的系统实体（`Models/sphere.obj` + `RenderTagComponent.isSkybox = true` + scale 0.1），被删掉后 Render 面板只有「当前场景没有天空盒对象」，没有入口重建；同时 godrays / ssgi / gtao / contact / npr / grade / lens / dof / distort / atmosphere / sky 这些效果只有 CVar + `EngineSettings` 字段，没有 `scene.*` 组件，Render 目录与 Inspector 里挂不上、也序列化不了。
+
+**做法**：
+- 场景组件 13 → 24：`src\Scene\SceneComponents.h` 新增 `SceneSsgiComponent` / `SceneGtaoComponent` / `SceneContactComponent` / `SceneNprComponent` / `SceneGradeComponent` / `SceneLensComponent` / `SceneDofComponent` / `SceneDistortComponent` / `SceneAtmosphereComponent` / `SceneSkyComponent`，并把原先已有结构体但没进注册表的 `SceneGodRaysComponent` 一起注册（补 `falloff` / `cloudAttenuation` 属性，默认值对齐 `r.godray.*`）；`src\Core\FrameInfo.h` 的 `EngineSettings` 同步加 11 组字段；`resetSceneComponentsFromSettings` / `syncSceneSettings` / `clearSceneComponents` 三处补齐；顺手修掉 `scene.weather` 同步块嵌在 `scene.vegetation` if 里的 bug。
+- CVar 让位：`src\Core\CVar.h/.cpp` 的 `Entry` 新增 `bool explicitlySet`（`set()` 分支成功时置 true，`resetAll()` 清 false），新增 `isExplicitlySet` 与 `getBoolOr / getIntOr / getFloatOr(name, fallback)`（未显式设过 → 返回 fallback）。`GodRayPass` / `SsgiPass` / `SSAOPass`（contact / gtao）/ `LightingPass`（atmosphere / npr / ssgi strength）/ `PresentPass`（grade / lens / dof / distort；`updateLensParams(uint32_t frame, const EngineSettings& settings)` 加 settings 参数）/ `ApplicationRender.cpp`（sky ubo）/ `GeometrySystem.cpp`（`r.sky.sphere` 选管线 + `!settings.skyEnabled` 跳过天空球）全部改用 `get*Or(name, settings 字段)`：命令行 `--set`、`--no-xxx`、控制台、效果面板显式设过的 CVar 优先，否则跟组件。新组件默认值逐项对齐 CVar 默认值，缺省画面不变。
+- `src\Render\EffectRegistry.cpp` 的 `componentType` 补齐：godrays→scene.godrays、npr→scene.npr、ssgi→scene.ssgi、grade→scene.grade、contact→scene.contact、vignette/lenschroma/lensdirt→scene.lens、atmosphere→scene.atmosphere。
+- 天空球：`Scene::createSkyboxEntity()`（`src\Scene\Scene.cpp`，与构造器里那段一致）+ `CreateSkyboxCommand`（`src\Editor\Commands.h/.cpp`，redo 复用 Mesh / RenderTag / Bounds 快照，不重复加载模型）+ Render 面板 `system.skybox` 目录与向导的「创建天空球」按钮（`src\Editor\panels\RenderSettingsPanel.cpp` 的 `createSkyboxWithCommand`：执行命令、选中新实体、`markDirty`、`notifySuccess`）。
+- 自检计数：`src\Scene\SceneSelfTest.cpp` 组件数 39 → 50、场景组件 13 → 24；`src\Editor\EditorLayerSelfTest.cpp` 场景组件 12 → 24。
+
+**验证**：`[build] Release ok`；`TinyEngine.exe --selftest` exit 0（`[Scene] ECS component selfTest PASS | components=50 | systems=9`、`[Validation] errors=0 warnings=0`）；金标抽查 13 条（p5-helmet-still / p9-showcase / p9-grade / p9-preset-noon / p9-underwater-snell-on / p9-effect-{godrays,npr,ssgi,vignette,atmosphere}-on|off）全部 PASS，`mean_diff` 均在阈值内（p9-showcase 的 4.5% 像素差经两次连拍确认是 showcase 自身逐帧噪声，与本次改动无关）。
+
+**边界与遗留**：新组件没有加 `config/engine.json` 字段；`r.cloud.enabled`（CloudPass 渲染期覆盖开关）与 `r.motion.enabled`（依赖帧内矩阵）仍走原通道，不参与组件优先级；`scene.weather` 嵌套 bug 的修复只影响「Vegetation 关、Weather 开」这一种组合；`scene.dof` / `scene.distort` 还没有对应的 `EffectRegistry` 注册项。
+
+## 决策 240：地形材质扩到八层 —— 草区按湿度/坡度/海拔切出泥土/森林/砾石/枯草（2026-12-17）
+
+**背景**：用户（m17462，原文）：「地面材质目前只有绿地和水面附近的沙地，以及山顶的雪地，太单调了，不够好，我后续开发的场景是C:\Users\Admin\Desktop\Vs code Demo\Resources\Scenes\test.scene.json，我后续会用编辑器工具在里面放置很多东西。现在你先帮我丰富地形纹理的地形特征，要求模仿现有游戏的地形，材质还是在网上找或者自己合成也行。」决策 236 的四层（沙/草/岩/雪）只有「表层铺什么」，草地上从低到高、从湿到干全是同一张 Grass004，缺乏真实游戏里草甸/林地/枯草/砾石/裸土的斑块分区。
+
+**做法**：
+- 图层 4 → 8（顺序固定 = binding 顺序）：`sand / grass / rock / snow / dirt / forest / gravel / drygrass`。`src/Terrain/TerrainTextureGenerator.h` 的 `kLayerCount = 8`；`src/Render/TerrainMaterial.h/.cpp` 的 `kLayerCount` 跟随、`kLayerNames` 8 项；`DescriptorManager::kTerrainLayerCount = 8`，`shaders/mrt.frag` 声明 24 个 sampler（0~7 albedo、8~15 normal、16~23 heightRoughness）；Set2 布局 16 → 24 binding，池 `COMBINED_IMAGE_SAMPLER` 从 `maxMaterials*4 + 144` 加到 `+ 192`，三条 static_assert 钉死步长 +7/+15/+23。
+- 素材（全部 ambientCG CC0）：新四层 `dirt = Ground048`、`forest = Ground020`、`gravel = Gravel041`、`drygrass = Grass004 albedo 重染枯黄`（height/normal/roughness 复用 Grass004，`tools/PrepareTerrainTextures.py` 的 `ASSETS`/`SYNTHETIC`/`LAYERS`/`ROUGH_TARGET` 同步扩到 8 项）；32 张 PNG 共 35.55 MB，缺任一则整套回退 8 层 256² 程序化纹理。
+- 混合（`shaders/mrt.frag` 地形分支）：沙/草/岩/雪之后新增第二组权重，只从草区 `grassArea` 里切，不参与沙/岩/雪判定。基准噪声 `climateMoist = terrainFbm(worldXZ * 0.0011 + ...)`（~900 m 湿度带）、`climateMid`（0.0047）、`climateFine`（0.0170），`wetness = climateMoist + (climateMid - 0.5) * 0.30`，`gentle = 1 - smoothstep(0.12, 0.34, slopeRaw)`：
+  - `forestShare = smoothstep(0.46, 0.70, wetness) * gentle`
+  - `dryShare = smoothstep(0.30, 0.58, 1 - wetness) * (1 - smoothstep(0.30, 0.62, hRaw))`
+  - `gravelShare = smoothstep(0.60, 0.84, climateFine + (climateMid - 0.5) * 0.35) * (1 - 0.5 * gentle) * (1 - smoothstep(0.55, 0.80, hRaw))`
+  - `dirtShare = smoothstep(0.52, 0.78, climateFine * 0.55 + (1 - climateMoist) * 0.45 + slopeRaw * 0.35) * (1 - smoothstep(0.32, 0.60, hRaw))`
+  两组一起归一化；每层独立高度混合系数（B 组 `vec4(0.62,0.50,0.70,0.60)`~`vec4(1.38,1.50,1.30,1.40)`）、各自 UV 世界米制频率（dirt /2.6、forest /3.1、gravel /1.15、dry /2.0，带相位偏移）、双尺度 albedo + 远景第三尺度、normal 进同一混合；Surface Style 新增 `styleBias2`（Arid 抬泥土/枯草、Alpine 抬砾石、Lush 抬森林）。
+- 性能：最坏 45 处 `texture()`（旧 25 处），新四层每个采样由 `layerWeight > 0.002` 的 if 守卫，只看到一两种层的像素不会多付。
+- 性能实测（showcase 1080p 中位，`EffectBudgetCheck.ps1 -Update` 2026-12-17 11:55）：Geometry 0.958 → 1.540 ms（预算 3.00 ms 的 51%），其余 Pass 无变化；`-Update` 已刷新 `docs/50-validation/effect-budgets.json/.md` 基线以吸收这次有意的质量提升。诊断实验把 `styleBias2` 临时置 0 后仍为 1.546 ms → 新四层采样在 showcase 视角基本被守卫跳过，+0.58 ms 主要来自三次 `terrainFbm` 权重噪声与分支/寄存器压力。
+- 文档：`docs/30-systems/terrain-materials.md`（§1~§6 全改）、`docs/10-architecture/descriptors.md` §3、`Resources/Texture/Terrain/README.txt`、`docs/30-systems/terrain.md`、`docs/00-meta/doc-map.md`、`docs/00-meta/reading-paths.md`、`docs/20-pipeline/shaders.md`、`docs/50-validation/test-matrix.md`、`docs/70-status/known-limits.md`、`docs/70-status/backlog.md`、`docs/90-editor/materials.md`、`docs/90-editor/serialization.md`、`docs/90-editor/panels.md`、`docs/60-debug-profiling/pitfalls.md`。
+
+**验证**：`[build] Release ok`；`TinyEngine.exe --selftest 20 --empty-scene --terrain-test` exit 0，`[TerrainMaterial] set 0 ready | external 32 PNG`、`[Terrain] material sets PASS | resident=4 max=4 external=2 fallback=2 serialized=1`、`[Validation] errors=0 warnings=0`；目检 `.tmp/t9_*.png`（降雾副本 `t9.scene.json`）可见绿草地/枯草斑/暗绿林带/裸土/砾石与湖/雪顶分层。金标结果见提交说明。
+
+**边界与遗留**：新四层仍是「按程序化气候噪声分区」，不是 UE 的 splat/图层权重贴图，也不能像 UE 那样用画笔逐层涂抹；没有纹理数组（8 层是 24 个独立 binding，再加层要再扩 Set2 并同步 3 个静态步长）；drygrass 是合成（改染）而非独立扫描；`test.scene.json` 的雾密度对目检过重（默认 0.003/m，>1 km 全白），未改场景文件。

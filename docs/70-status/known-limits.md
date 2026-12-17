@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 判断某个需求现在能不能做
 size: ~171 行
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 已知边界
@@ -132,17 +132,19 @@ updated: 2026-12-16
   chunk GPU mesh 改为 4 槽异步 submit/poll，CPU picking mirror 也在 worker 线程
   生成；默认 257² 异步重建主线程 poll 约 1ms，但同步场景加载仍阻塞。
 - 场景文件加载（`SceneSerializer` / glTF）仍同步；地形实体创建与重建已异步（`Scene::createTerrainEntityAsync`，主线程约 0.28ms）。重复 Generate 会触发 Scene 级协作取消，取消粒度是顶点行，不是硬中断。
-- 地形材质最多 4 个 Set2 材质集，每个 set 固定 12 张纹理（height/roughness
-  已打包）。set 0 启动时加载根目录，set 1~3 按需从 `setN/` 加载；16 张 PNG
+- 地形材质最多 4 个 Set2 材质集，每个 set 固定 24 张纹理（8 层，height/roughness
+  已打包）。set 0 启动时加载根目录，set 1~3 按需从 `setN/` 加载；32 张 PNG
   不齐就整套回退程序化纹理。仓库只自带 set 0 那套（ambientCG CC0 1K/512 扫描，
-  `Resources/Texture/Terrain/`，15.86 MB，`tools/PrepareTerrainTextures.py` 打包），
+  `Resources/Texture/Terrain/`，35.55 MB，`tools/PrepareTerrainTextures.py` 打包），
   `set1~3/` 不附带；程序化回退仍是 256²，比扫描糙很多。
 - `TerrainConfig::materialSetIndex` 随场景 JSON 保存；渲染按相邻地形实体的
   material set 变化重绑 Set2，但未按材质集排序/合批，交替材质会增加
   descriptor switch。
-- 地形片元当前 22 次纹理采样/像素（4 packed height/roughness + 12 albedo
-  （沙/草各 3 = 双尺度 + 远景第三尺度、雪 2、岩 4 = 平面双尺度 + 两个侧面投影）
-  + 6 normal（岩 3））；后续可把四层 albedo 收进 texture array 或降低第三尺度采样。
+- 地形片元最坏 45 次纹理采样/像素（8 packed height/roughness + 16 albedo
+  （沙/草/枯草/森林/砾石/泥土各 3 = 双尺度 + 远景第三尺度、雪 2、岩 4 = 平面双尺度 + 两个侧面投影）
+  + 11 normal（岩 3 + 砾石叠入），决策 240）；第二组（泥土/森林/砾石/枯草）每个采样
+  由 `layerWeight > 0.002` 的 if 守卫，只有草区才触发。后续可把八层收进 texture array
+  或降低第三尺度采样。
 - 地形分层阈值是**世界米**且写死在 style 表里（Natural/Arid/Alpine/Lush 的沙顶
   1.1/2.4/0.8/1.0 m、雪线 18/40/12/26 m），只对 `tHeightRange` 做两条兜底
   （雪线 ≥ range × `snowLineFrac`（Natural 0.72 / Arid 0.90 / Alpine 0.60 / Lush 0.80，决策 238）、

@@ -5,7 +5,7 @@ type: architecture
 scope: src/Core/DescriptorManager.*, src/Render/TerrainMaterial.*, src/Terrain/TerrainTextureGenerator.*, src/Render/GeometrySystem.cpp, shaders/mrt.frag, shaders/water.frag
 read-when: 修改材质/地形纹理系统、描述符布局、材质槽位分配或回收；或判断要不要上 push descriptor / descriptor buffer
 size: ~228 行
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 # 描述符布局与 bindless 材质
@@ -62,22 +62,23 @@ updated: 2026-12-15
 实测：`desc binds` 104 -> **1**；FPS 452 -> 498（+10%）。
 **draw call 数不变（104）** —— bindless 省的是绑定与状态切换，不是 draw call。
 
-## 3. Set 2 —— 地形四层纹理（16 个固定 binding）
+## 3. Set 2 —— 地形八层纹理（24 个固定 binding）
 
-阶段 6 后续新增。地形每帧一次 draw 需要同时访问四组 albedo/normal，
+阶段 6 后续新增，决策 240 从四层扩到八层。地形每帧一次 draw 需要同时访问八组 albedo/normal，
 但现有 `Texture` 是单张 2D 纹理，没有 texture array 接口；因此没有把它们
 硬塞进 bindless 材质槽，而是新增一个专用的固定布局：
 
 | binding | 类型 | 内容 |
 |---|---|---|
-| 0~3 | `COMBINED_IMAGE_SAMPLER` | 沙地 / 草地 / 岩石 / 雪 albedo |
-| 4~7 | `COMBINED_IMAGE_SAMPLER` | 沙地 / 草地 / 岩石 / 雪 normal |
-| 8~11 | `COMBINED_IMAGE_SAMPLER` | 沙地 / 草地 / 岩石 / 雪 packed height(R)+roughness(G) |
+| 0~7 | `COMBINED_IMAGE_SAMPLER` | 沙地 / 草地 / 岩石 / 雪 / 泥土 / 森林 / 砾石 / 枯草 albedo |
+| 8~15 | `COMBINED_IMAGE_SAMPLER` | 同顺序 normal |
+| 16~23 | `COMBINED_IMAGE_SAMPLER` | 同顺序 packed height(R)+roughness(G) |
 
-- `TerrainTextureGenerator` 生成 16 张 256² CPU 源纹素；`TerrainMaterial`
-  把每层 height/roughness 打包成一张 RGBA，GPU 只上传 12 张纹理；
-- `DescriptorManager::createTerrainLayout()` 声明 16 个 binding（0~11 被 `mrt.frag`
-  使用，12~15 预留），12 个 fragment sampler 全部带
+- `TerrainTextureGenerator` 生成 32 张 256² CPU 源纹素（8 层 × albedo/normal/height/roughness）；
+  `TerrainMaterial` 把每层 height/roughness 打包成一张 RGBA，GPU 只上传 24 张纹理
+  （`DescriptorManager::kTerrainLayerCount = 8`，`TerrainMaterial::kLayerCount` 跟着它）；
+- `DescriptorManager::createTerrainLayout()` 声明 24 个 binding（0~23 全部被 `mrt.frag`
+  使用；三组步长 8 由 `DescriptorManager.cpp` 的 static_assert 钉死），24 个 fragment sampler 全部带
   `UPDATE_AFTER_BIND | PARTIALLY_BOUND`，布局带 `UPDATE_AFTER_BIND_POOL`（描述符池
   同样开了该标志）——缺一项，运行期重写就会违反
   `VUID-vkUpdateDescriptorSets-None-03047`；
@@ -87,10 +88,10 @@ updated: 2026-12-15
 - `GeometrySystem` 的 pipeline layout 现在包含 `{Set0, Set1, Set2}`，
   每帧一次 `vkCmdBindDescriptorSets(..., 3, sets, ...)`，`desc binds` 仍是 1；
 - 地形实体仍然没有 `MaterialComponent`，不消耗 bindless 槽位；
-- Surface Style 只改 shader 权重/色调，不重建 12 张 GPU 纹理。
+- Surface Style 只改 shader 权重/色调，不重建 24 张 GPU 纹理。
 
 与 Set 1 分离的收益是：不会破坏材质数组的变长描述符规则，也不会让地形
-纹理更新和 bindless 槽位回收互相干扰。代价是 shader 必须固定知道有 4 层。
+纹理更新和 bindless 槽位回收互相干扰。代价是 shader 必须固定知道有 8 层。
 
 ## 4. 变长数组的规矩
 
@@ -167,10 +168,10 @@ releaseMaterialSet(slot)
 | `PresentPass` | 自己建 | Bloom 开：`hdrScene` + `bloomResult`；关：只有 `hdrScene` | 1（两套布局） |
 
 池容量按这个账算：`maxSets = maxMaterials + 72`，
-`COMBINED_IMAGE_SAMPLER = maxMaterials*4 + 144`。地形占用其中 1 个 set 和
-12 个固定 sampler；余量留给 SSAO/Bloom/诊断等局部 set。
+`COMBINED_IMAGE_SAMPLER = maxMaterials*4 + 192`。地形占用其中 1 个 set 和
+24 个固定 sampler；余量留给 SSAO/Bloom/诊断等局部 set。
 
-> 这两个魔法数（+72 / +144）**与 Bloom 级数、地形 set 耦合**：新增固定
+> 这两个魔法数（+72 / +192）**与 Bloom 级数、地形 set 耦合**：新增固定
 > descriptor set 或把 `BloomPass::kLevelCount` 调大很多时要回来同步加余量。
 
 ## 9. 检查清单

@@ -308,7 +308,9 @@ bool Scene::selfTest()
         // C4b 之后是 32 个组件（新增 audio.source / audio.listener）与 9 个系统（新增 audio.sources）。
         // M1-A1 新增 light.point，变成 35 个组件；A4 新增 effects.fxVolume，变成 36 个；A20 新增 scene.weather，变成 37 个；A7 新增 fx.decal，变成 38 个；
         // B18 新增 effects.reflectionProbe，变成 39 个（探头本身没有系统：它只被面板与光照读取）。
-        if (componentCount != 39 || systemCount != 9)
+        // 本轮补齐 11 个场景组件（scene.godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky）。
+        // 39 → 50 个组件；系统数仍为 9。
+        if (componentCount != 50 || systemCount != 9)
         {
             std::cerr << "[Scene] selfTest FAIL: built-in component/system registration mismatch\n";
             ok = false;
@@ -838,8 +840,8 @@ bool Scene::selfTest()
             if (scene.hasSceneComponent(descriptor.type))
                 ++mountedSceneComponents;
         }
-        // A20 新增 scene.weather，场景组件从 12 个变成 13 个。
-        if (sceneDescriptorCount != 13 || mountedSceneComponents != 13 ||
+        // A20 新增 scene.weather（13 个）；本轮补齐 godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky 共 24 个。
+        if (sceneDescriptorCount != 24 || mountedSceneComponents != 24 ||
             settingsEntity == entt::null || !testRegistry.valid(settingsEntity) ||
             testRegistry.any_of<TransformComponent>(settingsEntity) ||
             testRegistry.any_of<HierarchyComponent>(settingsEntity) ||
@@ -984,7 +986,7 @@ bool Scene::selfTest()
             capturedExposure = exposure &&
                                std::abs(exposure->value.asFloat() - 1.75f) < 1e-4f;
         }
-        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 13 ||
+        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 24 ||
             !capturedExposure)
         {
             std::cerr << "[Scene] selfTest FAIL: scene component capture mismatch | authored="
@@ -1006,7 +1008,7 @@ bool Scene::selfTest()
         // 从一份真实的 engine.json 默认值恢复（clear 已把当前 settings 改成全关）。
         scene.getSettings() = EngineSettings{};
         scene.resetSceneComponentsFromSettings();
-        if (scene.captureSceneComponents().size() != 13 ||
+        if (scene.captureSceneComponents().size() != 24 ||
             !scene.getSettings().shadowEnabled || !scene.getSettings().bloomEnabled ||
             !scene.getSettings().fogEnabled)
         {

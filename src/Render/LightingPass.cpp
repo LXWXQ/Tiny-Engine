@@ -410,9 +410,11 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     if (atmosphereMapped != nullptr)
     {
         auto* header = static_cast<float*>(atmosphereMapped);
-        header[0] = tiny::cvar::Registry::instance().getFloat("r.atmosphere.enabled") > 0.5f ? 1.0f : 0.0f;
-        header[1] = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.atmosphere.multiscatter"));
-        header[2] = static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.atmosphere.sunScale"));
+        // x
+        const EngineSettings& lightingSettings = frameInfo.settings;
+        header[0] = tiny::cvar::Registry::instance().getFloatOr("r.atmosphere.enabled", lightingSettings.atmosphereEnabled ? 1.0 : 0.0) > 0.5f ? 1.0f : 0.0f;
+        header[1] = static_cast<float>(tiny::cvar::Registry::instance().getFloatOr("r.atmosphere.multiscatter", lightingSettings.atmosphereMultiscatter));
+        header[2] = static_cast<float>(tiny::cvar::Registry::instance().getFloatOr("r.atmosphere.sunScale", lightingSettings.atmosphereSunScale));
         // 决策 232：w = cos(太阳角半径)。lighting.frag 的日盘（UE GetLightDiskLuminance）拿它做
         // 「这个像素落在盘里吗」的判据。太阳没开时写 1.0：cos 域里 viewDotLight 永远 <= 1，
         // 日盘自然一个像素都不出，不用再加第二条开关分支。大气关（header[0] = 0）时**仍写**
@@ -601,16 +603,18 @@ void LightingPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
                                        frameInfo.settings.weatherIntensity);
         }
         // A23：NPR 模式/色阶/描边。默认全 0 = 纯 PBR，着色器里那两条分支都不进。
+        // A23 / 场景组件 scene.npr：显式 --set 过的 CVar 优先，否则跟组件。
         skyPush.nprParams = glm::vec4(
-            static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.npr.mode")),
-            static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.npr.bands")),
-            static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.npr.outline")),
+            static_cast<float>(tiny::cvar::Registry::instance().getFloatOr("r.npr.mode", frameInfo.settings.nprMode)),
+            static_cast<float>(tiny::cvar::Registry::instance().getFloatOr("r.npr.bands", frameInfo.settings.nprBands)),
+            static_cast<float>(tiny::cvar::Registry::instance().getFloatOr("r.npr.outline", frameInfo.settings.nprOutline)),
             vulkanSwapchain.getSwapChainExtent().width > 0
                 ? 1.0f / static_cast<float>(vulkanSwapchain.getSwapChainExtent().width)
                 : 0.0f);
-        // A21：SSGI 强度走 CVar，接不进来（没有 SSGI 图）时推 0，等价于关闭。
+        // A21 / 场景组件 scene.ssgi：显式 --set 过的 CVar 优先；组件关掉时强度按 0 推。
         skyPush.ssgiParams.x = ssgiOn
-            ? static_cast<float>(tiny::cvar::Registry::instance().getFloat("r.ssgi.strength"))
+            ? static_cast<float>(tiny::cvar::Registry::instance().getFloatOr(
+                  "r.ssgi.strength", frameInfo.settings.ssgiEnabled ? frameInfo.settings.ssgiStrength : 0.0))
             : 0.0f;
         vkCmdPushConstants(cmd, lightingSystem->getPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(skyPush), &skyPush);

@@ -372,24 +372,36 @@ void Scene::init(Device& deviceArg, VkCommandPool commandPoolArg, DescriptorMana
     }
 
     // Skybox: small sphere; the vertex shader performs depth/w translation.
-    {
-        const entt::entity skybox = createTransformEntity(registry);
-        auto skyboxModel = Model::createModelFromFile(device, commandPool,
-            basePath + "Models/sphere.obj");
-        registry.emplace<MeshComponent>(skybox, MeshComponent{ skyboxModel });
-        registry.emplace<NameComponent>(skybox, NameComponent{ "Skybox" });
-        RenderTagComponent tag;
-        tag.isSkybox = true;
-        registry.emplace<RenderTagComponent>(skybox, tag);
-        registry.get<TransformComponent>(skybox).setScale({ 0.1f, 0.1f, 0.1f });
-        setModelBounds(registry, skybox, skyboxModel, &dirtySpatialEntities);
-        attachDirtyTracking(skybox);
-    }
+    createSkyboxEntity();
 
     markAllTransformsDirty();
     markAllSpatialDirty();
     updateWorldTransforms();
     refreshSpatialIndex();
+}
+
+entt::entity Scene::createSkyboxEntity()
+{
+    const std::string basePath = TINY_RESOURCE_DIR;
+
+    // Skybox: small sphere; the vertex shader performs depth/w translation.
+    const entt::entity skybox = createTransformEntity(registry);
+    auto skyboxModel = Model::createModelFromFile(*device, commandPool,
+        basePath + "Models/sphere.obj");
+    registry.emplace<MeshComponent>(skybox, MeshComponent{ skyboxModel });
+    registry.emplace<NameComponent>(skybox, NameComponent{ "Skybox" });
+    RenderTagComponent tag;
+    tag.isSkybox = true;
+    registry.emplace<RenderTagComponent>(skybox, tag);
+    registry.get<TransformComponent>(skybox).setScale({ 0.1f, 0.1f, 0.1f });
+    setModelBounds(registry, skybox, skyboxModel, &dirtySpatialEntities);
+    attachDirtyTracking(skybox);
+
+    markAllTransformsDirty();
+    markAllSpatialDirty();
+    updateWorldTransforms();
+    refreshSpatialIndex();
+    return skybox;
 }
 
 entt::entity Scene::createEntity()

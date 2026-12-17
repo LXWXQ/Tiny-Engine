@@ -1644,6 +1644,9 @@ void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
         // 都不写深度，谁后画谁覆盖，留着只会把几何天空盖掉。
         if (isSkybox && hasSkyCamera)
             continue;
+        // 场景组件 scene.sky 关掉时天空球整个不画。
+        if (isSkybox && !frameInfo.settings.skyEnabled)
+            continue;
         // 反射里不重建编辑器网格辅助线；它没有材质，只会多出一层线。
         if (reflection && isGrid)
             continue;
@@ -1927,7 +1930,7 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         auto* pipe = &geometryPipeline;
         // 决策 235：r.sky.sphere 打开时，skybox 实体改画独立天空球管线。
         if (isSkybox)
-            pipe = tiny::cvar::Registry::instance().getFloat("r.sky.sphere") > 0.5f
+            pipe = tiny::cvar::Registry::instance().getFloatOr("r.sky.sphere", frameInfo.settings.skySphere ? 1.0 : 0.0) > 0.5f
                 ? &skySpherePipeline : &skyboxPipeline;
         else if (isGrid) pipe = &gridPipeline;
         else if (isSkyGeometry) pipe = &skyGeometryPipeline;

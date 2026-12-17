@@ -5,7 +5,7 @@ type: system
 scope: 场景描述模型、文件格式、以及"什么该存什么不该存"
 read-when: 改 *.scene.json 格式、加组件要存盘、或加载后场景不对
 size: ~240 行
-updated: 2026-11-13
+updated: 2026-12-17
 ---
 
 # 场景序列化
@@ -31,7 +31,7 @@ scene::SceneDescription  <-- SceneSerializer -->  JSON 文本
 | 网格**文件路径** | `VkBuffer` / `VmaAllocation` | GPU 句柄不能序列化 |
 | 材质名字 + PBR 参数 + 贴图路径 | 材质**槽位下标** | 槽位是 `DescriptorManager` 运行期分发的 |
 | 渲染标签（skybox/grid/terrain） | `SpatialIndex` / `indexedBounds` | 可增量刷新的派生数据，不存盘 |
-| 地形参数对象 | 地形顶点/索引/GPU 句柄/纹理 | 加载时按相同 seed/算法重新生成；16 张地形纹理由启动代码确定性生成 |
+| 地形参数对象 | 地形顶点/索引/GPU 句柄/纹理 | 加载时按相同 seed/算法重新生成；32 张地形纹理（8 层）由启动代码确定性生成（缺图时） |
 | 元数据注册的实体组件（v3 `components`；`native.*` 不写入） | 未注册的运行期组件 | 只有注册过的类型能稳定读写；运行期临时组件没有稳定的磁盘语义 |
 | 场景级组件（v4 顶层 `sceneComponents`，`scope=Scene`） | GPU scene / merged buffer / Hi-Z 等编辑器调试开关 | 功能存在性和参数属于场景；调试开关属于引擎/编辑器配置 |
 
@@ -91,7 +91,7 @@ scene::SceneDescription  <-- SceneSerializer -->  JSON 文本
 | 1 | 实体、变换、父子、网格、材质 | — |
 | 2 | 新增可选 `voxelWorlds`（seed + 差分） | 旧文件缺省为空 |
 | 3 | 每个实体新增可选 `components`（元数据注册实体组件；`native.*` 不写入） | 旧文件缺省为空；未知组件/属性跳过 |
-| 4 | 顶层新增 `sceneComponents`（当前 12 个 `scene.*` 场景功能组件，`scope=Scene`） | 旧文件缺字段时按当前 `EngineSettings` 重建；空数组表示全部移除/关闭 |
+| 4 | 顶层新增 `sceneComponents`（当前 24 个 `scene.*` 场景功能组件，`scope=Scene`，决策 239 扩到 24 个） | 旧文件缺字段时按当前 `EngineSettings` 重建；空数组表示全部移除/关闭 |
 
 `terrain` / `terrainWorld` / `character` / `components` / `sceneComponents` 都是**可选字段**，所以旧场景
 不需要迁移；读取端不按版本号拒绝，只有写入端跟 `kCurrentVersion`（当前 4）升版本。
@@ -210,9 +210,9 @@ TerrainConfig 默认值补齐）。`sampleOriginX/Z` 是连续噪声域的中心
 与 `equivalentTo()`；同时比较顶层 `sceneComponents` 的数量与内容。删除撤销、复制实体也会带走
 实体 record，见 [commands](commands.md)。
 
-### 场景级组件与 `sceneComponents`（v4，F5-06；F6-05~F6-07 扩到 12 个）
+### 场景级组件与 `sceneComponents`（v4，F5-06；F6-05~F6-07 扩到 12 个，决策 239 扩到 24 个）
 
-12 个渲染功能组件（environment/shadows/bloom/ssao/ssr/motionBlur/taa/water/fog/clouds/sun/vegetation）挂在
+24 个渲染功能组件（environment/shadows/bloom/ssao/ssr/motionBlur/taa/water/fog/clouds/sun/godrays/vegetation/weather/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky，决策 239）挂在
 `Scene` 的隐藏设置实体上，存盘写在**顶层**：
 
 ```json
@@ -226,7 +226,7 @@ TerrainConfig 默认值补齐）。`sampleOriginX/Z` 是连续噪声域的中心
 
 - 容器复用 `ComponentRecord` 格式，`type` / `properties` 规则与实体组件相同。
 - `SceneDescription::sceneComponentsAuthored` 区分“旧文件没有字段”和“v4 空数组”：前者按当前
-  `EngineSettings` 调 `resetSceneComponentsFromSettings()` 重建 12 个组件；后者保留空容器，
+  `EngineSettings` 调 `resetSceneComponentsFromSettings()` 重建 24 个组件；后者保留空容器，
   等于用户把功能全部移除。
 - `captureDescription()` 总是把 `sceneComponentsAuthored` 置 true；`toJson` 总是写数组（可为空）。
 - 加载时逐条校验 `scope=Scene`，`scene.*` 写进实体 `components` 会被警告并跳过；

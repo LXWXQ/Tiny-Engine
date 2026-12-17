@@ -16,12 +16,14 @@
 
 namespace
 {
-constexpr std::array<const char*, 4> kLayerNames = { "sand", "grass", "rock", "snow" };
+constexpr std::array<const char*, 8> kLayerNames = {
+    "sand", "grass", "rock", "snow", "dirt", "forest", "gravel", "drygrass"
+};
 constexpr std::array<const char*, 4> kMapNames = { "albedo", "normal", "height", "roughness" };
 
-std::array<std::array<std::string, 4>, 4> makeExternalPaths(const std::string& textureDir)
+std::array<std::array<std::string, 8>, 4> makeExternalPaths(const std::string& textureDir)
 {
-    std::array<std::array<std::string, 4>, 4> paths{};
+    std::array<std::array<std::string, 8>, 4> paths{};
     for (uint32_t mapIndex = 0; mapIndex < kMapNames.size(); ++mapIndex)
     {
         for (uint32_t layer = 0; layer < kLayerNames.size(); ++layer)
@@ -35,7 +37,7 @@ std::array<std::array<std::string, 4>, 4> makeExternalPaths(const std::string& t
     return paths;
 }
 
-bool hasCompleteExternalSet(const std::array<std::array<std::string, 4>, 4>& paths)
+bool hasCompleteExternalSet(const std::array<std::array<std::string, 8>, 4>& paths)
 {
     std::error_code error;
     for (const auto& mapPaths : paths)
@@ -50,7 +52,7 @@ bool hasCompleteExternalSet(const std::array<std::array<std::string, 4>, 4>& pat
 }
 
 template <typename TextureArray>
-void fillImageInfos(std::array<VkDescriptorImageInfo, 4>& infos, const TextureArray& textures)
+void fillImageInfos(std::array<VkDescriptorImageInfo, 8>& infos, const TextureArray& textures)
 {
     for (uint32_t layer = 0; layer < textures.size(); ++layer)
     {
@@ -127,6 +129,8 @@ PackedImage loadExternalHeightRoughness(const std::string& heightPath,
 
 static_assert(TerrainMaterial::kMaxMaterialSets == DescriptorManager::kTerrainSetCount,
               "TerrainMaterial and DescriptorManager set counts must match");
+static_assert(TerrainMaterial::kLayerCount == DescriptorManager::kTerrainLayerCount,
+              "TerrainMaterial and DescriptorManager layer counts must match");
 
 TerrainMaterial::TerrainMaterial(Device& deviceArg, VkCommandPool commandPoolArg,
                                  DescriptorManager& descriptorManagerArg,
@@ -191,7 +195,7 @@ bool TerrainMaterial::uploadMaterialSet(uint32_t index, const std::string& direc
     {
         try
         {
-            for (uint32_t layer = 0; layer < 4; ++layer)
+            for (uint32_t layer = 0; layer < kLayerCount; ++layer)
             {
                 set.albedoTextures[layer] = std::make_shared<Texture>(
                     *device, externalPaths[0][layer], VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, true);
@@ -227,7 +231,7 @@ bool TerrainMaterial::uploadMaterialSet(uint32_t index, const std::string& direc
             return false;
         }
 
-        for (uint32_t layer = 0; layer < 4; ++layer)
+        for (uint32_t layer = 0; layer < kLayerCount; ++layer)
         {
             const std::string prefix = "procedural://terrain/set" + std::to_string(index) +
                                        "/layer" + std::to_string(layer);
@@ -252,9 +256,9 @@ bool TerrainMaterial::uploadMaterialSet(uint32_t index, const std::string& direc
         set.external = false;
     }
 
-    std::array<VkDescriptorImageInfo, 4> albedoInfos{};
-    std::array<VkDescriptorImageInfo, 4> normalInfos{};
-    std::array<VkDescriptorImageInfo, 4> packedInfos{};
+    std::array<VkDescriptorImageInfo, kLayerCount> albedoInfos{};
+    std::array<VkDescriptorImageInfo, kLayerCount> normalInfos{};
+    std::array<VkDescriptorImageInfo, kLayerCount> packedInfos{};
     fillImageInfos(albedoInfos, set.albedoTextures);
     fillImageInfos(normalInfos, set.normalTextures);
     fillImageInfos(packedInfos, set.heightRoughnessTextures);
@@ -269,7 +273,7 @@ bool TerrainMaterial::uploadMaterialSet(uint32_t index, const std::string& direc
         ++stats.proceduralSets;
 
     std::cout << "[TerrainMaterial] set " << index << " ready | "
-              << (materialSets[index].external ? "external 16 PNG" : "procedural fallback")
+              << (materialSets[index].external ? "external 32 PNG" : "procedural fallback")
               << " | " << materialSets[index].directory << std::endl;
     return true;
 }

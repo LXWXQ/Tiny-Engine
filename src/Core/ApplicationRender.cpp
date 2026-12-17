@@ -949,18 +949,20 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 		// 决策 235：天空球参数（sky_sphere.frag）。日盘半顶角沿用 scene.sun 的 angularRadius（度）；
 		// 太阳关掉时 cos 取 1 —— cos 域里 dot(dir, sunDir) 永远到不了 1，盘一个像素都不出。
 		{
+			// 场景组件 scene.sky 与 CVar：显式 --set 过的 CVar 优先，否则跟组件。
 			const auto& cvar = tiny::cvar::Registry::instance();
 			ubo.skyParams = glm::vec4(
-				static_cast<float>(cvar.getFloat("r.sky.intensity")),
-				glm::radians(static_cast<float>(cvar.getFloat("r.sky.rotation"))),
-				static_cast<float>(cvar.getFloat("r.sky.saturation")),
-				static_cast<float>(cvar.getFloat("r.sky.halo")));
+				static_cast<float>(cvar.getFloatOr("r.sky.intensity", settings.skyIntensity)),
+				glm::radians(static_cast<float>(cvar.getFloatOr("r.sky.rotation", settings.skyRotation))),
+				static_cast<float>(cvar.getFloatOr("r.sky.saturation", settings.skySaturation)),
+				static_cast<float>(cvar.getFloatOr("r.sky.halo", settings.skyHalo)));
 			const float halfApex = glm::radians(std::max(settings.sunAngularRadius, 0.02f));
+			// 决策 235：r.sky.sphere 现在也可由 scene.sky.sphere 驱动（见 GeometrySystem 选管线）。
 			ubo.skyDisk = glm::vec4(
 				settings.sunEnabled ? std::cos(halfApex) : 1.0f,
-				static_cast<float>(cvar.getFloat("r.sky.disk")),
-				static_cast<float>(cvar.getFloat("r.sky.haloExponent")),
-				static_cast<float>(cvar.getFloat("r.sky.horizon")));
+				static_cast<float>(cvar.getFloatOr("r.sky.disk", settings.skyDisk)),
+				static_cast<float>(cvar.getFloatOr("r.sky.haloExponent", settings.skyHaloExponent)),
+				static_cast<float>(cvar.getFloatOr("r.sky.horizon", settings.skyHorizon)));
 		}
 
 		memcpy(uboMapped[frameInFlight], &ubo, sizeof(ubo));

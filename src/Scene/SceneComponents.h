@@ -140,17 +140,19 @@ struct SceneSunComponent
 
 // A18：体积光 / 神光。屏幕空间径向采样（GodRayPass），只看 G-Buffer 深度，
 // 因此与场景复杂度无关；cloudAttenuation 目前只记录、未参与计算（见 tech-debt）。
+// 默认值与 r.godray.* 的注册默认值一致（r.render.noGodRays=false 时神光是开着的），
+// 所以旧场景（没有本组件）的画面不变。
 struct SceneGodRaysComponent
 {
-    // 默认关闭：开启后整帧会被加亮，改变既有场景的画面。
-    bool enabled = false;
-    float intensity = 0.55f;
-    float density = 0.90f;
-    float decay = 0.92f;
-    float weight = 0.06f;
-    float threshold = 1.20f;
+    bool enabled = true;
+    float intensity = 0.6f;
+    float density = 1.1f;
+    float decay = 0.94f;
+    float weight = 0.12f;
+    float threshold = 1.0f;
     float maxDistance = 400.0f;
     int samples = 24;
+    float falloff = 4.0f;
     float cloudAttenuation = 1.0f;
     glm::vec4 color{ 1.0f, 0.95f, 0.85f, 1.0f };
 };
@@ -190,7 +192,111 @@ struct SceneWeatherComponent
 };
 
 
-// 注册 13 个 Scene scope 组件。Scene 构造时调用一次。
+// ---- 以下 10 组对应「以前只能靠 r.* CVar 开关/调参」的屏幕空间与大气效果。
+// 默认值一律等于对应 CVar 的注册默认值：旧场景文件里没有这些条目时画面不变；
+// 只有显式 --set / --no-xxx 过的 CVar 才会压过组件（见 cvar::Registry::get*Or）。
+// 注意 enabled=false 只是「关掉这个效果」，与「组件缺失」在旧场景下等价。
+
+// SSGI：屏幕空间全局光照（SsgiPass 的间接光近似）。
+struct SceneSsgiComponent
+{
+    bool enabled = true;
+    float strength = 0.6f;
+    float radius = 0.6f;
+};
+
+// GTAO：屏幕空间遮蔽（SSAOPass 的高质量档位）。
+struct SceneGtaoComponent
+{
+    bool enabled = true;
+    int directions = 6;
+    int steps = 6;
+    float strength = 0.7f;
+};
+
+// 接触阴影（SSAOPass 的低开销遮蔽项）。
+struct SceneContactComponent
+{
+    bool enabled = false;
+    float radius = 0.5f;
+    float strength = 1.0f;
+};
+
+// NPR 卡通渲染（LightingPass 的色阶与描边）。
+struct SceneNprComponent
+{
+    bool enabled = false;
+    int mode = 0;      // 0 = 关，1 = 色阶，2 = 色阶+描边
+    int bands = 3;
+    float outline = 0.0f;
+};
+
+// 调色（PresentPass 的 tonemap / 饱和 / 对比 / gamma / 白平衡）。
+struct SceneGradeComponent
+{
+    bool enabled = true;
+    int tonemap = 0;   // 0 = 默认，1 = ACES 等（与 r.grade.tonemap 一致）
+    float saturation = 1.0f;
+    float contrast = 1.0f;
+    float gamma = 2.2f;
+    bool whiteBalance = false;
+    float temperature = 6500.0f;
+    float tint = 0.0f;
+};
+
+// 镜头（暗角 / 色散 / 脏迹）。
+struct SceneLensComponent
+{
+    bool enabled = true;
+    float vignette = 0.0f;
+    float chroma = 0.0f;
+    float dirt = 0.0f;
+};
+
+// 景深。
+struct SceneDofComponent
+{
+    bool enabled = false;
+    float focusDistance = 12.0f;
+    float aperture = 1.0f;
+    float maxCoc = 12.0f;
+};
+
+// 屏幕空间扭曲（热浪 / 水波）。
+struct SceneDistortComponent
+{
+    bool enabled = false;
+    float centerX = 0.5f;
+    float centerY = 0.5f;
+    float radius = 0.25f;
+    float falloff = 0.6f;
+    float strength = 0.0f;
+};
+
+// 大气散射（LightingPass 的天空/地平线散射）。
+struct SceneAtmosphereComponent
+{
+    bool enabled = false;
+    float multiscatter = 1.0f;
+    float sunScale = 1.0f;
+};
+
+// 天空球（几何选择与天空着色参数）。sphere=true 用程序化天空球管线，
+// false 用 Models/sphere.obj 的天空盒管线（对应 r.sky.sphere）。
+struct SceneSkyComponent
+{
+    bool enabled = true;
+    bool sphere = true;
+    float intensity = 1.0f;
+    float rotation = 0.0f;      // 度
+    float saturation = 1.0f;
+    float halo = 0.5f;
+    float haloExponent = 1.0f;
+    float disk = 8.0f;
+    float horizon = 1.0f;
+};
+
+// 注册 24 个 Scene scope 组件。Scene 构造时调用一次。
 void registerSceneComponents(ComponentRegistry& registry);
 
 // 把当前挂载的场景组件写回渲染器缓存的 EngineSettings。

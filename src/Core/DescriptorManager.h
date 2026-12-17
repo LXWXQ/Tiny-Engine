@@ -36,9 +36,11 @@ public:
 
 	VkDescriptorSetLayout getGlobalSetLayout() const { return globalSetLayout; }
 	VkDescriptorSetLayout getMaterialSetLayout() const { return materialSetLayout; }
-	// Terrain stage 6: fixed 12-sampler PBR texture set (set 2).
+	// Terrain stage 6: fixed 24-sampler PBR texture set (set 2): eight layers x
+// (albedo, normal, packed height/roughness), see TerrainMaterial.
 	// B-08: four bounded material sets; the renderer binds one per terrain batch.
 	static constexpr uint32_t kTerrainSetCount = 4;
+	static constexpr uint32_t kTerrainLayerCount = 8;
 	VkDescriptorSetLayout getTerrainSetLayout() const { return terrainSetLayout; }
 	VkDescriptorSet getTerrainSet(uint32_t index = 0) const
 	{
@@ -156,9 +158,9 @@ public:
 
 	void updateTerrainTextures(
 		uint32_t setIndex,
-		const std::array<VkDescriptorImageInfo, 4>& albedoInfos,
-		const std::array<VkDescriptorImageInfo, 4>& normalInfos,
-		const std::array<VkDescriptorImageInfo, 4>& heightRoughnessInfos);
+		const std::array<VkDescriptorImageInfo, kTerrainLayerCount>& albedoInfos,
+		const std::array<VkDescriptorImageInfo, kTerrainLayerCount>& normalInfos,
+		const std::array<VkDescriptorImageInfo, kTerrainLayerCount>& heightRoughnessInfos);
 
 	// 槽位是否真的被绑定过内容。数组尾部允许部分未绑定
 	//（descriptorBindingPartiallyBound），着色器那边靠 materialSet.alpha

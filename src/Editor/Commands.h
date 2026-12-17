@@ -399,6 +399,31 @@ private:
     entt::entity entity = entt::null;
 };
 
+// 编辑器「创建天空球」：调用 Scene::createSkyboxEntity 建出与场景启动时一致的
+// Skybox 系统实体（sphere.obj + RenderTag.isSkybox + scale 0.1）。
+// 第一次 apply 拍下 Mesh/RenderTag/Bounds 快照，redo 复用快照，不重复加载模型。
+class CreateSkyboxCommand : public Command
+{
+public:
+    CreateSkyboxCommand(entt::registry& registry, Scene& scene);
+
+    void apply() override;
+    void revert() override;
+    const char* name() const override { return "Create Skybox"; }
+    entt::entity currentEntity() const { return entity; }
+
+private:
+    entt::registry* registry;
+    Scene* scene;
+    entt::entity entity = entt::null;
+    std::string entityName = "Skybox";
+    glm::vec3 skyboxScale{ 0.1f, 0.1f, 0.1f };
+
+    std::optional<MeshComponent> meshSnapshot;
+    std::optional<RenderTagComponent> tagSnapshot;
+    std::optional<BoundsComponent> boundsSnapshot;
+};
+
 // Edits only TerrainComponent::config. Mesh regeneration is a separate,
 // explicit command so dragging a slider never uploads a new terrain mesh.
 class SetTerrainConfigCommand : public Command

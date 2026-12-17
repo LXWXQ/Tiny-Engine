@@ -3,52 +3,57 @@ id: systems/terrain-materials
 title: 地形材质与 Set2
 type: system
 scope: src/Render/TerrainMaterial.*, GeometrySystem::terrainShadingRange, DescriptorManager 的 terrain sets, shaders/mrt.frag 的 terrainMode, Resources/Texture/Terrain/
-read-when: 改地形 Set2 纹理布局、材质集加载/回退、四层 PBR 混合、Surface Style 或材质切换统计
-size: ~75 行
-updated: 2026-12-16
+read-when: 改地形 Set2 纹理布局、材质集加载/回退、八层 PBR 混合、Surface Style 或材质切换统计
+size: ~95 行
+updated: 2026-12-17
 ---
 
 # 地形材质与 Set2
 
 ## 1. 这篇解决什么
 
-地形不是普通 PBR 材质：它用独立描述符集（Set2）承载四层地表纹理，在片元着色器里
-按高度/坡度混合。这篇说明 Set2 的固定布局、四套材质集怎么加载和回退、切换材质时
+地形不是普通 PBR 材质：它用独立描述符集（Set2）承载八层地表纹理（四层基础 + 四层气候/湿度层），在片元着色器里
+按高度/坡度/气候噪声混合。这篇说明 Set2 的固定布局、四套材质集怎么加载和回退、切换材质时
 重新绑定的代价，以及着色器地形分支的混合顺序。网格与 LOD 见
 [terrain](terrain.md)。
 
 ## 2. Set2 布局
 
-地形材质使用独立的 **set 2**，共 12 个固定 `sampler2D`：
+地形材质使用独立的 **set 2**，共 24 个固定 `sampler2D`（`DescriptorManager::kTerrainLayerCount = 8`）：
 
 | binding | 内容 |
 |---|---|
-| 0~3 | 沙地 / 草地 / 岩石 / 雪 albedo |
-| 4~7 | 沙地 / 草地 / 岩石 / 雪 tangent-space normal |
-| 8~11 | 沙地 / 草地 / 岩石 / 雪 packed height(R) + roughness(G) |
+| 0~7 | 沙地 / 草地 / 岩石 / 雪 / 泥土 / 森林 / 砾石 / 枯草 albedo |
+| 8~15 | 同顺序 tangent-space normal |
+| 16~23 | 同顺序 packed height(R) + roughness(G) |
 
-`DescriptorManager::createTerrainLayout()` 实际声明 16 个 binding：0~11 被
-`shaders/mrt.frag` 使用，12~15 预留。16 个 binding 全部带
+`DescriptorManager::createTerrainLayout()` 声明 24 个 binding，全部带
 `UPDATE_AFTER_BIND | PARTIALLY_BOUND`，layout 也带 `UPDATE_AFTER_BIND_POOL` ——
 编辑器切材质集时会在飞行帧中重写 set，缺任一标志就是
-`VUID-vkUpdateDescriptorSets-None-03047`。
+`VUID-vkUpdateDescriptorSets-None-03047`。三组绑定的步长由 `DescriptorManager.cpp`
+的三条 static_assert 钉死（`terrainAlbedoDryGrass = terrainAlbedoSand + 7`、normal `+15`、
+heightRoughness `+23`）；`updateTerrainTextures(set, albedo[8], normal[8], packed[8])`
+一次写 24 个，池的 combined image sampler 配额相应从 `maxMaterials * 4 + 144`
+提到 `+ 192`（每套 24 个）。
 
 ## 3. 四套材质集与加载 / 回退
 
-`TerrainMaterial` 管理最多 4 个材质 set（`kMaxMaterialSets=4`），每个 set 持有
-上述 12 张 GPU 纹理（4 albedo + 4 normal + 4 packed height/roughness）；外部
-PNG 是每套 16 张源文件。set 0 在启动时从 `Resources/Texture/Terrain/` 加载——
-**仓库自带那 16 张**（ambientCG CC0 1K 扫描：Ground054 沙 / Grass004 草 /
-Rock058 岩 / Snow010A 雪，albedo+normal 1024、height+roughness 512，共 15.86 MB，
+`TerrainMaterial` 管理最多 4 个材质 set（`kMaxMaterialSets=4`，`kLayerCount = 8`），每个 set 持有
+上述 24 张 GPU 纹理（8 albedo + 8 normal + 8 packed height/roughness）；外部
+PNG 是每套 32 张源文件。set 0 在启动时从 `Resources/Texture/Terrain/` 加载——
+**仓库自带那 32 张**（ambientCG CC0 1K 扫描：Ground054 沙 / Grass004 草 /
+Rock058 岩 / Snow010A 雪 / Ground048 泥土 / Ground020 森林地表 / Gravel041 砾石；
+枯草 drygrass 没有对应的 CC0 扫描，由 Grass004 的 albedo 保留草叶亮度细节改染成
+枯黄（normal/height/roughness 复用 Grass004），albedo+normal 1024、height+roughness 512，
 由 `tools/PrepareTerrainTextures.py` 打包，规矩与来源见 `Resources/Texture/Terrain/README.txt`）；
-若该目录 16 张 PNG 不全，则生成 4 层 256² 程序化纹理。set 1~3 按需从
-`Resources/Texture/Terrain/setN/` 加载，同样要求 16 张齐全，缺任意一张就整套
+若该目录 32 张 PNG 不全，则生成 8 层 256² 程序化纹理。set 1~3 按需从
+`Resources/Texture/Terrain/setN/` 加载，同样要求 32 张齐全，缺任意一张就整套
 回退到程序化纹理，避免层间 UV/风格错配。albedo 按 sRGB 加载；
 normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU 侧打包，
 因此同一层两张图尺寸必须一致。文件名 / 素材来源 / 打包转换见
 `Resources/Texture/Terrain/README.txt` 与 `tools/PrepareTerrainTextures.py`。
 
-四层纹理都以 `tileableMips=true` 上传：CPU 用 2x2 box filter 按纹理尺寸取模生成
+八层纹理都以 `tileableMips=true` 上传：CPU 用 2x2 box filter 按纹理尺寸取模生成
 完整 mip 链，再整链 `vkCmdCopyBufferToImage`；不再逐级 `vkCmdBlitImage`。blit 在
 图像边缘 clamp，会让每个平铺块的 mip 边缘带上不同偏色，远看就是一块块拼布。
 
@@ -62,9 +67,10 @@ normal/height/roughness 按线性 UNORM 加载；height 与 roughness 在 CPU �
 ## 5. 片元着色器的地形分支
 
 `shaders/mrt.frag` 在真实几何法线写入 G-Buffer 后进入地形分支
-（`push.terrainMode != 0`，当前 394~612 行；合批时 `push.terrainBatched != 0`
-从 set 3 的实例表读同一组字段）。共 22 次纹理采样/像素。顺序是照 UE
-Landscape 的图层栈重排的：
+（`push.terrainMode != 0`，当前 394~763 行；合批时 `push.terrainBatched != 0`
+从 set 3 的实例表读同一组字段）。最坏 45 处 `texture()`（旧四层 25 处）—— 新四层
+每个采样都由 `layerWeight > 0.002` 的 if 守卫，只看到一两种层的像素不会多付。
+顺序是照 UE Landscape 的图层栈重排的：
 
 1. **归一化**：`hRaw = clamp((fragPosLocal.y - tMinY) / max(tHeightRange, 1e-4), 0, 1)`、
    `slopeRaw = clamp(1.0 - worldNormal.y, 0, 1)`。`tMinY` / `tHeightRange` 来自
@@ -90,19 +96,33 @@ Landscape 的图层栈重排的：
    (1 - 0.55 * smoothstep(0.14, 0.42, slopeRaw)) * (1 - smoothstep(0.50, 0.85, slopeRaw))`
    （太陡挂不住雪）、`slopeRockW = smoothstep(0.075, 0.25, slopeRaw + breakSmall * 0.12) * styleRock`
    （约 24° 起裸岩）、`highRockW = smoothstep(0.55, 0.88, hRaw + breakLarge * 0.15) * 0.65`、
-   `grassW = clamp(1 - sandW - rockW - snowW, 0, 1)`。
+   `grassArea = clamp(1 - sandW - rockW - snowW, 0, 1)`。
+   **第二组（只从 `grassArea` 里切，不碰沙/岩/雪）** 由三条慢噪声决定：
+   `climateMoist = terrainFbm(worldXZ * 0.0011 + vec2(7.3, -2.9))`（~900 m 湿度带）、
+   `climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2))`、`climateFine = terrainFbm(worldXZ * 0.0170 + vec2(3.6, 1.4))`，
+   `gentle = 1 - smoothstep(0.12, 0.34, slopeRaw)`、`wetness = climateMoist + (climateMid - 0.5) * 0.30`，
+   四个 share（相对草 = 1）：`forestShare = smoothstep(0.46, 0.70, wetness) * gentle`（阴湿缓坡）、
+   `dryShare = smoothstep(0.30, 0.58, 1 - wetness) * (1 - smoothstep(0.30, 0.62, hRaw))`（干热低地枯草）、
+   `gravelShare = smoothstep(0.60, 0.84, climateFine + (climateMid - 0.5) * 0.35) * (1 - 0.5 * gentle) * (1 - smoothstep(0.55, 0.80, hRaw))`（砾石/碎石）、
+   `dirtShare = smoothstep(0.52, 0.78, climateFine * 0.55 + (1 - climateMoist) * 0.45 + slopeRaw * 0.35) * (1 - smoothstep(0.32, 0.60, hRaw))`（裸土）。
+   `layerWeightA = vec4(sandW, grassArea, rockW, snowW) * styleBias`、
+   `layerWeightB = grassArea * vec4(dirtShare, forestShare, gravelShare, dryShare) * styleBias2`，
+   两组一起归一化（`layerSum = dot(layerWeightA, 1) + dot(layerWeightB, 1)`）。
 4. **UV 按米铺**：`sandFreq = uvTiling / 1.5`、`grassFreq = uvTiling / 1.9`、
-   `rockFreq = uvTiling / 1.3`、`snowFreq = uvTiling / 2.2`（1K 扫描在
-   1.3~2.2 m/铺时才读得出材质，`uvTiling` 整体缩放）。
-5. **高度混合**（UE Height Blend）：`layerWeight *= mix(vec4(0.72, 0.48, 0.48, 0.80),
-   vec4(1.28, 1.52, 1.52, 1.20), layerHeight)` 后归一化。**沙/雪幅度比草/岩小**：
-   雪吃满幅时位移图会把雪帽打散成白斑（像喷漆），草/岩满幅才出自然的斑驳边界。
-6. **albedo**：沙/草/雪双尺度（第二尺度 `terrainRotUv(uv) * 0.41 + 偏移`，
-   34° 旋转，权重 = patch mask 由 `terrainFbm(worldXZ * 0.19)` 调），
-   再叠第三尺度 `uv * 0.10`（`farMix = mix(0.16, 0.42, 1 - detailFade)`）——
-   1.9 m 的铺法到 60~150 m 已平均成一片平色，远景靠它破地毯感，近景权重低不糊细节。
-   岩石是 XZ 平面双尺度 + X/Y 两个侧面投影，权重 `triN = pow(|N|, 4)` 归一化，
-   陡坡不拉伸。
+   `rockFreq = uvTiling / 1.3`、`snowFreq = uvTiling / 2.2`；第二组 `dirtFreq / 2.6`、
+   `forestFreq / 3.1`、`gravelFreq / 1.15`、`dryFreq / 2.0`（各自带不同的 UV 相位偏移；
+   1K 扫描在 1.3~3.1 m/铺时才读得出材质，`uvTiling` 整体缩放）。
+5. **高度混合**（UE Height Blend）：两组各自乘
+   `mix(vec4(0.72, 0.48, 0.48, 0.80), vec4(1.28, 1.52, 1.52, 1.20), layerHeightA)` 与
+   `mix(vec4(0.62, 0.50, 0.70, 0.60), vec4(1.38, 1.50, 1.30, 1.40), layerHeightB)` 后归一化。
+   **沙/雪幅度比草/岩小**：雪吃满幅时位移图会把雪帽打散成白斑（像喷漆），
+   草/岩满幅才出自然的斑驳边界。
+6. **albedo**：沙/草/雪以及第二组的泥土/森林/砾石/枯草都是同一套双尺度
+   （第二尺度 `terrainRotUv(uv) * 0.41 + 偏移`，34° 旋转，权重 = patch mask 由
+   `terrainFbm(worldXZ * 0.19)` 调），再叠第三尺度 `uv * 0.10`
+   （`farMix = mix(0.16, 0.42, 1 - detailFade)`）—— 1.9 m 的铺法到 60~150 m 已平均成
+   一片平色，远景靠它破地毯感，近景权重低不糊细节。岩石是 XZ 平面双尺度 + X/Y 两个
+   侧面投影，权重 `triN = pow(|N|, 4)` 归一化，陡坡不拉伸。
 7. **宏观变化**：`macroLarge`（52 m 波长）调 `macroTint`、`macroMid`（14 m）调亮度，
    `dryPatch = smoothstep(0.52, 0.80, macroMid)` 给草地加枯黄斑；幅度随
    `materialDetailStrength` 放大。再叠公里级色偏：`macroHuge = terrainFbm(worldXZ * 0.00085 + vec2(3.1, 7.7))`
@@ -111,8 +131,8 @@ Landscape 的图层栈重排的：
    8 km 远景从空中看不再是一片单色（决策 238）。
 8. **法线**：层法线解码 → 切线基（XZ 平面上 `tangentX` 由几何法线构造）→ 世界空间
    按权重混合；`normalStrength = materialDetailStrength * mix(0.55, 1.0, detailFade)
-   * mix(0.80, 1.25, rockN) * styleNormalScale`（远端保底 0.55，不再降到 0.30，
-   远景仍有起伏明暗）；岩石两侧投影按 `.zyx` / `.xyz` swizzle 后进同一个混合。
+   * mix(0.80, 1.25, clamp(rockN + gravelN * 0.5, 0, 1)) * styleNormalScale`（远端保底 0.55，
+   不再降到 0.30，远景仍有起伏明暗）；岩石两侧投影按 `.zyx` / `.xyz` swizzle 后进同一个混合。
 9. **输出**：`roughness = clamp(dot(layerW, layerRoughness) + styleRoughness +
    (macroMid - 0.5) * 0.08, 0.35, 1.0)`、metallic 固定 0、
    `outAlbedo = vec4(albedo, 1)`、`outPBR = vec4(0, roughness, 0, 1)`、
@@ -120,8 +140,9 @@ Landscape 的图层栈重排的：
 
 ## 6. Surface Style 与"不改几何"的字段
 
-Surface Style 是 shader-only 变体：Arid 提高沙地、压低雪和草；Alpine 提高
-岩石/雪并加强法线；Lush 提高草、压低岩石和沙。切换在下一帧生效，无需 Generate。
+Surface Style 是 shader-only 变体：Arid 提高沙地和泥土/枯草（`styleBias2 = 1.25/0.45/1.25/1.45`）、
+压低雪和草；Alpine 提高岩石/雪与砾石（`0.85/0.55/1.20/1.05`）并加强法线；
+Lush 提高草和森林（`0.70/1.35/0.75/0.60`）、压低岩石和沙。切换在下一帧生效，无需 Generate。
 
 `uvTiling`、`materialDetailStrength`、`surfaceStyle` 和 `lodDistanceScale` 不改变
 网格；`geometryEquals()` 排除这四个字段。`lodLevelCount` 和 `skirtsEnabled`

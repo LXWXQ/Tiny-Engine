@@ -168,15 +168,16 @@ void PresentPass::createLensBuffers()
     }
 }
 
-void PresentPass::updateLensParams(uint32_t frame)
+void PresentPass::updateLensParams(uint32_t frame, const EngineSettings& settings)
 {
     // 每帧从 CVar 读：改了立刻生效，不需要重编管线。
+    // 场景组件 scene.lens 与 CVar：显式 --set 过的 CVar 优先，否则跟组件（见 get*Or）。
     auto& registry = tiny::cvar::Registry::instance();
     LensUbo lens{};
     lens.params0 = glm::vec4(
-        std::clamp(static_cast<float>(registry.getFloat("r.lens.vignette")), 0.0f, 1.0f),
-        std::max(static_cast<float>(registry.getFloat("r.lens.chroma")), 0.0f),
-        std::clamp(static_cast<float>(registry.getFloat("r.lens.dirt")), 0.0f, 1.0f),
+        std::clamp(static_cast<float>(registry.getFloatOr("r.lens.vignette", settings.lensVignette)), 0.0f, 1.0f),
+        std::max(static_cast<float>(registry.getFloatOr("r.lens.chroma", settings.lensChroma)), 0.0f),
+        std::clamp(static_cast<float>(registry.getFloatOr("r.lens.dirt", settings.lensDirt)), 0.0f, 1.0f),
         0.35f);
     // TD#38：y = 水下折射强度，z = 水面波振幅（米）。Push 已满 128 B，
     // 这两个水下参数没有独立槽位，挂在这里跟镜头参数共用同一个 UBO。
@@ -371,13 +372,15 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
     // A3：每帧从 CVar 读分级参数，改了立刻生效、不需要重编管线。
     const tiny::cvar::Registry& gradeRegistry = tiny::cvar::Registry::instance();
-    push.tonemapMode = static_cast<float>(gradeRegistry.getInt("r.grade.tonemap"));
-    push.saturation = gradeRegistry.getFloat("r.grade.saturation");
-    push.contrast = gradeRegistry.getFloat("r.grade.contrast");
-    push.gamma = gradeRegistry.getFloat("r.grade.gamma");
-    push.whiteBalance = gradeRegistry.getBool("r.grade.whiteBalance") ? 1.0f : 0.0f;
-    push.whiteTemp = gradeRegistry.getFloat("r.grade.temp");
-    push.whiteTint = gradeRegistry.getFloat("r.grade.tint");
+    // 场景组件 scene.grade 与 CVar：显式 --set 过的 CVar 优先，否则跟组件。
+    const EngineSettings& settings = frameInfo.settings;
+    push.tonemapMode = static_cast<float>(gradeRegistry.getIntOr("r.grade.tonemap", settings.gradeTonemap));
+    push.saturation = gradeRegistry.getFloatOr("r.grade.saturation", settings.gradeSaturation);
+    push.contrast = gradeRegistry.getFloatOr("r.grade.contrast", settings.gradeContrast);
+    push.gamma = gradeRegistry.getFloatOr("r.grade.gamma", settings.gradeGamma);
+    push.whiteBalance = gradeRegistry.getBoolOr("r.grade.whiteBalance", settings.gradeWhiteBalance) ? 1.0f : 0.0f;
+    push.whiteTemp = gradeRegistry.getFloatOr("r.grade.temp", settings.gradeTemp);
+    push.whiteTint = gradeRegistry.getFloatOr("r.grade.tint", settings.gradeTint);
     // B1：3 = Depth。其余模式（Lit / 线框）走各自已有的渲染路径，
     // 不需要 present 侧介入；Normals/AO 还没接进 shader，见 tech-debt。
     // B1：整数值直接传给着色器，1=Depth 2=Depth(旧口径) 3=Normals
@@ -411,21 +414,21 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
     // A19：屏幕扭曲。每帧从 CVar 读，改了立刻生效（不用重编管线）。
     // 粒子驱动：运行时改 r.distort.centerX/centerY/strength 即可，写入频率=每帧一次。
-    push.distortEnabled = gradeRegistry.getBool("r.distort.enabled") ? 1.0f : 0.0f;
-    push.distortCenterX = gradeRegistry.getFloat("r.distort.centerX");
-    push.distortCenterY = gradeRegistry.getFloat("r.distort.centerY");
-    const float distortRadiusCvar = static_cast<float>(gradeRegistry.getFloat("r.distort.radius"));
-    const float distortFalloffCvar = static_cast<float>(gradeRegistry.getFloat("r.distort.falloff"));
+    push.distortEnabled = gradeRegistry.getBoolOr("r.distort.enabled", settings.distortEnabled) ? 1.0f : 0.0f;
+    push.distortCenterX = gradeRegistry.getFloatOr("r.distort.centerX", settings.distortCenterX);
+    push.distortCenterY = gradeRegistry.getFloatOr("r.distort.centerY", settings.distortCenterY);
+    const float distortRadiusCvar = static_cast<float>(gradeRegistry.getFloatOr("r.distort.radius", settings.distortRadius));
+    const float distortFalloffCvar = static_cast<float>(gradeRegistry.getFloatOr("r.distort.falloff", settings.distortFalloff));
     push.distortRadius = distortRadiusCvar > 0.001f ? distortRadiusCvar : 0.001f;
-    push.distortStrength = gradeRegistry.getFloat("r.distort.strength");
+    push.distortStrength = gradeRegistry.getFloatOr("r.distort.strength", settings.distortStrength);
     push.distortFalloff = distortFalloffCvar < 0.0f ? 0.0f : (distortFalloffCvar > 0.99f ? 0.99f : distortFalloffCvar);
     push.distortAspect = aspectRatio > 0.01f ? aspectRatio : 1.0f;
     // A17（决策 183）：景深参数。关闭时 cocScale = 0，shader 直接走原路径。
-    if (gradeRegistry.getBool("r.dof.enabled"))
+    if (gradeRegistry.getBoolOr("r.dof.enabled", settings.dofEnabled))
     {
-        const float focus = static_cast<float>(gradeRegistry.getFloat("r.dof.focusDistance"));
-        const float aperture = static_cast<float>(gradeRegistry.getFloat("r.dof.aperture"));
-        const float maxCocPx = static_cast<float>(gradeRegistry.getFloat("r.dof.maxCoc"));
+        const float focus = static_cast<float>(gradeRegistry.getFloatOr("r.dof.focusDistance", settings.dofFocusDistance));
+        const float aperture = static_cast<float>(gradeRegistry.getFloatOr("r.dof.aperture", settings.dofAperture));
+        const float maxCocPx = static_cast<float>(gradeRegistry.getFloatOr("r.dof.maxCoc", settings.dofMaxCoc));
         push.dofFocus = std::max(focus, 0.05f);
         push.dofCocScale = std::max(aperture, 0.0f);
         const float height = static_cast<float>(std::max(1u, lastExtent.height));
@@ -438,7 +441,7 @@ void PresentPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         push.dofMaxCoc = 0.0f;
     }
 
-    updateLensParams(frame);
+    updateLensParams(frame, settings);
 
     const VkDescriptorSet globalSet = frameInfo.descriptorManager->getGlobalSet(frame);
     pass.execute([this, push, frame, bloomEnabled, globalSet](VkCommandBuffer cmd)

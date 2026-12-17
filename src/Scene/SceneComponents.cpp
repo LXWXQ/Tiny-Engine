@@ -387,6 +387,193 @@ void registerSceneComponents(ComponentRegistry& registry)
                                                     "树干与枝条的基色"),
         },
         sceneOptions));
+
+    // ---- 以下是「以前只能靠 r.* CVar 开关/调参」的屏幕空间与大气效果 ----
+    registry.add(makeComponentDescriptor<SceneGodRaysComponent>(
+        "scene.godrays", "体积光 / 神光", "大气",
+        {
+            boolProperty<SceneGodRaysComponent>("enabled", "启用", &SceneGodRaysComponent::enabled,
+                                                "太阳在画面内时沿屏幕径向叠加的体积光；关闭后画面不再被加亮"),
+            floatProperty<SceneGodRaysComponent>("intensity", "强度", &SceneGodRaysComponent::intensity,
+                                                 0.0f, 4.0f, 0.01f, "神光叠加亮度；0 等于关闭"),
+            floatProperty<SceneGodRaysComponent>("density", "密度", &SceneGodRaysComponent::density,
+                                                 0.0f, 2.0f, 0.01f, "每步天空采样的权重倍率"),
+            floatProperty<SceneGodRaysComponent>("decay", "衰减", &SceneGodRaysComponent::decay,
+                                                 0.5f, 1.0f, 0.005f, "每步能量的传递衰减；越小越快暗下去"),
+            floatProperty<SceneGodRaysComponent>("weight", "权重", &SceneGodRaysComponent::weight,
+                                                 0.0f, 0.5f, 0.005f, "每步采样的基础权重"),
+            floatProperty<SceneGodRaysComponent>("threshold", "阈值", &SceneGodRaysComponent::threshold,
+                                                 0.0f, 4.0f, 0.01f, "累计能量低于该值时不输出"),
+            floatProperty<SceneGodRaysComponent>("maxDistance", "最大距离", &SceneGodRaysComponent::maxDistance,
+                                                 10.0f, 2000.0f, 10.0f, "超过该世界距离的遮挡不参与遮挡判定"),
+            intProperty<SceneGodRaysComponent>("samples", "采样步数", &SceneGodRaysComponent::samples,
+                                               4, 64, "每像素径向步数；越大越平滑，开销线性上升"),
+            floatProperty<SceneGodRaysComponent>("falloff", "径向衰减", &SceneGodRaysComponent::falloff,
+                                                 0.0f, 12.0f, 0.1f, "离太阳越远衰减越快；4.0 是不让整屏泛白的折中"),
+            colorProperty<SceneGodRaysComponent>("color", "光色", &SceneGodRaysComponent::color,
+                                                 "神光的色调；偏暖白接近真实太阳光"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneSsgiComponent>(
+        "scene.ssgi", "SSGI 屏幕空间全局光照", "后处理",
+        {
+            boolProperty<SceneSsgiComponent>("enabled", "启用", &SceneSsgiComponent::enabled,
+                                             "用屏幕空间近似间接光/色彩溢出；关闭后退回纯 IBL 环境光"),
+            floatProperty<SceneSsgiComponent>("strength", "强度", &SceneSsgiComponent::strength,
+                                              0.0f, 1.0f, 0.01f, "间接光叠加量"),
+            floatProperty<SceneSsgiComponent>("radius", "半径", &SceneSsgiComponent::radius,
+                                              0.05f, 4.0f, 0.01f, "世界空间采样半径（米）"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneGtaoComponent>(
+        "scene.gtao", "GTAO 环境遮蔽", "后处理",
+        {
+            boolProperty<SceneGtaoComponent>("enabled", "启用", &SceneGtaoComponent::enabled,
+                                             "高质量屏幕空间遮蔽（多点方向采样）；关闭后用接触阴影/无遮蔽"),
+            intProperty<SceneGtaoComponent>("directions", "方向数", &SceneGtaoComponent::directions,
+                                            2, 16, "水平切片数；越大越平滑"),
+            intProperty<SceneGtaoComponent>("steps", "步数", &SceneGtaoComponent::steps,
+                                            2, 32, "每个方向的步进采样次数"),
+            floatProperty<SceneGtaoComponent>("strength", "强度", &SceneGtaoComponent::strength,
+                                              0.0f, 1.0f, 0.01f, "遮蔽强度；0 等于关闭"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneContactComponent>(
+        "scene.contact", "接触阴影", "后处理",
+        {
+            boolProperty<SceneContactComponent>("enabled", "启用", &SceneContactComponent::enabled,
+                                                "物体与地面接触处的短距离遮蔽，补 SSAO 抓不到的小尺度缝隙"),
+            floatProperty<SceneContactComponent>("radius", "半径", &SceneContactComponent::radius,
+                                                 0.02f, 4.0f, 0.01f, "采样半径（米）"),
+            floatProperty<SceneContactComponent>("strength", "强度", &SceneContactComponent::strength,
+                                                 0.0f, 1.0f, 0.01f, "遮蔽强度"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneNprComponent>(
+        "scene.npr", "NPR 卡通渲染", "后处理",
+        {
+            boolProperty<SceneNprComponent>("enabled", "启用", &SceneNprComponent::enabled,
+                                            "把光照量化成色阶并可选加描边"),
+            withEnumOptions(
+                intProperty<SceneNprComponent>("mode", "模式", &SceneNprComponent::mode, 0, 1,
+                                               "0 = 关闭（正常 PBR）\n1 = 色阶 + 描边"),
+                {"关", "卡通"}),
+            intProperty<SceneNprComponent>("bands", "色阶数", &SceneNprComponent::bands,
+                                           2, 8, "光照量化成几档；档数越少越硬"),
+            floatProperty<SceneNprComponent>("outline", "描边强度", &SceneNprComponent::outline,
+                                             0.0f, 1.0f, 0.01f, "轮廓线强度；0 无描边"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneGradeComponent>(
+        "scene.grade", "调色", "后处理",
+        {
+            boolProperty<SceneGradeComponent>("enabled", "启用", &SceneGradeComponent::enabled,
+                                              "色调映射 + 饱和/对比/gamma/白平衡；关闭后保持默认色调映射参数"),
+            withEnumOptions(
+                intProperty<SceneGradeComponent>("tonemap", "色调映射", &SceneGradeComponent::tonemap, 0, 3,
+                                                 "0=ACES 1=AgX 2=Reinhard 3=Linear"),
+                {"ACES", "AgX", "Reinhard", "Linear"}),
+            floatProperty<SceneGradeComponent>("saturation", "饱和度", &SceneGradeComponent::saturation,
+                                               0.0f, 2.0f, 0.01f, "1 = 原始饱和度"),
+            floatProperty<SceneGradeComponent>("contrast", "对比度", &SceneGradeComponent::contrast,
+                                               0.5f, 2.0f, 0.01f, "1 = 原始对比度"),
+            floatProperty<SceneGradeComponent>("gamma", "输出 gamma", &SceneGradeComponent::gamma,
+                                               1.0f, 3.0f, 0.01f, "2.2 是 sRGB 标准"),
+            boolProperty<SceneGradeComponent>("whiteBalance", "白平衡", &SceneGradeComponent::whiteBalance,
+                                              "按色温/色调偏色修正"),
+            floatProperty<SceneGradeComponent>("temperature", "色温", &SceneGradeComponent::temperature,
+                                               2000.0f, 12000.0f, 50.0f, "开尔文；6500 = 中性"),
+            floatProperty<SceneGradeComponent>("tint", "色调", &SceneGradeComponent::tint,
+                                               -1.0f, 1.0f, 0.01f, "绿(-) ↔ 洋红(+)，0 = 中性"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneLensComponent>(
+        "scene.lens", "镜头", "后处理",
+        {
+            boolProperty<SceneLensComponent>("enabled", "启用", &SceneLensComponent::enabled,
+                                             "暗角 / 色散 / 镜头脏迹；默认全 0（无效果）"),
+            floatProperty<SceneLensComponent>("vignette", "暗角", &SceneLensComponent::vignette,
+                                              0.0f, 1.0f, 0.01f, "四角压暗强度"),
+            floatProperty<SceneLensComponent>("chroma", "色散", &SceneLensComponent::chroma,
+                                              0.0f, 0.04f, 0.001f, "边缘 RGB 分离量（uv 单位）"),
+            floatProperty<SceneLensComponent>("dirt", "脏迹", &SceneLensComponent::dirt,
+                                              0.0f, 1.0f, 0.01f, "镜头污渍对高光的散射"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneDofComponent>(
+        "scene.dof", "景深", "后处理",
+        {
+            boolProperty<SceneDofComponent>("enabled", "启用", &SceneDofComponent::enabled,
+                                            "按深度把焦外像素做圆形弥散（TAA 之后、Present 里做）"),
+            floatProperty<SceneDofComponent>("focusDistance", "对焦距离", &SceneDofComponent::focusDistance,
+                                             0.05f, 10000.0f, 0.5f, "相机到清晰平面的距离（米）"),
+            floatProperty<SceneDofComponent>("aperture", "孔径", &SceneDofComponent::aperture,
+                                             0.0f, 20.0f, 0.05f, "同一深度差下弥散圆的倍率"),
+            floatProperty<SceneDofComponent>("maxCoc", "最大弥散圆", &SceneDofComponent::maxCoc,
+                                             0.0f, 200.0f, 0.5f, "弥散圆最大半径（像素）"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneDistortComponent>(
+        "scene.distort", "屏幕扭曲", "后处理",
+        {
+            boolProperty<SceneDistortComponent>("enabled", "启用", &SceneDistortComponent::enabled,
+                                                "以某点为圆心的屏幕空间波动扭曲（热浪/水波）"),
+            floatProperty<SceneDistortComponent>("centerX", "中心 X", &SceneDistortComponent::centerX,
+                                                 0.0f, 1.0f, 0.005f, "归一化屏幕坐标"),
+            floatProperty<SceneDistortComponent>("centerY", "中心 Y", &SceneDistortComponent::centerY,
+                                                 0.0f, 1.0f, 0.005f, "归一化屏幕坐标"),
+            floatProperty<SceneDistortComponent>("radius", "半径", &SceneDistortComponent::radius,
+                                                 0.0f, 2.0f, 0.01f, "归一化半径；1 = 半屏高"),
+            floatProperty<SceneDistortComponent>("falloff", "边缘软化", &SceneDistortComponent::falloff,
+                                                 0.0f, 0.99f, 0.01f, "0 = 硬边"),
+            floatProperty<SceneDistortComponent>("strength", "强度", &SceneDistortComponent::strength,
+                                                 0.0f, 0.2f, 0.001f, "峰值位移（uv 单位）；0.01 ≈ 1080p 下 10 px"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneAtmosphereComponent>(
+        "scene.atmosphere", "大气散射", "大气",
+        {
+            boolProperty<SceneAtmosphereComponent>("enabled", "启用", &SceneAtmosphereComponent::enabled,
+                                                   "Lighting 里的天空/地平线大气散射；关闭后天空为纯环境色"),
+            floatProperty<SceneAtmosphereComponent>("multiscatter", "多次散射", &SceneAtmosphereComponent::multiscatter,
+                                                    0.0f, 4.0f, 0.01f, "多次散射近似倍率"),
+            floatProperty<SceneAtmosphereComponent>("sunScale", "太阳缩放", &SceneAtmosphereComponent::sunScale,
+                                                    0.0f, 100.0f, 0.1f, "太阳散射项的整体缩放"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneSkyComponent>(
+        "scene.sky", "天空球", "大气",
+        {
+            boolProperty<SceneSkyComponent>("enabled", "启用", &SceneSkyComponent::enabled,
+                                            "天空盒着色的总开关；关闭后天空球不再绘制"),
+            boolProperty<SceneSkyComponent>("sphere", "程序化天空球", &SceneSkyComponent::sphere,
+                                            "开 = 程序化天空球管线，关 = 模型天空盒管线"),
+            floatProperty<SceneSkyComponent>("intensity", "亮度", &SceneSkyComponent::intensity,
+                                             0.0f, 8.0f, 0.01f, "天空整体亮度倍率"),
+            floatProperty<SceneSkyComponent>("rotation", "旋转", &SceneSkyComponent::rotation,
+                                             -180.0f, 180.0f, 0.5f, "天空绕竖直轴旋转角度（度）"),
+            floatProperty<SceneSkyComponent>("saturation", "饱和度", &SceneSkyComponent::saturation,
+                                             0.0f, 2.0f, 0.01f, "天空色彩饱和度"),
+            floatProperty<SceneSkyComponent>("halo", "日晕强度", &SceneSkyComponent::halo,
+                                             0.0f, 8.0f, 0.01f, "太阳周围光晕的强度"),
+            floatProperty<SceneSkyComponent>("haloExponent", "日晕衰减", &SceneSkyComponent::haloExponent,
+                                             0.05f, 4.0f, 0.01f, "光晕随角度衰减的指数"),
+            floatProperty<SceneSkyComponent>("disk", "日盘强度", &SceneSkyComponent::disk,
+                                             0.0f, 64.0f, 0.1f, "太阳盘亮度"),
+            floatProperty<SceneSkyComponent>("horizon", "地平线渐变", &SceneSkyComponent::horizon,
+                                             0.0f, 1.0f, 0.01f, "地平线附近的亮带强度"),
+        },
+        sceneOptions));
 }
 
 void clearSceneComponents(entt::registry& registry, entt::entity settingsEntity)
@@ -406,6 +593,17 @@ void clearSceneComponents(entt::registry& registry, entt::entity settingsEntity)
     registry.remove<SceneSunComponent>(settingsEntity);
     registry.remove<SceneVegetationComponent>(settingsEntity);
     registry.remove<SceneWeatherComponent>(settingsEntity);
+    registry.remove<SceneGodRaysComponent>(settingsEntity);
+    registry.remove<SceneSsgiComponent>(settingsEntity);
+    registry.remove<SceneGtaoComponent>(settingsEntity);
+    registry.remove<SceneContactComponent>(settingsEntity);
+    registry.remove<SceneNprComponent>(settingsEntity);
+    registry.remove<SceneGradeComponent>(settingsEntity);
+    registry.remove<SceneLensComponent>(settingsEntity);
+    registry.remove<SceneDofComponent>(settingsEntity);
+    registry.remove<SceneDistortComponent>(settingsEntity);
+    registry.remove<SceneAtmosphereComponent>(settingsEntity);
+    registry.remove<SceneSkyComponent>(settingsEntity);
 }
 
 void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity settingsEntity,
@@ -530,6 +728,96 @@ void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity set
     weather.snowColor = settings.weatherSnowColor;
     registry.emplace<SceneWeatherComponent>(settingsEntity, weather);
 
+    SceneGodRaysComponent godRays;
+    godRays.enabled = settings.godRaysEnabled;
+    godRays.intensity = settings.godRaysIntensity;
+    godRays.density = settings.godRaysDensity;
+    godRays.decay = settings.godRaysDecay;
+    godRays.weight = settings.godRaysWeight;
+    godRays.threshold = settings.godRaysThreshold;
+    godRays.maxDistance = 400.0f;
+    godRays.samples = settings.godRaysSamples;
+    godRays.falloff = settings.godRaysFalloff;
+    godRays.color = settings.godRaysColor;
+    registry.emplace<SceneGodRaysComponent>(settingsEntity, godRays);
+
+    SceneSsgiComponent ssgi;
+    ssgi.enabled = settings.ssgiEnabled;
+    ssgi.strength = settings.ssgiStrength;
+    ssgi.radius = settings.ssgiRadius;
+    registry.emplace<SceneSsgiComponent>(settingsEntity, ssgi);
+
+    SceneGtaoComponent gtao;
+    gtao.enabled = settings.gtaoEnabled;
+    gtao.directions = settings.gtaoDirections;
+    gtao.steps = settings.gtaoSteps;
+    gtao.strength = settings.gtaoStrength;
+    registry.emplace<SceneGtaoComponent>(settingsEntity, gtao);
+
+    SceneContactComponent contact;
+    contact.enabled = settings.contactEnabled;
+    contact.radius = settings.contactRadius;
+    contact.strength = settings.contactStrength;
+    registry.emplace<SceneContactComponent>(settingsEntity, contact);
+
+    SceneNprComponent npr;
+    npr.enabled = settings.nprEnabled;
+    npr.mode = settings.nprMode;
+    npr.bands = settings.nprBands;
+    npr.outline = settings.nprOutline;
+    registry.emplace<SceneNprComponent>(settingsEntity, npr);
+
+    SceneGradeComponent grade;
+    grade.enabled = settings.gradeEnabled;
+    grade.tonemap = settings.gradeTonemap;
+    grade.saturation = settings.gradeSaturation;
+    grade.contrast = settings.gradeContrast;
+    grade.gamma = settings.gradeGamma;
+    grade.whiteBalance = settings.gradeWhiteBalance;
+    grade.temperature = settings.gradeTemp;
+    grade.tint = settings.gradeTint;
+    registry.emplace<SceneGradeComponent>(settingsEntity, grade);
+
+    SceneLensComponent lens;
+    lens.enabled = settings.lensEnabled;
+    lens.vignette = settings.lensVignette;
+    lens.chroma = settings.lensChroma;
+    lens.dirt = settings.lensDirt;
+    registry.emplace<SceneLensComponent>(settingsEntity, lens);
+
+    SceneDofComponent dof;
+    dof.enabled = settings.dofEnabled;
+    dof.focusDistance = settings.dofFocusDistance;
+    dof.aperture = settings.dofAperture;
+    dof.maxCoc = settings.dofMaxCoc;
+    registry.emplace<SceneDofComponent>(settingsEntity, dof);
+
+    SceneDistortComponent distort;
+    distort.enabled = settings.distortEnabled;
+    distort.centerX = settings.distortCenterX;
+    distort.centerY = settings.distortCenterY;
+    distort.radius = settings.distortRadius;
+    distort.falloff = settings.distortFalloff;
+    distort.strength = settings.distortStrength;
+    registry.emplace<SceneDistortComponent>(settingsEntity, distort);
+
+    SceneAtmosphereComponent atmosphere;
+    atmosphere.enabled = settings.atmosphereEnabled;
+    atmosphere.multiscatter = settings.atmosphereMultiscatter;
+    atmosphere.sunScale = settings.atmosphereSunScale;
+    registry.emplace<SceneAtmosphereComponent>(settingsEntity, atmosphere);
+
+    SceneSkyComponent sky;
+    sky.enabled = settings.skyEnabled;
+    sky.sphere = settings.skySphere;
+    sky.intensity = settings.skyIntensity;
+    sky.rotation = settings.skyRotation;
+    sky.saturation = settings.skySaturation;
+    sky.halo = settings.skyHalo;
+    sky.haloExponent = settings.skyHaloExponent;
+    sky.disk = settings.skyDisk;
+    sky.horizon = settings.skyHorizon;
+    registry.emplace<SceneSkyComponent>(settingsEntity, sky);
 }
 
 void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
@@ -573,6 +861,76 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
     settings.taaBlend = defaults.taaBlend;
     settings.taaJitterScale = defaults.taaJitterScale;
 
+    // 新增的 11 组「后处理/大气」组件（scene.godrays/ssgi/gtao/contact/npr/grade/lens/
+    // dof/distort/atmosphere/sky）：默认值 = CVar 默认值，所以旧场景（没有这些组件）
+    // 与组件化之前逐像素一致。
+    settings.godRaysEnabled = defaults.godRaysEnabled;
+    settings.godRaysIntensity = defaults.godRaysIntensity;
+    settings.godRaysDensity = defaults.godRaysDensity;
+    settings.godRaysDecay = defaults.godRaysDecay;
+    settings.godRaysWeight = defaults.godRaysWeight;
+    settings.godRaysThreshold = defaults.godRaysThreshold;
+    settings.godRaysFalloff = defaults.godRaysFalloff;
+    settings.godRaysSamples = defaults.godRaysSamples;
+    settings.godRaysColor = defaults.godRaysColor;
+
+    settings.ssgiEnabled = defaults.ssgiEnabled;
+    settings.ssgiStrength = defaults.ssgiStrength;
+    settings.ssgiRadius = defaults.ssgiRadius;
+
+    settings.gtaoEnabled = defaults.gtaoEnabled;
+    settings.gtaoDirections = defaults.gtaoDirections;
+    settings.gtaoSteps = defaults.gtaoSteps;
+    settings.gtaoStrength = defaults.gtaoStrength;
+
+    settings.contactEnabled = defaults.contactEnabled;
+    settings.contactRadius = defaults.contactRadius;
+    settings.contactStrength = defaults.contactStrength;
+
+    settings.nprEnabled = defaults.nprEnabled;
+    settings.nprMode = defaults.nprMode;
+    settings.nprBands = defaults.nprBands;
+    settings.nprOutline = defaults.nprOutline;
+
+    settings.gradeEnabled = defaults.gradeEnabled;
+    settings.gradeTonemap = defaults.gradeTonemap;
+    settings.gradeSaturation = defaults.gradeSaturation;
+    settings.gradeContrast = defaults.gradeContrast;
+    settings.gradeGamma = defaults.gradeGamma;
+    settings.gradeWhiteBalance = defaults.gradeWhiteBalance;
+    settings.gradeTemp = defaults.gradeTemp;
+    settings.gradeTint = defaults.gradeTint;
+
+    settings.lensEnabled = defaults.lensEnabled;
+    settings.lensVignette = defaults.lensVignette;
+    settings.lensChroma = defaults.lensChroma;
+    settings.lensDirt = defaults.lensDirt;
+
+    settings.dofEnabled = defaults.dofEnabled;
+    settings.dofFocusDistance = defaults.dofFocusDistance;
+    settings.dofAperture = defaults.dofAperture;
+    settings.dofMaxCoc = defaults.dofMaxCoc;
+
+    settings.distortEnabled = defaults.distortEnabled;
+    settings.distortCenterX = defaults.distortCenterX;
+    settings.distortCenterY = defaults.distortCenterY;
+    settings.distortRadius = defaults.distortRadius;
+    settings.distortFalloff = defaults.distortFalloff;
+    settings.distortStrength = defaults.distortStrength;
+
+    settings.atmosphereEnabled = defaults.atmosphereEnabled;
+    settings.atmosphereMultiscatter = defaults.atmosphereMultiscatter;
+    settings.atmosphereSunScale = defaults.atmosphereSunScale;
+
+    settings.skyEnabled = defaults.skyEnabled;
+    settings.skySphere = defaults.skySphere;
+    settings.skyIntensity = defaults.skyIntensity;
+    settings.skyRotation = defaults.skyRotation;
+    settings.skySaturation = defaults.skySaturation;
+    settings.skyHalo = defaults.skyHalo;
+    settings.skyHaloExponent = defaults.skyHaloExponent;
+    settings.skyDisk = defaults.skyDisk;
+    settings.skyHorizon = defaults.skyHorizon;
     settings.waterEnabled = false;
     settings.waterLevel = defaults.waterLevel;
     settings.waterWaveStrength = defaults.waterWaveStrength;
@@ -764,6 +1122,8 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.vegetationGrassColor = vegetation->grassColor;
         settings.vegetationTreeColor = vegetation->treeColor;
         settings.vegetationTrunkColor = vegetation->trunkColor;
+    }
+
     if (const auto* weather = registry.try_get<SceneWeatherComponent>(settingsEntity);
         weather != nullptr && weather->enabled && weather->intensity > 0.0f)
     {
@@ -778,8 +1138,107 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.weatherSnowColor = weather->snowColor;
     }
 
+    if (const auto* godRays = registry.try_get<SceneGodRaysComponent>(settingsEntity);
+        godRays != nullptr && godRays->enabled)
+    {
+        settings.godRaysEnabled = true;
+        settings.godRaysIntensity = godRays->intensity;
+        settings.godRaysDensity = godRays->density;
+        settings.godRaysDecay = godRays->decay;
+        settings.godRaysWeight = godRays->weight;
+        settings.godRaysThreshold = godRays->threshold;
+        settings.godRaysFalloff = godRays->falloff;
+        settings.godRaysSamples = godRays->samples;
+        settings.godRaysColor = godRays->color;
     }
-
+    if (const auto* ssgi = registry.try_get<SceneSsgiComponent>(settingsEntity);
+        ssgi != nullptr && ssgi->enabled)
+    {
+        settings.ssgiEnabled = true;
+        settings.ssgiStrength = ssgi->strength;
+        settings.ssgiRadius = ssgi->radius;
+    }
+    if (const auto* gtao = registry.try_get<SceneGtaoComponent>(settingsEntity);
+        gtao != nullptr && gtao->enabled)
+    {
+        settings.gtaoEnabled = true;
+        settings.gtaoDirections = gtao->directions;
+        settings.gtaoSteps = gtao->steps;
+        settings.gtaoStrength = gtao->strength;
+    }
+    if (const auto* contact = registry.try_get<SceneContactComponent>(settingsEntity);
+        contact != nullptr && contact->enabled)
+    {
+        settings.contactEnabled = true;
+        settings.contactRadius = contact->radius;
+        settings.contactStrength = contact->strength;
+    }
+    if (const auto* npr = registry.try_get<SceneNprComponent>(settingsEntity);
+        npr != nullptr && npr->enabled)
+    {
+        settings.nprEnabled = npr->mode != 0;
+        settings.nprMode = npr->mode;
+        settings.nprBands = npr->bands;
+        settings.nprOutline = npr->outline;
+    }
+    if (const auto* grade = registry.try_get<SceneGradeComponent>(settingsEntity);
+        grade != nullptr && grade->enabled)
+    {
+        settings.gradeEnabled = true;
+        settings.gradeTonemap = grade->tonemap;
+        settings.gradeSaturation = grade->saturation;
+        settings.gradeContrast = grade->contrast;
+        settings.gradeGamma = grade->gamma;
+        settings.gradeWhiteBalance = grade->whiteBalance;
+        settings.gradeTemp = grade->temperature;
+        settings.gradeTint = grade->tint;
+    }
+    if (const auto* lens = registry.try_get<SceneLensComponent>(settingsEntity);
+        lens != nullptr && lens->enabled)
+    {
+        settings.lensEnabled = true;
+        settings.lensVignette = lens->vignette;
+        settings.lensChroma = lens->chroma;
+        settings.lensDirt = lens->dirt;
+    }
+    if (const auto* dof = registry.try_get<SceneDofComponent>(settingsEntity);
+        dof != nullptr && dof->enabled)
+    {
+        settings.dofEnabled = true;
+        settings.dofFocusDistance = dof->focusDistance;
+        settings.dofAperture = dof->aperture;
+        settings.dofMaxCoc = dof->maxCoc;
+    }
+    if (const auto* distort = registry.try_get<SceneDistortComponent>(settingsEntity);
+        distort != nullptr && distort->enabled)
+    {
+        settings.distortEnabled = true;
+        settings.distortCenterX = distort->centerX;
+        settings.distortCenterY = distort->centerY;
+        settings.distortRadius = distort->radius;
+        settings.distortFalloff = distort->falloff;
+        settings.distortStrength = distort->strength;
+    }
+    if (const auto* atmosphere = registry.try_get<SceneAtmosphereComponent>(settingsEntity);
+        atmosphere != nullptr && atmosphere->enabled)
+    {
+        settings.atmosphereEnabled = true;
+        settings.atmosphereMultiscatter = atmosphere->multiscatter;
+        settings.atmosphereSunScale = atmosphere->sunScale;
+    }
+    if (const auto* sky = registry.try_get<SceneSkyComponent>(settingsEntity);
+        sky != nullptr && sky->enabled)
+    {
+        settings.skyEnabled = true;
+        settings.skySphere = sky->sphere;
+        settings.skyIntensity = sky->intensity;
+        settings.skyRotation = sky->rotation;
+        settings.skySaturation = sky->saturation;
+        settings.skyHalo = sky->halo;
+        settings.skyHaloExponent = sky->haloExponent;
+        settings.skyDisk = sky->disk;
+        settings.skyHorizon = sky->horizon;
+    }
     // 决策 170：上面每段只在 enabled == true 时才改 settings，enabled == false 时什么都不做 ——
     // 于是场景文件里「关掉水面/云/雾/太阳/阴影」会被 engine.json 的默认值覆盖，只有 --set 才管用
     // （用户实测：scene.water.enabled=false 后水面照样在画）。这里补上显式的关闭分支。
@@ -805,6 +1264,27 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.sunEnabled = false;
     if (const auto* vegetation = registry.try_get<SceneVegetationComponent>(settingsEntity); vegetation != nullptr && !vegetation->enabled)
         settings.vegetationEnabled = false;
-}
+    if (const auto* godRays = registry.try_get<SceneGodRaysComponent>(settingsEntity); godRays != nullptr && !godRays->enabled)
+        settings.godRaysEnabled = false;
+    if (const auto* ssgi = registry.try_get<SceneSsgiComponent>(settingsEntity); ssgi != nullptr && !ssgi->enabled)
+        settings.ssgiEnabled = false;
+    if (const auto* gtao = registry.try_get<SceneGtaoComponent>(settingsEntity); gtao != nullptr && !gtao->enabled)
+        settings.gtaoEnabled = false;
+    if (const auto* contact = registry.try_get<SceneContactComponent>(settingsEntity); contact != nullptr && !contact->enabled)
+        settings.contactEnabled = false;
+    if (const auto* npr = registry.try_get<SceneNprComponent>(settingsEntity); npr != nullptr && !npr->enabled)
+        settings.nprEnabled = false;
+    if (const auto* grade = registry.try_get<SceneGradeComponent>(settingsEntity); grade != nullptr && !grade->enabled)
+        settings.gradeEnabled = false;
+    if (const auto* lens = registry.try_get<SceneLensComponent>(settingsEntity); lens != nullptr && !lens->enabled)
+        settings.lensEnabled = false;
+    if (const auto* dof = registry.try_get<SceneDofComponent>(settingsEntity); dof != nullptr && !dof->enabled)
+        settings.dofEnabled = false;
+    if (const auto* distort = registry.try_get<SceneDistortComponent>(settingsEntity); distort != nullptr && !distort->enabled)
+        settings.distortEnabled = false;
+    if (const auto* atmosphere = registry.try_get<SceneAtmosphereComponent>(settingsEntity); atmosphere != nullptr && !atmosphere->enabled)
+        settings.atmosphereEnabled = false;
+    if (const auto* sky = registry.try_get<SceneSkyComponent>(settingsEntity); sky != nullptr && !sky->enabled)
+        settings.skyEnabled = false;}
 
 } // namespace scene

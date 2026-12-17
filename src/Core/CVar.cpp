@@ -221,6 +221,7 @@ bool Registry::set(const std::string& name, const std::string& text, std::string
             return false;
         }
         entry->boolValue = value;
+        entry->explicitlySet = true;
         return true;
     }
     case Type::Int:
@@ -238,6 +239,7 @@ bool Registry::set(const std::string& name, const std::string& text, std::string
             return false;
         }
         entry->intValue = value;
+        entry->explicitlySet = true;
         return true;
     }
     case Type::Float:
@@ -255,11 +257,13 @@ bool Registry::set(const std::string& name, const std::string& text, std::string
             return false;
         }
         entry->floatValue = value;
+        entry->explicitlySet = true;
         return true;
     }
     case Type::String:
     {
         entry->stringValue = text;
+        entry->explicitlySet = true;
         return true;
     }
     }
@@ -304,6 +308,42 @@ std::string Registry::getString(const std::string& name) const
     return (entry != nullptr && entry->type == Type::String) ? entry->stringValue : std::string();
 }
 
+bool Registry::isExplicitlySet(const std::string& name) const
+{
+    const Entry* entry = find(name);
+    return entry != nullptr && entry->explicitlySet;
+}
+
+bool Registry::getBoolOr(const std::string& name, bool fallback) const
+{
+    const Entry* entry = find(name);
+    if (entry == nullptr || entry->type != Type::Bool || !entry->explicitlySet)
+    {
+        return fallback;
+    }
+    return entry->boolValue;
+}
+
+std::int64_t Registry::getIntOr(const std::string& name, std::int64_t fallback) const
+{
+    const Entry* entry = find(name);
+    if (entry == nullptr || entry->type != Type::Int || !entry->explicitlySet)
+    {
+        return fallback;
+    }
+    return entry->intValue;
+}
+
+double Registry::getFloatOr(const std::string& name, double fallback) const
+{
+    const Entry* entry = find(name);
+    if (entry == nullptr || entry->type != Type::Float || !entry->explicitlySet)
+    {
+        return fallback;
+    }
+    return entry->floatValue;
+}
+
 std::vector<const Entry*> Registry::sortedEntries() const
 {
     std::vector<const Entry*> view;
@@ -324,6 +364,7 @@ void Registry::resetAll()
         entry.intValue = entry.defaultInt;
         entry.floatValue = entry.defaultFloat;
         entry.stringValue = entry.defaultString;
+        entry.explicitlySet = false;
     }
 }
 

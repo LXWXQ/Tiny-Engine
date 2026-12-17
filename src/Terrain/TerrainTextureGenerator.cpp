@@ -142,6 +142,18 @@ struct LayerArt
     Color rockLight{ 0.55f, 0.52f, 0.47f };
     Color snowShade{ 0.82f, 0.87f, 0.92f };
     Color snowLight{ 0.96f, 0.98f, 1.00f };
+    Color dirtDark{ 0.20f, 0.14f, 0.09f };
+    Color dirtLight{ 0.44f, 0.32f, 0.21f };
+    Color dirtPebble{ 0.52f, 0.48f, 0.42f };
+    Color forestDark{ 0.15f, 0.14f, 0.09f };
+    Color forestLight{ 0.33f, 0.29f, 0.18f };
+    Color forestLeaf{ 0.46f, 0.34f, 0.16f };
+    Color gravelDark{ 0.36f, 0.34f, 0.30f };
+    Color gravelLight{ 0.66f, 0.63f, 0.56f };
+    Color gravelPebble{ 0.78f, 0.75f, 0.69f };
+    Color dryDark{ 0.38f, 0.32f, 0.14f };
+    Color dryLight{ 0.66f, 0.56f, 0.25f };
+    Color dryStraw{ 0.80f, 0.70f, 0.36f };
 };
 
 void generateSand(float u, float v, float macro, float grain,
@@ -198,6 +210,56 @@ void generateSnow(float u, float v, float macro, float grain,
     color = mixColor(art.snowShade, art.snowLight,
                      std::clamp(0.55f * fine + 0.30f * drift + 0.15f * grain, 0.0f, 1.0f));
 }
+
+void generateDirt(float u, float v, float macro, float grain,
+                  const LayerArt& art, Color& color, float& height)
+{
+    const float clod = fbm(u, v, 24u, 24u, 4u, 0x3a71c5u);
+    const float fine = fbm(u, v, 96u, 96u, 3u, 0x5d2b8f1du);
+    height = std::clamp(0.45f * macro + 0.35f * clod + 0.20f * fine, 0.0f, 1.0f);
+    color = mixColor(art.dirtDark, art.dirtLight,
+                     std::clamp(0.50f * macro + 0.35f * clod + 0.15f * grain, 0.0f, 1.0f));
+    const float pebble = smoothstep01(0.72f, 0.92f,
+        fbm(u, v, 48u, 48u, 2u, 0x91c47a3u));
+    color = mixColor(color, art.dirtPebble, pebble * 0.25f);
+}
+
+void generateForest(float u, float v, float macro, float grain,
+                    const LayerArt& art, Color& color, float& height)
+{
+    const float leaves = fbm(u, v, 40u, 40u, 4u, 0x2f6b1d9u);
+    const float patch = fbm(u, v, 18u, 18u, 2u, 0x7ac531u);
+    height = std::clamp(0.40f * macro + 0.40f * leaves + 0.20f * grain, 0.0f, 1.0f);
+    color = mixColor(art.forestDark, art.forestLight,
+                     std::clamp(0.45f * leaves + 0.35f * macro + 0.20f * grain, 0.0f, 1.0f));
+    color = mixColor(color, art.forestLeaf,
+                     smoothstep01(0.55f, 0.82f, patch) * 0.35f);
+}
+
+void generateGravel(float u, float v, float macro, float grain,
+                    const LayerArt& art, Color& color, float& height)
+{
+    const float pebbles = fbm(u, v, 56u, 56u, 3u, 0x1b9a77u);
+    const float cell = smoothstep01(0.55f, 0.80f, pebbles);
+    height = std::clamp(0.30f * macro + 0.50f * cell + 0.20f * grain, 0.0f, 1.0f);
+    color = mixColor(art.gravelDark, art.gravelLight,
+                     std::clamp(0.55f * pebbles + 0.25f * macro + 0.20f * grain, 0.0f, 1.0f));
+    color = mixColor(color, art.gravelPebble, cell * 0.30f);
+}
+
+void generateDryGrass(float u, float v, float macro, float grain,
+                      const LayerArt& art, Color& color, float& height)
+{
+    const float broad = fbm(u, v, 8u, 8u, 4u, 0x2b7d39u);
+    const float medium = fbm(u, v, 32u, 32u, 4u, 0x61a2f4u);
+    const float blade = fbm(u, v, 64u, 24u, 3u, 0x3f0b17u);
+    height = std::clamp(0.40f * broad + 0.35f * medium +
+                        0.18f * grain + 0.07f * blade, 0.0f, 1.0f);
+    color = mixColor(art.dryDark, art.dryLight,
+                     std::clamp(0.45f * broad + 0.35f * medium + 0.20f * grain, 0.0f, 1.0f));
+    color = mixColor(color, art.dryStraw,
+                     smoothstep01(0.55f, 0.85f, blade) * 0.30f);
+}
 } // namespace
 
 bool generateTerrainTextureSet(TerrainTextureSet& outTextures,
@@ -225,9 +287,16 @@ bool generateTerrainTextureSet(TerrainTextureSet& outTextures,
     }
 
     const LayerArt art;
-    const uint32_t layerSeeds[4] = { 0xc2b280u, 0x4f7a3au, 0x6b6560u, 0xe8edf2u };
-    const float normalStrength[4] = { 2.2f, 2.8f, 5.5f, 0.8f };
-    const float roughnessBase[4] = { 0.95f, 0.89f, 0.80f, 0.68f };
+    const std::array<uint32_t, TerrainTextureSet::kLayerCount> layerSeeds = {
+        0xc2b280u, 0x4f7a3au, 0x6b6560u, 0xe8edf2u,
+        0x7a4e2du, 0x2f5a1cu, 0x9c9584u, 0xc9a13cu
+    };
+    const std::array<float, TerrainTextureSet::kLayerCount> normalStrength = {
+        2.2f, 2.8f, 5.5f, 0.8f, 3.2f, 3.0f, 4.2f, 2.6f
+    };
+    const std::array<float, TerrainTextureSet::kLayerCount> roughnessBase = {
+        0.95f, 0.89f, 0.80f, 0.68f, 0.90f, 0.88f, 0.84f, 0.93f
+    };
 
     // Generate color and height tiles. All noise periods are integers, so the
     // texture repeats cleanly along both axes.
@@ -252,7 +321,11 @@ bool generateTerrainTextureSet(TerrainTextureSet& outTextures,
                 case 0: generateSand(u, v, macro, grain, art, color, height); break;
                 case 1: generateGrass(u, v, macro, grain, art, color, height); break;
                 case 2: generateRock(u, v, macro, grain, art, color, height); break;
-                default: generateSnow(u, v, macro, grain, art, color, height); break;
+                case 3: generateSnow(u, v, macro, grain, art, color, height); break;
+                case 4: generateDirt(u, v, macro, grain, art, color, height); break;
+                case 5: generateForest(u, v, macro, grain, art, color, height); break;
+                case 6: generateGravel(u, v, macro, grain, art, color, height); break;
+                default: generateDryGrass(u, v, macro, grain, art, color, height); break;
                 }
 
                 heights[layer][index] = std::clamp(height, 0.0f, 1.0f);

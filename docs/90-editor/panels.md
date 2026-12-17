@@ -5,7 +5,7 @@ type: system
 scope: 现有面板、DockSpace 默认布局、面板职责与快捷键
 read-when: 写新面板、改布局、或面板位置错乱
 size: ~507 行
-updated: 2026-11-20
+updated: 2026-12-17
 ---
 
 # 面板与布局
@@ -47,7 +47,7 @@ CPU 网格交给 JobSystem，旧网格继续渲染。生成期间再次点击 Ge
 ## Inspector 空选中：场景组件（F5-06）
 
 没有选中实体时，Inspector 不再只显示“没有选中对象”，而是显示 **Scene Components**：
-场景环境、阴影、Bloom、SSAO、SSR、运动模糊、TAA、水面、距离雾、体积云、太阳光晕、植被。这 12 个组件
+场景环境、阴影、Bloom、SSAO、SSR、运动模糊、TAA、水面、距离雾、体积云、太阳光晕、植被，以及决策 239 新增的 godrays/weather/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky。这 24 个组件
 （`scene.*`，`scope=Scene`）挂在 `Scene` 的隐藏设置实体上，不出现在 Hierarchy 或实体列表里。
 
 - 顶部 `+ Add Scene Component` 只列 Scene scope 且未挂载的组件，支持按名称/分类/id 搜索；

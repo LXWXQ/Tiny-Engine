@@ -5,7 +5,7 @@ type: meta
 scope: src/, shaders/, tools/, CMakeLists.txt, main.cpp
 read-when: 改动任何源文件 / shader / 脚本之前
 size: ~254 行
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 代码 <-> 文档反查表
@@ -64,7 +64,7 @@ updated: 2026-12-16
 | `GeometryPass.*` / `GeometrySystem.*` / `GeometrySystemGpu.cpp` / `terrain_lod.comp` | GPU terrain selection、indirect count、写 G-Buffer、Set0/1/2 绑定、地形 push 参数 | [pass-order](../20-pipeline/pass-order.md)、[descriptors](../10-architecture/descriptors.md) | pass-order、descriptors |
 | `Scene.cpp`（浮动原点）/ `CameraController.*` | F2-c：局部坐标 + double 绝对原点、rebase 时平移 Transform 与相机平滑状态、chunk 索引重排、地形噪声锚点保持绝对 | [world-origin](../10-architecture/world-origin.md)、[terrain](../30-systems/terrain.md) | world-origin、terrain |
 | `SceneGpuBatch.*` / `scene_cull.comp` / `VisibleIdList.*` / `HizPyramid.*` / `hiz_build.comp` | F1：实例缓冲摊平、按 (模型, 子网格) 分组实例化、材质排序、compute 逐实例视锥 / 屏幕误差剔除 + visibleIdList 压缩（HizPyramid 只供 meshlet 簇剔除）、合并顶点/索引缓冲、set 3 实例 SSBO、GPU 批统计回读 | [gpu-driven-submission](../10-architecture/gpu-driven-submission.md)、[pass-order](../20-pipeline/pass-order.md) | gpu-driven-submission、pass-order |
-| `TerrainMaterial.*` | 优先加载外部 16 张 PNG，否则生成程序化源纹理；打包 height/roughness 后更新 12-sampler Set 2 | [terrain-materials](../30-systems/terrain-materials.md)、[descriptors](../10-architecture/descriptors.md) | terrain-materials、descriptors |
+| `TerrainMaterial.*` | 优先加载外部 32 张 PNG（8 层），否则生成程序化源纹理；打包 height/roughness 后更新 24-sampler Set 2 | [terrain-materials](../30-systems/terrain-materials.md)、[descriptors](../10-architecture/descriptors.md) | terrain-materials、descriptors |
 | `SubMeshCulling.*` | 纯 CPU frustum-AABB、世界 bounds 与地形 LOD 距离选择 | [terrain](../30-systems/terrain.md)、[descriptors](../10-architecture/descriptors.md) | terrain、descriptors |
 | `SSAOPass.*` | SSAO 输出 + 模糊 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `LightingPass.*` / `LightingSystem.*` | HDR 光照输出、导入交换链 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
@@ -115,7 +115,7 @@ updated: 2026-12-16
 | `Scene.h/.cpp` | `entt::registry`、setParent、世界变换传播、visibleEntities、地形异步请求/回线程上传 | [scene-ecs](../30-systems/scene-ecs.md)、[terrain](../30-systems/terrain.md) | scene-ecs、terrain |
 | `Components.h` | 全部 component 定义（含 `TerrainComponent::generating` / `isTerrain`） | [scene-ecs](../30-systems/scene-ecs.md)、[terrain](../30-systems/terrain.md) | scene-ecs、terrain |
 | `ComponentTypes.h` / `ComponentRegistry.h` | 属性值、`ComponentDescriptor`、`PropertyDescriptor.enumLabels` / `withEnumOptions()` 元数据 | [scene-ecs](../30-systems/scene-ecs.md) | scene-ecs |
-| `FeatureComponents.*` / `SceneComponents.*` | 实体组件与系统（`effects.*`，含 Particle 200）、12 个 `scene.*` 场景组件（含 Vegetation、`shadows.filterMode`）与 `syncSceneSettings` | [scene-ecs](../30-systems/scene-ecs.md)、[vegetation](../30-systems/vegetation.md) | scene-ecs |
+| `FeatureComponents.*` / `SceneComponents.*` | 实体组件与系统（`effects.*`，含 Particle 200）、24 个 `scene.*` 场景组件（含 Vegetation、`shadows.filterMode`、godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky）与 `syncSceneSettings` | [scene-ecs](../30-systems/scene-ecs.md)、[vegetation](../30-systems/vegetation.md) | scene-ecs |
 | `SpatialIndex.h/.cpp` | 均匀网格 broad phase，entity cell 记录与增量 upsert/remove | [scene-ecs](../30-systems/scene-ecs.md) | scene-ecs |
 | `GLTFLoader.h/.cpp` | glTF 导入（几何烘焙到世界空间） | [scene-ecs](../30-systems/scene-ecs.md)、[known-limits](../70-status/known-limits.md) | scene-ecs |
 | `Model.h/.cpp` | 顶点/索引上传、子网格、OBJ | [scene-ecs](../30-systems/scene-ecs.md) | scene-ecs |
@@ -137,7 +137,7 @@ updated: 2026-12-16
 | `TerrainNoise.*` | 确定性 2D Perlin + fBm | [terrain](../30-systems/terrain.md) | terrain |
 | `TerrainHeightField.*` | 规则高度场、世界采样、边缘衰减 | [terrain](../30-systems/terrain.md) | terrain |
 | `TerrainMeshBuilder.*` | 顶点/索引/法线/UV/顶点色 | [terrain](../30-systems/terrain.md) | terrain |
-| `TerrainTextureGenerator.*` | 确定性可平铺 4 层 albedo/normal/height/roughness 纹素 | [terrain-materials](../30-systems/terrain-materials.md) | terrain-materials |
+| `TerrainTextureGenerator.*` | 确定性可平铺 8 层 albedo/normal/height/roughness 纹素 | [terrain-materials](../30-systems/terrain-materials.md) | terrain-materials |
 | `TerrainSelfTest.*` | 高度场/网格/纹理缓冲不变量自检 | [terrain](../30-systems/terrain.md) | terrain |
 | `TerrainBrush.*` / `TerrainSculptDelta.*` | 笔刷（半径/强度/衰减）与雕刻增量（判据 + 落盘） | [terrain](../30-systems/terrain.md) | terrain |
 
@@ -165,7 +165,7 @@ updated: 2026-12-16
 
 | 文件 | 用途 | 必读文档 |
 |---|---|---|
-| `mrt.vert/.frag`、`grid_mrt.*`、`skybox_mrt.*`、`sky_sphere.frag` | 写 G-Buffer 的几何路径（`sky_sphere.frag` = 决策 235 天空球：HDRI 天空 + 解析日盘/光晕）；`mrt.*` 含地形四层 PBR 纹理（世界米制分层 / 高度混合 / 岩石三平面 / 远景第三尺度）、Surface Style、Set2 法线与 Normal.w SSAO mask | [gbuffer](../20-pipeline/gbuffer.md)、[terrain-materials](../30-systems/terrain-materials.md) |
+| `mrt.vert/.frag`、`grid_mrt.*`、`skybox_mrt.*`、`sky_sphere.frag` | 写 G-Buffer 的几何路径（`sky_sphere.frag` = 决策 235 天空球：HDRI 天空 + 解析日盘/光晕）；`mrt.*` 含地形八层 PBR 纹理（世界米制分层 / 草区湿度-坡度-海拔四层 / 高度混合 / 岩石三平面 / 远景第三尺度）、Surface Style、Set2 法线与 Normal.w SSAO mask | [gbuffer](../20-pipeline/gbuffer.md)、[terrain-materials](../30-systems/terrain-materials.md) |
 | `ssao.frag`、`ssao_blur.frag` | SSAO 与模糊 | [pass-order](../20-pipeline/pass-order.md) |
 | `lighting.frag/.vert` | HDR 光照、5x5 PCF / blocker-search PCSS 阴影滤波分派 | [pass-order](../20-pipeline/pass-order.md)、[shadow](../20-pipeline/shadow.md) |
 | `ssr.frag` | 半分辨率水面屏幕空间反射 | [pass-order](../20-pipeline/pass-order.md) |

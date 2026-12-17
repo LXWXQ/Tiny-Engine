@@ -5,7 +5,7 @@ type: system
 scope: src/Core/ImGuiSystem.h, src/Core/ImGuiSystem.cpp
 read-when: 修改调试面板、ImGui 初始化、或遇到 UI 文字/字体问题
 size: ~80 行
-updated: 2026-11-13
+updated: 2026-12-17
 ---
 
 # ImGui 面板与后端
@@ -58,7 +58,7 @@ viewport/scissor 由 ImGui 后端自己设置，pass 里不用补。交换链重
 - 全屏 `##DockHost` + `TinyEditorDockSpace`，默认布局由 `DockBuilder` 拆分；
   左 Hierarchy/Assets，中 Viewport，右 Inspector/Render（同节点 tab），右下 History，底 Console。
   详见 [panels](../90-editor/panels.md)。
-- `Render` 是组件目录（12 单一性 + 15 对象 + 1 系统天空盒），场景组件参数在 Inspector 编辑；
+- `Render` 是组件目录（24 单一性 + 15 对象 + 1 系统天空盒，天空球向导可重建被删除的天空球），场景组件参数在 Inspector 编辑；
   底部「引擎默认值」仍保留 `Save/Reload engine.json` 与提交路径调试开关。
 - 工具栏/状态栏固定高度，DockHost 扣掉 `kToolbarHeight`/`kStatusBarHeight`；`config/imgui.ini`
   持久化 DockNode。

@@ -5,7 +5,7 @@ type: system
 scope: src/Terrain/, src/Render/TerrainGpuMeshBuilder.*, Scene 地形生成接口, shaders/terrain_mesh.comp（材质与 Set2 见 terrain-materials）
 read-when: 改地形生成算法、网格规则、顶点色、创建/重建流程、地形存读或地形自检
 size: ~590 行
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 程序化地形
@@ -13,7 +13,7 @@ updated: 2026-12-16
 ## 1. 范围与边界
 
 当前实现同时支持**单实体地形**与 **B-01 独立 chunk 实体流送**；两者共用 GPU
-高度场、拓扑级边界缝合、可选裙边回退和四层 PBR 材质。B-04 起单 chunk 网格由
+高度场、拓扑级边界缝合、可选裙边回退和八层 PBR 材质（沙/草/岩/雪 + 草区内的泥土/森林/砾石/枯草，决策 240）。B-04 起单 chunk 网格由
 GPU compute 组装，多 chunk 仍保留 CPU builder 作为兼容/回退路径：
 
 - 默认 `257 x 257`，上限 `1025 x 1025`；Inspector 仍可降到低分辨率；大世界模板
@@ -43,10 +43,10 @@ GPU compute 组装，多 chunk 仍保留 CPU builder 作为兼容/回退路径�
   材质槽；
 - 阶段 6 增加 height curve / island mask / ridge sharpness / detail frequency，
   以及按高度坡度混合的沙地/草地/岩石/雪 albedo + normal + height + roughness；
-- set 0 纹理是 `Resources/Texture/Terrain/` 的 16 张 CC0 PNG（缺任一张整套回退
-  `TerrainTextureGenerator` 程序化 256²）；set 1~3 可按需从 `setN/` 加载外部 16 PNG；
+- set 0 纹理是 `Resources/Texture/Terrain/` 的 32 张 CC0 PNG（8 层 × albedo/normal/height/roughness，缺任一张整套回退
+  `TerrainTextureGenerator` 程序化 256²）；set 1~3 可按需从 `setN/` 加载外部 32 PNG；
 - 提供 Natural / Arid / Alpine / Lush 四种 Surface Style；
-- 支持 `Resources/Texture/Terrain/` 与 `setN/` 的 16 张 PNG 按需加载，缺任一张则该 set 回退程序化纹理；
+- 支持 `Resources/Texture/Terrain/` 与 `setN/` 的 32 张 PNG 按需加载，缺任一张则该 set 回退程序化纹理；
 - 手动创建的地形仍是单实体、单 Model；`createStreamingTerrain()` 可创建
   manager + 多个独立 chunk 实体，每个 chunk 拥有自己的 Model/Mesh/Bounds，
   在相机周围有限半径内加载/卸载；
@@ -91,13 +91,13 @@ GPU compute 组装，多 chunk 仍保留 CPU builder 作为兼容/回退路径�
 | `src/Terrain/TerrainNoise.*` | 无全局状态 2D Perlin + fBm |
 | `src/Terrain/TerrainHeightField.*` | 规则网格高度场、世界坐标、双线性采样 |
 | `src/Terrain/TerrainMeshBuilder.*` | 顶点/索引/法线/UV/顶点色，输出 chunk 索引区间与局部 AABB；仍不依赖 Vulkan |
-| `src/Terrain/TerrainTextureGenerator.*` | 确定性、可平铺的 4 层 albedo/normal/height/roughness CPU 纹素生成 |
+| `src/Terrain/TerrainTextureGenerator.*` | 确定性、可平铺的 8 层 albedo/normal/height/roughness CPU 纹素生成 |
 | `src/Terrain/TerrainSelfTest.*` | CPU 算法、网格与纹理缓冲不变量的进程内回归 |
 | `src/Render/TerrainComputeGenerator.*` | 8 槽异步 GPU 高度场 pipeline、storage buffer、submit/poll/release 与 CPU 参考自检 |
 | `shaders/terrain_height.comp` | 与 `TerrainNoise.cpp` 对齐的 GPU Perlin/fBm/ridge/detail/mask/height-curve 计算 |
 | `src/Render/TerrainGpuMeshBuilder.*` | 单 chunk 的 GPU 顶点/索引组装、device-local output buffer、parity selfTest |
 | `shaders/terrain_mesh.comp` | B-02 拓扑 + 可选裙边的 GPU mesh 组装；11-float tight Vertex 与 uint index 输出 |
-| `src/Render/TerrainMaterial.*` | 优先加载 16 张外部 PNG，否则生成程序化纹理并更新专用 descriptor set |
+| `src/Render/TerrainMaterial.*` | 优先加载 32 张外部 PNG（8 层），否则生成程序化纹理并更新专用 descriptor set（Set2 24 binding） |
 | `src/Render/SubMeshCulling.*` | CPU 参考 frustum-AABB、世界 bounds、LOD/滞回/过渡状态机；也供 parity selfTest |
 | `src/Render/GeometrySystem.*` | GPU selection 资源生命周期、per-entity indirect-count draw、CPU fallback、地形 Set2 绑定 |
 | `src/Render/GeometrySystemGpu.cpp` | chunk record 上传、GPU selection dispatch、GPU/CPU selection parity、过渡相机/LOD 自检 |
@@ -448,7 +448,7 @@ CPU 侧仍保留：
 路径都传空的 picking 数组，`Model::getPickingPositions()` 对地形返回空，任何
 依赖网格拾取的地形代码都应改用 `Scene::raycastTerrain()`。
 
-地形材质（Set2 的 12 个 sampler、四套材质集的加载/回退、四层 PBR 混合与
+地形材质（Set2 的 24 个 sampler、四套材质集的加载/回退、八层 PBR 混合与
 Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里只保留
 网格、LOD 与渲染顺序相关内容。
 
@@ -620,7 +620,7 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
 - `[Terrain] LOD stitching PASS | lodPairs=9 edges=18 skirts=off boundary=full-res`：
   LOD0/1/2 的 3×3 邻接组合全部通过边界顶点位置、法线、UV、色断言；
 - `[Terrain] selfTest PASS`：同/不同 seed、非法参数、顶点/索引与法线、+Y 绕序、
-  chunk/LOD 区间、LOD 递减、局部 AABB、18 条邻接边与 16 张源纹理断言全部通过；
+  chunk/LOD 区间、LOD 递减、局部 AABB、18 条邻接边与 32 张源纹理断言全部通过；
 - `[Terrain] demo entity created`：`--terrain-test` 真正走完 Model 上传；
 - `[Terrain] GPU mesh assembly ready | maxLods=3 maxResolution=1025 mode=singleChunk async slots=4`：
   单 chunk mesh builder 资源与 4 个异步 slot 就绪；
@@ -673,7 +673,7 @@ picking 与 delete/undo/redo。
 - B-07 已接入轻量 kinematic 角色控制器与地形雕刻：角色使用局部包围盒 + 双线性高度采样，笔刷复用 region 查询只重建相交 chunk；但雕刻只修改运行期 HeightField/Model，不写入场景 JSON；
 - 场景加载仍走同步 `createTerrainEntity`（编辑器创建已异步，见下节）；supersede 用协作取消，
   粒度是每个顶点行，不是硬中断；
-- 地形默认 set0 的 albedo/normal/height/roughness 是 `Resources/Texture/Terrain/` 的 16 张外部 PNG（ambientCG CC0）；缺图时整套回退程序化 256²；set1~3 可按需加载外部 PNG，但仓库不附带 set1~3 资产；
+- 地形默认 set0 的 albedo/normal/height/roughness 是 `Resources/Texture/Terrain/` 的 32 张外部 PNG（ambientCG CC0，8 层）；缺图时整套回退程序化 256²；set1~3 可按需加载外部 PNG，但仓库不附带 set1~3 资产；
 - 地形不参与 SSAO；大面积平滑地形使用 AO-neutral 策略，局部接触阴影留给后续；
 - Set2 的纹理数量/加载回退见 [terrain-materials](terrain-materials.md)；
 - `SpatialIndex` 用 Transform/Bounds dirty 队列（setter 自动入队，干净帧不扫描）；

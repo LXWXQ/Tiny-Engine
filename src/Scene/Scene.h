@@ -261,6 +261,12 @@ CubeFieldTemplate loadCubeFieldTemplate();
 
 
 
+    // ---- 天空球（编辑器「创建天空球」）----
+    // 与 Scene::init 里自动创建的系统 Skybox 完全一致（Models/sphere.obj、
+    // RenderTagComponent.isSkybox = true、scale 0.1、bounds 与脏追踪）。
+    // 实体被删除/场景曾经没有天空球时，用它重建。返回新创建的天空球实体。
+    entt::entity createSkyboxEntity();
+
     // ---- Terrain (F2 / D-18) ----
     // The CPU heightfield/mesh is built first; GPU upload and ECS mutation only
     // happen after generation succeeds. spawnPosition is world-space.

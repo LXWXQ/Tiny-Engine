@@ -998,21 +998,22 @@ streamingConfig.skirtsEnabled = false;
 		scene->destroyEntity(character);
 
 		// B-08: exercise the bounded material library with one real external
-		// 16-PNG set and three procedural fallbacks. The set index is part of
+		// 32-PNG set (4 maps x 8 layers) and three procedural fallbacks. The set index is part of
 		// TerrainConfig, so it must survive scene description capture.
 		const std::filesystem::path materialDir =
 			std::filesystem::path(".tmp") / "b08_material_set1";
 		std::filesystem::remove_all(materialDir);
 		std::filesystem::create_directories(materialDir);
 		const char* mapNames[] = { "albedo", "normal", "height", "roughness" };
-		const char* layerNames[] = { "sand", "grass", "rock", "snow" };
+		const char* layerNames[] = { "sand", "grass", "rock", "snow",
+			"dirt", "forest", "gravel", "drygrass" };
 		std::array<std::array<unsigned char, 64>, 4> mapPixels{};
-		for (uint32_t layer = 0; layer < 4; ++layer)
+		for (uint32_t layer = 0; layer < TerrainMaterial::kLayerCount; ++layer)
 		{
 			for (uint32_t pixel = 0; pixel < 16; ++pixel)
 			{
 				const uint32_t i = pixel * 4u;
-				mapPixels[0][i + 0u] = static_cast<unsigned char>(64u + layer * 40u);
+				mapPixels[0][i + 0u] = static_cast<unsigned char>(64u + layer * 20u);
 				mapPixels[0][i + 1u] = static_cast<unsigned char>(160u + layer * 12u);
 				mapPixels[0][i + 2u] = static_cast<unsigned char>(96u + layer * 8u);
 				mapPixels[0][i + 3u] = 255u;
@@ -1035,7 +1036,7 @@ streamingConfig.skirtsEnabled = false;
 		}
 		for (uint32_t mapIndex = 0; mapIndex < 4; ++mapIndex)
 		{
-			for (uint32_t layer = 0; layer < 4; ++layer)
+			for (uint32_t layer = 0; layer < TerrainMaterial::kLayerCount; ++layer)
 			{
 				const std::string filename = std::string(mapNames[mapIndex]) + "_" +
 					layerNames[layer] + ".png";
@@ -1055,7 +1056,7 @@ streamingConfig.skirtsEnabled = false;
 				throw std::runtime_error("--terrain-test B-08 material set failed: " + materialError);
 		}
 		const TerrainMaterial::Stats materialStats = scene->getTerrainMaterialStats();
-		// Set 0 is the external root set (Resources/Texture/Terrain/ has 16 PNGs), so with
+		// Set 0 is the external root set (Resources/Texture/Terrain/ has 32 PNGs), so with
 		// set 1 external and sets 2..3 procedural fallbacks the counts are 2 external + 2 fallback.
 		if (materialStats.residentSets != 4u || materialStats.maxSets != 4u ||
 			materialStats.externalSets != 2u || materialStats.proceduralSets != 2u)

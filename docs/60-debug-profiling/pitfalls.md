@@ -5,7 +5,7 @@ type: debug
 scope: 空（跨代码库）
 read-when: 改任何代码之前；或遇到"看起来不可能"的怪异现象时
 size: ~609 行
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 # 已踩过的坑
@@ -492,7 +492,7 @@ vec2 sampleSphericalMap(vec3 v) {
   同时 normal 强度没有随远处 footprint 足够衰减，光照把重复格点进一步放大。
 - **修法**：
   1. 每层 albedo 用两个不同 scale 采样，用低频 patch mask 混合；
-  2. 四层各自使用不同世界尺度和相位，并乘 `uvTiling`；
+  2. 每一层各自使用不同世界尺度和相位，并乘 `uvTiling`；
   3. 低频 fBm 做宏观亮度变化，打破均匀色块；
   4. normal 仅做一层采样，按 `fwidth(worldXZ)` 淡出，远处不强调 tile 边界；
   5. 纹理生成端降低草地高频对比，normal strength 按层限制。

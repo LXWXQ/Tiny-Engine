@@ -73,6 +73,14 @@ static_assert(surfaceReflect::kAlbedoMapsCount == 0 && surfaceReflect::kNormalMa
               surfaceReflect::kMetallicMapsCount == 0 && surfaceReflect::kRoughnessMapsCount == 0,
               "四个材质数组都必须是运行期数组（count = 0），长度才由 capacity 决定");
 static_assert(surfaceReflect::kTerrainAlbedoSandCount == 1, "地形贴图是单个描述符");
+// Set 2 的 24 个 binding 按「8 层 albedo / 8 层 normal / 8 层 heightRoughness」三段排：
+// 布局与 updateTerrainTextures 都按这个顺序写，mrt.frag 里的声明顺序必须一致。
+static_assert(surfaceReflect::kTerrainAlbedoDryGrassBinding == surfaceReflect::kTerrainAlbedoSandBinding + 7,
+              "set 2 albedo 段必须是 8 个连续 binding");
+static_assert(surfaceReflect::kTerrainNormalDryGrassBinding == surfaceReflect::kTerrainAlbedoSandBinding + 15,
+              "set 2 normal 段必须紧跟 albedo 段");
+static_assert(surfaceReflect::kTerrainHeightRoughnessDryGrassBinding == surfaceReflect::kTerrainAlbedoSandBinding + 23,
+              "set 2 heightRoughness 段必须紧跟 normal 段");
 #include <stdexcept>
 #include <iostream>
 #include <string>
@@ -94,7 +102,7 @@ void DescriptorManager::init(Device& dev, uint32_t maxMaterials)
 	// 描述符总数不变（还是 maxMaterials * 4），但 **set 数从 maxMaterials 降到 1**。
 	std::vector<VkDescriptorPoolSize> poolSizes = {
 		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         maxMaterials + 16 },
-		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxMaterials * 4 + 144 },
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxMaterials * 4 + 192 },
 		// D-5：compute pass 的 SSBO。数量很小，但要显式计入，否则
 		// ComputeProbePass 在 vkAllocateDescriptorSets 时会直接失败。
 		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         64 },
@@ -192,7 +200,7 @@ void DescriptorManager::init(Device& dev, uint32_t maxMaterials)
 	if (vkAllocateDescriptorSets(device->getDevice(), &allocInfo, &materialSet) != VK_SUCCESS)
 		throw std::runtime_error("DescriptorManager: bindless 材质 set 分配失败");
 
-	// Terrain sets: four bounded sets, each with 12 sampler bindings
+	// Terrain sets: four bounded sets, each with 24 sampler bindings
 	// (4 albedo + 4 normal + 4 packed height/roughness). B-08 loads them lazily.
 	for (uint32_t i = 0; i < kTerrainSetCount; ++i)
 		terrainSets[i] = allocateSet(terrainSetLayout);
@@ -204,7 +212,7 @@ void DescriptorManager::init(Device& dev, uint32_t maxMaterials)
 	std::cout << "[DescriptorManager] Bindless arena ready: 1 set, "
 		<< maxMaterials << " material slots ("
 		<< (maxMaterials * 4) << " sampler descriptors in 4 arrays).\n";
-	std::cout << "[DescriptorManager] Terrain layer sets ready: 4 sets x 12 fixed sampler bindings.\n";
+	std::cout << "[DescriptorManager] Terrain layer sets ready: 4 sets x 24 fixed sampler bindings.\n";
 }
 
 void DescriptorManager::cleanup()
@@ -418,9 +426,9 @@ void DescriptorManager::createTerrainLayout()
 	// UPDATE_AFTER_BIND 方式创建（binding flag + layout flag + pool flag 三者
 	// 缺一不可），否则 vkUpdateDescriptorSets 违反
 	// VUID-vkUpdateDescriptorSets-None-03047。
-	// P3-5 第二步：类型与数量都取自 mrt.frag（12 个具名 binding 各 1 张图）。
-	// 12~15 在 GLSL 里没有声明，保持「备用槽」—— 布局比着色器声明多几个 binding 是合法的。
-	std::array<VkDescriptorSetLayoutBinding, 16> bindings{};
+	// P3-5 第二步：类型与数量都取自 mrt.frag（24 个具名 binding 各 1 张图：
+	// 0~7 albedo、8~15 normal、16~23 heightRoughness，每段 8 层与 kLayerNames 同序）。
+	std::array<VkDescriptorSetLayoutBinding, 24> bindings{};
 	for (uint32_t i = 0; i < bindings.size(); ++i)
 	{
 		bindings[i].binding = i;
@@ -429,9 +437,9 @@ void DescriptorManager::createTerrainLayout()
 		bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	}
 
-	// 12 个 binding 实际被 mrt.frag 使用，12-15 目前空闲；PARTIALLY_BOUND 让
-	// 这些槽位不必先写占位图就能直接使用描述符集。
-	std::array<VkDescriptorBindingFlags, 16> bindingFlags{};
+	// 24 个 binding 全部被 mrt.frag 使用；PARTIALLY_BOUND 让未写占位图的槽位
+	// 也能先绑描述符集（上传前不会采样它们）。
+	std::array<VkDescriptorBindingFlags, 24> bindingFlags{};
 	for (auto& flag : bindingFlags)
 	{
 		flag = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
@@ -455,23 +463,23 @@ void DescriptorManager::createTerrainLayout()
 
 void DescriptorManager::updateTerrainTextures(
 uint32_t setIndex,
-const std::array<VkDescriptorImageInfo, 4>& albedoInfos,
-const std::array<VkDescriptorImageInfo, 4>& normalInfos,
-const std::array<VkDescriptorImageInfo, 4>& heightRoughnessInfos)
+const std::array<VkDescriptorImageInfo, kTerrainLayerCount>& albedoInfos,
+const std::array<VkDescriptorImageInfo, kTerrainLayerCount>& normalInfos,
+const std::array<VkDescriptorImageInfo, kTerrainLayerCount>& heightRoughnessInfos)
 {
 if (setIndex >= kTerrainSetCount || terrainSets[setIndex] == VK_NULL_HANDLE)
 throw std::runtime_error("DescriptorManager: terrain set is not allocated");
 const VkDescriptorSet terrainSet = terrainSets[setIndex];
 
-std::array<VkDescriptorImageInfo, 12> infos{};
-for (uint32_t i = 0; i < 4; ++i)
+std::array<VkDescriptorImageInfo, kTerrainLayerCount * 3> infos{};
+for (uint32_t i = 0; i < kTerrainLayerCount; ++i)
 {
 infos[i] = albedoInfos[i];
-infos[i + 4] = normalInfos[i];
-infos[i + 8] = heightRoughnessInfos[i];
+infos[i + kTerrainLayerCount] = normalInfos[i];
+infos[i + kTerrainLayerCount * 2] = heightRoughnessInfos[i];
 }
 
-std::array<VkWriteDescriptorSet, 12> writes{};
+std::array<VkWriteDescriptorSet, kTerrainLayerCount * 3> writes{};
 for (uint32_t i = 0; i < writes.size(); ++i)
 {
 writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;

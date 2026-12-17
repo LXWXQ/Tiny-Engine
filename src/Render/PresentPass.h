@@ -102,7 +102,7 @@ private:
     void updateBloomDescriptor(uint32_t frame, VkImageView colorView = VK_NULL_HANDLE);
     void updateNoBloomDescriptor(uint32_t frame, VkImageView colorView = VK_NULL_HANDLE);
     void createLensBuffers();
-    void updateLensParams(uint32_t frame);
+    void updateLensParams(uint32_t frame, const EngineSettings& settings);
 
     Device& device;
     Swapchain& swapchain;

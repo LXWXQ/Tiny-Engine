@@ -44,6 +44,11 @@ struct Entry
     std::int64_t defaultInt = 0;
     double defaultFloat = 0.0;
     std::string defaultString;
+
+    // 是否被 set() 显式赋过值（--set / --no-xxx / 控制台都算）。
+    // 场景组件与 CVar 同时存在时，渲染侧用 get*Or() 决定谁优先：
+    // 显式设置过的 CVar 压过组件，未设置过的 CVar 让位给组件（默认画面不变）。
+    bool explicitlySet = false;
 };
 
 class Registry
@@ -71,6 +76,14 @@ public:
     std::int64_t getInt(const std::string& name) const;
     double getFloat(const std::string& name) const;
     std::string getString(const std::string& name) const;
+
+    // 该 CVar 是否被 set() 显式赋过值（resetAll 会清掉）。
+    bool isExplicitlySet(const std::string& name) const;
+
+    // 显式设置过 → 返回 CVar 值；否则返回 fallback（场景组件 / EngineSettings 的值）。
+    bool getBoolOr(const std::string& name, bool fallback) const;
+    std::int64_t getIntOr(const std::string& name, std::int64_t fallback) const;
+    double getFloatOr(const std::string& name, double fallback) const;
 
     const std::vector<Entry>& entries() const { return entries_; }
 

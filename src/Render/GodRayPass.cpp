@@ -166,8 +166,9 @@ void GodRayPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     const uint32_t frame = frameInfo.frameInFlightIndex;
 
     auto& cvars = tiny::cvar::Registry::instance();
-    const bool cvarOn = !cvars.getBool("r.render.noGodRays");
-    const float intensity = cvars.getFloat("r.godray.intensity");
+    // 场景组件 scene.godrays 与 CVar：显式 --set / --no-xxx 过的 CVar 优先，否则跟组件（见 cvar::Registry::get*Or）。
+    const bool cvarOn = !cvars.getBoolOr("r.render.noGodRays", !s.godRaysEnabled);
+    const float intensity = float(cvars.getFloatOr("r.godray.intensity", s.godRaysIntensity));
     if (!cvarOn || intensity <= 0.0f)
     {
         active = false;
@@ -260,12 +261,15 @@ void GodRayPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
     PushConstants push{};
     push.sunUVParams = glm::vec4(sunU, sunV, aspect, inFront);
-    push.params0 = glm::vec4(intensity, cvars.getFloat("r.godray.density"),
-                             cvars.getFloat("r.godray.decay"), cvars.getFloat("r.godray.weight"));
-    push.params1 = glm::vec4(cvars.getFloat("r.godray.threshold"),
-                             float(cvars.getInt("r.godray.samples")), 400.0f,
-                             cvars.getFloat("r.godray.falloff"));
-    push.color = glm::vec4(1.0f, 0.95f, 0.85f, 1.0f);
+    push.params0 = glm::vec4(intensity,
+                             float(cvars.getFloatOr("r.godray.density", s.godRaysDensity)),
+                             float(cvars.getFloatOr("r.godray.decay", s.godRaysDecay)),
+                             float(cvars.getFloatOr("r.godray.weight", s.godRaysWeight)));
+    push.params1 = glm::vec4(float(cvars.getFloatOr("r.godray.threshold", s.godRaysThreshold)),
+                             float(cvars.getIntOr("r.godray.samples", s.godRaysSamples)), 400.0f,
+                             float(cvars.getFloatOr("r.godray.falloff", s.godRaysFalloff)));
+    push.color = s.godRaysColor;
+
     push.inverseProjectionView = glm::inverse(viewProjection);
     push.cloudShadowMap = glm::vec4(mapping.center.x, mapping.center.y, mapping.worldSize,
                                     cloudShadowOn ? mapping.strength : 0.0f);
@@ -277,8 +281,8 @@ void GodRayPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     {
         loggedFirstDraw = true;
         std::cout << "[GodRay] first draw | intensity=" << intensity
-                  << " decay=" << cvars.getFloat("r.godray.decay")
-                  << " samples=" << cvars.getInt("r.godray.samples") << " sunUV=(" << sunU << "," << sunV
+                  << " decay=" << cvars.getFloatOr("r.godray.decay", s.godRaysDecay)
+                  << " samples=" << cvars.getIntOr("r.godray.samples", s.godRaysSamples) << " sunUV=(" << sunU << "," << sunV
                   << ") inFront=" << inFront << "\n";
     }
 

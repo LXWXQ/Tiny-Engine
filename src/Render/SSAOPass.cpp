@@ -371,20 +371,22 @@ void SSAOPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
     // A9：接触阴影复用这张 AO 图，走短半径核。参数来自 r.contact.*
     {
         const auto& contactCvars = tiny::cvar::Registry::instance();
-        const bool contactOn = contactCvars.getBool("r.contact.enabled");
-        ubo.contactParams.x = contactOn ? static_cast<float>(contactCvars.getFloat("r.contact.radius")) : 0.0f;
-        ubo.contactParams.y = contactOn ? static_cast<float>(contactCvars.getFloat("r.contact.strength")) : 0.0f;
+        const EngineSettings& s = frameInfo.settings;
+        const bool contactOn = contactCvars.getBoolOr("r.contact.enabled", s.contactEnabled);
+        ubo.contactParams.x = contactOn ? static_cast<float>(contactCvars.getFloatOr("r.contact.radius", s.contactRadius)) : 0.0f;
+        ubo.contactParams.y = contactOn ? static_cast<float>(contactCvars.getFloatOr("r.contact.strength", s.contactStrength)) : 0.0f;
     }
     // A16（决策 194）：高档走 GTAO，低/中档仍是旧半球核。
     // 判据要"算法可切"，否则没法做 ON/OFF 对差 —— 所以除了档位还有一个显式开关。
     {
         const auto& gtaoCvars = tiny::cvar::Registry::instance();
         const bool highTier = tiny::quality::tier("r.quality.ssao") >= 2u;
-        const bool gtaoOn = highTier && gtaoCvars.getBool("r.gtao.enabled");
-        ubo.gtaoParams.x = gtaoOn ? static_cast<float>(gtaoCvars.getFloat("r.gtao.directions")) : 0.0f;
-        ubo.gtaoParams.y = gtaoOn ? static_cast<float>(gtaoCvars.getFloat("r.gtao.steps")) : 0.0f;
+        const EngineSettings& s = frameInfo.settings;
+        const bool gtaoOn = highTier && gtaoCvars.getBoolOr("r.gtao.enabled", s.gtaoEnabled);
+        ubo.gtaoParams.x = gtaoOn ? static_cast<float>(gtaoCvars.getIntOr("r.gtao.directions", s.gtaoDirections)) : 0.0f;
+        ubo.gtaoParams.y = gtaoOn ? static_cast<float>(gtaoCvars.getIntOr("r.gtao.steps", s.gtaoSteps)) : 0.0f;
         ubo.gtaoParams.z = gtaoOn ? 1.0f : 0.0f;
-        ubo.gtaoParams.w = gtaoOn ? static_cast<float>(gtaoCvars.getFloat("r.gtao.strength")) : 0.0f;
+        ubo.gtaoParams.w = gtaoOn ? static_cast<float>(gtaoCvars.getFloatOr("r.gtao.strength", s.gtaoStrength)) : 0.0f;
     }
     memcpy(ubo.samples, ssaoKernel.data(), 64 * sizeof(glm::vec4));
 

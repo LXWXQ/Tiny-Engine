@@ -63,22 +63,36 @@ layout(set = 0, binding = 10) readonly buffer MaterialFactorBlock {
     vec4 factors[];
 } materialFactors;
 
-// Terrain stage 6: four fixed material layers. Layer order is sand, grass,
-// rock, snow and matches TerrainTextureGenerator / TerrainMaterial.
+// Terrain stage 6: eight fixed material layers. Layer order is sand, grass,
+// rock, snow, dirt, forest, gravel, drygrass and matches
+// TerrainTextureGenerator / TerrainMaterial. Bindings are grouped per map:
+// 0..7 albedo, 8..15 normal, 16..23 heightRoughness (r = height, g = roughness).
 layout(set = 2, binding = 0) uniform sampler2D terrainAlbedoSand;
 layout(set = 2, binding = 1) uniform sampler2D terrainAlbedoGrass;
 layout(set = 2, binding = 2) uniform sampler2D terrainAlbedoRock;
 layout(set = 2, binding = 3) uniform sampler2D terrainAlbedoSnow;
-layout(set = 2, binding = 4) uniform sampler2D terrainNormalSand;
-layout(set = 2, binding = 5) uniform sampler2D terrainNormalGrass;
-layout(set = 2, binding = 6) uniform sampler2D terrainNormalRock;
-layout(set = 2, binding = 7) uniform sampler2D terrainNormalSnow;
-// r = height, g = roughness (b/a reserved). Packing avoids four extra
-// texture fetches per terrain pixel.
-layout(set = 2, binding = 8) uniform sampler2D terrainHeightRoughnessSand;
-layout(set = 2, binding = 9) uniform sampler2D terrainHeightRoughnessGrass;
-layout(set = 2, binding = 10) uniform sampler2D terrainHeightRoughnessRock;
-layout(set = 2, binding = 11) uniform sampler2D terrainHeightRoughnessSnow;
+layout(set = 2, binding = 4) uniform sampler2D terrainAlbedoDirt;
+layout(set = 2, binding = 5) uniform sampler2D terrainAlbedoForest;
+layout(set = 2, binding = 6) uniform sampler2D terrainAlbedoGravel;
+layout(set = 2, binding = 7) uniform sampler2D terrainAlbedoDryGrass;
+layout(set = 2, binding = 8) uniform sampler2D terrainNormalSand;
+layout(set = 2, binding = 9) uniform sampler2D terrainNormalGrass;
+layout(set = 2, binding = 10) uniform sampler2D terrainNormalRock;
+layout(set = 2, binding = 11) uniform sampler2D terrainNormalSnow;
+layout(set = 2, binding = 12) uniform sampler2D terrainNormalDirt;
+layout(set = 2, binding = 13) uniform sampler2D terrainNormalForest;
+layout(set = 2, binding = 14) uniform sampler2D terrainNormalGravel;
+layout(set = 2, binding = 15) uniform sampler2D terrainNormalDryGrass;
+// r = height, g = roughness (b/a reserved). Packing avoids extra texture
+// fetches per terrain pixel.
+layout(set = 2, binding = 16) uniform sampler2D terrainHeightRoughnessSand;
+layout(set = 2, binding = 17) uniform sampler2D terrainHeightRoughnessGrass;
+layout(set = 2, binding = 18) uniform sampler2D terrainHeightRoughnessRock;
+layout(set = 2, binding = 19) uniform sampler2D terrainHeightRoughnessSnow;
+layout(set = 2, binding = 20) uniform sampler2D terrainHeightRoughnessDirt;
+layout(set = 2, binding = 21) uniform sampler2D terrainHeightRoughnessForest;
+layout(set = 2, binding = 22) uniform sampler2D terrainHeightRoughnessGravel;
+layout(set = 2, binding = 23) uniform sampler2D terrainHeightRoughnessDryGrass;
 
 // 材质下标通过 push constant 传进来（见 SimplePushConstantData::materialId）
 layout(push_constant) uniform Push {
@@ -477,9 +491,36 @@ void main() {
                                  styleRock;
         const float highRockW = smoothstep(0.55, 0.88, hRaw + breakLarge * 0.15) * 0.65;
         const float rockW = clamp(max(slopeRockW, highRockW), 0.0, 1.0);
-        const float grassW = clamp(1.0 - sandW - rockW - snowW, 0.0, 1.0);
+        const float grassArea = clamp(1.0 - sandW - rockW - snowW, 0.0, 1.0);
 
-        vec4 layerWeight = vec4(sandW, grassW, rockW, snowW) * styleBias;
+        // 3b) Biome split of the vegetated ground. Three slow noise fields pick
+        // where the grass carpet gives way to bare soil (dirt), leaf litter under
+        // woods (forest), scree (gravel) and sun-bleached straw (dry grass).
+        // Shares are relative to grass = 1 and renormalised below, so these
+        // layers only carve pieces out of grassArea and never touch sand / rock / snow.
+        const float climateMoist = terrainFbm(worldXZ * 0.0011 + vec2(7.3, -2.9));
+        const float climateMid = terrainFbm(worldXZ * 0.0047 + vec2(-4.1, 9.2));
+        const float climateFine = terrainFbm(worldXZ * 0.0170 + vec2(3.6, 1.4));
+        const float gentle = 1.0 - smoothstep(0.12, 0.34, slopeRaw);
+        const float wetness = climateMoist + (climateMid - 0.5) * 0.30;
+        const float forestShare = smoothstep(0.46, 0.70, wetness) * gentle;
+        const float dryShare = smoothstep(0.30, 0.58, 1.0 - wetness) *
+                               (1.0 - smoothstep(0.30, 0.62, hRaw));
+        const float gravelShare = smoothstep(0.60, 0.84, climateFine + (climateMid - 0.5) * 0.35) *
+                                  (1.0 - 0.5 * gentle) * (1.0 - smoothstep(0.55, 0.80, hRaw));
+        const float dirtShare = smoothstep(0.52, 0.78,
+                                           climateFine * 0.55 + (1.0 - climateMoist) * 0.45 +
+                                           slopeRaw * 0.35) *
+                                (1.0 - smoothstep(0.32, 0.60, hRaw));
+
+        // Style bias for the second group (dirt, forest, gravel, dry grass).
+        vec4 styleBias2 = vec4(1.0);
+        if (tMaterialStyle == 1u) styleBias2 = vec4(1.25, 0.45, 1.25, 1.45);       // Arid
+        else if (tMaterialStyle == 2u) styleBias2 = vec4(0.85, 0.55, 1.20, 1.05);  // Alpine
+        else if (tMaterialStyle == 3u) styleBias2 = vec4(0.70, 1.35, 0.75, 0.60);  // Lush
+
+        vec4 layerWeightA = vec4(sandW, grassArea, rockW, snowW) * styleBias;
+        vec4 layerWeightB = grassArea * vec4(dirtShare, forestShare, gravelShare, dryShare) * styleBias2;
 
         // 4) UVs. The 1K terrain scans carry a few grams of detail per pixel,
         // so ~1.3-2.2 m of ground per tile is where they still read as real
@@ -492,27 +533,57 @@ void main() {
         const vec2 grassUv = worldXZ * grassFreq + vec2(0.53, 0.17);
         const vec2 rockUv = worldXZ * rockFreq + vec2(0.23, 0.71);
         const vec2 snowUv = worldXZ * snowFreq + vec2(0.61, 0.43);
+        const float dirtFreq = uvTiling / 2.6;
+        const float forestFreq = uvTiling / 3.1;
+        const float gravelFreq = uvTiling / 1.15;
+        const float dryFreq = uvTiling / 2.0;
+        const vec2 dirtUv = worldXZ * dirtFreq + vec2(0.29, 0.83);
+        const vec2 forestUv = worldXZ * forestFreq + vec2(0.73, 0.19);
+        const vec2 gravelUv = worldXZ * gravelFreq + vec2(0.41, 0.57);
+        const vec2 dryUv = worldXZ * dryFreq + vec2(0.89, 0.31);
 
         // 5) Height maps (r) + UE height blend: the layer's own height map gets a
         // say in the blend, so sand creeps into grass only where the sand tile
-        // is high and the grass tile is low (patchy, organic borders).
-        const vec4 packedSand = texture(terrainHeightRoughnessSand, sandUv);
-        const vec4 packedGrass = texture(terrainHeightRoughnessGrass, grassUv);
-        const vec4 packedRock = texture(terrainHeightRoughnessRock, rockUv);
-        const vec4 packedSnow = texture(terrainHeightRoughnessSnow, snowUv);
-        const vec4 layerHeight = vec4(packedSand.r, packedGrass.r,
-                                      packedRock.r, packedSnow.r);
+        // is high and the grass tile is low (patchy, organic borders). Each fetch
+        // is guarded by its layer weight so the eight-layer set stays as cheap as
+        // the old four-layer one on pixels that only see a couple of layers.
+        vec4 packedSand = vec4(0.5, 0.9, 0.0, 0.0);
+        vec4 packedGrass = packedSand;
+        vec4 packedRock = packedSand;
+        vec4 packedSnow = packedSand;
+        vec4 packedDirt = packedSand;
+        vec4 packedForest = packedSand;
+        vec4 packedGravel = packedSand;
+        vec4 packedDry = packedSand;
+        if (layerWeightA.x > 0.002) packedSand = texture(terrainHeightRoughnessSand, sandUv);
+        if (layerWeightA.y > 0.002) packedGrass = texture(terrainHeightRoughnessGrass, grassUv);
+        if (layerWeightA.z > 0.002) packedRock = texture(terrainHeightRoughnessRock, rockUv);
+        if (layerWeightA.w > 0.002) packedSnow = texture(terrainHeightRoughnessSnow, snowUv);
+        if (layerWeightB.x > 0.002) packedDirt = texture(terrainHeightRoughnessDirt, dirtUv);
+        if (layerWeightB.y > 0.002) packedForest = texture(terrainHeightRoughnessForest, forestUv);
+        if (layerWeightB.z > 0.002) packedGravel = texture(terrainHeightRoughnessGravel, gravelUv);
+        if (layerWeightB.w > 0.002) packedDry = texture(terrainHeightRoughnessDryGrass, dryUv);
         // Per-layer contrast: grass and rock keep the full UE height blend,
         // sand and snow get a much gentler one. A strong height contrast on the
         // snow displacement scan breaks the cap into speckles, which reads as
         // white spray rather than a snow field.
-        layerWeight *= mix(vec4(0.72, 0.48, 0.48, 0.80),
-                           vec4(1.28, 1.52, 1.52, 1.20), layerHeight);
-        const vec4 layerW = layerWeight / max(dot(layerWeight, vec4(1.0)), 1e-4);
-        const float sandN = layerW.x;
-        const float grassN = layerW.y;
-        const float rockN = layerW.z;
-        const float snowN = layerW.w;
+        layerWeightA *= mix(vec4(0.72, 0.48, 0.48, 0.80),
+                            vec4(1.28, 1.52, 1.52, 1.20),
+                            vec4(packedSand.r, packedGrass.r, packedRock.r, packedSnow.r));
+        layerWeightB *= mix(vec4(0.62, 0.50, 0.70, 0.60),
+                            vec4(1.38, 1.50, 1.30, 1.40),
+                            vec4(packedDirt.r, packedForest.r, packedGravel.r, packedDry.r));
+        const float layerSum = max(dot(layerWeightA, vec4(1.0)) + dot(layerWeightB, vec4(1.0)), 1e-4);
+        const vec4 layerA = layerWeightA / layerSum;
+        const vec4 layerB = layerWeightB / layerSum;
+        const float sandN = layerA.x;
+        const float grassN = layerA.y;
+        const float rockN = layerA.z;
+        const float snowN = layerA.w;
+        const float dirtN = layerB.x;
+        const float forestN = layerB.y;
+        const float gravelN = layerB.z;
+        const float dryN = layerB.w;
 
         // 6) Albedo. Sand / grass / snow: two scales of the same tile (the second
         // one rotated 34 deg), mixed by a mid-frequency patch mask. Rock: the
@@ -560,6 +631,34 @@ void main() {
 
         vec3 albedo = sandN * sandAlbedo + grassN * grassAlbedo +
                       rockN * rockAlbedo + snowN * snowAlbedo;
+        if (dirtN > 0.003) {
+            const vec3 near = mix(
+                texture(terrainAlbedoDirt, dirtUv).rgb,
+                texture(terrainAlbedoDirt, terrainRotUv(dirtUv) * 0.41 + vec2(0.59, 0.13)).rgb,
+                patchMask);
+            albedo += dirtN * mix(near, texture(terrainAlbedoDirt, dirtUv * 0.10 + vec2(0.61, 0.23)).rgb, farMix);
+        }
+        if (forestN > 0.003) {
+            const vec3 near = mix(
+                texture(terrainAlbedoForest, forestUv).rgb,
+                texture(terrainAlbedoForest, terrainRotUv(forestUv) * 0.41 + vec2(0.31, 0.47)).rgb,
+                patchMask);
+            albedo += forestN * mix(near, texture(terrainAlbedoForest, forestUv * 0.10 + vec2(0.43, 0.67)).rgb, farMix);
+        }
+        if (gravelN > 0.003) {
+            const vec3 near = mix(
+                texture(terrainAlbedoGravel, gravelUv).rgb,
+                texture(terrainAlbedoGravel, terrainRotUv(gravelUv) * 0.41 + vec2(0.83, 0.37)).rgb,
+                patchMask);
+            albedo += gravelN * mix(near, texture(terrainAlbedoGravel, gravelUv * 0.10 + vec2(0.17, 0.53)).rgb, farMix);
+        }
+        if (dryN > 0.003) {
+            const vec3 near = mix(
+                texture(terrainAlbedoDryGrass, dryUv).rgb,
+                texture(terrainAlbedoDryGrass, terrainRotUv(dryUv) * 0.41 + vec2(0.13, 0.79)).rgb,
+                patchMask);
+            albedo += dryN * mix(near, texture(terrainAlbedoDryGrass, dryUv * 0.10 + vec2(0.71, 0.41)).rgb, farMix);
+        }
         albedo *= styleTint;
 
         // 7) Macro variation (UE Landscape's "Macro Variation" node): a slow
@@ -571,7 +670,8 @@ void main() {
         albedo *= mix(vec3(1.0), macroTint, 0.45 + materialStrength * 0.30);
         albedo *= mix(1.0, mix(0.92, 1.06, macroMid), 0.35 + materialStrength * 0.25);
         const float dryPatch = smoothstep(0.52, 0.80, macroMid);
-        albedo = mix(albedo, albedo * vec3(1.14, 1.02, 0.78), dryPatch * grassN * 0.55);
+        albedo = mix(albedo, albedo * vec3(1.14, 1.02, 0.78),
+                     dryPatch * clamp(grassN * 0.55 + dryN * 0.20 + forestN * 0.15, 0.0, 1.0));
         // Kilometre-scale tint so an 8 km landscape does not read as one flat
         // tone from the air (wavelength ~1.2 km + ~240 m, independent of the
         // ~50 m macroLarge band above).
@@ -585,7 +685,8 @@ void main() {
         // small-scale tilt once a pixel covers several texels (no distance
         // sparkle) and picks up strength on rock.
         const float normalStrength = materialStrength * mix(0.55, 1.0, detailFade) *
-                                     mix(0.80, 1.25, rockN) * styleNormalScale;
+                                     mix(0.80, 1.25, clamp(rockN + gravelN * 0.5, 0.0, 1.0)) *
+                                     styleNormalScale;
 
         const vec3 tangentX = normalize(vec3(1.0, 0.0, 0.0) -
                                         worldNormal * worldNormal.x + vec3(1e-5, 0.0, 0.0));
@@ -611,17 +712,36 @@ void main() {
                                           rockNrmY.zyx * triN.y +
                                           rockNrmZ.xyz * triN.z);
 
-        const vec3 layerNormal = normalize(sandN * sandWorldN + grassN * grassWorldN +
-                                           rockN * rockWorldN + snowN * snowWorldN);
+        vec3 layerNormalSum = sandN * sandWorldN + grassN * grassWorldN +
+                              rockN * rockWorldN + snowN * snowWorldN;
+        if (dirtN > 0.003) {
+            const vec3 n = texture(terrainNormalDirt, dirtUv).xyz * 2.0 - 1.0;
+            layerNormalSum += dirtN * normalize(tangentX * n.x + tangentZ * n.y + worldNormal * n.z);
+        }
+        if (forestN > 0.003) {
+            const vec3 n = texture(terrainNormalForest, forestUv).xyz * 2.0 - 1.0;
+            layerNormalSum += forestN * normalize(tangentX * n.x + tangentZ * n.y + worldNormal * n.z);
+        }
+        if (gravelN > 0.003) {
+            const vec3 n = texture(terrainNormalGravel, gravelUv).xyz * 2.0 - 1.0;
+            layerNormalSum += gravelN * normalize(tangentX * n.x + tangentZ * n.y + worldNormal * n.z);
+        }
+        if (dryN > 0.003) {
+            const vec3 n = texture(terrainNormalDryGrass, dryUv).xyz * 2.0 - 1.0;
+            layerNormalSum += dryN * normalize(tangentX * n.x + tangentZ * n.y + worldNormal * n.z);
+        }
+        const vec3 layerNormal = normalize(layerNormalSum);
         worldNormal = normalize(mix(worldNormal, layerNormal, normalStrength));
 
         outNormal = vec4(worldNormal, 0.0);   // terrain opts out of SSAO
 
         // 9) Roughness: layer roughness blended by weight, plus the style offset
         // and a little macro variation so wet / polished patches do not tile.
-        const vec4 layerRoughness = vec4(packedSand.g, packedGrass.g,
-                                         packedRock.g, packedSnow.g);
-        float roughness = clamp(dot(layerW, layerRoughness) +
+        const vec4 layerRoughA = vec4(packedSand.g, packedGrass.g,
+                                      packedRock.g, packedSnow.g);
+        const vec4 layerRoughB = vec4(packedDirt.g, packedForest.g,
+                                      packedGravel.g, packedDry.g);
+        float roughness = clamp(dot(layerA, layerRoughA) + dot(layerB, layerRoughB) +
                                 styleRoughness + (macroMid - 0.5) * 0.08, 0.35, 1.0);
 
         outAlbedo = vec4(albedo, 1.0);

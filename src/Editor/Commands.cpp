@@ -882,6 +882,61 @@ void CreateCharacterCommand::revert()
     entity = entt::null;
 }
 
+CreateSkyboxCommand::CreateSkyboxCommand(entt::registry& registry, Scene& scene)
+    : registry(&registry), scene(&scene)
+{
+}
+
+void CreateSkyboxCommand::apply()
+{
+    // Redo：复用第一次创建时拍下的快照，不重新加载 sphere.obj。
+    if (meshSnapshot.has_value())
+    {
+        entity = scene->createEntity();
+        if (auto* transform = registry->try_get<TransformComponent>(entity))
+            transform->setScale(skyboxScale);
+        registry->emplace_or_replace<NameComponent>(entity, NameComponent{ entityName });
+        registry->emplace_or_replace<MeshComponent>(entity, *meshSnapshot);
+        if (tagSnapshot.has_value())
+            registry->emplace_or_replace<RenderTagComponent>(entity, *tagSnapshot);
+        if (boundsSnapshot.has_value())
+            registry->emplace_or_replace<BoundsComponent>(entity, restorableBounds(*boundsSnapshot));
+        scene->markTransformDirty(entity);
+        scene->markSpatialDirty(entity);
+        scene->refreshTransformsAndVisibility();
+        return;
+    }
+
+    entity = scene->createSkyboxEntity();
+    if (entity == entt::null || !registry->valid(entity))
+    {
+        entity = entt::null;
+        return;
+    }
+
+    if (const auto* name = registry->try_get<NameComponent>(entity))
+        entityName = name->name;
+    if (const auto* transform = registry->try_get<TransformComponent>(entity))
+        skyboxScale = transform->getScale();
+    if (const auto* mesh = registry->try_get<MeshComponent>(entity))
+        meshSnapshot = *mesh;
+    if (const auto* tag = registry->try_get<RenderTagComponent>(entity))
+        tagSnapshot = *tag;
+    if (const auto* bounds = registry->try_get<BoundsComponent>(entity))
+        boundsSnapshot = *bounds;
+}
+
+void CreateSkyboxCommand::revert()
+{
+    if (entity == entt::null || !registry->valid(entity))
+        return;
+
+    // 保留快照供 redo 使用；Scene::destroyEntity 只移除 ECS 实体。
+    scene->destroyEntity(entity);
+    entity = entt::null;
+    scene->refreshTransformsAndVisibility();
+}
+
 // ---------------------------------------------------------------------------
 SetTerrainConfigCommand::SetTerrainConfigCommand(entt::registry& registry,
                                                  entt::entity entity,

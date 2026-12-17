@@ -12,7 +12,7 @@ namespace terrain
 // uploads albedo/normal/height/roughness RGBA buffers to the terrain set.
 struct TerrainTextureSet
 {
-    static constexpr uint32_t kLayerCount = 4; // sand, grass, rock, snow
+    static constexpr uint32_t kLayerCount = 8; // sand, grass, rock, snow, dirt, forest, gravel, drygrass
 
     uint32_t width = 0;
     uint32_t height = 0;

@@ -447,6 +447,78 @@ struct EngineSettings
 	glm::vec4 weatherRainColor{ 0.72f, 0.78f, 0.90f, 1.0f };
 	glm::vec4 weatherSnowColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 	glm::vec4 vegetationTrunkColor{ 0.22f, 0.14f, 0.08f, 1.0f };
+// ---- 场景效果组件（scene.godrays / scene.ssgi / scene.gtao / scene.contact /
+// scene.npr / scene.grade / scene.lens / scene.dof / scene.distort /
+// scene.atmosphere / scene.sky）的每帧缓存。
+// 这里的默认值 = 各 r.* CVar 的注册默认值，所以旧场景文件（sceneComponents 里
+// 还没有这些条目）的画面与组件化之前逐像素一致。
+bool  godRaysEnabled = true;
+float godRaysIntensity = 0.6f;
+float godRaysDensity = 1.1f;
+float godRaysDecay = 0.94f;
+float godRaysWeight = 0.12f;
+float godRaysThreshold = 1.0f;
+float godRaysFalloff = 4.0f;
+int   godRaysSamples = 24;
+glm::vec4 godRaysColor{ 1.0f, 0.95f, 0.85f, 1.0f };
+
+bool  ssgiEnabled = true;
+float ssgiStrength = 0.6f;
+float ssgiRadius = 0.6f;
+
+bool  gtaoEnabled = true;
+int   gtaoDirections = 6;
+int   gtaoSteps = 6;
+float gtaoStrength = 0.7f;
+
+bool  contactEnabled = false;
+float contactRadius = 0.5f;
+float contactStrength = 1.0f;
+
+bool  nprEnabled = false;
+int   nprMode = 0;
+int   nprBands = 3;
+float nprOutline = 0.0f;
+
+bool  gradeEnabled = true;
+int   gradeTonemap = 0;
+float gradeSaturation = 1.0f;
+float gradeContrast = 1.0f;
+float gradeGamma = 2.2f;
+bool  gradeWhiteBalance = false;
+float gradeTemp = 6500.0f;
+float gradeTint = 0.0f;
+
+bool  lensEnabled = true;
+float lensVignette = 0.0f;
+float lensChroma = 0.0f;
+float lensDirt = 0.0f;
+
+bool  dofEnabled = false;
+float dofFocusDistance = 12.0f;
+float dofAperture = 1.0f;
+float dofMaxCoc = 12.0f;
+
+bool  distortEnabled = false;
+float distortCenterX = 0.5f;
+float distortCenterY = 0.5f;
+float distortRadius = 0.25f;
+float distortFalloff = 0.6f;
+float distortStrength = 0.0f;
+
+bool  atmosphereEnabled = false;
+float atmosphereMultiscatter = 1.0f;
+float atmosphereSunScale = 1.0f;
+
+bool  skyEnabled = true;
+bool  skySphere = true;
+float skyIntensity = 1.0f;
+float skyRotation = 0.0f;
+float skySaturation = 1.0f;
+float skyHalo = 0.5f;
+float skyHaloExponent = 1.0f;
+float skyDisk = 8.0f;
+float skyHorizon = 1.0f;
 };
 
 struct RenderTelemetry

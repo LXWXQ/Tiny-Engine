@@ -2,6 +2,7 @@
 
 #include "RHI/Device.h"
 #include "RHI/Texture.h"
+#include "Terrain/TerrainTextureGenerator.h"
 
 #include <array>
 #include <cstdint>
@@ -14,13 +15,15 @@ class DescriptorManager;
 //
 // Set 0 is the default root (Resources/Texture/Terrain/). Sets 1..3 are loaded
 // on demand from sibling directories set1/, set2/, set3/. Each set owns the
-// same 12 Set2 textures (4 albedo + 4 normal + 4 packed height/roughness).
+// same 24 Set2 textures (8 albedo + 8 normal + 8 packed height/roughness) for
+// the eight layers sand/grass/rock/snow/dirt/forest/gravel/drygrass.
 // Incomplete directories fall back to deterministic procedural tiles, so an
-// artist can stream a set in without making startup depend on all 16 PNGs.
+// artist can stream a set in without making startup depend on all 32 PNGs.
 class TerrainMaterial
 {
 public:
     static constexpr uint32_t kMaxMaterialSets = 4;
+    static constexpr uint32_t kLayerCount = terrain::TerrainTextureSet::kLayerCount;
 
     struct Stats
     {
@@ -52,9 +55,9 @@ public:
 private:
     struct MaterialSet
     {
-        std::array<std::shared_ptr<Texture>, 4> albedoTextures;
-        std::array<std::shared_ptr<Texture>, 4> normalTextures;
-        std::array<std::shared_ptr<Texture>, 4> heightRoughnessTextures;
+        std::array<std::shared_ptr<Texture>, kLayerCount> albedoTextures;
+        std::array<std::shared_ptr<Texture>, kLayerCount> normalTextures;
+        std::array<std::shared_ptr<Texture>, kLayerCount> heightRoughnessTextures;
         std::string directory;
         bool loaded = false;
         bool external = false;

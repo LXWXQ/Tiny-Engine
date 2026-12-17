@@ -5,7 +5,7 @@ type: system
 scope: src/Scene/Scene.h, src/Scene/Scene.cpp, src/Scene/Components.h, src/Scene/ComponentTypes.h, src/Scene/ComponentRegistry.h, src/Scene/SystemScheduler.h, src/Scene/FeatureComponents.h, src/Scene/NativeComponents.h, src/Scene/SceneComponents.h, src/Scene/SceneComponents.cpp, src/Scene/SpatialIndex.h, src/Scene/GLTFLoader.cpp, src/Scene/Model.cpp
 read-when: 修改场景结构、增删组件、注册新组件/系统、改变换传播或剔除逻辑
 size: ~390 行
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # 场景、ECS、Transform 层级与空间索引
@@ -129,7 +129,7 @@ Add 弹窗对不可用项置灰并显示原因，而不是只给一个灰条。
 在“托管”分类以置灰项出现。弹窗不再隐藏已挂载项，而是打勾置灰并提示“参数在下方组件列表里编辑”，
 所以场景组件弹窗也不会是空列表。地形/流送地形/体素对象保留 Add 入口，但会先提示新建空实体；
 已挂载组件仍可移除。
-另有 12 个 `scene.*` 场景组件，只出现在无选中实体的 Scene Components 区，见 §1.2；Render 窗口是完整组件目录（12 个单一性 / 15 个对象 / 1 个系统天空盒），创建、编辑、移除与参数向导见 [panels](../90-editor/panels.md)。
+另有 24 个 `scene.*` 场景组件，只出现在无选中实体的 Scene Components 区，见 §1.2；Render 窗口是完整组件目录（24 个单一性 / 15 个对象 / 1 个系统天空盒），创建、编辑、移除与参数向导见 [panels](../90-editor/panels.md)。
 Character 面板的 8 个参数与 Render Tag 的移除按钮
 都走 `SetComponentRecordCommand`，可撤销。`DeleteEntityCommand` 为 Character 增加显式快照，
 因为 `native.*` 不会进入通用 `components` 数组；Render Tag 原本就有专用快照。
@@ -146,10 +146,10 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 | `defaultComponentRecord(type)` | 新建组件时的默认 record |
 | `applyComponentRecord(e, record)` | 写入快照；缺组件时按默认值新建 |
 | `captureComponentRecords(e)` | 收集实体上所有已注册且 `serialized` 的组件；原生组件走专用字段，不在此列 |
-| `getSceneSettingsEntity()` | 隐藏的场景设置实体，12 个场景组件的宿主；不是可见实体 |
+| `getSceneSettingsEntity()` | 隐藏的场景设置实体，24 个场景组件的宿主；不是可见实体 |
 | `addSceneComponent(type)` / `removeSceneComponent` / `hasSceneComponent` | 场景组件增删查；只能作用于设置实体，增删后立即同步 `EngineSettings` |
 | `captureSceneComponents()` | 捕获设置实体的全部场景组件 record |
-| `resetSceneComponentsFromSettings()` / `clearSceneComponents()` | 按当前 `EngineSettings` 重建 12 个组件 / 全部移除并关闭功能 |
+| `resetSceneComponentsFromSettings()` / `clearSceneComponents()` | 按当前 `EngineSettings` 重建 24 个组件 / 全部移除并关闭功能 |
 | `syncSceneSettings()` | 把场景组件写回渲染缓存的 `EngineSettings` |
 
 **编辑器与持久化**
@@ -167,7 +167,7 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
   仍从 v3 起（格式见 [serialization](../90-editor/serialization.md)）。`Scene::captureDescription()`
   只捕获已注册且 `serialized` 的组件；场景组件走 `captureSceneComponents()`，只允许 Scene scope。
   `buildFromDescription()` 逐条 apply，未注册/scope 不符的类型安全跳过，文件里伪造的 `native.*`
-  记录会被忽略；旧文件缺 `sceneComponents` 时按当前 `EngineSettings` 重建 12 个组件。
+  记录会被忽略；旧文件缺 `sceneComponents` 时按当前 `EngineSettings` 重建 24 个组件。
   原生组件仍由专用字段存盘，不会重复写入。预制体复用实体描述：`captureDescription(root)` 收子树、
   `instantiatePrefab()` 追加恢复，顶层 `sceneComponents` 为空，见 [prefabs](../90-editor/prefabs.md)。
 - `DeleteEntityCommand` 的快照与 `DuplicateEntityCommand` 都会带上注册组件 record，
@@ -176,16 +176,16 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 **边界**：组件和系统仍在 C++ 编译期注册，没有脚本/热重载/属性数组；属性范围/提示只是 UI 元数据，
 不参与序列化。系统在编辑模式也会随 `Scene::update()` 推进，撤销删除后实体 ID 会变。
 原生组件只把 Character/Render Tag 接进统一增删；Mesh/Material/Terrain chunk 等仍由
-专用创建流程或固定面板管理。场景组件只有 12 个渲染功能，不覆盖 GPU scene/merged buffer 等调试开关，
+专用创建流程或固定面板管理。场景组件只有 24 个渲染功能，不覆盖 GPU scene/merged buffer 等调试开关，
 也不改变“渲染器读 EngineSettings”的缓存结构。
 
 ### 1.2 场景级组件（scope=Scene，F5-06）
 
 用户要在场景里像挂组件一样管理渲染功能：添加阴影、启用 Bloom、调雾密度，移除即关闭，
-并且只维护一套组件 UI。F5-06 把 8 个渲染功能 + 场景环境做成 **Scene scope** 组件；后续 F6-05/F6-06/F6-07 扩到 12 个。
+并且只维护一套组件 UI。F5-06 把 8 个渲染功能 + 场景环境做成 **Scene scope** 组件；后续 F6-05/F6-06/F6-07 扩到 12 个，本轮又把仅由 CVar 驱动的效果补成组件（godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky），共 24 个。
 
 `ComponentScope` 在 `ComponentRegistry.h` 中定义，`Entity` / `Scene` 两种。描述符带 `scope`，
-`makeComponentDescriptor<T>` 透传。当前共 **30 个描述符**：18 个实体组件（9 个 `effects.*` + 9 个 `native.*`，§1.1）+ 12 个场景组件。
+`makeComponentDescriptor<T>` 透传。当前共 **42 个描述符**：18 个实体组件（9 个 `effects.*` + 9 个 `native.*`，§1.1）+ 24 个场景组件。
 
 | 组件 id | 名称 | 分类 | 属性（均含 `enabled`） |
 |---|---|---|---|
@@ -201,6 +201,17 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 | `scene.clouds` | 体积云 | 大气 | `coverage` / `density` / `baseHeight` / `thickness` / `speed` / `absorption` / `ambient` / `steps` / `color` |
 | `scene.sun` | 太阳光晕 | 大气 | `intensity` / `angularRadius` / `glow` / `flareIntensity` / `flareGhosts` / `occlusion` / `color` |
 | `scene.vegetation` | 地形植被 | 地形 | `grassDensity` / `grassDistance` / `grassHeight` / `treeDensity` / `treeDistance` / `treeHeight` / `windStrength` / `seed` / `grassColor` / `treeColor` / `trunkColor` |
+| `scene.godrays` | God Rays 体积光束 | 后处理 | `intensity` / `density` / `decay` / `weight` / `threshold` / `maxDistance` / `falloff` / `samples` / `cloudAttenuation` / `color` |
+| `scene.ssgi` | SSGI 屏幕空间全局光 | 后处理 | `strength` / `radius` |
+| `scene.gtao` | GTAO 环境遮蔽 | 后处理 | `directions` / `steps` / `strength` |
+| `scene.contact` | 接触阴影 | 后处理 | `radius` / `strength` |
+| `scene.npr` | NPR 卡通着色 | 后处理 | `mode` / `bands` / `outline` |
+| `scene.grade` | 调色（色调映射） | 后处理 | `tonemap` / `saturation` / `contrast` / `gamma` / `whiteBalance` / `temperature` / `tint` |
+| `scene.lens` | 镜头效果 | 后处理 | `vignette` / `chroma` / `dirt` |
+| `scene.dof` | 景深 | 后处理 | `focusDistance` / `aperture` / `maxCoc` |
+| `scene.distort` | 屏幕扭曲 | 后处理 | `centerX` / `centerY` / `radius` / `falloff` / `strength` |
+| `scene.atmosphere` | 大气散射 | 大气 | `multiscatter` / `sunScale` |
+| `scene.sky` | 天空球 | 大气 | `sphere` / `intensity` / `rotation` / `saturation` / `halo` / `haloExponent` / `disk` / `horizon` |
 
 `scene.clouds` 不挂系统：它只把 10 个参数同步到 `EngineSettings`，由 `CloudPass` 在 Lighting 后做全屏 raymarch（默认关闭，`enabled=true` 才注册）。噪声是启动时 CPU 生成的 64³ RGBA8 可平铺体素，上传为 `VK_IMAGE_TYPE_3D`；采样时叠一层 7 倍频细节侵蚀（决策 233，sigma 同时降到 0.026），所以 thickness 大幅超过默认 110 m 时细节会偏细。参数范围与默认值见“体积云”里程碑。
 
@@ -220,7 +231,12 @@ Scene scope 只能挂设置实体，Entity scope 不能挂设置实体；通用 
 `lightColor.rgb * lightIntensity` 写入 `directionalLightColor`。add/remove/apply 场景组件后立即同步，
 不依赖每帧轮询，避免覆盖调试命令行直接改 settings 的路径。
 
-**初始化与兼容**：Scene 构造先挂 12 个默认组件；`Application` 载入 `engine.json` 后、
+**CVar 与场景组件的优先级**：GodRay/SSGI/SSAO/Present/Cloud/Lighting/Geometry 这些 Pass 过去每帧直接读 CVar（默认值会盖过组件）。现在 `cvar::Registry` 记录每个 CVar 是否被显式设置（`Entry::explicitlySet`：`set()` 成功即置位，`resetAll()` 清除），Pass 统一用 `getBoolOr/getFloatOr/getIntOr(name, settings 字段)` 取值：命令行 `--set` / `--no-xxx`、控制台或效果面板显式设过的 CVar 优先，否则跟场景组件同步进 `EngineSettings` 的值。新组件的默认值逐项对齐 CVar 默认值，所以缺省画面与金标不变。
+
+**CVar 与场景组件的优先级**：GodRay / SSGI / SSAO / Present / Cloud / Lighting / Geometry 这些 Pass 过去每帧直接读 CVar（CVar 默认值会盖过组件）。现在 `cvar::Registry` 记录每个 CVar 是否被显式设置过（`Entry::explicitlySet`：`set()` 成功即置位，`resetAll()` 清除），Pass 统一改用 `getBoolOr / getFloatOr / getIntOr(name, settings 字段)` 取值：命令行 `--set` / `--no-xxx`、控制台或效果面板显式设过的 CVar 优先，否则跟场景组件同步进 `EngineSettings` 的值。新组件的默认值逐项对齐 CVar 默认值，所以缺省画面与金标不变。
+**天空球重建**：天空球（`Models/sphere.obj` + `RenderTag.isSkybox = true` + scale 0.1）不是注册表组件，而是 `Scene` 构造时自动创建的系统实体；Render 面板「系统对象 › 天空球」目录与向导提供「创建天空球」按钮，走可撤销的 `CreateSkyboxCommand` → `Scene::createSkyboxEntity()` 重建（实体名固定 `Skybox`）。
+
+**初始化与兼容**：Scene 构造先挂 24 个默认组件；`Application` 载入 `engine.json` 后、
 `FirstApp::loadConfig()` 与 `newScene()` 都调用 `resetSceneComponentsFromSettings()`，
 让默认画面与旧配置一致。v4 场景文件**没有** `sceneComponents` 字段时同样按当前 `EngineSettings` 重建；
 字段存在但为空数组表示用户移除了全部功能。预制体只捕获实体子树，不携带场景组件。
@@ -367,7 +383,7 @@ XZ region 重建/范围查询/移除；以及元数据组件注册表（add/read
 `ComponentRecord` 值往返、8 个系统各跑一个完整周期（Spin 转 45°、Bob 到 0.25 再回 0、
 Pulse 到 1.15 再回 1、Sway 摆动后回正、Look At 朝 +X、Follow 按 speed 靠近并在 stopDistance 停；粒子发射后 0.5s 有存量、禁用后停发并等存量走完），
 以及原生组件描述符（Character/Render Tag 增删、必需组件拒删、`captureComponentRecords` 不含 `native.*`），
-以及 12 个场景组件的 scope 约束、`EngineSettings` 同步、capture/clear/reset 与隐藏实体保护。
+以及 24 个场景组件的 scope 约束、`EngineSettings` 同步、capture/clear/reset 与隐藏实体保护。
 输出标记：
 
 ```

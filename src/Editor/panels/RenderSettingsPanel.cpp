@@ -85,6 +85,28 @@ entt::entity findSkyboxEntity(Scene& scene)
     }
     return entt::null;
 }
+
+// 「创建天空球」：走可撤销命令，建出的实体与 Scene::init 自动创建的系统天空盒一致
+// （Models/sphere.obj + RenderTag.isSkybox + scale 0.1）。场景删掉了天空球时用它重建。
+entt::entity createSkyboxWithCommand(EditorState& state, Scene& scene)
+{
+    auto command = std::make_unique<CreateSkyboxCommand>(scene.getRegistry(), scene);
+    CreateSkyboxCommand* raw = command.get();
+    state.commands.execute(std::move(command));
+
+    const entt::entity created = raw->currentEntity();
+    if (created != entt::null)
+    {
+        state.selection.select(created);
+        state.markDirty();
+        state.notifySuccess("已创建天空球对象");
+    }
+    else
+    {
+        state.notify(LogEntry::Level::Error, "创建天空球失败：场景没有返回有效实体");
+    }
+    return created;
+}
 } // namespace
 
 int RenderSettingsPanel::clampKernelSize(int value)
@@ -307,7 +329,7 @@ void RenderSettingsPanel::drawCatalog(EditorState& state, Scene& scene)
         ImGui::TextColored(ImVec4(0.65f, 0.80f, 1.00f, 1.0f), "系统对象");
         ImGui::SameLine();
         ImGui::TextDisabled("(1)");
-        ImGui::TextDisabled("天空盒不是注册表组件：它由场景启动时创建，每个场景一个。");
+        ImGui::TextDisabled("天空盒不是注册表组件：场景启动时自动创建；删掉后可用「创建天空球」重建（可撤销）。");
         ImGui::SeparatorText("大气");
         ImGui::PushID("system.skybox");
         if (ImGui::BeginTable("##catalog", 2,
@@ -323,16 +345,22 @@ void RenderSettingsPanel::drawCatalog(EditorState& state, Scene& scene)
             {
                 ImGui::SetTooltip(
                     "系统对象：球体 + RenderTag.isSkybox；不是组件注册表条目，"
-                    "但同样每个场景只有一个。");
+                    "每个场景只有一个；删掉后可在向导里创建天空球。");
             }
 
             const entt::entity skybox = findSkyboxEntity(scene);
             if (skybox != entt::null)
+            {
                 ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.55f, 1.0f),
                                    "场景中已存在 · 点击查看");
+            }
             else
+            {
                 ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f),
                                    "当前场景没有天空盒对象");
+                if (ImGui::Button("创建天空球", ImVec2(-FLT_MIN, 0.0f)))
+                    createSkyboxWithCommand(state, scene);
+            }
             ImGui::EndTable();
         }
         ImGui::PopID();
@@ -386,8 +414,8 @@ void RenderSettingsPanel::drawWizard(EditorState& state, Scene& scene)
         ImGui::SeparatorText("天空盒");
         ImGui::PushTextWrapPos(520.0f);
         ImGui::TextWrapped(
-            "天空盒不是组件注册表条目：它由场景启动时创建一个球体对象，"
-            "并用 RenderTag.isSkybox 标记；每个场景只有一个。");
+            "天空盒不是组件注册表条目：场景启动时自动创建一个球体对象，"
+            "并用 RenderTag.isSkybox 标记；每个场景只有一个，删掉后可在本向导里创建天空球。");
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
 
@@ -408,6 +436,12 @@ void RenderSettingsPanel::drawWizard(EditorState& state, Scene& scene)
         {
             ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f),
                                "当前场景没有天空盒对象。");
+            ImGui::Spacing();
+            if (ImGui::Button("创建天空球", ImVec2(160.0f, 0.0f)))
+            {
+                createSkyboxWithCommand(state, scene);
+                ImGui::CloseCurrentPopup();
+            }
             ImGui::Spacing();
         }
 
