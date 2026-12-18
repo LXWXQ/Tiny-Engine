@@ -244,6 +244,10 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 1. 从 `FrameInfo::settings` 取 `vegetation*` 12 项 + `waterEnabled/waterLevel` 组成 `Params`，并挂生态门 `vegetationBiomeWeight`；
 2. `terrainSignature(registry)` 或参数变化时：`waitFarJobs()` → `resetFarCells()` → `chunks.clear()`，地形变化时再作废高度采样器；
+   签名 = `terrain.revision` + `terrain.generated` + 地形实体 `WorldTransformComponent::matrix` 的 16 个 float 位模式，
+   因此**浮动原点 rebase**（整场景平移，`WorldTransformComponent` 随之更新）或编辑器移动地形都会触发重建（非首帧时打一行
+   `[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=<n>`）；自检在 `originRebaseCount > 0` 且植被开启时要求
+   `getTerrainReloadCount() >= originRebaseCount`（决策 247）；
 3. 高度采样器只在首帧或地形变化后 `build()` 一次，之后复用；
 4. `updateStreaming()`：半径 `max(grassDistance, treeDistance)`，每帧按 **1.5 ms 时间预算**补新进入半径的 16 m 分块（先补最近 1 块，单帧最多 24 块），回收超出 `keepR = R + 32 m` 的分块；
 5. `updateFarCells()`：回收已完成作业（收集后一次 `vkDeviceWaitIdle()` 再 `commitFarCell`），最多 8 个在飞作业；`JobSystem` 为空（自检）时每帧同步生成一格；整张远景格队列按距相机由近到远排一次（`buildFarQueue()`）；
@@ -263,6 +267,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 `[Vegetation] treeLod N | coniferTris=... broadleafTris=...`（每级 LOD）、
 `[Vegetation] placed | grass=... trees=... farTrees=... farCells=... farDraws=... ...`、
 `[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=... farTrees=... farDraws=...`。
+`[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=<n>`（地形实体世界矩阵变化：rebase / 编辑器移动地形，决策 247）。
 
 ## 8. 已知边界
 

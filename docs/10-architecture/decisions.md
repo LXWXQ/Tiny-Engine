@@ -2929,3 +2929,40 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 
 **文档**：`docs/30-systems/vegetation.md`（§3 上限、§4 LOD 表、§5 缓冲、§7 重写、§8 边界）、`docs/50-validation/test-matrix.md`（用例 77）、`docs/00-meta/doc-map.md`（2 行索引）；PreCommit Standard、EffectBudgetCheck、Golden 见提交记录。
 
+## 决策 247：浮动原点 rebase 后植被缓存按地形世界矩阵重建（2026-12-18）
+
+**背景**：用户反馈（m22999，附图）「当前地形和植物配合的不好，我快速移动相机位置时会出现bug，地形植物出现分离」——
+快速移动相机跨过 `originRebaseThreshold`（1024 m）触发浮动原点 rebase 后，树/草成片悬空在水面上。
+
+**根因**：`src/Scene/SceneTerrain.cpp` 的 `rebaseWorldOrigin()` 把全场景 `TransformComponent` 平移 `-delta`
+（`WorldTransformComponent::matrix` 随 `Scene::update()` 末尾的 `updateWorldTransforms()` 更新），
+但 `src/Render/VegetationPass.cpp` 的 `terrainSignature(registry)` 只哈希 `terrain.revision` 与 `terrain.generated`：
+`VegetationHeightSampler` 快照的 `surface.world/inverse/center`、16 m 分块 `chunks`、512 m 远景格 `farCells`
+全部留在旧世界坐标 → 地形移走、植被留在原地悬空。
+
+**取舍**：
+- `terrainSignature()` 增加地形实体 `WorldTransformComponent::matrix` 的 16 个 float 位模式（FNV 风格 mix），
+  复用已有「签名变化 → `waitFarJobs()` / `resetFarCells()` / `chunks.clear()` / `drawStateValid=false`，
+  地形变化时再作废高度采样器」路径；顺带覆盖编辑器移动/缩放地形实体。
+- 非首帧的地形变化：`++terrainReloadCount` 并打一行 `[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=<n>`；
+  新增 `VegetationPass::getTerrainReloadCount()`。
+- 自检（`src/Core/ApplicationDiagnostics.cpp`，放在 `if (streamingWorldEnabled)` 块**外**）：
+  `originRebaseEnabled && vegetationEnabled && getOriginRebaseCount() > 0` 时要求
+  `getTerrainReloadCount() >= getOriginRebaseCount()`，否则抛 `vegetation cache not rebuilt after origin rebase`。
+- 已知语义未改：`vegetationBiomeWeight()` 的气候噪声用局部坐标，rebase 后植被密度图相位随局部坐标改变（与 `mrt.frag` 地形着色同源，不会错位）。
+
+**代价**：每次 rebase 重建一次植被（重采样 + 清空分块/远景格）；签名比较每帧多哈希 16 个 float（可忽略）。
+
+**验证**：
+- 修复前：`.tmp\rebase_repro.png`（默认场景 `--streaming-fly 80 --selftest 1000`，帧 640）大片树悬空在海面；
+- 临时关掉矩阵哈希（`if (false)`）→ `vegetation cache not rebuilt after origin rebase`，退出码 1；
+- 修复后同命令退出码 0：`[Origin] rebased | delta=(1024, 0, 0) origin=(1024, 0, 0) rebases=1` +
+  `[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=1` + `[Validation] errors=0 warnings=0`，62.8 FPS；
+  `.tmp\rebase_fixed.png`（同帧 640）海面无残留植被；
+- 新用例 `f6-vegetation-rebase`：`--selftest 200 --empty-scene --streaming-world 3 --vegetation-demo --streaming-fly 60 --origin-threshold 64`
+  → `rebases=4`、`terrain moved count=45`、`[Validation] errors=0 warnings=0`，退出码 0；
+- 其他自检：`--selftest 90 --empty-scene --streaming-world 3 --vegetation-demo`、`--selftest 200 --empty-scene --streaming-world 3 --streaming-fly 80`、`--selftest 20 --empty-scene --terrain-test` exit 0。
+
+**文档**：`docs/30-systems/vegetation.md` §7（签名/日志/自检）、`docs/10-architecture/world-origin.md` §3 第 6 条与 §6、`docs/50-validation/test-matrix.md` 用例 79。
+
+**边界与遗留**：rebase 后地形着色噪声与植被生态门都随局部坐标平移（同源，但局部景观会变）；未处理其它缓存世界坐标的 pass。

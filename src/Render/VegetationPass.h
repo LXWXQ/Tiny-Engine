@@ -90,6 +90,9 @@ public:
     void recordShadow(VkCommandBuffer cmd, const glm::mat4& lightViewProjection,
                       uint32_t frame, uint32_t& drawCalls, uint32_t& triangles);
 
+    // 地形世界矩阵变化（浮动原点 rebase / 地形实体移动）触发植被缓存重建的次数（诊断与 selftest 回归）。
+    uint32_t getTerrainReloadCount() const { return terrainReloadCount; }
+
 private:
     struct GpuBuffer
     {
@@ -241,6 +244,7 @@ private:
     bool paramsValid = false;
     uint64_t lastTerrainSignature = 0;
     bool hasTerrainSignature = false;
+    uint32_t terrainReloadCount = 0;
     bool drawStateValid = false;
     bool hasLastCamera = false;
     glm::vec3 lastCameraPosition{ 0.0f };

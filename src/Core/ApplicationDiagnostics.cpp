@@ -677,6 +677,14 @@ if (streamingWorldEnabled)
 				throw std::runtime_error("origin rebase let the camera drift too far");
 		}
 	}
+	// 回归（决策 247）：rebase 平移了整个地形，植被采样器/分块/远景格必须按新世界矩阵重建。
+	if (scene->getSettings().originRebaseEnabled && scene->getSettings().vegetationEnabled &&
+	    scene->getOriginRebaseCount() > 0u)
+	{
+		const auto* vegPass = static_cast<const VegetationPass*>(renderPipeline.findPass("Vegetation"));
+		if (vegPass == nullptr || vegPass->getTerrainReloadCount() < scene->getOriginRebaseCount())
+			throw std::runtime_error("vegetation cache not rebuilt after origin rebase");
+	}
 
 	if (materialStressEnabled && materialStressPendingSlot != kInvalidMaterialSlot)
 	{

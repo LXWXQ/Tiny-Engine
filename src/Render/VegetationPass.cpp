@@ -200,16 +200,38 @@ static_assert(sizeof(VegetationShadowPushConstantData) == 96,
 uint64_t terrainSignature(const entt::registry& registry)
 {
     uint64_t signature = 1469598103934665603ull;
+    auto mix = [&signature](uint64_t value)
+    {
+        signature ^= value + 0x9e3779b97f4a7c15ull + (signature << 6) + (signature >> 2);
+    };
     auto view = registry.view<TerrainComponent>();
     for (const entt::entity entity : view)
     {
         const TerrainComponent& terrain = view.get<TerrainComponent>(entity);
-        signature ^= terrain.revision + 0x9e3779b97f4a7c15ull +
-                     (signature << 6) + (signature >> 2);
-        signature ^= static_cast<uint64_t>(terrain.generated ? 1u : 0u);
+        mix(terrain.revision);
+        mix(static_cast<uint64_t>(terrain.generated ? 1u : 0u));
+        // 浮动原点 rebase（相机快速远移）或编辑器移动地形会改 WorldTransform：
+        // 高度采样器缓存的世界矩阵、近景块与远景格的 world 坐标都跟着地面平移，
+        // 不进签名就会在 rebase 后保留旧坐标的植被 —— 地形在走、草树留在原地/悬空。
+        if (const WorldTransformComponent* world =
+                registry.try_get<WorldTransformComponent>(entity))
+        {
+            const glm::mat4& matrix = world->matrix;
+            for (int column = 0; column < 4; ++column)
+            {
+                for (int row = 0; row < 4; ++row)
+                {
+                    uint32_t bits = 0u;
+                    const float value = matrix[column][row];
+                    std::memcpy(&bits, &value, sizeof(bits));
+                    mix(static_cast<uint64_t>(bits));
+                }
+            }
+        }
     }
     return signature;
 }
+
 
 uint64_t chunkKey(int32_t cx, int32_t cz)
 {
@@ -1468,6 +1490,13 @@ void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraP
         {
             heightSampler = VegetationHeightSampler{};
             heightSamplerValid = false;
+            // 决策 247：rebase 平移了整个地形，必须重建采样器/分块/远景格，否则植被留在旧世界坐标与地形分离。
+            if (hasTerrainSignature)
+            {
+                ++terrainReloadCount;
+                std::cout << "[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count="
+                          << terrainReloadCount << std::endl;
+            }
         }
         lastParams = params;
         paramsValid = true;

@@ -5,7 +5,7 @@ type: architecture
 scope: src/Scene/Scene.h, src/Scene/Scene.cpp, src/Scene/CameraController.h, src/Scene/CameraController.cpp, src/Core/FrameInfo.h
 read-when: 改场景坐标、接大世界、排查远距离抖动或地形接缝、调 Origin rebase 阈值
 size: ~75 行
-updated: 2026-11-02
+updated: 2026-12-18
 ---
 
 # 浮动原点：局部坐标、绝对原点与地形噪声锚点
@@ -36,6 +36,9 @@ updated: 2026-11-02
 3. `CameraController::offsetWorldPosition(delta)`：平滑状态（`smoothPosition` / `focusPoint` / `lastAppliedPosition`）缓存的是绝对坐标，必须手动跟着挪，否则下一帧相机会被拉回旧位置。
 4. 流送 chunk 的 `TerrainChunkComponent::chunkX/Z` 与 `streamingTerrainChunks` / `pendingStreamingTerrainChunks` 的 key 同步减 `chunkDelta`。
 5. `worldOrigin += delta`，`originRebaseCount += 1`，打一行 `[Origin] rebased | ...`。
+6. **派生缓存要跟着重建**：缓存了地形世界矩阵的系统必须把 `WorldTransformComponent::matrix` 纳入失效签名。
+   例：`VegetationPass::terrainSignature()` 哈希地形矩阵 → rebase 后下一帧作废高度采样器/16 m 分块/512 m 远景格并重新生成，
+   否则植被留在旧世界坐标、与地形分离（决策 247；日志 `[Vegetation] terrain moved | ...`，自检 `vegetation cache not rebuilt after origin rebase`）。
 
 **不做什么**：不改 `TerrainComponent::config.sampleOriginX/Z`，也不改 `cpuHeightField->sampleOriginX/Z`。
 
@@ -65,7 +68,8 @@ updated: 2026-11-02
 ```
 
 自检断言：飞行半径大于两倍阈值时必须发生 rebase；`maxLocal` 不得超过
-`threshold + 128`（否则说明 rebase 没生效或相机被写回旧坐标系）。
+`threshold + 128`（否则说明 rebase 没生效或相机被写回旧坐标系）；植被开启且有 rebase 时
+`VegetationPass::getTerrainReloadCount() >= getOriginRebaseCount()`。
 
 ## 7. 已知限制
 

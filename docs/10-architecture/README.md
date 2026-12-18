@@ -21,7 +21,7 @@ updated: 2026-12-18
 | [gpu-driven-submission](gpu-driven-submission.md) | 几何提交怎么从 CPU 逐实体变成 GPU 剔除 + 间接绘制？实例缓冲里有什么？set 3 干什么？ | 改几何提交路径、接大批量实例、调间接绘制 |
 | [descriptors](descriptors.md) | Set0/Set1/Set2 各是什么？bindless 槽位和地形纹理怎么管理？ | 改材质或描述符布局 |
 | [world-origin](world-origin.md) | 场景坐标怎么不抖？rebase 时哪些东西必须跟着挪？地形噪声锚点为什么保持绝对？ | 接大世界、排查远距离抖动或地形接缝 |
-| [decisions](decisions.md) | 97 条关键取舍，各自放弃了什么 | **质疑现有设计之前必读** |
+| [decisions](decisions.md) | 98 条关键取舍，各自放弃了什么 | **质疑现有设计之前必读** |
 | [decisions-archive-1](decisions-archive-1.md) | 决策 1~150 的原文（从 decisions 拆出，编号不变） | 查到 N ≤ 150 的决策要读原文时 |
 | [weak-points](weak-points.md) | 现在哪里脆？按影响排序 | 评估改动风险、决定下一步 |
 
