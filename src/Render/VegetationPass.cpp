@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <chrono>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -26,8 +27,12 @@ constexpr VkDeviceSize kTreeInstanceBytes =
     static_cast<VkDeviceSize>(vegetation::kMaxTreeInstances) *
     sizeof(vegetation::Instance);
 
-// 每帧最多补齐多少个 16m 分块：相机瞬移时把补块摊到多帧里，避免卡顿。
-constexpr size_t kChunksPerPrepare = 6;
+// 16m 分块流送：每帧时间预算（毫秒）与单帧硬上限，相机瞬移时把补建摊到多帧。
+constexpr double kStreamBudgetMs = 1.5;
+constexpr size_t kMaxChunksPerPrepare = 24;
+
+// 远景树格（kFarTreeChunkSize 米）同时挂起的异步生成作业数。
+constexpr size_t kMaxFarJobsInFlight = 8;
 
 float smoothStep(float edge0, float edge1, float x)
 {
@@ -192,115 +197,6 @@ struct VegetationShadowPushConstantData
 static_assert(sizeof(VegetationShadowPushConstantData) == 96,
               "vegetation shadow push constants must stay tightly packed");
 
-struct TerrainHeightSampler
-{
-    struct Surface
-    {
-        glm::mat4 world{ 1.0f };
-        glm::mat4 inverse{ 1.0f };
-        float halfX = 0.0f;
-        float halfZ = 0.0f;
-        float boundRadius = 0.0f;
-        glm::vec3 center{ 0.0f };
-        const terrain::HeightField* field = nullptr;
-    };
-
-    static constexpr float kCellSize = 32.0f;
-    std::vector<Surface> surfaces;
-    std::unordered_map<uint64_t, std::vector<uint32_t>> cells;
-
-    static uint64_t cellKey(int32_t x, int32_t z)
-    {
-        return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
-            static_cast<uint32_t>(z);
-    }
-
-    explicit TerrainHeightSampler(const entt::registry& registry)
-    {
-        auto view = registry.view<TerrainComponent, WorldTransformComponent>();
-        surfaces.reserve(view.size_hint());
-        for (const entt::entity entity : view)
-        {
-            const TerrainComponent& terrain = view.get<TerrainComponent>(entity);
-            const WorldTransformComponent& world = view.get<WorldTransformComponent>(entity);
-            if (!terrain.generated || terrain.generating || !terrain.cpuHeightField ||
-                !world.valid)
-                continue;
-            const terrain::HeightField& field = *terrain.cpuHeightField;
-            if (field.width < 2u || field.height < 2u ||
-                field.sizeX <= 0.0f || field.sizeZ <= 0.0f)
-                continue;
-
-            Surface surface;
-            surface.world = world.matrix;
-            surface.inverse = glm::inverse(world.matrix);
-            surface.halfX = field.sizeX * 0.5f;
-            surface.halfZ = field.sizeZ * 0.5f;
-            const float radiusX = surface.halfX * glm::length(glm::vec3(world.matrix[0]));
-            const float radiusZ = surface.halfZ * glm::length(glm::vec3(world.matrix[2]));
-            surface.boundRadius = std::sqrt(radiusX * radiusX + radiusZ * radiusZ) + 0.01f;
-            surface.center = glm::vec3(world.matrix[3]);
-            surface.field = &field;
-            surfaces.push_back(surface);
-        }
-
-        // 49 个流送 chunk 时逐点遍历所有 surface 仍然是主要开销；按 32m
-        // 世界网格建一份粗索引，查询时只检查覆盖该格的 1~4 个 chunk。
-        for (uint32_t i = 0; i < static_cast<uint32_t>(surfaces.size()); ++i)
-        {
-            const Surface& surface = surfaces[i];
-            const int32_t minX = static_cast<int32_t>(std::floor(
-                (surface.center.x - surface.boundRadius) / kCellSize));
-            const int32_t maxX = static_cast<int32_t>(std::floor(
-                (surface.center.x + surface.boundRadius) / kCellSize));
-            const int32_t minZ = static_cast<int32_t>(std::floor(
-                (surface.center.z - surface.boundRadius) / kCellSize));
-            const int32_t maxZ = static_cast<int32_t>(std::floor(
-                (surface.center.z + surface.boundRadius) / kCellSize));
-            for (int32_t z = minZ; z <= maxZ; ++z)
-                for (int32_t x = minX; x <= maxX; ++x)
-                    cells[cellKey(x, z)].push_back(i);
-        }
-    }
-
-    bool sample(float worldX, float worldZ, float& outHeight) const
-    {
-        const int32_t cellX = static_cast<int32_t>(std::floor(worldX / kCellSize));
-        const int32_t cellZ = static_cast<int32_t>(std::floor(worldZ / kCellSize));
-        const auto it = cells.find(cellKey(cellX, cellZ));
-        if (it == cells.end())
-            return false;
-
-        bool found = false;
-        for (const uint32_t index : it->second)
-        {
-            const Surface& surface = surfaces[index];
-            if (std::abs(worldX - surface.center.x) > surface.boundRadius ||
-                std::abs(worldZ - surface.center.z) > surface.boundRadius)
-                continue;
-
-            const glm::vec3 local = glm::vec3(surface.inverse *
-                glm::vec4(worldX, 0.0f, worldZ, 1.0f));
-            if (!std::isfinite(local.x) || !std::isfinite(local.z) ||
-                local.x < -surface.halfX || local.x > surface.halfX ||
-                local.z < -surface.halfZ || local.z > surface.halfZ)
-                continue;
-
-            const float localHeight = surface.field->worldHeightAt(local.x, local.z);
-            const glm::vec3 worldPoint = glm::vec3(surface.world *
-                glm::vec4(local.x, localHeight, local.z, 1.0f));
-            if (!std::isfinite(worldPoint.y))
-                continue;
-            if (!found || worldPoint.y > outHeight)
-            {
-                found = true;
-                outHeight = worldPoint.y;
-            }
-        }
-        return found;
-    }
-};
-
 uint64_t terrainSignature(const entt::registry& registry)
 {
     uint64_t signature = 1469598103934665603ull;
@@ -406,7 +302,106 @@ float chunkNearestDistance(const glm::vec3& cameraPosition, int32_t cx, int32_t 
     return std::sqrt(dx * dx + dz * dz);
 }
 
+bool sameMat4(const glm::mat4& a, const glm::mat4& b)
+{
+    return std::memcmp(&a, &b, sizeof(glm::mat4)) == 0;
+}
+
+uint64_t heightCellKey(int32_t x, int32_t z)
+{
+    return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) |
+        static_cast<uint32_t>(z);
+}
+
 } // namespace
+
+void VegetationHeightSampler::build(const entt::registry& registry)
+{
+    auto built = std::make_shared<Index>();
+    auto view = registry.view<TerrainComponent, WorldTransformComponent>();
+    built->surfaces.reserve(view.size_hint());
+    for (const entt::entity entity : view)
+    {
+        const TerrainComponent& terrain = view.get<TerrainComponent>(entity);
+        const WorldTransformComponent& world = view.get<WorldTransformComponent>(entity);
+        if (!terrain.generated || terrain.generating || !terrain.cpuHeightField ||
+            !world.valid)
+            continue;
+        const terrain::HeightField& field = *terrain.cpuHeightField;
+        if (field.width < 2u || field.height < 2u ||
+            field.sizeX <= 0.0f || field.sizeZ <= 0.0f)
+            continue;
+
+        Surface surface;
+        surface.world = world.matrix;
+        surface.inverse = glm::inverse(world.matrix);
+        surface.halfX = field.sizeX * 0.5f;
+        surface.halfZ = field.sizeZ * 0.5f;
+        const float radiusX = surface.halfX * glm::length(glm::vec3(world.matrix[0]));
+        const float radiusZ = surface.halfZ * glm::length(glm::vec3(world.matrix[2]));
+        surface.boundRadius = std::sqrt(radiusX * radiusX + radiusZ * radiusZ) + 0.01f;
+        surface.center = glm::vec3(world.matrix[3]);
+        surface.field = &field;
+        built->surfaces.push_back(surface);
+    }
+
+    // 按 32m 世界网格建一份粗索引，查询时只检查覆盖该格的 1~4 个 chunk。
+    for (uint32_t i = 0; i < static_cast<uint32_t>(built->surfaces.size()); ++i)
+    {
+        const Surface& surface = built->surfaces[i];
+        const int32_t minX = static_cast<int32_t>(std::floor(
+            (surface.center.x - surface.boundRadius) / kCellSize));
+        const int32_t maxX = static_cast<int32_t>(std::floor(
+            (surface.center.x + surface.boundRadius) / kCellSize));
+        const int32_t minZ = static_cast<int32_t>(std::floor(
+            (surface.center.z - surface.boundRadius) / kCellSize));
+        const int32_t maxZ = static_cast<int32_t>(std::floor(
+            (surface.center.z + surface.boundRadius) / kCellSize));
+        for (int32_t z = minZ; z <= maxZ; ++z)
+            for (int32_t x = minX; x <= maxX; ++x)
+                built->cells[heightCellKey(x, z)].push_back(i);
+    }
+    index = std::move(built);
+}
+
+bool VegetationHeightSampler::sample(float worldX, float worldZ, float& outHeight) const
+{
+    if (!index)
+        return false;
+    const int32_t cellX = static_cast<int32_t>(std::floor(worldX / kCellSize));
+    const int32_t cellZ = static_cast<int32_t>(std::floor(worldZ / kCellSize));
+    const auto it = index->cells.find(heightCellKey(cellX, cellZ));
+    if (it == index->cells.end())
+        return false;
+
+    bool found = false;
+    for (const uint32_t i : it->second)
+    {
+        const Surface& surface = index->surfaces[i];
+        if (std::abs(worldX - surface.center.x) > surface.boundRadius ||
+            std::abs(worldZ - surface.center.z) > surface.boundRadius)
+            continue;
+
+        const glm::vec3 local = glm::vec3(surface.inverse *
+            glm::vec4(worldX, 0.0f, worldZ, 1.0f));
+        if (!std::isfinite(local.x) || !std::isfinite(local.z) ||
+            local.x < -surface.halfX || local.x > surface.halfX ||
+            local.z < -surface.halfZ || local.z > surface.halfZ)
+            continue;
+
+        const float localHeight = surface.field->worldHeightAt(local.x, local.z);
+        const glm::vec3 worldPoint = glm::vec3(surface.world *
+            glm::vec4(local.x, localHeight, local.z, 1.0f));
+        if (!std::isfinite(worldPoint.y))
+            continue;
+        if (!found || worldPoint.y > outHeight)
+        {
+            found = true;
+            outHeight = worldPoint.y;
+        }
+    }
+    return found;
+}
 
 VegetationPass::VegetationPass(Device& device, RenderGraph& graph,
                                RenderResources& resources,
@@ -423,6 +418,8 @@ VegetationPass::VegetationPass(Device& device, RenderGraph& graph,
 
 VegetationPass::~VegetationPass()
 {
+    // 异步远景作业可能仍在采样地形/写结果：先等它们结束再销毁缓冲。
+    waitFarJobs();
     shadowPipeline.reset();
     vegetationPipeline.reset();
     destroyTextures();
@@ -626,6 +623,10 @@ void VegetationPass::createBuffers()
         createHostBuffer(kTreeInstanceBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                          treeNames[frame], treeInstanceBuffers[frame]);
     }
+    createHostBuffer(static_cast<VkDeviceSize>(vegetation::kMaxFarTreeInstances) *
+                         sizeof(vegetation::Instance),
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, "Vegetation.FarTreeInstances",
+                     farTreeInstanceBuffer);
 
     std::cout << "[Vegetation] meshes | grassVerts=" << meshes.grassVertices.size()
               << " grassIndices=" << meshes.grassIndices.size()
@@ -636,7 +637,12 @@ void VegetationPass::createBuffers()
               << " grassLods=" << vegetation::kGrassLodCount
               << " treeLods=" << vegetation::kTreeLodCount
               << " maxGrass=" << vegetation::kMaxGrassInstances
-              << " maxTrees=" << vegetation::kMaxTreeInstances << "\n";
+              << " maxTrees=" << vegetation::kMaxTreeInstances
+              << " maxFarTrees=" << vegetation::kMaxFarTreeInstances << "\n";
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+        std::cout << "[Vegetation] treeLod " << lod
+                  << " | coniferTris=" << (meshes.coniferLods[lod].indexCount / 3u)
+                  << " broadleafTris=" << (meshes.broadleafLods[lod].indexCount / 3u) << "\n";
 }
 
 void VegetationPass::destroyBuffers()
@@ -658,6 +664,7 @@ void VegetationPass::destroyBuffers()
         destroy(grassInstanceBuffers[frame]);
         destroy(treeInstanceBuffers[frame]);
     }
+    destroy(farTreeInstanceBuffer);
 }
 
 void VegetationPass::createPipeline()
@@ -796,8 +803,10 @@ void VegetationPass::createShadowPipeline()
 }
 
 void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
-                                     const vegetation::Params& params)
+                                     const vegetation::Params& params,
+                                     const VegetationHeightSampler& sampler)
 {
+    (void)frameInfo;
     const float grassR = params.grassDensity > 0.0001f ? glm::max(params.grassDistance, 0.0f) : 0.0f;
     const float treeR = params.treeDensity > 0.0001f ? glm::max(params.treeDistance, 0.0f) : 0.0f;
     const float maxR = glm::max(grassR, treeR);
@@ -842,7 +851,6 @@ void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& came
         }
     }
 
-    // 回收跑出半径的分块（留滞后带，避免边界来回抖动）。
     bool removed = false;
     const float keepR = maxR + chunkSize * 2.0f;
     for (auto it = chunks.begin(); it != chunks.end();)
@@ -869,15 +877,25 @@ void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& came
     {
         return a.distance < b.distance;
     });
-    const size_t count = std::min(jobs.size(), kChunksPerPrepare);
 
-    const TerrainHeightSampler sampler(frameInfo.registry);
-    if (sampler.surfaces.empty())
+    if (sampler.empty())
         return;
 
-    for (size_t i = 0; i < count; ++i)
+    // 按时间预算补块（不再固定每帧 6 块）：先补最近的 1 块，再用预算控制在
+    // 剩余时间内能补多少块——相机瞬移时补块摊到多帧，避免单帧卡顿。
+    const auto startTime = std::chrono::steady_clock::now();
+    size_t prepared = 0;
+    for (const Job& job : jobs)
     {
-        const Job& job = jobs[i];
+        if (prepared >= kMaxChunksPerPrepare)
+            break;
+        if (prepared > 0)
+        {
+            const double elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - startTime).count();
+            if (elapsed >= kStreamBudgetMs)
+                break;
+        }
         vegetation::ChunkData data;
         vegetation::generateChunk(job.cx, job.cz, params,
             [&sampler](float x, float z, float& height)
@@ -892,6 +910,7 @@ void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& came
         computeChunkBounds(chunk.data, chunk.center, chunk.radius, chunk.hasBounds);
         chunks[chunkKey(job.cx, job.cz)] = std::move(chunk);
         drawStateValid = false;
+        ++prepared;
     }
 }
 
@@ -914,6 +933,8 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
         coniferGroups[lod] = {};
         broadleafGroups[lod] = {};
     }
+    farConiferDraws.clear();
+    farBroadleafDraws.clear();
 
     const float grassR = params.grassDensity > 0.0001f ? params.grassDistance : 0.0f;
     const float treeR = params.treeDensity > 0.0001f ? params.treeDistance : 0.0f;
@@ -988,6 +1009,58 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
             }
         }
     }
+    // 远景格（kFarTreeChunkSize 米）：
+    //   * 整格与近景树半径不相交 → 直接用静态缓冲按格 draw（不逐棵筛、不按距离剔除）；
+    //   * 跨边界格（格包围球与 treeR 圆相交）→ 每帧只筛出 d2 > treeR2 的树打进近景
+    //     实例缓冲按 LOD2 画；与分块树 d2 <= treeR2 精确互补，不重不漏。
+    const uint32_t farLod = vegetation::kTreeFarLod;
+    for (const auto& entry : farCells)
+    {
+        const FarCell& cell = entry.second;
+        const float dx = cell.center.x - cameraPosition.x;
+        const float dz = cell.center.z - cameraPosition.z;
+        const float dist2 = dx * dx + dz * dz;
+        const float reach = cell.radius + treeR;
+        if (treeR > 0.01f && dist2 <= reach * reach)
+        {
+            if (!sphereVisible(frustum, cell.center, cell.radius))
+                continue;
+            for (const vegetation::Instance& instance : cell.trees)
+            {
+                const float ix = instance.positionScale.x - cameraPosition.x;
+                const float iz = instance.positionScale.z - cameraPosition.z;
+                const float d2 = ix * ix + iz * iz;
+                if (d2 <= treeR2 || d2 < 2.25f)
+                    continue;
+                const float trunkH = instance.positionScale.w;
+                const glm::vec3 treeCenter(instance.positionScale.x,
+                                           instance.positionScale.y + trunkH * 0.55f,
+                                           instance.positionScale.z);
+                if (!sphereVisible(frustum, treeCenter, trunkH * 0.72f))
+                    continue;
+                if (instance.color.a >= 0.5f)
+                    broadleafTemp[farLod].push_back(instance);
+                else
+                    coniferTemp[farLod].push_back(instance);
+            }
+            continue;
+        }
+        if (!sphereVisible(frustum, cell.center, cell.radius))
+            continue;
+        // 整格最近点超过 kTreeHorizonDistance → 地平线 LOD3（几枚三角的轮廓），
+        // 否则 LOD2；两者都画全量实例，不做距离剔除。
+        const float nearest = std::sqrt(dist2) - cell.radius;
+        const uint32_t cellLod = nearest > vegetation::kTreeHorizonDistance
+            ? vegetation::kTreeHorizonLod
+            : farLod;
+        if (cell.coniferCount > 0)
+            farConiferDraws.push_back(
+                FarCellDraw{ cell.coniferFirst, cell.coniferCount, cellLod });
+        if (cell.broadleafCount > 0)
+            farBroadleafDraws.push_back(
+                FarCellDraw{ cell.broadleafFirst, cell.broadleafCount, cellLod });
+    }
+
 
     // 打包：草的实例按 LOD 从近到远排；树按（LOD, 类型）排成
     // [针叶0][阔叶0][针叶1][阔叶1]，各 draw 用 firstInstance 取自己的区间。
@@ -1023,17 +1096,28 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
                         broadleafTemp[lod].begin() + broadleafTake);
         treeRemaining -= broadleafTake;
     }
-    coniferTotal = coniferGroups[0].count + coniferGroups[1].count;
-    broadleafTotal = broadleafGroups[0].count + broadleafGroups[1].count;
+    coniferTotal = 0;
+    broadleafTotal = 0;
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+    {
+        coniferTotal += coniferGroups[lod].count;
+        broadleafTotal += broadleafGroups[lod].count;
+    }
 
     const uint32_t grassCount = grassTotal;
     const uint32_t treeCount = coniferTotal + broadleafTotal;
     const uint32_t chunkCount = static_cast<uint32_t>(chunks.size());
+    const uint32_t farCellsCount = static_cast<uint32_t>(farCells.size());
+    const uint32_t farDrawsCount =
+        static_cast<uint32_t>(farConiferDraws.size() + farBroadleafDraws.size());
     if (grassCount != lastLoggedGrass || treeCount != lastLoggedTrees ||
-        chunkCount != lastLoggedChunks)
+        chunkCount != lastLoggedChunks || farCellsCount != lastLoggedFarCells)
     {
         std::cout << "[Vegetation] placed | grass=" << grassCount
                   << " trees=" << treeCount
+                  << " farTrees=" << farTreeCount
+                  << " farCells=" << farCellsCount
+                  << " farDraws=" << farDrawsCount
                   << " grassRadius=" << params.grassDistance
                   << " treeRadius=" << params.treeDistance
                   << " seed=" << params.seed
@@ -1041,6 +1125,7 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
         lastLoggedGrass = grassCount;
         lastLoggedTrees = treeCount;
         lastLoggedChunks = chunkCount;
+        lastLoggedFarCells = farCellsCount;
     }
     if (grassCount >= vegetation::kMaxGrassInstances)
         std::cout << "[Vegetation] warning: grass instance cap reached ("
@@ -1048,11 +1133,15 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
     if (treeCount >= vegetation::kMaxTreeInstances)
         std::cout << "[Vegetation] warning: tree instance cap reached ("
                   << vegetation::kMaxTreeInstances << ")\n";
+    ++packRevision;
 }
 
 void VegetationPass::uploadInstances(uint32_t frame)
 {
     if (frame >= kFramesInFlight)
+        return;
+    // 实例缓冲只有打包内容变化（packRevision）时才需要重新上传。
+    if (uploadedRevision[frame] == packRevision)
         return;
 
     if (!grassPack.empty())
@@ -1070,6 +1159,258 @@ void VegetationPass::uploadInstances(uint32_t frame)
         std::memcpy(treeInstanceBuffers[frame].mapped, treePack.data(), bytes);
         vmaFlushAllocation(device.getVmaAllocator(), treeInstanceBuffers[frame].allocation,
                            0, bytes);
+    }
+    uploadedRevision[frame] = packRevision;
+}
+
+void VegetationPass::waitFarJobs()
+{
+    for (FarCellJob& job : farJobs)
+    {
+        if (!job.handle.valid())
+            continue;
+        try
+        {
+            job.handle.wait();
+        }
+        catch (const std::exception& error)
+        {
+            std::cout << "[Vegetation] far tree job failed: " << error.what() << "\n";
+        }
+    }
+    farJobs.clear();
+}
+
+void VegetationPass::resetFarCells()
+{
+    if (farTreeCount > 0 || !farCells.empty())
+        vkDeviceWaitIdle(device.getDevice());
+    farCells.clear();
+    farQueue.clear();
+    farQueueHead = 0;
+    farGridBuilt = false;
+    farTreeCount = 0;
+    farCapLogged = false;
+    farConiferDraws.clear();
+    farBroadleafDraws.clear();
+    ++farGeneration;
+}
+
+void VegetationPass::buildFarQueue(const glm::vec3& cameraPosition)
+{
+    farQueue.clear();
+    farQueueHead = 0;
+    farGridBuilt = true;
+    if (heightSampler.empty())
+        return;
+
+    float minX = std::numeric_limits<float>::max();
+    float minZ = std::numeric_limits<float>::max();
+    float maxX = std::numeric_limits<float>::lowest();
+    float maxZ = std::numeric_limits<float>::lowest();
+    for (const VegetationHeightSampler::Surface& surface : heightSampler.index->surfaces)
+    {
+        minX = std::min(minX, surface.center.x - surface.boundRadius);
+        maxX = std::max(maxX, surface.center.x + surface.boundRadius);
+        minZ = std::min(minZ, surface.center.z - surface.boundRadius);
+        maxZ = std::max(maxZ, surface.center.z + surface.boundRadius);
+    }
+
+    const float size = vegetation::kFarTreeChunkSize;
+    const int32_t cx0 = static_cast<int32_t>(std::floor(minX / size));
+    const int32_t cx1 = static_cast<int32_t>(std::floor(maxX / size));
+    const int32_t cz0 = static_cast<int32_t>(std::floor(minZ / size));
+    const int32_t cz1 = static_cast<int32_t>(std::floor(maxZ / size));
+
+    struct CellRef
+    {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        float dist2 = 0.0f;
+    };
+    std::vector<CellRef> refs;
+    refs.reserve(static_cast<size_t>(cx1 - cx0 + 1) * static_cast<size_t>(cz1 - cz0 + 1));
+    for (int32_t cz = cz0; cz <= cz1; ++cz)
+    {
+        for (int32_t cx = cx0; cx <= cx1; ++cx)
+        {
+            const float centerX = (static_cast<float>(cx) + 0.5f) * size;
+            const float centerZ = (static_cast<float>(cz) + 0.5f) * size;
+            const float dx = centerX - cameraPosition.x;
+            const float dz = centerZ - cameraPosition.z;
+            refs.push_back(CellRef{ cx, cz, dx * dx + dz * dz });
+        }
+    }
+    std::sort(refs.begin(), refs.end(), [](const CellRef& a, const CellRef& b)
+    {
+        return a.dist2 < b.dist2;
+    });
+    farQueue.reserve(refs.size());
+    for (const CellRef& ref : refs)
+        farQueue.push_back(chunkKey(ref.cx, ref.cz));
+}
+
+void VegetationPass::commitFarCell(int32_t cx, int32_t cz,
+                                   std::vector<vegetation::Instance>&& trees)
+{
+    if (trees.empty())
+        return;
+    const uint32_t capacity = vegetation::kMaxFarTreeInstances;
+    if (farTreeCount + static_cast<uint32_t>(trees.size()) > capacity)
+    {
+        if (!farCapLogged)
+        {
+            std::cout << "[Vegetation] warning: far tree instance cap reached ("
+                      << capacity << ")\n";
+            farCapLogged = true;
+        }
+        return;
+    }
+
+    FarCell cell;
+    glm::vec3 lo(std::numeric_limits<float>::max());
+    glm::vec3 hi(std::numeric_limits<float>::lowest());
+    auto* mapped = static_cast<vegetation::Instance*>(farTreeInstanceBuffer.mapped);
+    uint32_t cursor = farTreeCount;
+    auto expand = [&](const vegetation::Instance& instance)
+    {
+        const float s = instance.positionScale.w;
+        const glm::vec3 p(instance.positionScale.x, instance.positionScale.y,
+                          instance.positionScale.z);
+        lo = glm::min(lo, glm::vec3(p.x - 0.65f * s, p.y - 0.5f, p.z - 0.65f * s));
+        hi = glm::max(hi, glm::vec3(p.x + 0.65f * s, p.y + 1.35f * s, p.z + 0.65f * s));
+    };
+
+    // 先针叶后阔叶：静态格按格 draw，每格两类各一个区间。
+    cell.coniferFirst = cursor;
+    for (const vegetation::Instance& instance : trees)
+    {
+        if (instance.color.a >= 0.5f)
+            continue;
+        mapped[cursor++] = instance;
+        expand(instance);
+    }
+    cell.coniferCount = cursor - cell.coniferFirst;
+    cell.broadleafFirst = cursor;
+    for (const vegetation::Instance& instance : trees)
+    {
+        if (instance.color.a < 0.5f)
+            continue;
+        mapped[cursor++] = instance;
+        expand(instance);
+    }
+    cell.broadleafCount = cursor - cell.broadleafFirst;
+
+    const VkDeviceSize offsetBytes =
+        static_cast<VkDeviceSize>(farTreeCount) * sizeof(vegetation::Instance);
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(cursor - farTreeCount) * sizeof(vegetation::Instance);
+    vmaFlushAllocation(device.getVmaAllocator(), farTreeInstanceBuffer.allocation,
+                       offsetBytes, bytes);
+    farTreeCount = cursor;
+    cell.center = (lo + hi) * 0.5f;
+    cell.radius = glm::length(hi - lo) * 0.5f + 1.0f;
+    cell.trees = std::move(trees);
+    farCells[chunkKey(cx, cz)] = std::move(cell);
+    drawStateValid = false;
+}
+
+void VegetationPass::updateFarCells(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                                    const vegetation::Params& params)
+{
+    (void)frameInfo;
+    // 回收已完成的作业：先收集全部完成项，再一次性等待 GPU 空闲后写入远景实例缓冲。
+    // （farTreeInstanceBuffer 被前几帧的 draw 直接引用，host 写入前必须确认 GPU 已不再读取。）
+    struct CompletedFarCell
+    {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        std::vector<vegetation::Instance> trees;
+    };
+    std::vector<CompletedFarCell> completed;
+    for (size_t i = 0; i < farJobs.size();)
+    {
+        FarCellJob& job = farJobs[i];
+        if (!job.handle.isComplete())
+        {
+            ++i;
+            continue;
+        }
+        try
+        {
+            job.handle.wait();
+        }
+        catch (const std::exception& error)
+        {
+            std::cout << "[Vegetation] far tree job failed: " << error.what() << "\n";
+        }
+        if (job.generation == farGeneration && job.result != nullptr)
+            completed.push_back(CompletedFarCell{job.cx, job.cz, std::move(*job.result)});
+        farJobs.erase(farJobs.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (!completed.empty())
+    {
+        vkDeviceWaitIdle(device.getDevice());
+        for (CompletedFarCell& cell : completed)
+            commitFarCell(cell.cx, cell.cz, std::move(cell.trees));
+    }
+
+    const bool wantTrees = params.treeDensity > 0.0001f && !heightSampler.empty();
+    if (!wantTrees)
+        return;
+    if (farTreeCount >= vegetation::kMaxFarTreeInstances)
+        return;
+    if (!farGridBuilt)
+        buildFarQueue(cameraPosition);
+    if (farQueueHead >= farQueue.size())
+        return;
+
+    JobSystem* jobSystem = scene != nullptr ? scene->getJobSystem() : nullptr;
+    while (farJobs.size() < kMaxFarJobsInFlight && farQueueHead < farQueue.size())
+    {
+        const uint64_t key = farQueue[farQueueHead++];
+        const int32_t cx = chunkKeyX(key);
+        const int32_t cz = chunkKeyZ(key);
+        if (jobSystem == nullptr)
+        {
+            // 没有线程池（自检/无 JobSystem 的调用方）：每帧同步生成一格。
+            const float size = vegetation::kFarTreeChunkSize;
+            const float minX = static_cast<float>(cx) * size;
+            const float minZ = static_cast<float>(cz) * size;
+            std::vector<vegetation::Instance> trees;
+            vegetation::generateFarTrees(minX, minZ, minX + size, minZ + size, params,
+                [this](float x, float z, float& height)
+                {
+                    return heightSampler.sample(x, z, height);
+                },
+                trees);
+            vkDeviceWaitIdle(device.getDevice());
+            commitFarCell(cx, cz, std::move(trees));
+            return;
+        }
+        FarCellJob job;
+        job.cx = cx;
+        job.cz = cz;
+        job.generation = farGeneration;
+        job.result = std::make_shared<std::vector<vegetation::Instance>>();
+        const VegetationHeightSampler samplerCopy = heightSampler;
+        const vegetation::Params paramsCopy = params;
+        auto result = job.result;
+        // 作业只读共享采样器索引、写自己的 result，不触碰 this。
+        job.handle = jobSystem->submit([samplerCopy, paramsCopy, result, cx, cz]()
+        {
+            const float size = vegetation::kFarTreeChunkSize;
+            const float minX = static_cast<float>(cx) * size;
+            const float minZ = static_cast<float>(cz) * size;
+            result->reserve(2048);
+            vegetation::generateFarTrees(minX, minZ, minX + size, minZ + size, paramsCopy,
+                [&samplerCopy](float x, float z, float& height)
+                {
+                    return samplerCopy.sample(x, z, height);
+                },
+                *result);
+        });
+        farJobs.push_back(std::move(job));
     }
 }
 
@@ -1118,23 +1459,42 @@ void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraP
     const bool terrainChanged = !hasTerrainSignature || signature != lastTerrainSignature;
     if (paramsChanged || terrainChanged)
     {
+        // 植被参数或地形变了：作废近景分块/远景格/采样器，并等异步远景作业收尾。
+        waitFarJobs();
+        resetFarCells();
         chunks.clear();
         drawStateValid = false;
+        if (terrainChanged)
+        {
+            heightSampler = VegetationHeightSampler{};
+            heightSamplerValid = false;
+        }
         lastParams = params;
         paramsValid = true;
         lastTerrainSignature = signature;
         hasTerrainSignature = true;
     }
 
-    updateStreaming(frameInfo, cameraPosition, params);
+    if (!heightSamplerValid)
+    {
+        // 首帧或地形变化后建一次高度采样器缓存，之后复用（旧实现每帧重建约 14 ms）。
+        heightSampler.build(frameInfo.registry);
+        heightSamplerValid = true;
+    }
 
-    const bool moved = !hasLastCamera ||
-        glm::distance(cameraPosition, lastCameraPosition) > 0.05f;
-    if (!drawStateValid || moved)
+    updateStreaming(frameInfo, cameraPosition, params, heightSampler);
+    updateFarCells(frameInfo, cameraPosition, params);
+
+    const bool cameraMoved = !hasLastCamera ||
+        !sameMat4(frameInfo.viewMatrix, lastViewMatrix) ||
+        !sameMat4(frameInfo.projectionMatrix, lastProjectionMatrix);
+    if (!drawStateValid || cameraMoved)
     {
         buildDrawState(frameInfo, cameraPosition, params);
         drawStateValid = true;
         lastCameraPosition = cameraPosition;
+        lastViewMatrix = frameInfo.viewMatrix;
+        lastProjectionMatrix = frameInfo.projectionMatrix;
         hasLastCamera = true;
     }
 
@@ -1187,7 +1547,7 @@ void VegetationPass::recordShadow(VkCommandBuffer cmd, const glm::mat4& lightVie
         triangles += range.count * (lod.indexCount / 3u);
     };
 
-    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+    for (uint32_t lod = 0; lod < vegetation::kTreeShadowLodCount; ++lod)
     {
         draw(coniferVertexBuffer, coniferIndexBuffer, meshes.coniferLods[lod],
              coniferGroups[lod]);
@@ -1207,7 +1567,8 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
     prepareFrame(frameInfo, cameraPosition, frame);
 
     const uint32_t treeCount = coniferTotal + broadleafTotal;
-    if (grassTotal == 0 && treeCount == 0)
+    const bool hasFarTrees = !farConiferDraws.empty() || !farBroadleafDraws.empty();
+    if (grassTotal == 0 && treeCount == 0 && !hasFarTrees)
         return;
 
     vegetationPipeline->bind(cmd);
@@ -1256,7 +1617,7 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
         }
     }
 
-    if (treeCount > 0)
+    if (treeCount > 0 || hasFarTrees)
     {
         push.timeWind.z = 1.0f;
         vkCmdPushConstants(cmd, pipelineLayout,
@@ -1283,6 +1644,38 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
             drawTrees(broadleafVertexBuffer, broadleafIndexBuffer, meshes.broadleafLods[lod],
                       broadleafGroups[lod]);
         }
+        // 远景树（静态格）：只按视锥/格剔除，不做距离剔除；整格共用同一 LOD 索引区间，
+        // 各 LOD 共用同一份索引缓冲，只按 indexOffset 切区间。
+        if (hasFarTrees)
+        {
+            auto drawFar = [&](const GpuBuffer& vertexBuffer, const GpuBuffer& indexBuffer,
+                               const vegetation::LodRange* lods,
+                               const std::vector<FarCellDraw>& draws)
+            {
+                if (draws.empty())
+                    return;
+                VkBuffer vertexBuffers[] = { vertexBuffer.buffer, farTreeInstanceBuffer.buffer };
+                VkDeviceSize offsets[] = { 0, 0 };
+                vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
+                vkCmdBindIndexBuffer(cmd, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                for (const FarCellDraw& range : draws)
+                {
+                    if (range.count == 0 || range.lod >= vegetation::kTreeLodCount)
+                        continue;
+                    const vegetation::LodRange& lod = lods[range.lod];
+                    if (lod.indexCount == 0)
+                        continue;
+                    vkCmdDrawIndexed(cmd, lod.indexCount, range.count, lod.indexOffset, 0,
+                                     range.first);
+                    drawCount += 1;
+                    triangleCount += range.count * (lod.indexCount / 3u);
+                    indexCountTotal += range.count * lod.indexCount;
+                }
+            };
+            drawFar(coniferVertexBuffer, coniferIndexBuffer, meshes.coniferLods, farConiferDraws);
+            drawFar(broadleafVertexBuffer, broadleafIndexBuffer, meshes.broadleafLods,
+                    farBroadleafDraws);
+        }
     }
 
     frameInfo.telemetry.drawCalls += drawCount;
@@ -1295,6 +1688,8 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
         std::cout << "[Vegetation] first draw | grass=" << grassTotal
                   << " conifers=" << coniferTotal
                   << " broadleaf=" << broadleafTotal
+                  << " farTrees=" << farTreeCount
+                  << " farDraws=" << (farConiferDraws.size() + farBroadleafDraws.size())
                   << " draws=" << drawCount << "\n";
         loggedFirstDraw = true;
     }

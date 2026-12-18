@@ -401,6 +401,7 @@ CubeFieldTemplate loadCubeFieldTemplate();
                                           const glm::vec3& spawnPosition,
                                           TerrainGenerationCallback onComplete = {});
     bool supportsAsyncTerrainBuild() const { return jobSystem != nullptr; }
+    JobSystem* getJobSystem() const { return jobSystem; }
 
     // Stage 7: submit only CPU heightfield/mesh generation to JobSystem.
     // Scene::update() performs the GPU upload on the main thread. A newer request

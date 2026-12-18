@@ -73,7 +73,7 @@ updated: 2026-12-18
 | `ClusterBuildPass.*` / `shaders/cluster_build.comp` | GPU 建簇：每帧一次 dispatch、定长槽位（`3456 x 256`）；挂在图形流里而非异步 compute | [pass-order](../20-pipeline/pass-order.md)「建簇两条路径」、[decisions](../10-architecture/decisions.md) 决策 40 | pass-order |
 | `Fireflies.*` | 区域内 N 个自发光点：确定性布点 + 游走 + 呼吸；样本同时带发光点直径与照亮半径 | [pass-order](../20-pipeline/pass-order.md)、[cli-reference](../50-validation/cli-reference.md) | pass-order |
 | `WaterPass.*` / `water.vert` / `water.frag` | 相机中心径向网格、波浪位移、Fresnel/环境反射/厚度吸收/泡沫，HDR 前向混合 | [water](../30-systems/water.md)、[pass-order](../20-pipeline/pass-order.md) | water、pass-order |
-| `VegetationPass.*` / `vegetation.vert` / `vegetation.frag` | 16 m 分块流送 + 生态门控的草/树写 G-Buffer（Geometry 后、SSAO 前），分块视锥剔除 + 3/2 级 LOD；set1 采 `Resources/Texture/Vegetation/` 四张 CC0 图集做 alpha cutout（草簇/叶簇/针叶/树皮，缺失回退程序化裁形） | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) | vegetation、pass-order |
+| `VegetationPass.*` / `vegetation.vert` / `vegetation.frag` | 16 m 分块流送（1.5 ms 预算）+ 生态门控的草/树写 G-Buffer（Geometry 后、SSAO 前），分块视锥剔除 + 草 3 级/树 4 级 LOD + 512 m 远景格常驻静态缓冲；set1 采 `Resources/Texture/Vegetation/` 四张 CC0 图集做 alpha cutout（草簇/叶簇/针叶/树皮，缺失回退程序化裁形） | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) | vegetation、pass-order |
 | `ParticlePass.*` / `particle.vert` / `particle.frag` | 每帧 host-visible 粒子实例、billboard、圆形软遮罩，Water 后/TAA 前前向混合 HDR，按相机距离排序 | [particles](../30-systems/particles.md)、[scene-ecs](../30-systems/scene-ecs.md)、[pass-order](../20-pipeline/pass-order.md) | particles、scene-ecs、pass-order |
 | `CloudPass.*` / `cloud.frag` | 全屏体积云：读 G-Buffer 世界位置截断 + 64³ 3D 噪声（低频形状 + 7 倍频细节侵蚀，决策 233），4 步太阳自阴影，预乘 alpha 写 HDR；Lighting 后/反射前 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `FogVolumePass.*` / `fog_volume.frag` | 可摆放局部体积雾：逐实体雾盒（最多 8 个）slab 相交 + 盒内步进，32³ 3D 噪声/高度衰减/边缘淡出/HG 相函数，预乘 alpha 写 HDR；Cloud 后/反射前 | [fog-volume](../30-systems/fog-volume.md)、[pass-order](../20-pipeline/pass-order.md) | fog-volume、pass-order |
@@ -146,7 +146,7 @@ updated: 2026-12-18
 
 | 源文件 | 内容 | 必读文档 | 回写 |
 |---|---|---|---|
-| `VegetationGenerator.*` | 纯 CPU：16 m 分块放置 + 生态门控回调、树根邻点最低高度、草（3 级 LOD，披针形叶片）/针叶（垂枝 + 侧枝，2 级 LOD）/阔叶（枝 + 叶团随机卡片，2 级 LOD）网格 | [vegetation](../30-systems/vegetation.md) | vegetation |
+| `VegetationGenerator.*` | 纯 CPU：16 m 分块放置 + 生态门控回调、树根邻点最低高度、草（3 级 LOD，贴图卡片簇）/针叶（垂枝 + 侧枝，4 级 LOD）/阔叶（枝 + 叶团随机卡片，4 级 LOD）网格 | [vegetation](../30-systems/vegetation.md) | vegetation |
 
 ## 5. 音频层（`src/Audio/`）
 

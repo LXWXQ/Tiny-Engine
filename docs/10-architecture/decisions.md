@@ -2903,3 +2903,29 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 
 
 ---
+
+## 决策 246：植被性能优化 —— 缓存高度采样器 + 流送时间预算 + 远景树常驻静态缓冲（512 m 格）与 4 级 LOD（2026-12-18）
+
+**背景**：用户（m21997，原文）：「我想当满意现在的草和树的效果，但是我发现现在的帧率下降了太多，请你在不要降低现有的草和树的效果的基础上做出优化，而且最后不要在可见视线内做树的距离剔除。」决策 243/244/245 后 `test.scene.json` 全开只有 **30.92 FPS（32.3 ms/帧）**，无植被基线 63.3 FPS；GPU 计时显示 Vegetation 仅 1.2 ms，瓶颈在 CPU：`TerrainHeightSampler` 每帧重建（~14 ms）、流送每帧固定补 6 块、`buildDrawState`/`uploadInstances` 每帧重建并 memcpy、树只有 2 级 LOD 且 180 m 外直接剔除（用户明确禁止视线内距离剔除）。
+
+**取舍**：
+
+- **高度采样器缓存**（`VegetationPass.h` 的 `VegetationHeightSampler` 从 .cpp 的匿名类提到头文件）：只在首帧或 `terrainSignature` 变化时 `build()`；分块与异步远景作业共享 `shared_ptr<const Index>`（作业只读快照）。
+- **流送时间预算**：`updateStreaming()` 每帧先补最近 1 块，再用 `kStreamBudgetMs = 1.5 ms` 控制剩余补块数（`kMaxChunksPerPrepare = 24`）；相机移动只补缺块/升级块（缺草的分块补草）。放弃「每帧 6 块」的固定速度，换来瞬移时不卡帧、常速移动时几乎每帧 0 ms。
+- **远景树层（而不是缩 `treeDistance`）**：全岛按 `kFarTreeChunkSize = 512 m` 划格，`JobSystem::submit` 异步生成（`kMaxFarJobsInFlight = 8`，作业只写各自的 `shared_ptr<vector<Instance>>`，不碰 `this`）；结果写入一张常驻 host-visible 缓冲 `farTreeInstanceBuffer`（`kMaxFarTreeInstances = 327680`），整格在 `treeDistance` 之外只做**格视锥剔除**、按格 draw，不做距离剔除；与 `treeR` 圆相交的边界格逐株筛 `d² > treeR²` 后打进近景实例缓冲（与分块树互补，不重不漏）。
+- **树 4 级 LOD**：`kTreeLodCount = 4`：LOD0/1 原样（近景）；LOD2 为远景格用（`farLod`：4 棱柱树干、无接触圆盘、垂枝每根 1 截面 / 阔叶 5 叶团 × 4 卡片无次枝，剪影沿用 LOD1 的层/枝布局）；LOD3（`kTreeHorizonLod`）为 `nearest > kTreeHorizonDistance = 1400 m` 的格用（针叶两层收尖锥 9 三角、阔叶三向交叉叶卡 6 三角，无树干）。阴影只画 `lod < kTreeShadowLodCount(2)`。
+- **实例与 draw-state 去重**：`buildDrawState()` 只在 view/projection 矩阵变化、分块/格变化或参数变化后重建（新增 `drawStateValid`）；`uploadInstances(frame)` 按 `packRevision` 对比 `uploadedRevision[kFramesInFlight]` 跳过无变化的上传。`kMaxTreeInstances` 8192 → 16384（近景树含边界格树）。
+- **写后同步**：`commitFarCell()` 直接写 `farTreeInstanceBuffer.mapped`（该缓冲被前 1~2 帧的 draw 引用），`updateFarCells()` 先收集全部完成作业，再 `vkDeviceWaitIdle()` 一次并批量写入；无 JobSystem 的同步分支提交前同样 `vkDeviceWaitIdle()`。
+
+**代价**：多一张 327680 × 48 B ≈ 15 MB 的 host-visible 缓冲；异步作业约 190 格、每格并发生成（job 线程读共享 `Index`，只读无锁）；`vkDeviceWaitIdle` 只在远景格提交的那些帧出现（开局几秒内约 20 次）；远景格 LOD 为整格切换（512 m 粒度）；实例增加 7 张远景格 draw 列表（每格 1 draw，190 格上限，视锥剔除后更少）。
+
+**边界与遗留**：仍不进入 PlanarReflection；无 GPU 剔除/间接提交；远景格每格 1 个 draw，随相机旋转重建 draw 列表；实例缓冲随 `kFramesInFlight = 2` 双份。
+
+**验证**：
+- 构建 `cmd /c ".tmpun_build.bat"` Release OK；
+- `test.scene.json` 300 帧 `--gpu-timing-csv`：30.92 → 45.23（首版）→ **52.33 FPS（19.1 ms）**；GPU 总 17.04 ms（Geometry 6.18 / Vegetation 2.15 / PlanarReflection.GBuffer 2.29 / SSAO 1.76 / SSGI 1.66 / Cloud 1.06），telemetry 三角形 12.65M → 4.87M；`[Vegetation] placed | grass=10121 trees=2444 farTrees=176912 farCells=190 farDraws=288`；
+- LOD 三角形：`treeLod 0 | coniferTris=1964 broadleafTris=728`、`1 | 228 / 162`、`2 | 86 / 56`、`3 | 9 / 6`；
+- 视觉：远景对比 LOD3 前截图逐像素差 mean 0.109 / frac>16 0.18%，肉眼无差别；近景构图与观感一致；`[Validation] errors=0 warnings=0`。
+
+**文档**：`docs/30-systems/vegetation.md`（§3 上限、§4 LOD 表、§5 缓冲、§7 重写、§8 边界）、`docs/50-validation/test-matrix.md`（用例 77）、`docs/00-meta/doc-map.md`（2 行索引）；PreCommit Standard、EffectBudgetCheck、Golden 见提交记录。
+

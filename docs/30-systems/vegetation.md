@@ -4,7 +4,7 @@ title: 地形植被
 type: system
 scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert, shaders/vegetation_shadow.frag
 read-when: 改草/树的分布、外观、风摆、阴影、分块流送与 LOD，或排查植被不出现、长在水下/陡坡/雪顶上、修改地形后不更新、帧率骤降
-size: ~258 行
+size: ~293 行
 updated: 2026-12-18
 ---
 
@@ -23,7 +23,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 2026-12-17 按 UE 植被系统的做法重做了一轮（参考 UE5 的「分块 + LOD + 生态门控 + 形态随机」）：
 - 草换成**披针形叶片 + 成簇/斑块生态门控**（12~18 叶簇、近中远 3 级 LOD）；
-- 树拆成**针叶（垂枝层叠 + 侧枝 + 树梢）与阔叶（枝干 + 叶团 + 随机朝向卡片）**，两套 2 级 LOD；
+- 树拆成**针叶（垂枝层叠 + 侧枝 + 树梢）与阔叶（枝干 + 叶团 + 随机朝向卡片）**，后扩为 4 级 LOD（近景 0/1、远景格 2、地平线 3）；
 - 放置从「整批重排」改为 **16 m 分块流式缓存**，每帧只做视锥剔除 / 距离 LOD / 远环稀疏；
 - 形态随机性由**每株连续哈希**给出（高矮、粗细、倾斜、扭转、叶色），可见与阴影 shader 同一公式。
 
@@ -37,6 +37,15 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 `grass_atlas.png` 2×2 草簇图集（ambientCG **Foliage001**，每格 3–5 根实拍草叶），片元
 `texture(grassAtlas, fragUV).a < 0.34` cutout；缺失回退为「格内 5 片程序化披针形叶片」。
 草网格顶点数从 244 降到 48（三 LOD 合计），同样实例数下草几何开销降到约 1/5。
+
+2026-12-18 性能优化（用户 m21997：草/树观感不变、帧率不能掉，且**可见视线内不做树的距离剔除**）：
+- **高度采样器缓存**：`VegetationHeightSampler` 只在首帧或地形签名变化时 `build()`（旧实现每帧重建 32 m 网格，约 14 ms/帧）；
+- **流送按时间预算**：`updateStreaming()` 每帧先补最近 1 块，再在 `kStreamBudgetMs = 1.5 ms` 预算内补块（单帧硬上限 `kMaxChunksPerPrepare = 24`），相机瞬移时摊到多帧；
+- **远景树层（常驻静态缓冲）**：`kFarTreeChunkSize = 512 m` 的格覆盖全岛，`JobSystem` 异步生成（`kMaxFarJobsInFlight = 8`），实例写入独立的 `farTreeInstanceBuffer`（`kMaxFarTreeInstances = 327680`）；每帧只做**格视锥剔除**，整格在 treeDistance 外按格 draw（不做距离剔除，只切 LOD）；与 treeDistance 圆相交的边界格逐株筛 `d² > treeR²` 进近景缓冲（不重不漏）；
+- **树 4 级 LOD**：近景 LOD0/1、远景格 LOD2（针叶 86 三角 / 阔叶 56 三角）、整格最近点 > `kTreeHorizonDistance = 1400 m` 用 LOD3（针叶 9 三角 / 阔叶 6 三角）；阴影只画 LOD0/1（`kTreeShadowLodCount = 2`）；
+- **绘制状态按相机矩阵缓存**：`buildDrawState()` 只在 view/projection 矩阵变化、分块/格变化或参数变化后重建；实例上传按 `packRevision` 去重（`uploadedRevision[kFramesInFlight]`）；
+- **远景缓冲写入同步**：`updateFarCells()` 先收集全部完成的作业，再 `vkDeviceWaitIdle()` 一次并批量 `commitFarCell()`（同步分支同样先等待）；
+- `kMaxTreeInstances` 8192 → **16384**。
 
 ## 1. 为什么是独立 Pass
 
@@ -79,8 +88,8 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 `VegetationGenerator` 是纯 CPU、确定性的：**每个 16 m 分块的内容只由
 `params`/`seed` 与世界坐标决定，与相机无关**。`VegetationPass::updateStreaming()`
-每帧补 6 个新进入半径的分块、回收超出 `keepR = R + 32 m` 的分块；相机移动只影响
-补块与每帧的可见集合。
+每帧按 **1.5 ms 时间预算**补新进入半径的分块（先补最近 1 块、单帧硬上限 24 块），回收超出
+`keepR = R + 32 m` 的分块；相机移动只影响补块与每帧的可见集合。
 
 **草（`generateChunk`）**：
 
@@ -119,7 +128,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
   `lush = mix(0.55, 1.0, beltWet * (0.6 + 0.4 * climateFine))`；`dryThin = mix(1.0, 0.32, beltDry * (0.5 + 0.5 * (1 - climateFine)))`；
   返回 `open * alpine * clump * lush * dryThin`。
 
-实例上限是硬保护：草 **65536**、树 **8192**；超限截断。
+实例上限是硬保护：草 **65536**、近景树 **16384**、远景树 **327680**；超限截断（远景树超限告警一次）。
 
 ## 4. 程序化网格（`buildMeshes()`）
 
@@ -132,6 +141,10 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 | 针叶 LOD1 | 7 层、至多 5 根/层、无侧枝 + 树梢 + 圆盘 | 约半 |
 | 阔叶 LOD0 | 4 棱柱树干 + 3 根主枝 + 4 根次枝 + 9 叶团 × 34 张四顶点卡片（朝向 = 外+上混合） + 圆盘 | 1591 / 2670 |
 | 阔叶 LOD1 | 3 棱柱树干 + 5 叶团 × 10 张卡片 + 圆盘 | 约半 |
+| 针叶 LOD2（远景格） | 4 棱柱树干 + 7 层垂枝（每层 ≤5 根、每根 1 截面）+ 树梢，无侧枝/无接触圆盘 | 86 三角 |
+| 针叶 LOD3（地平线） | 两层收尖锥（5 + 4 边），无树干 | 9 三角 |
+| 阔叶 LOD2（远景格） | 4 棱柱树干 + 5 叶团 × 4 张卡片，无次枝/无接触圆盘 | 56 三角 |
+| 阔叶 LOD3（地平线） | 树冠 3 张交叉叶卡（三向水平），无树干 | 6 三角 |
 
 顶点色约定：`color.r` = 植被/树干权重（风摆权重，树冠 1、树干 0），`color.g` = 叶片 shade/竖向明暗，`color.b` = 接触圆盘标记。实例 48 B：`positionScale`(xyz=世界基点, w=高度缩放)、`rotationTint`(x=偏航, y=宽度缩放, z=风相位, w=色相)，`color`(albedo 乘色 + 类型：a=0 针叶 / 1 阔叶 / 草=株哈希)。
 
@@ -150,7 +163,8 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 **缓冲**
 
 - 静态顶点/索引：host-visible + mapped，`init()` 上传一次（草/针叶/阔叶各 2 套 LOD 共享顶点缓冲）；
-- 每帧槽位（`kFramesInFlight`）各一组草/树实例缓冲：`65536 × 48 B` 与 `8192 × 48 B`，每帧 `memcpy` + `vmaFlushAllocation`。
+- 每帧槽位（`kFramesInFlight`）各一组草/树实例缓冲：`65536 × 48 B` 与 `16384 × 48 B`，仅打包内容变化（`packRevision`）时 `memcpy` + `vmaFlushAllocation`；
+- 远景树实例缓冲 `farTreeInstanceBuffer`：`327680 × 48 B` host-visible，整张常驻；单格在 `vkDeviceWaitIdle()` 后写入并 `vmaFlushAllocation`（`commitFarCell`）。
 
 **可见管线**
 
@@ -160,7 +174,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 描述符 set0 = GlobalUbo；set1 = 植被贴图（bind 0 `leafAtlas`、1 `needleAtlas`、2 `barkAlbedo`、3 `grassAtlas`）；
   push constant 80 B：`timeWind`(x=时间, y=风强, z=模式 0 草/1 树, w=草绘制半径)；`grassColor/treeColor/trunkColor` 保留（颜色由实例色承载）；
   `textureParams`(x=1 表示四张贴图已就绪，走 alpha cutout 路径；0 = 程序化回退)；
-- 每帧 draw 数 = 可见草 LOD 组（≤3）+ 树 LOD 组（≤4：针/阔 × 2 级）；打包顺序：草 LOD0→1→2，树 `[针叶0][阔叶0][针叶1][阔叶1]`。
+- 每帧 draw 数 = 可见草 LOD 组（≤3）+ 近景树 LOD 组（≤2：针/阔 × LOD0/1）+ 远景格 draw（每格 1 个 `FarCellDraw`，针叶/阔叶各一列，按 `indexOffset` 切到 LOD2 或 LOD3）；打包顺序：草 LOD0→1→2，近景树 `[针叶0][阔叶0][针叶1][阔叶1]`。
 
 **阴影管线**
 
@@ -226,21 +240,29 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 ## 7. 流送、剔除与性能
 
-`prepareFrame()` 每帧：
+`prepareFrame()` 每帧（同一帧号只做一次）：
 
-1. 从 `FrameInfo::settings` 取 `vegetation*` 12 项 + `waterEnabled/waterLevel` 组成 `Params`；
-2. `terrainSignature(registry)` 变化（流送/雕刻/换地形）时清空分块缓存；
-3. `updateStreaming()`：半径 `max(grassDistance, treeDistance)`，每帧最多 **6** 个新分块（按距相机最近优先）；
-4. 相机移动 > 0.05 m 或参数/地形变化时 `buildDrawState()`：
+1. 从 `FrameInfo::settings` 取 `vegetation*` 12 项 + `waterEnabled/waterLevel` 组成 `Params`，并挂生态门 `vegetationBiomeWeight`；
+2. `terrainSignature(registry)` 或参数变化时：`waitFarJobs()` → `resetFarCells()` → `chunks.clear()`，地形变化时再作废高度采样器；
+3. 高度采样器只在首帧或地形变化后 `build()` 一次，之后复用；
+4. `updateStreaming()`：半径 `max(grassDistance, treeDistance)`，每帧按 **1.5 ms 时间预算**补新进入半径的 16 m 分块（先补最近 1 块，单帧最多 24 块），回收超出 `keepR = R + 32 m` 的分块；
+5. `updateFarCells()`：回收已完成作业（收集后一次 `vkDeviceWaitIdle()` 再 `commitFarCell`），最多 8 个在飞作业；`JobSystem` 为空（自检）时每帧同步生成一格；整张远景格队列按距相机由近到远排一次（`buildFarQueue()`）；
+6. `buildDrawState()`：仅在 view/projection 矩阵变化、分块/远景格变化或参数变化后重建：
    - 草：**分块球体视锥剔除** + 距离分 3 级 LOD + 远环 `instance.color.a >= keep`（`keep = mix(1.0, 0.22, t)`，t 为 LOD1 边界到 grassDistance 的归一化）；
-   - 树：距离分 2 级 LOD + **单株球体视锥剔除**（中心 `y + 0.55 * h`，半径 `0.72 * h`）。
+   - 近景树：`d² <= treeR²` 的分块树距离分 2 级 LOD（LOD0/1）+ **单株球体视锥剔除**（中心 `y + 0.55 * h`，半径 `0.72 * h`）；与 `treeR` 圆相交的远景格树按 `d² > treeR²` 筛出，以 LOD2 打进同一近景实例缓冲；
+   - 远景格：整格视锥剔除后每格一个 `FarCellDraw`（`nearest = sqrt(dist²) − cell.radius > kTreeHorizonDistance(1400 m)` 取 LOD3，否则 LOD2），从 `farTreeInstanceBuffer` 按 `indexOffset` 画对应 LOD；
+7. `uploadInstances(frame)`：仅当 `uploadedRevision[frame] != packRevision` 时 `memcpy` + `vmaFlushAllocation`。
 
-地形高度查询由 `TerrainHeightSampler` 提供（`VegetationPass.cpp`）：构造时快照所有
+地形高度查询由 `VegetationHeightSampler` 提供（`src/Render/VegetationPass.h`）：`build()` 快照所有
 `TerrainComponent + WorldTransformComponent`（world/inverse/halfExtent/HeightField），
 用 **32 m 世界网格**索引分块，查询只检查覆盖该格的 1~4 个分块。
 
-日志：`[Vegetation] meshes | grassVerts=... coniferVerts=... broadleafVerts=... maxGrass=65536 maxTrees=8192`、
-`[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=...`。
+实测（`Resources/Scenes/test.scene.json`，`--set r.ui.panels=false --selftest 300`）：优化前 30.9 FPS（32.3 ms）→ 缓存采样器/流送预算/远景静态格后 45.2 FPS → 加 LOD3 后 **52.3 FPS（19.1 ms）**；GPU 总 17.0 ms（Geometry 6.18 / Vegetation 2.15 / PlanarReflection.GBuffer 2.29 / SSAO 1.76 / SSGI 1.66 / Cloud 1.06），每帧三角形 12.65M → 4.87M。无植被基线 64.6 FPS。
+
+日志：`[Vegetation] meshes | grassVerts=... coniferVerts=... broadleafVerts=... grassLods=3 treeLods=4 maxGrass=65536 maxTrees=16384 maxFarTrees=327680`、
+`[Vegetation] treeLod N | coniferTris=... broadleafTris=...`（每级 LOD）、
+`[Vegetation] placed | grass=... trees=... farTrees=... farCells=... farDraws=... ...`、
+`[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=... farTrees=... farDraws=...`。
 
 ## 8. 已知边界
 
@@ -253,7 +275,9 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 草/树的颜色是实例色 × 组件颜色，生态门控只做「长/不长 + 概率」，没有物种谱系。
 - 只长在 `TerrainComponent` 上；体素世界的地面不会自动长草/树。
 - 分块按参数/种子生成，切 `seed` 或调密度会重生成所有分块（当帧一次峰值）；相机快速
-  移动时每帧最多补 6 块，边界处可能出现 1~2 帧的植被空窗。
+  移动时按 1.5 ms 预算补块，边界处可能出现若干帧的植被空窗。
+- 远景格粒度 512 m：格内全树同一 LOD，整格最近点跨过 1400 m 时整格从 LOD2 切到 LOD3（整格 LOD 跳变）；
+  全岛远景树静态缓冲上限 327680 株（当前场景约 17.7 万株，约占 54%）。
 
 ## 9. 相关文件
 

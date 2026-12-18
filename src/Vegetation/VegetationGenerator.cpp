@@ -298,21 +298,34 @@ void buildConiferLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
                      uint32_t lod, LodRange& range)
 {
     range.indexOffset = static_cast<uint32_t>(indices.size());
+    if (lod >= kTreeHorizonLod)
+    {
+        // 地平线 LOD3（> kTreeHorizonDistance）：只留两层收尖锥（约 9 个三角），
+        // 树干在这个距离不足 1 像素，直接省掉。
+        addConiferTier(verts, indices, 0.20f, 0.36f, 1.06f, 5, 0x51a3c7e1U, 0.05f, 0.72f, true);
+        addConiferTier(verts, indices, 0.56f, 0.25f, 1.16f, 4, 0x7b2d9a43U, 0.04f, 0.92f, true);
+        range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
+        return;
+    }
     const bool simple = lod > 0;
-    const int trunkSides = simple ? 5 : 8;
+    const bool farLod = lod >= 2;
+    const int trunkSides = farLod ? 4 : (simple ? 5 : 8);
     addTrunkTube(verts, indices, trunkSides, 0.024f, 0.94f, 0.005f, 0.012f, -0.010f);
-    addShadowDisc(verts, indices, simple ? 0.10f : 0.14f, 0.010f);
+    if (!farLod)
+        addShadowDisc(verts, indices, simple ? 0.10f : 0.14f, 0.010f);
 
     // 轮生层：每层 3~6 根向外下方垂落的针叶枝，层间留空（可以看到树干与枝间空隙），
     // 轮廓由「一根根枝」而不是「一圈圆锥裙」构成。
+    // 远景 LOD2 沿用 LOD1 的层/枝布局（种子只看 lod 奇偶），但每根枝只留 1 个截面（2 三角），
+    // 远景只保留树冠剪影，LOD 切换时剪影不跳变。
     const int tiers = simple ? 7 : 12;
-    const int sections = simple ? 2 : 3;
+    const int sections = farLod ? 1 : (simple ? 2 : 3);
     const int maxBranches = simple ? 5 : 8;
+    const uint32_t lodSeed = (lod & 1u) * 0x51ed270bU;
     for (int i = 0; i < tiers; ++i)
     {
         const float t = static_cast<float>(i) / static_cast<float>(tiers - 1);
-        const uint32_t seed = 0x4a1b3c5dU + static_cast<uint32_t>(i) * 0x9e3779b9U +
-                              lod * 0x51ed270bU;
+        const uint32_t seed = 0x4a1b3c5dU + static_cast<uint32_t>(i) * 0x9e3779b9U + lodSeed;
         const float baseY = 0.14f + 0.04f * hash01(seed ^ 0x11U) + 0.78f * t;
         const float taper = std::pow(1.0f - t, 0.86f);
         const float radius = 0.42f * taper * (0.80f + 0.36f * hash01(seed ^ 0x77U)) + 0.018f;
@@ -496,7 +509,23 @@ void buildBroadleafLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indice
                        uint32_t lod, LodRange& range)
 {
     range.indexOffset = static_cast<uint32_t>(indices.size());
+    if (lod >= kTreeHorizonLod)
+    {
+        // 地平线 LOD3（> kTreeHorizonDistance）：树冠用三向交叉叶卡片（6 个三角），
+        // 树干不足 1 像素直接省掉；卡片带叶簇图集 alpha，任意水平方向都有轮廓。
+        const glm::vec3 canopyCenter(0.0f, 0.84f, 0.0f);
+        for (int k = 0; k < 3; ++k)
+        {
+            const float yaw = kTwoPi * static_cast<float>(k) / 6.0f;
+            const glm::vec3 face(std::sin(yaw), 0.16f, std::cos(yaw));
+            addLeafCard(verts, indices, canopyCenter, 0.44f, face, canopyCenter,
+                        0x2f1c9b3dU + static_cast<uint32_t>(k) * 0x9e3779b9U, 0.80f);
+        }
+        range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
+        return;
+    }
     const bool simple = lod > 0;
+    const bool farLod = lod >= 2;
     struct ClumpDef
     {
         glm::vec3 center;
@@ -524,30 +553,36 @@ void buildBroadleafLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indice
     const ClumpDef* clumps = simple ? simpleClumps : detailClumps;
     const int clumpCount = simple ? 5 : 9;
 
-    const int trunkSides = simple ? 5 : 8;
+    const int trunkSides = farLod ? 4 : (simple ? 5 : 8);
     addTrunkTube(verts, indices, trunkSides, 0.030f, 0.55f, 0.014f, -0.010f, 0.010f);
-    addShadowDisc(verts, indices, simple ? 0.11f : 0.15f, 0.010f);
+    if (!farLod)
+    {
+        addShadowDisc(verts, indices, simple ? 0.11f : 0.15f, 0.010f);
+        for (int c = 0; c < clumpCount; ++c)
+            addBranchTube(verts, indices, simple ? 3 : 4, glm::vec3(0.0f, 0.42f, 0.0f),
+                          glm::vec3(clumps[c].center.x * 0.80f, clumps[c].center.y * 0.90f,
+                                    clumps[c].center.z * 0.80f),
+                          0.012f, 0.004f);
+    }
 
-    for (int c = 0; c < clumpCount; ++c)
-        addBranchTube(verts, indices, simple ? 3 : 4, glm::vec3(0.0f, 0.42f, 0.0f),
-                      glm::vec3(clumps[c].center.x * 0.80f, clumps[c].center.y * 0.90f,
-                                clumps[c].center.z * 0.80f),
-                      0.012f, 0.004f);
-
+    // 远景 LOD2：沿用 LOD1 的叶团与卡片随机流（种子只看 lod 奇偶），每团只留 4 张更大的卡。
+    const uint32_t lodSeed = (lod & 1u) * 0x3c6ef372U;
     for (int c = 0; c < clumpCount; ++c)
     {
-        const int cards = simple ? 10 : 34;
+        const int cards = farLod ? 4 : (simple ? 10 : 34);
         for (int k = 0; k < cards; ++k)
         {
             const uint32_t seed = 0x7b1e2d3fU + static_cast<uint32_t>(c) * 0x9e3779b9U +
-                                  static_cast<uint32_t>(k) * 0x85ebca6bU + lod * 0x3c6ef372U;
+                                  static_cast<uint32_t>(k) * 0x85ebca6bU + lodSeed;
             const float zc = 2.0f * hash01(seed ^ 0x11U) - 1.0f;
             const float ang = kTwoPi * hash01(seed ^ 0x22U);
             const float rr = std::sqrt(std::max(0.0f, 1.0f - zc * zc));
             const glm::vec3 d(rr * std::cos(ang), zc, rr * std::sin(ang));
             const float dist = clumps[c].radius * (0.22f + 0.88f * hash01(seed ^ 0x33U));
             const glm::vec3 pos = clumps[c].center + d * dist + glm::vec3(0.0f, 0.02f, 0.0f);
-            const float size = clumps[c].radius * (0.11f + 0.12f * hash01(seed ^ 0x44U));
+            const float size = clumps[c].radius *
+                (farLod ? (0.26f + 0.20f * hash01(seed ^ 0x44U))
+                        : (0.11f + 0.12f * hash01(seed ^ 0x44U)));
             // 卡片朝向随机化（整体仍偏外/偏上），避免叶团看起来像一层层水平搁板。
             const glm::vec3 rnd(hash01(seed ^ 0x55U) - 0.5f,
                                 hash01(seed ^ 0x66U) - 0.5f,
@@ -559,6 +594,98 @@ void buildBroadleafLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indice
         }
     }
     range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
+}
+
+// 树实例放置（global 格点 + 生态门）：一个 16 m 分块与远景 512 m 格共用同一份逻辑，
+// 因此同一棵树在分块流送（近景 LOD0/1）与远景格（LOD2）里位置/形态/树型完全一致。
+void generateTreesInRect(float minX, float minZ, float maxX, float maxZ, const Params& params,
+                         const std::function<bool(float, float, float&)>& ground,
+                         std::vector<Instance>& out)
+{
+    if (!ground || params.treeDensity <= 0.0001f)
+        return;
+    const int seed = params.seed;
+    const float waterLevel = params.waterEnabled ? params.waterLevel : -1.0e9f;
+
+    auto slopeAt = [&ground](float x, float z, float h, float& slopeRaw) -> bool
+    {
+        constexpr float e = 1.0f;
+        float hx = 0.0f;
+        float hz = 0.0f;
+        if (!ground(x + e, z, hx) || !ground(x, z + e, hz))
+            return false;
+        const float dx = (hx - h) / e;
+        const float dz = (hz - h) / e;
+        const float inv = 1.0f / std::sqrt(dx * dx + 1.0f + dz * dz);
+        slopeRaw = glm::clamp(1.0f - inv, 0.0f, 1.0f);
+        return true;
+    };
+
+    // 树根按四向邻点取最低地面，再下沉一点：坡上的树干不会悬空。
+    auto treeGround = [&](float x, float z, float& height) -> bool
+    {
+        if (!ground(x, z, height))
+            return false;
+        constexpr float r = 0.5f;
+        const float offsets[4][2] = { { r, 0.0f }, { -r, 0.0f }, { 0.0f, r }, { 0.0f, -r } };
+        for (const auto& offset : offsets)
+        {
+            float neighbour = 0.0f;
+            if (ground(x + offset[0], z + offset[1], neighbour))
+                height = std::min(height, neighbour);
+        }
+        height -= 0.06f;
+        return true;
+    };
+
+    constexpr float kCandidateOversample = 6.0f;
+    const float spacing = std::sqrt(1000.0f / (params.treeDensity * kCandidateOversample));
+    const int ix0 = static_cast<int>(std::ceil(minX / spacing));
+    const int ix1 = static_cast<int>(std::ceil(maxX / spacing)) - 1;
+    const int iz0 = static_cast<int>(std::ceil(minZ / spacing));
+    const int iz1 = static_cast<int>(std::ceil(maxZ / spacing)) - 1;
+
+    for (int iz = iz0; iz <= iz1; ++iz)
+    {
+        for (int ix = ix0; ix <= ix1; ++ix)
+        {
+            const uint32_t h = cellSeed(seed, ix, iz, 0x9e3779b9U);
+            const float x = (static_cast<float>(ix) + hash01(h ^ 0x3c6ef372U)) * spacing;
+            const float z = (static_cast<float>(iz) + hash01(h ^ 0x5a17b1a3U)) * spacing;
+            float height = 0.0f;
+            if (!treeGround(x, z, height) || height < waterLevel + 0.10f)
+                continue;
+            float slopeRaw = 0.0f;
+            if (!slopeAt(x, z, height, slopeRaw) || slopeRaw > 0.34f)
+                continue;
+            if (params.biomeWeight)
+            {
+                const float weight = params.biomeWeight(x, z, height, slopeRaw, true);
+                if (weight <= 0.001f || hash01(h ^ 0x6b2f1e9aU) >= weight)
+                    continue;
+            }
+
+            const float shape = hash01(h ^ 0x7f4a7c15U);
+            const float scale = params.treeHeight * (0.68f + 0.70f * shape);
+            const float tint = 0.78f + 0.34f * hash01(h ^ 0x94d049bbU);
+            const float warmth = hash01(h ^ 0x6a09e667U);
+            const float width = 0.84f + 0.32f * hash01(h ^ 0x52dce729U);
+            const bool broadleaf = hash01(h ^ 0x0b5e5a7dU) < 0.38f;   // 独立盐值，避免与 x 抖动哈希相关
+
+            Instance instance;
+            instance.positionScale = glm::vec4(x, height, z, scale);
+            instance.rotationTint = glm::vec4(
+                kTwoPi * hash01(h ^ 0x1b56c4e9U), width,
+                kTwoPi * hash01(h ^ 0x2545f491U), tint);
+            const float cool = hash01(h ^ 0x3f84d5b5U);
+            instance.color = glm::vec4(
+                params.treeColor.r * tint * (0.82f + 0.26f * warmth),
+                params.treeColor.g * tint * (0.90f + 0.14f * (1.0f - warmth)),
+                params.treeColor.b * tint * (0.78f + 0.36f * cool),
+                broadleaf ? 1.0f : 0.0f);
+            out.push_back(instance);
+        }
+    }
 }
 
 } // namespace
@@ -668,74 +795,18 @@ void generateChunk(int chunkX, int chunkZ, const Params& params,
         }
     }
 
-    if (wantTrees && params.treeDensity > 0.0001f)
-    {
-        constexpr float kCandidateOversample = 6.0f;
-        const float spacing = std::sqrt(1000.0f / (params.treeDensity * kCandidateOversample));
-        const int ix0 = static_cast<int>(std::ceil(chunkMinX / spacing));
-        const int ix1 = static_cast<int>(std::ceil((chunkMinX + kChunkSize) / spacing)) - 1;
-        const int iz0 = static_cast<int>(std::ceil(chunkMinZ / spacing));
-        const int iz1 = static_cast<int>(std::ceil((chunkMinZ + kChunkSize) / spacing)) - 1;
+    if (wantTrees)
+        generateTreesInRect(chunkMinX, chunkMinZ, chunkMinX + kChunkSize, chunkMinZ + kChunkSize,
+                            params, ground, out.trees);
 
-        // 树根按四向邻点取最低地面，再下沉一点：坡上的树干不会悬空。
-        auto treeGround = [&](float x, float z, float& height) -> bool
-        {
-            if (!ground(x, z, height))
-                return false;
-            constexpr float r = 0.5f;
-            const float offsets[4][2] = { { r, 0.0f }, { -r, 0.0f }, { 0.0f, r }, { 0.0f, -r } };
-            for (const auto& offset : offsets)
-            {
-                float neighbour = 0.0f;
-                if (ground(x + offset[0], z + offset[1], neighbour))
-                    height = std::min(height, neighbour);
-            }
-            height -= 0.06f;
-            return true;
-        };
+}
 
-        for (int iz = iz0; iz <= iz1; ++iz)
-        {
-            for (int ix = ix0; ix <= ix1; ++ix)
-            {
-                const uint32_t h = cellSeed(seed, ix, iz, 0x9e3779b9U);
-                const float x = (static_cast<float>(ix) + hash01(h ^ 0x3c6ef372U)) * spacing;
-                const float z = (static_cast<float>(iz) + hash01(h ^ 0x5a17b1a3U)) * spacing;
-                float height = 0.0f;
-                if (!treeGround(x, z, height) || height < waterLevel + 0.10f)
-                    continue;
-                float slopeRaw = 0.0f;
-                if (!slopeAt(x, z, height, slopeRaw) || slopeRaw > 0.34f)
-                    continue;
-                if (params.biomeWeight)
-                {
-                    const float weight = params.biomeWeight(x, z, height, slopeRaw, true);
-                    if (weight <= 0.001f || hash01(h ^ 0x6b2f1e9aU) >= weight)
-                        continue;
-                }
-
-                const float shape = hash01(h ^ 0x7f4a7c15U);
-                const float scale = params.treeHeight * (0.68f + 0.70f * shape);
-                const float tint = 0.78f + 0.34f * hash01(h ^ 0x94d049bbU);
-                const float warmth = hash01(h ^ 0x6a09e667U);
-                const float width = 0.84f + 0.32f * hash01(h ^ 0x52dce729U);
-                const bool broadleaf = hash01(h ^ 0x0b5e5a7dU) < 0.38f;   // 独立盐值，避免与 x 抖动哈希相关
-
-                Instance instance;
-                instance.positionScale = glm::vec4(x, height, z, scale);
-                instance.rotationTint = glm::vec4(
-                    kTwoPi * hash01(h ^ 0x1b56c4e9U), width,
-                    kTwoPi * hash01(h ^ 0x2545f491U), tint);
-                const float cool = hash01(h ^ 0x3f84d5b5U);
-                instance.color = glm::vec4(
-                    params.treeColor.r * tint * (0.82f + 0.26f * warmth),
-                    params.treeColor.g * tint * (0.90f + 0.14f * (1.0f - warmth)),
-                    params.treeColor.b * tint * (0.78f + 0.36f * cool),
-                    broadleaf ? 1.0f : 0.0f);
-                out.trees.push_back(instance);
-            }
-        }
-    }
+void generateFarTrees(float minX, float minZ, float maxX, float maxZ, const Params& params,
+                      const std::function<bool(float, float, float&)>& ground,
+                      std::vector<Instance>& out)
+{
+    out.clear();
+    generateTreesInRect(minX, minZ, maxX, maxZ, params, ground, out);
 }
 
 } // namespace vegetation

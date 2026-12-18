@@ -2,12 +2,14 @@
 
 #include "Core/DescriptorManager.h"
 #include "Core/FrameInFlight.h"
+#include "Core/JobSystem.h"
 #include "IRenderPass.h"
 #include "RHI/Device.h"
 #include "RHI/Pipeline.h"
 #include "RHI/RenderGraph.h"
 #include "RHI/Texture.h"
 #include "Render/RenderResources.h"
+#include "Terrain/TerrainHeightField.h"
 #include "Vegetation/VegetationGenerator.h"
 
 #include <array>
@@ -17,14 +19,49 @@
 #include <unordered_map>
 #include <vector>
 
+#include <entt/entt.hpp>
+
 class Scene;
 struct FrameInfo;
 
+// 地形高度采样器缓存：surface 列表 + 32 m 粗索引。只在地形签名变化时重建
+// （旧实现每帧在 updateStreaming 里重建，流送期约 14 ms/帧）。
+// 索引用 shared_ptr 共享给异步远景格作业：复制采样器只拷指针，不拷地图。
+struct VegetationHeightSampler
+{
+    struct Surface
+    {
+        glm::mat4 world{ 1.0f };
+        glm::mat4 inverse{ 1.0f };
+        float halfX = 0.0f;
+        float halfZ = 0.0f;
+        float boundRadius = 0.0f;
+        glm::vec3 center{ 0.0f };
+        const terrain::HeightField* field = nullptr;
+    };
+    struct Index
+    {
+        std::vector<Surface> surfaces;
+        std::unordered_map<uint64_t, std::vector<uint32_t>> cells;
+    };
+    static constexpr float kCellSize = 32.0f;
+    std::shared_ptr<const Index> index;
+
+    void build(const entt::registry& registry);
+    bool empty() const { return !index || index->surfaces.empty(); }
+    bool sample(float worldX, float worldZ, float& outHeight) const;
+};
+
 // F6-07：地形植被（草 + 树）。在 Geometry 之后、SSAO 之前写进 G-Buffer，
 // 延迟光照/SSAO/阴影/反射都能直接看到植被。
-// 草与树按 16 m 世界分块流式生成（分块内容只由 params/seed 决定，相机移动
-// 只补新进入半径的分块），每帧做草分块视锥剔除 + 距离分 LOD（草 3 级、树 2 级）
-// + 远环按实例哈希稀疏。
+//
+// 性能结构：
+//   * 高度采样器只在 terrain 签名变化时重建；
+//   * 近景 16 m 分块流送带每帧时间预算（草 3 级 LOD、树 LOD0/1）；
+//   * 远景树（LOD2）按 512 m 格在 JobSystem 上异步生成，实例常驻静态 GPU 缓冲，
+//     覆盖全岛——可见视线内不做任何树的距离剔除（只做视锥剔除，且与近景按
+//     treeDistance 精确互补、不重不漏）；
+//   * draw state 只在相机位姿/数据变化时重建，实例缓冲只在打包修订号变化时上传。
 struct VegetationPushConstantData
 {
     alignas(16) glm::vec4 timeWind{ 0.0f };     // x=time, y=wind, z=mode(0 草 / 1 树)
@@ -78,6 +115,35 @@ private:
         bool hasGrass = false;
     };
 
+    // 远景树格（kFarTreeChunkSize 米）：覆盖全岛的树实例，由 JobSystem 异步生成，
+    // 实例写入常驻静态 GPU 缓冲（farTreeInstanceBuffer），主机保留副本供跨边界带打包。
+    struct FarCell
+    {
+        glm::vec3 center{ 0.0f };
+        float radius = 0.0f;
+        uint32_t coniferFirst = 0;
+        uint32_t coniferCount = 0;
+        uint32_t broadleafFirst = 0;
+        uint32_t broadleafCount = 0;
+        std::vector<vegetation::Instance> trees;
+    };
+
+    struct FarCellJob
+    {
+        int32_t cx = 0;
+        int32_t cz = 0;
+        uint32_t generation = 0;
+        JobSystem::JobHandle handle;
+        std::shared_ptr<std::vector<vegetation::Instance>> result;
+    };
+
+    struct FarCellDraw
+    {
+        uint32_t first = 0;
+        uint32_t count = 0;
+        uint32_t lod = vegetation::kTreeFarLod;
+    };
+
     void createTextures();
     void createTextureSet();
     void destroyTextures();
@@ -89,7 +155,14 @@ private:
                           const char* name, GpuBuffer& out);
     void prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraPosition, uint32_t frame);
     void updateStreaming(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
-                         const vegetation::Params& params);
+                         const vegetation::Params& params,
+                         const VegetationHeightSampler& sampler);
+    void updateFarCells(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
+                        const vegetation::Params& params);
+    void buildFarQueue(const glm::vec3& cameraPosition);
+    void commitFarCell(int32_t cx, int32_t cz, std::vector<vegetation::Instance>&& trees);
+    void waitFarJobs();
+    void resetFarCells();
     void buildDrawState(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
                         const vegetation::Params& params);
     void uploadInstances(uint32_t frame);
@@ -130,6 +203,25 @@ private:
 
     std::array<GpuBuffer, kFramesInFlight> grassInstanceBuffers{};
     std::array<GpuBuffer, kFramesInFlight> treeInstanceBuffers{};
+    GpuBuffer farTreeInstanceBuffer;
+
+    // 高度采样器 / 远景格状态。
+    VegetationHeightSampler heightSampler;
+    bool heightSamplerValid = false;
+    bool farGridBuilt = false;
+    uint32_t farGeneration = 0;
+    std::unordered_map<uint64_t, FarCell> farCells;
+    std::vector<FarCellJob> farJobs;
+    std::vector<uint64_t> farQueue;
+    size_t farQueueHead = 0;
+    uint32_t farTreeCount = 0;
+    bool farCapLogged = false;
+    std::vector<FarCellDraw> farConiferDraws;
+    std::vector<FarCellDraw> farBroadleafDraws;
+
+    // 实例缓冲上传去重：只有打包修订号变化的那一帧才 memcpy/flush。
+    std::array<uint64_t, kFramesInFlight> uploadedRevision{};
+    uint64_t packRevision = 1;
 
     std::unordered_map<uint64_t, Chunk> chunks;
     std::vector<vegetation::Instance> grassPack;
@@ -152,6 +244,8 @@ private:
     bool drawStateValid = false;
     bool hasLastCamera = false;
     glm::vec3 lastCameraPosition{ 0.0f };
+    glm::mat4 lastViewMatrix{ 1.0f };
+    glm::mat4 lastProjectionMatrix{ 1.0f };
     uint64_t preparedFrame = 0;
     bool preparedFrameValid = false;
 
@@ -159,5 +253,6 @@ private:
     uint32_t lastLoggedGrass = 0xFFFFFFFFu;
     uint32_t lastLoggedTrees = 0xFFFFFFFFu;
     uint32_t lastLoggedChunks = 0xFFFFFFFFu;
+    uint32_t lastLoggedFarCells = 0xFFFFFFFFu;
     bool loggedFirstDraw = false;
 };
