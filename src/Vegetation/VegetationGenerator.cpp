@@ -33,6 +33,18 @@ uint32_t cellSeed(int seed, int ix, int iz, uint32_t salt)
     return mixBits(h);
 }
 
+// 植被图集：tools/PrepareVegetationTextures.py 生成的 2x2 图集（每格 512）。
+// UV 原点在图像左上角，v 向下增大。
+constexpr float kAtlasCell = 0.5f;
+// 针叶枝在图集格内的宽度占比（4 格里最宽的实测 0.385，取上限）。
+constexpr float kNeedleAtlasStrip = 0.38f;
+
+glm::vec2 atlasCellOrigin(uint32_t hv)
+{
+    return glm::vec2((hv & 1u) != 0u ? kAtlasCell : 0.0f,
+                     (hv & 2u) != 0u ? kAtlasCell : 0.0f);
+}
+
 Vertex vertex(const glm::vec3& position, const glm::vec3& normal,
               const glm::vec2& uv, float canopyMask, float shade, float shadowDisc = 0.0f)
 {
@@ -360,6 +372,20 @@ void addConiferBranch(std::vector<Vertex>& verts, std::vector<uint32_t>& indices
     const float wobble = 0.86f + 0.28f * hash01(seed ^ 0x51u);
     const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
 
+    // 针叶枝图集：seed 决定落在 2x2 图的哪一格、是否水平镜像。
+    const uint32_t atlasHash = mixBits(seed ^ 0x9e3779b9U);
+    const glm::vec2 atlasOrigin = atlasCellOrigin(atlasHash);
+    const bool atlasFlipU = ((atlasHash >> 2) & 1u) != 0u;
+    auto branchUV = [&](float u, float t) -> glm::vec2
+    {
+        float uc = 0.5f + (u - 0.5f) * kNeedleAtlasStrip;
+        if (atlasFlipU)
+            uc = 1.0f - uc;
+        // 枝根（t=0）在格底 v=1，枝梢（t=1）在格顶 v=0。
+        return glm::vec2(atlasOrigin.x + uc * kAtlasCell,
+                         atlasOrigin.y + (1.0f - t) * kAtlasCell);
+    };
+
     auto spine = [&](float t, glm::vec3& out, float& halfWidth, float& shade)
     {
         const float radial = radialStart + 0.010f + length * t * wobble;
@@ -380,10 +406,10 @@ void addConiferBranch(std::vector<Vertex>& verts, std::vector<uint32_t>& indices
         const glm::vec3 nL = glm::normalize(up * 1.05f - side * 0.55f + dir * 0.28f);
         const glm::vec3 nC = glm::normalize(up * 1.15f + dir * 0.25f);
         const glm::vec3 nR = glm::normalize(up * 1.05f + side * 0.55f + dir * 0.28f);
-        verts.push_back(vertex(c - side * w, nL, { 0.0f, t }, 1.0f, sh));
-        verts.push_back(vertex(c + up * ridge, nC, { 0.5f, t }, 1.0f,
+        verts.push_back(vertex(c - side * w, nL, branchUV(0.0f, t), 1.0f, sh));
+        verts.push_back(vertex(c + up * ridge, nC, branchUV(0.5f, t), 1.0f,
                                std::min(1.0f, sh * 1.08f)));
-        verts.push_back(vertex(c + side * w, nR, { 1.0f, t }, 1.0f, sh));
+        verts.push_back(vertex(c + side * w, nR, branchUV(1.0f, t), 1.0f, sh));
     }
     const uint32_t tipIndex = static_cast<uint32_t>(verts.size());
     {
@@ -392,7 +418,8 @@ void addConiferBranch(std::vector<Vertex>& verts, std::vector<uint32_t>& indices
         float sh = 0.0f;
         spine(1.0f, c, w, sh);
         verts.push_back(vertex(c + up * 0.002f, glm::normalize(up * 1.1f + dir * 0.4f),
-                               { 0.5f, 1.0f }, 1.0f, glm::clamp(sh + 0.08f, 0.0f, 1.0f)));
+                               branchUV(0.5f, 1.0f), 1.0f,
+                               glm::clamp(sh + 0.08f, 0.0f, 1.0f)));
     }
     for (int s = 0; s < sections; ++s)
     {
@@ -431,6 +458,12 @@ void addLeafCard(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
     const float sx = size * (0.82f + 0.36f * hash01(seed ^ 0x4dU));
     const float sy = size * (0.78f + 0.36f * hash01(seed ^ 0x6eU));
 
+    // 叶簇图集（2x2）：seed 决定变体格与翻转，避免整片林子一个样。
+    const uint32_t atlasHash = mixBits(seed ^ 0x85ebca6bU);
+    const glm::vec2 atlasOrigin = atlasCellOrigin(atlasHash);
+    const bool atlasFlipU = ((atlasHash >> 2) & 1u) != 0u;
+    const bool atlasFlipV = ((atlasHash >> 3) & 1u) != 0u;
+
     const glm::vec3 corners[4] = {
         center - ax * sx - ay * sy,
         center + ax * sx - ay * sy,
@@ -449,7 +482,12 @@ void addLeafCard(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
         const float cardVar = 0.84f + 0.32f * hash01(seed ^ 0x99U);
         const float shade = glm::clamp((shadeBase * 0.55f + 0.50f * cornerShade[c]) * cardVar,
                                       0.0f, 1.0f);
-        verts.push_back(vertex(corners[c], nv, uvs[c], 1.0f, shade, 0.0f));
+        // 卡片底边（v=0）对应叶柄：图集格里叶柄在底部（格内 v 大）。
+        const float uc = atlasFlipU ? 1.0f - uvs[c].x : uvs[c].x;
+        const float vc = atlasFlipV ? uvs[c].y : 1.0f - uvs[c].y;
+        const glm::vec2 atlasUV(atlasOrigin.x + uc * kAtlasCell,
+                                atlasOrigin.y + vc * kAtlasCell);
+        verts.push_back(vertex(corners[c], nv, atlasUV, 1.0f, shade, 0.0f));
     }
     indices.insert(indices.end(), { baseVertex, baseVertex + 1u, baseVertex + 2u,
                                     baseVertex, baseVertex + 2u, baseVertex + 3u });

@@ -4,14 +4,22 @@
 // shape morph and wind as vegetation.vert, but only writes gl_Position.
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inColor;
+layout(location = 3) in vec2 inUV;
 
 layout(location = 4) in vec4 instancePositionScale;
 layout(location = 5) in vec4 instanceRotationTint;
+layout(location = 6) in vec4 instanceColor;   // a = 树类型（0 针叶 / 1 阔叶）
+
+layout(location = 0) out vec2 fragUV;
+layout(location = 1) out float fragCanopy;
+layout(location = 2) out float fragTreeType;
+layout(location = 3) out float fragShadowDisc;
 
 layout(push_constant) uniform Push
 {
     mat4 lightViewProjection;
-    vec4 timeWind;   // x=time, y=wind strength, z=mode (1 = tree)
+    vec4 timeWind;       // x=time, y=wind strength, z=mode (1 = tree)
+    vec4 textureParams;  // x = 植被贴图是否就绪（片元 alpha cutout 用）
 } push;
 
 float hash21(vec2 p)
@@ -65,6 +73,11 @@ void main()
     const float flutter = sin(t * 3.1 + phase * 11.0 + world.x * 0.9 + world.z * 0.7);
     world.x += (sway * 0.18 + flutter * 0.05) * wind * weight * gust;
     world.z += cos(t * 1.3 + phase * 4.7 + world.x * 0.21) * wind * weight * 0.55 * gust;
+
+    fragUV = inUV;
+    fragCanopy = inColor.r;
+    fragTreeType = instanceColor.a;
+    fragShadowDisc = inColor.b;
 
     gl_Position = push.lightViewProjection * vec4(world, 1.0);
 }

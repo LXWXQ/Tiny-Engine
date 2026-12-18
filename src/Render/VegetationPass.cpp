@@ -2,6 +2,7 @@
 
 #include "AssetPaths.h"
 #include "RHI/GBuffer.h"
+#include "RHI/Texture.h"
 #include "Scene/Components.h"
 #include "Scene/Scene.h"
 #include "Vegetation/VegetationGenerator.h"
@@ -185,9 +186,10 @@ bool sameParams(const vegetation::Params& a, const vegetation::Params& b)
 struct VegetationShadowPushConstantData
 {
     alignas(16) glm::mat4 lightViewProjection{ 1.0f };
-    alignas(16) glm::vec4 timeWind{ 0.0f }; // x=time, y=wind, z=mode
+    alignas(16) glm::vec4 timeWind{ 0.0f };       // x=time, y=wind, z=mode
+    alignas(16) glm::vec4 textureParams{ 0.0f };  // x=1：植被贴图已就绪（alpha cutout）
 };
-static_assert(sizeof(VegetationShadowPushConstantData) == 80,
+static_assert(sizeof(VegetationShadowPushConstantData) == 96,
               "vegetation shadow push constants must stay tightly packed");
 
 struct TerrainHeightSampler
@@ -409,9 +411,11 @@ float chunkNearestDistance(const glm::vec3& cameraPosition, int32_t cx, int32_t 
 VegetationPass::VegetationPass(Device& device, RenderGraph& graph,
                                RenderResources& resources,
                                VkDescriptorSetLayout globalSetLayout,
-                               VkFormat depthFormat, Scene* scene)
+                               VkFormat depthFormat, Scene* scene,
+                               DescriptorManager* descriptorManager, VkCommandPool commandPool)
     : device(device), renderGraph(graph), resources(resources), scene(scene),
-      globalSetLayout(globalSetLayout), depthFormat(depthFormat)
+      globalSetLayout(globalSetLayout), depthFormat(depthFormat),
+      descriptorManager(descriptorManager), commandPool(commandPool)
 {
     grassPack.reserve(vegetation::kMaxGrassInstances);
     treePack.reserve(vegetation::kMaxTreeInstances);
@@ -421,6 +425,7 @@ VegetationPass::~VegetationPass()
 {
     shadowPipeline.reset();
     vegetationPipeline.reset();
+    destroyTextures();
     if (shadowPipelineLayout != VK_NULL_HANDLE)
     {
         vkDestroyPipelineLayout(device.getDevice(), shadowPipelineLayout, nullptr);
@@ -437,8 +442,109 @@ VegetationPass::~VegetationPass()
 void VegetationPass::init()
 {
     createBuffers();
+    createTextures();
+    createTextureSet();
     createPipeline();
     createShadowPipeline();
+}
+
+void VegetationPass::createTextures()
+{
+    vegetationTexturesReady = false;
+    if (commandPool == VK_NULL_HANDLE || descriptorManager == nullptr)
+        return;
+
+    const std::string directory = std::string(TINY_RESOURCE_DIR) + "Texture/Vegetation/";
+    try
+    {
+        // 图集用普通 mip 链（tileableMips=false），避免相邻格在低 mip 互相串色。
+        leafAtlasTexture = std::make_unique<Texture>(device, directory + "leaf_atlas.png",
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+        needleAtlasTexture = std::make_unique<Texture>(device, directory + "needle_atlas.png",
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+        barkTexture = std::make_unique<Texture>(device, directory + "bark_albedo.png",
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, true);
+        vegetationTexturesReady = true;
+    }
+    catch (const std::exception& error)
+    {
+        std::cout << "[Vegetation] texture load failed, procedural fallback: "
+                  << error.what() << "\n";
+        leafAtlasTexture.reset();
+        needleAtlasTexture.reset();
+        barkTexture.reset();
+    }
+
+    if (!vegetationTexturesReady)
+    {
+        // 1x1 白色占位：描述符集合始终有效；着色器在 textureParams.x=0 时不会采样。
+        static const uint8_t white[4] = { 255, 255, 255, 255 };
+        leafAtlasTexture = std::make_unique<Texture>(device, white, 1, 1,
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+        needleAtlasTexture = std::make_unique<Texture>(device, white, 1, 1,
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+        barkTexture = std::make_unique<Texture>(device, white, 1, 1,
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+    }
+
+    std::cout << "[Vegetation] textures | leaf_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
+              << " needle_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
+              << " bark=" << (vegetationTexturesReady ? "external" : "fallback") << "\n";
+}
+
+void VegetationPass::createTextureSet()
+{
+    if (descriptorManager == nullptr)
+        return;
+
+    VkDescriptorSetLayoutBinding bindings[3]{};
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        bindings[i].binding = i;
+        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    textureSetLayout = descriptorManager->createSetLayout(
+        std::vector<VkDescriptorSetLayoutBinding>(std::begin(bindings), std::end(bindings)));
+    textureSet = descriptorManager->allocateSet(textureSetLayout);
+
+    if (leafAtlasTexture == nullptr || needleAtlasTexture == nullptr || barkTexture == nullptr)
+        return;
+
+    const VkDescriptorImageInfo infos[3] = {
+        { leafAtlasTexture->getSampler(), leafAtlasTexture->getView(),
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { needleAtlasTexture->getSampler(), needleAtlasTexture->getView(),
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { barkTexture->getSampler(), barkTexture->getView(),
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+    };
+    std::vector<VkWriteDescriptorSet> writes(3);
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = textureSet;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &infos[i];
+    }
+    descriptorManager->writeSet(textureSet, writes);
+}
+
+void VegetationPass::destroyTextures()
+{
+    leafAtlasTexture.reset();
+    needleAtlasTexture.reset();
+    barkTexture.reset();
+    if (textureSetLayout != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorSetLayout(device.getDevice(), textureSetLayout, nullptr);
+        textureSetLayout = VK_NULL_HANDLE;
+    }
+    textureSet = VK_NULL_HANDLE;
+    vegetationTexturesReady = false;
 }
 
 void VegetationPass::createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
@@ -551,10 +657,11 @@ void VegetationPass::createPipeline()
     pushRange.offset = 0;
     pushRange.size = sizeof(VegetationPushConstantData);
 
+    const VkDescriptorSetLayout setLayouts[2] = { globalSetLayout, textureSetLayout };
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &globalSetLayout;
+    layoutInfo.setLayoutCount = textureSetLayout != VK_NULL_HANDLE ? 2u : 1u;
+    layoutInfo.pSetLayouts = setLayouts;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushRange;
     if (vkCreatePipelineLayout(device.getDevice(), &layoutInfo, nullptr,
@@ -619,14 +726,15 @@ void VegetationPass::createPipeline()
 void VegetationPass::createShadowPipeline()
 {
     VkPushConstantRange pushRange{};
-    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     pushRange.offset = 0;
     pushRange.size = sizeof(VegetationShadowPushConstantData);
 
+    // 阴影只用自己的贴图集合（set 0）：alpha cutout 需要叶簇/针叶图集。
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layoutInfo.setLayoutCount = 0;
-    layoutInfo.pSetLayouts = nullptr;
+    layoutInfo.setLayoutCount = textureSetLayout != VK_NULL_HANDLE ? 1u : 0u;
+    layoutInfo.pSetLayouts = &textureSetLayout;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushRange;
     if (vkCreatePipelineLayout(device.getDevice(), &layoutInfo, nullptr,
@@ -641,16 +749,20 @@ void VegetationPass::createShadowPipeline()
     bindings[1].stride = sizeof(vegetation::Instance);
     bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 
-    // 阴影只消费位置 + 实例变换；color.r 仍要在场当树冠/树干的受风权重。
-    VkVertexInputAttributeDescription attributes[4]{};
+    // 阴影消费位置 + color（树冠/受风权重）+ uv（贴图 alpha cutout）+ 实例变换与树类型。
+    VkVertexInputAttributeDescription attributes[6]{};
     attributes[0] = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,
                       static_cast<uint32_t>(offsetof(Vertex, position)) };
     attributes[1] = { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,
                       static_cast<uint32_t>(offsetof(Vertex, color)) };
-    attributes[2] = { 4, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+    attributes[2] = { 3, 0, VK_FORMAT_R32G32_SFLOAT,
+                      static_cast<uint32_t>(offsetof(Vertex, uv)) };
+    attributes[3] = { 4, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
                       static_cast<uint32_t>(offsetof(vegetation::Instance, positionScale)) };
-    attributes[3] = { 5, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+    attributes[4] = { 5, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
                       static_cast<uint32_t>(offsetof(vegetation::Instance, rotationTint)) };
+    attributes[5] = { 6, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+                      static_cast<uint32_t>(offsetof(vegetation::Instance, color)) };
 
     PipelineConfigInfo config{};
     Pipeline::defaultPipelineConfigInfo(config, 2048, 2048);
@@ -670,7 +782,7 @@ void VegetationPass::createShadowPipeline()
 
     shadowPipeline = std::make_unique<Pipeline>(
         device, TINY_SHADER_DIR "vegetation_shadow.vert.spv",
-        TINY_SHADER_DIR "shadow.frag.spv", config);
+        TINY_SHADER_DIR "vegetation_shadow.frag.spv", config);
 }
 
 void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& cameraPosition,
@@ -1040,10 +1152,15 @@ void VegetationPass::recordShadow(VkCommandBuffer cmd, const glm::mat4& lightVie
         return;
 
     shadowPipeline->bind(cmd);
+    if (textureSet != VK_NULL_HANDLE)
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipelineLayout,
+                                0, 1, &textureSet, 0, nullptr);
     VegetationShadowPushConstantData push{};
     push.lightViewProjection = lightViewProjection;
     push.timeWind = glm::vec4(elapsedTime, 1.0f, 1.0f, 0.0f);
-    vkCmdPushConstants(cmd, shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+    push.textureParams = glm::vec4(vegetationTexturesReady ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    vkCmdPushConstants(cmd, shadowPipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(push), &push);
 
     auto draw = [&](const GpuBuffer& vertexBuffer, const GpuBuffer& indexBuffer,
@@ -1089,6 +1206,9 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
         frameInfo.descriptorManager->getGlobalSet(frame);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
                             1, &globalSet, 0, nullptr);
+    if (textureSet != VK_NULL_HANDLE)
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1,
+                                1, &textureSet, 0, nullptr);
 
     VegetationPushConstantData push{};
     push.timeWind = glm::vec4(elapsedTime, frameInfo.settings.vegetationWindStrength,
@@ -1096,6 +1216,7 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
     push.grassColor = frameInfo.settings.vegetationGrassColor;
     push.treeColor = frameInfo.settings.vegetationTreeColor;
     push.trunkColor = frameInfo.settings.vegetationTrunkColor;
+    push.textureParams = glm::vec4(vegetationTexturesReady ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
 
     uint32_t drawCount = 0;
     uint32_t triangleCount = 0;

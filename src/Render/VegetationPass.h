@@ -6,6 +6,7 @@
 #include "RHI/Device.h"
 #include "RHI/Pipeline.h"
 #include "RHI/RenderGraph.h"
+#include "RHI/Texture.h"
 #include "Render/RenderResources.h"
 #include "Vegetation/VegetationGenerator.h"
 
@@ -30,6 +31,7 @@ struct VegetationPushConstantData
     alignas(16) glm::vec4 grassColor{ 0.0f };   // 保留：草颜色由实例色承载
     alignas(16) glm::vec4 treeColor{ 0.0f };    // 保留：树冠颜色由实例色承载
     alignas(16) glm::vec4 trunkColor{ 0.0f };
+    alignas(16) glm::vec4 textureParams{ 0.0f }; // x=1：植被贴图已就绪（alpha cutout 路径）
 };
 
 class VegetationPass : public IRenderPass
@@ -37,7 +39,8 @@ class VegetationPass : public IRenderPass
 public:
     VegetationPass(Device& device, RenderGraph& graph, RenderResources& resources,
                    VkDescriptorSetLayout globalSetLayout, VkFormat depthFormat,
-                   Scene* scene = nullptr);
+                   Scene* scene = nullptr, DescriptorManager* descriptorManager = nullptr,
+                   VkCommandPool commandPool = VK_NULL_HANDLE);
     ~VegetationPass() override;
 
     void init() override;
@@ -75,6 +78,9 @@ private:
         bool hasGrass = false;
     };
 
+    void createTextures();
+    void createTextureSet();
+    void destroyTextures();
     void createPipeline();
     void createShadowPipeline();
     void createBuffers();
@@ -101,6 +107,16 @@ private:
 
     VkPipelineLayout shadowPipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> shadowPipeline;
+
+    // 植被贴图（叶簇图集 / 针叶图集 / 树皮）：set 1（主通道）与 set 0（阴影片元）。
+    DescriptorManager* descriptorManager = nullptr;
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    VkDescriptorSetLayout textureSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSet textureSet = VK_NULL_HANDLE;
+    std::unique_ptr<Texture> leafAtlasTexture;
+    std::unique_ptr<Texture> needleAtlasTexture;
+    std::unique_ptr<Texture> barkTexture;
+    bool vegetationTexturesReady = false;
 
     vegetation::MeshSet meshes;
 

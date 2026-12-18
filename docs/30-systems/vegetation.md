@@ -2,16 +2,18 @@
 id: systems/vegetation
 title: 地形植被
 type: system
-scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert
+scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert, shaders/vegetation_shadow.frag
 read-when: 改草/树的分布、外观、风摆、阴影、分块流送与 LOD，或排查植被不出现、长在水下/陡坡/雪顶上、修改地形后不更新、帧率骤降
-size: ~230 行
-updated: 2026-12-17
+size: ~258 行
+updated: 2026-12-18
 ---
 
 # 地形植被
 
-F6-07 给程序化地形加了一层**程序化**草与树：没有外部模型/贴图资产，全部在
-`VegetationGenerator` 里生成网格和实例，由 `VegetationPass` 在
+F6-07 给程序化地形加了一层草与树：**网格仍是程序化生成**（`VegetationGenerator`
+生成草/针叶/阔叶的网格与实例），**叶簇/针叶/树皮贴图来自 ambientCG CC0 素材**
+（`Resources/Texture/Vegetation/`，`tools/PrepareVegetationTextures.py` 预处理；
+缺失时回退程序化裁形），由 `VegetationPass` 在
 **Geometry 之后、SSAO 之前**以实例化方式写进同一套 G-Buffer。草和树能接收
 SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM，草不投影；两者都不进入平面反射。
 
@@ -24,6 +26,11 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 树拆成**针叶（垂枝层叠 + 侧枝 + 树梢）与阔叶（枝干 + 叶团 + 随机朝向卡片）**，两套 2 级 LOD；
 - 放置从「整批重排」改为 **16 m 分块流式缓存**，每帧只做视锥剔除 / 距离 LOD / 远环稀疏；
 - 形态随机性由**每株连续哈希**给出（高矮、粗细、倾斜、扭转、叶色），可见与阴影 shader 同一公式。
+
+2026-12-18 接入外部贴图资产（第二步）：阔叶叶簇 2×2 图集 `leaf_atlas.png`（ambientCG LeafSet009）、
+针叶枝 2×2 图集 `needle_atlas.png`（LeafSet019）、树皮 `bark_albedo.png`（Bark012）走 **set1 采样 +
+片元 alpha cutout**（阈值 0.32 / 0.30），阴影 pass 的片元同样做 cutout；贴图加载失败时
+`push.textureParams.x = 0`，自动回退到原来的程序化噪声裁形（草没有贴图，仍是几何叶片）。
 
 ## 1. 为什么是独立 Pass
 
@@ -127,8 +134,12 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 ## 5. GPU 路径
 
 `VegetationPass` 构造参数是
-`(Device&, RenderGraph&, RenderResources&, VkDescriptorSetLayout globalSetLayout, VkFormat depthFormat, Scene*)`；
-`init()` 建网格与实例缓冲，再建可见管线与阴影管线。
+`(Device&, RenderGraph&, RenderResources&, VkDescriptorSetLayout globalSetLayout, VkFormat depthFormat, Scene*, DescriptorManager* descriptorManager = nullptr, VkCommandPool commandPool = VK_NULL_HANDLE)`；
+`init()` 依次：建网格与实例缓冲 → `createTextures()`（`Texture` 从 `TINY_RESOURCE_DIR "Texture/Vegetation/"` 读三张 PNG，
+`leaf_atlas`/`needle_atlas` `tileableMips=false`、`bark_albedo` `tileableMips=true`，失败打印
+`[Vegetation] texture load failed, procedural fallback: ...` 并换 1×1 白贴图）→ `createTextureSet()`
+（`descriptorManager->createSetLayout` 3 个 `COMBINED_IMAGE_SAMPLER` + `allocateSet`/`writeSet`，fragment stage）→
+可见管线 → 阴影管线。贴图来源见 `Resources/Texture/Vegetation/README.txt`。
 
 **缓冲**
 
@@ -140,15 +151,21 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 4 个颜色附件 = `GBufferFormat::Position/Normal/Albedo/Pbr`，1 个深度附件；
 - 无混合；深度测试 `LESS_OR_EQUAL`、深度写 **开**、`cullMode = NONE`；
 - 顶点输入 binding 0 = `Vertex`（44 B），binding 1 = 实例（48 B，`INSTANCE`）；
-- 描述符 set0 = GlobalUbo；push constant 64 B：`timeWind`(x=时间, y=风强, z=模式 0 草/1 树, w=草绘制半径)；`grassColor/treeColor/trunkColor` 保留（颜色由实例色承载）；
+- 描述符 set0 = GlobalUbo；set1 = 植被贴图（bind 0 `leafAtlas`、1 `needleAtlas`、2 `barkAlbedo`）；
+  push constant 80 B：`timeWind`(x=时间, y=风强, z=模式 0 草/1 树, w=草绘制半径)；`grassColor/treeColor/trunkColor` 保留（颜色由实例色承载）；
+  `textureParams`(x=1 表示三张贴图已就绪，走 alpha cutout 路径；0 = 程序化回退)；
 - 每帧 draw 数 = 可见草 LOD 组（≤3）+ 树 LOD 组（≤4：针/阔 × 2 级）；打包顺序：草 LOD0→1→2，树 `[针叶0][阔叶0][针叶1][阔叶1]`。
 
 **阴影管线**
 
 - `prepareShadow(frameInfo, frame)` 在 `prepareFrame` 后调用，复用同一份树实例缓冲；
-- `recordShadow(cmd, lightVP, frame, drawCalls, triangles)` 每级联每个树 LOD 各画针叶/阔叶（≤4 draw），push constant 80 B（`lightVP` + `timeWind{x=time, y=1, z=1}`）；
+- 阴影管线只有 1 个 set layout（与可见管线同一个 set1 贴图集；`recordShadow` 绑 `textureSet`），顶点属性 6 项，
+  片元 shader `vegetation_shadow.frag`；
+- `recordShadow(cmd, lightVP, frame, drawCalls, triangles)` 每级联每个树 LOD 各画针叶/阔叶（≤4 draw），push constant 96 B（`lightVP` + `timeWind{x=time, y=1, z=1}` + `textureParams`）；
 - `recordShadow` 只画树；草不投影。
-- `shaders/vegetation_shadow.vert` 与可见 shader 共享每株连续哈希与风摆（阴影片元按哈希抖动裁圆盘）。
+- `shaders/vegetation_shadow.vert` 与可见 shader 共享每株连续哈希与风摆；`vegetation_shadow.frag` 对叶簇/针叶枝做
+  alpha cutout（`tex.a < 0.32` discard，阔叶/针叶按 `fragTreeType` 选图集）并丢弃接触阴影盘（`fragShadowDisc > 0.5`），
+  贴图未就绪（`textureParams.x < 0.5`）时不做 cutout。
 
 **图注册**
 
@@ -169,10 +186,32 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - `outPosition = vec4(worldPos, 1)`；`outNormal = vec4(normal, 1)`（草法线向 +Y 混 62%、树冠 30%，`outNormal.a = ssaoMask`）；
 - `outAlbedo = vec4(albedo, 1)`；`outPBR = vec4(0, roughness, 0, 1)`（草 0.86、阔叶 0.82、针叶 0.84、树干 0.92，metallic 0）；
 - **草**：叶片由 UV 参数化成披针形（`edge` 收窄），2×2 抖动 + 距离淡出（`fadeStart = push.timeWind.w * 0.84`），ao/叶脉/颗粒纹理，叶尖偏黄，逆光 `back = pow(dot(viewDir, -sunDir), 3)`；
-- **阔叶**：用 `wq = xz + (y * 0.71, -y * 0.53)` 的 3 层 value noise（频率 9/23/47）裁叶团轮廓 `sil = r + (0.5-n1)*0.80 + (0.5-n2)*0.40 + (0.5-n3)*0.22 > 0.68 discard`，并做叶面 shade/向光/逆光；
-- **针叶**：`edgeDist < 0.10 + needleEdge * 0.38` 裁掉枝缘，叶簇噪声 + 中脊亮度；
-- **树干**：周向树皮噪声、根部压暗；
+- **阔叶**：贴图就绪时采 `leafAtlas(fragUV)`，`tex.a < 0.32 discard`，
+  `albedo = tex.rgb * shade * mix(0.55, 1.05, up) * (0.90 + 0.42 * back) * mix(vec3(1.0), tintNorm, 0.30)`
+  （主色来自真实叶片照片，实例随机色只做 30% 偏色）；缺失时回退 `wq = xz + (y * 0.71, -y * 0.53)` 的
+  3 层 value noise（频率 9/23/47）裁形 `sil = r + (0.5-n1)*0.80 + (0.5-n2)*0.40 + (0.5-n3)*0.22 > 0.68 discard`；
+- **针叶**：贴图就绪时采 `needleAtlas(fragUV)`，`tex.a < 0.30 discard`，
+  `albedo = tex.rgb * shade * mix(0.55, 1.05, up) * (0.88 + 0.40 * back) * mix(vec3(1.0), tintNorm, 0.25)`；
+  缺失时回退 `edgeDist < 0.10 + needleEdge * 0.38` 的程序化枝缘裁形；
+- **树干**：贴图就绪时 `buv = (fragUV.x * 2.0, fragLocalY * 5.0)` 采 `barkAlbedo`（`fragUV.x` 沿几何周向，
+  避开 `atan` 的 ±π 接缝），`albedo = tex.rgb * mix(vec3(0.55), vec3(1.0), trunkNorm) * (0.78 + 0.28 * up)`
+  再乘根部压暗；缺失时回退周向树皮噪声；
 - **接触圆盘**：`if (fall * 0.62 < dither) discard`，`dither = hash21(gl_FragCoord.xy + phase * 31)`，`albedo = tint * 0.22`。
+
+## 6.5 贴图资产（`Resources/Texture/Vegetation/`）
+
+| 文件 | 尺寸 | 来源（CC0，ambientCG） | 用法 |
+|---|---|---|---|
+| `leaf_atlas.png` | 1024² RGBA sRGB | LeafSet009（6 片单叶裁出后拼成 4 格变体） | 阔叶叶团卡片，2×2 图集每格 512 |
+| `needle_atlas.png` | 1024² RGBA sRGB | LeafSet019（3 根针叶枝 + 1 张镜像） | 针叶枝，枝根在格底 v=0、枝梢在格顶 v=1 |
+| `bark_albedo.png` | 512² RGB sRGB | Bark012 | 树干与枝（`buv = (uv.x*2, localY*5)`，平铺） |
+
+- 预处理脚本 `tools/PrepareVegetationTextures.py`（`--source` 里放三份 ambientCG `*_1K-JPG.zip`，
+  输出字节一致）；颜色向透明区外扩 48 px 防 mip 黑边，裁到 alpha 包围盒再居中；只取 albedo，
+  没有 normal/roughness 贴图。
+- 图集格选与翻转：`VegetationGenerator` 用簇/枝哈希 `atlasCellOrigin()` 选 2×2 中的一格（`kAtlasCell = 0.5`），
+  阔叶卡片再随机翻转 U/V，针叶枝横向只占格宽中间 `kNeedleAtlasStrip = 0.38` 并随机镜像 U。
+- 缺失回退：`createTextures()` 任一失败 → 三张 1×1 白贴图 + `textureParams.x = 0`，shader 走程序化分支。
 
 ## 7. 流送、剔除与性能
 
@@ -196,8 +235,9 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 - 树投 CSM（每级联 4 draw），草不投影；树根接触圆盘是近似兜底。
 - 不进入 **PlanarReflection**：水面倒影里没有植被。
-- 没有外部模型/贴图资产，草/树都是程序化网格 + 片元噪声裁形；远看是合理的植被色块
-  与轮廓，近看仍能识别为程序化样式。
+- 网格仍是程序化生成（无外部模型）；贴图只有三张 albedo 图集（叶片 / 针叶 / 树皮，无 normal/roughness），
+  草没有贴图（几何披针形叶片）；alpha cutout 是 1-bit 硬边，无 alpha-to-coverage、无透光贴图；
+  贴图缺失时整体回退程序化噪声裁形。
 - 无 alpha-to-coverage、无虚拟纹理/风场贴图；风是正弦 + 阵风项。
 - 草/树的颜色是实例色 × 组件颜色，生态门控只做「长/不长 + 概率」，没有物种谱系。
 - 只长在 `TerrainComponent` 上；体素世界的地面不会自动长草/树。
@@ -209,7 +249,8 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - `src/Vegetation/VegetationGenerator.{h,cpp}`：分块放置、生态门控回调接口、草/针叶/阔叶三套网格与 LOD；
 - `src/Render/VegetationPass.{h,cpp}`：分块流送、视锥剔除/LOD 打包、可见/阴影管线、地形采样与生态门实现；
 - `shaders/vegetation.vert/.frag`：实例变换、逐株连续哈希、风摆、叶片/叶团/针叶裁形、G-Buffer 输出；
-- `shaders/vegetation_shadow.vert`：树实例 CSM 深度 pass（与可见 shader 同形态随机）；
+- `shaders/vegetation_shadow.vert` / `shaders/vegetation_shadow.frag`：树实例 CSM 深度 pass（与可见 shader 同形态随机；片元 alpha cutout + 接触盘剔除）；
+- `tools/PrepareVegetationTextures.py` + `Resources/Texture/Vegetation/{leaf_atlas,needle_atlas,bark_albedo}.png`：CC0 贴图预处理与入库；
 - `src/Render/ShadowPass.{h,cpp}`：调用 `prepareShadow`/`recordShadow`；
 - `src/Scene/SceneComponents.{h,cpp}`：`scene.vegetation` 的注册/同步/存读；
 - `src/Scene/Scene.{h,cpp}`：`sampleTerrainOnlyGroundHeightWorld()`；

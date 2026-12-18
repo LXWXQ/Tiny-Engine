@@ -5,7 +5,7 @@ type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
 size: ~2760 行
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # 关键设计决策
@@ -2861,5 +2861,26 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **验证**：`cmd /c ".tmp\run_build.bat"` Release OK（1.1 s 增量）；`--scene Resources\Scenes\test.scene.json --selftest 20` 与 `--selftest 90 --empty-scene --streaming-world 3 --vegetation-demo` 均 `[Validation] errors=0 warnings=0`（后者 77.9 FPS）；`[Vegetation] meshes | grassVerts=244 grassIndices=552 coniferVerts=2389 coniferIndices=6576 broadleafVerts=1591 broadleafIndices=2670 grassLods=3 treeLods=2 maxGrass=65536 maxTrees=8192`；截图确认针叶垂枝 + 侧枝、阔叶碎叶簇、草成丛与裸地间隙。`DocCheck.ps1`、`RepoGuards.ps1`、`PreCommit.ps1 -Mode Standard` PASS。
 
 **边界与遗留**：仍无外部模型/贴图资产、风场贴图、alpha-to-coverage、物种谱系；阔叶叶团是随机卡片 + 噪声裁形，近看仍是程序化风格；`docs/30-systems/vegetation.md`、`docs/70-status/known-limits.md`、`docs/50-validation/test-matrix.md`（用例 77）、`docs/20-pipeline/shaders.md`、`docs/00-meta/doc-map.md` 已同步。
+
+## 决策 244：植被接入 CC0 外部贴图 —— 叶簇/针叶 2×2 图集 alpha cutout + 树皮（2026-12-18）
+
+**背景**：决策 243 重做的植被仍全是程序化网格 + 片元噪声裁形，树叶/针叶/树皮近看是噪声色块。用户要求「资源都从开源素材和免费素材网站中挑选质量好的贴图或纹理作为资源」「参考 UE 的植被系统优化一遍这个系统」，本步（m20964「【开始下一步】」）是植被第二步：接外部贴图。
+
+**取舍**：
+
+- 放弃"继续调程序化噪声裁形"：叶片/针叶/树皮改用 **ambientCG CC0 实拍素材**——阔叶 `LeafSet009`（6 片单叶裁出后拼 2×2 变体图集）、针叶 `LeafSet019`（3 根针叶枝 + 1 张镜像）、树皮 `Bark012`；预处理脚本 `tools/PrepareVegetationTextures.py` 输出 `Resources/Texture/Vegetation/{leaf_atlas.png, needle_atlas.png, bark_albedo.png}`（1024² RGBA ×2 + 512² RGB，共 1.97 MB），颜色向透明区外扩 48 px 防 mip 黑边、裁到 alpha 包围盒再居中。
+- 放弃"每株贴图集绑定/材质数组"：新增 **set1**（`DescriptorManager::createSetLayout` 3 个 `COMBINED_IMAGE_SAMPLER`：leafAtlas/needleAtlas/barkAlbedo），可见管线 2 个 set layout，阴影管线 1 个（阴影片元也采叶簇/针叶图集做 cutout，`shaders/vegetation_shadow.frag`）；`VegetationPass` 构造多收 `DescriptorManager*` + `VkCommandPool`（`Application.cpp` 传 `descriptorManager.get(), renderer->getCommandPool()`）。
+- 放弃"alpha cutout 只走可见通道"：阴影深度 pass 同一阈值 cutout（阔叶 0.32 / 针叶 0.30），并 `discard` 接触阴影盘（`fragShadowDisc > 0.5`）。
+- 放弃"删掉程序化裁形"：push constant 加 `textureParams`（可见 64→80 B，阴影 80→96 B），`x = 1` 才采图集，贴图加载失败（`createTextures()` catch）时三张 1×1 白贴图 + `x = 0`，回退 243 的程序化分支。
+- 网格仍是程序化的（本次不接外部模型）；草没有贴图（仍是几何披针形叶片）；图集格由每簇/枝哈希 `atlasCellOrigin()` 选 2×2 中的一格并随机翻转 U/V，针叶枝只占格宽中间 `kNeedleAtlasStrip = 0.38`。
+
+**代价**：`VegetationPass` 每帧多 1 次 set1 绑定与 3 张常驻贴图（约 2 MB）；阔叶/针叶片元多 1 次 RGBA 采样（草不变）；阴影片元从空 `main` 变成 1 次 alpha 采样；alpha 仍是 1-bit 硬边（无 alpha-to-coverage）。
+
+**边界与遗留**：只有 albedo 贴图（无 normal/roughness/透光）；草仍无贴图；模型仍程序化（无外部树模型/风场贴图）。
+
+**验证**：--selftest 20 --empty-scene --terrain-test 与 --selftest 90 --empty-scene --streaming-world 3 --vegetation-demo 均 Validation 0/0 且日志打印 [Vegetation] textures | leaf_atlas=external needle_atlas=external bark=external；	ools/PrepareVegetationTextures.py 重生成三张 PNG 逐字节一致（幂等）；近景实拍确认阔叶/针叶 cutout 叶形与树皮纹理生效（.tmp/veg_textured_1.png 等）；PreCommit Standard 30/30 PASS；Golden 82/82 PASS（未重录，植被不在 82 条金标内；6-vegetation 属 Validate.ps1 套件，已单独跑过）；EffectBudgetCheck 通过（Geometry 预算未因多一次采样超限）。
+
+---
+
 
 ---

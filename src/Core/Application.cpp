@@ -1146,7 +1146,8 @@ streamingConfig.skirtsEnabled = false;
 	// 普通不透明几何处理；必须早于 SSAO，否则草和树不会参与环境光遮蔽。
 	auto vegetationPass = std::make_unique<VegetationPass>(*vulkanDevice, *renderGraph,
 		*renderResources, descriptorManager->getGlobalSetLayout(),
-		gBuffers[0]->getDepth().format, scene.get());
+		gBuffers[0]->getDepth().format, scene.get(), descriptorManager.get(),
+		renderer->getCommandPool());
 	// D3：第一人称手持物。独立投影 + 独立近远平面，画在粒子之后、TAA 之前，
 	// 永远压在场景内容之上（贴墙不裁切）。
 	auto viewModelPass = std::make_unique<ViewModelPass>(*vulkanDevice, *renderGraph,
