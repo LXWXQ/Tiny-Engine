@@ -116,6 +116,7 @@ private:
     std::unique_ptr<Texture> leafAtlasTexture;
     std::unique_ptr<Texture> needleAtlasTexture;
     std::unique_ptr<Texture> barkTexture;
+    std::unique_ptr<Texture> grassAtlasTexture;
     bool vegetationTexturesReady = false;
 
     vegetation::MeshSet meshes;

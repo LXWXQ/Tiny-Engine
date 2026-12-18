@@ -27,10 +27,12 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
 
 // 植被贴图（set 1，CC0 ambientCG 素材预处理后入库，见 tools/PrepareVegetationTextures.py）：
 //   0 = LeafSet009 2x2 叶簇图集    1 = LeafSet019 2x2 针叶枝图集    2 = Bark012 树皮
+//   3 = Foliage001 2x2 草簇图集
 // 贴图没加载到时不会采样（push.textureParams.x = 0 走程序化回退）。
 layout(set = 1, binding = 0) uniform sampler2D leafAtlas;
 layout(set = 1, binding = 1) uniform sampler2D needleAtlas;
 layout(set = 1, binding = 2) uniform sampler2D barkAlbedo;
+layout(set = 1, binding = 3) uniform sampler2D grassAtlas;
 
 layout(push_constant) uniform Push {
     vec4 timeWind;      // x=time, y=wind, z=mode, w=grass draw radius
@@ -73,7 +75,7 @@ void main()
 
     if (push.timeWind.z < 0.5)
     {
-        // ---- 草：真几何叶片，uv.y 从叶根 0 到叶尖 1 ----
+        // ---- 草：交叉卡片簇（Foliage001 草簇图集 alpha cutout；缺贴图时按格内程序化叶片回退）----
         // 距离抖动淡出：草半径外缘用 4x4 Bayer 网点渐渐散掉，不再是一条被切齐的圆边。
         const float distToCam = length(fragWorldPos - ubo.cameraPos.xyz);
         const float fadeStart = push.timeWind.w * 0.84;
@@ -86,23 +88,43 @@ void main()
             if (b2 < fadeT)
                 discard;
         }
-        const float t = clamp(fragUV.y, 0.0, 1.0);
-        const float ao = mix(0.30, 1.0, smoothstep(0.0, 0.40, t));
-        // 叶脉：中脉亮、叶缘暗 + 横向细脉
-        const float edge = 1.0 - abs(fragUV.x * 2.0 - 1.0);
-        const float grain = 0.5 * valueNoise(fragWorldPos.xz * 21.0 + vec2(fragWorldPos.y * 17.0)) +
-            0.5 * valueNoise(fragWorldPos.xz * 46.0 + vec2(-fragWorldPos.y * 33.0));
-        const float vein = smoothstep(0.55, 0.95, edge);
-        albedo = fragTint * vec3(0.90, 1.04, 0.80) * mix(0.44, 1.16, t) * ao * mix(0.82, 1.10, edge);
-        albedo *= 0.84 + 0.32 * grain;
-        albedo *= mix(0.94, 1.08, vein);
-        // 叶尖偏黄（轻微干尖），让草丛顶层有层次。
-        albedo = mix(albedo, albedo * vec3(1.26, 1.12, 0.68) + vec3(0.020, 0.016, 0.0),
-                     smoothstep(0.60, 1.0, t) * 0.42);
+        const float t = clamp(fragLocalY, 0.0, 1.0);   // 0 = 叶根，1 = 叶尖
+        const float ao = mix(0.46, 1.0, smoothstep(0.0, 0.42, t));
         // 透光：逆光时叶尖发亮
         const float back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 3.0);
-        albedo *= 0.92 + 0.42 * back * t;
-        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.30));
+        if (push.textureParams.x > 0.5)
+        {
+            const vec4 tex = texture(grassAtlas, fragUV);
+            if (tex.a < 0.34)
+                discard;
+            // 实例色调只做色相偏移（保留实拍叶片的明暗与枯黄尖），根部压暗、尖端透亮。
+            const float lum = max(dot(fragTint, vec3(0.2126, 0.7152, 0.0722)), 0.001);
+            const vec3 hue = fragTint / lum;
+            albedo = tex.rgb * mix(vec3(1.0), hue, 0.45) * ao * 1.10;
+            albedo = mix(albedo, albedo * vec3(1.14, 1.06, 0.82),
+                         smoothstep(0.62, 1.0, t) * 0.35);
+            albedo *= 0.90 + 0.40 * back * t;
+        }
+        else
+        {
+            // 程序化回退：格内 5 片披针形叶片（格内列哈希决定宽窄/弯向），不依赖贴图。
+            const float localU = fract(fragUV.x * 2.0);
+            const float colId = floor(localU * 5.0);
+            const float cx = fract(localU * 5.0) * 2.0 - 1.0;
+            const float rnd = hash21(vec2(colId, 17.0) + fragPhase * 13.0);
+            const float width = mix(0.84, 0.06, pow(t, 1.35)) * (0.55 + 0.45 * rnd);
+            const float bend = (rnd - 0.5) * 0.9 * t * t;
+            if (abs(cx - bend) > width)
+                discard;
+            const float edge = 1.0 - abs(cx - bend) / max(width, 0.001);
+            const float grain = 0.5 * valueNoise(fragWorldPos.xz * 21.0 + vec2(fragWorldPos.y * 17.0)) +
+                0.5 * valueNoise(fragWorldPos.xz * 46.0 + vec2(-fragWorldPos.y * 33.0));
+            albedo = fragTint * vec3(0.90, 1.04, 0.80) * mix(0.44, 1.16, t) * ao * mix(0.82, 1.10, edge);
+            albedo *= 0.84 + 0.32 * grain;
+            albedo = mix(albedo, albedo * vec3(1.26, 1.12, 0.68), smoothstep(0.60, 1.0, t) * 0.42);
+            albedo *= 0.92 + 0.42 * back * t;
+        }
+        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.35));
         roughness = 0.86;
         ssaoMask = 0.0;
     }

@@ -464,6 +464,8 @@ void VegetationPass::createTextures()
             VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
         barkTexture = std::make_unique<Texture>(device, directory + "bark_albedo.png",
             VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, true);
+        grassAtlasTexture = std::make_unique<Texture>(device, directory + "grass_atlas.png",
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
         vegetationTexturesReady = true;
     }
     catch (const std::exception& error)
@@ -473,6 +475,7 @@ void VegetationPass::createTextures()
         leafAtlasTexture.reset();
         needleAtlasTexture.reset();
         barkTexture.reset();
+        grassAtlasTexture.reset();
     }
 
     if (!vegetationTexturesReady)
@@ -485,11 +488,14 @@ void VegetationPass::createTextures()
             VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
         barkTexture = std::make_unique<Texture>(device, white, 1, 1,
             VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+        grassAtlasTexture = std::make_unique<Texture>(device, white, 1, 1,
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
     }
 
     std::cout << "[Vegetation] textures | leaf_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
               << " needle_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
-              << " bark=" << (vegetationTexturesReady ? "external" : "fallback") << "\n";
+              << " bark=" << (vegetationTexturesReady ? "external" : "fallback")
+              << " grass_atlas=" << (vegetationTexturesReady ? "external" : "fallback") << "\n";
 }
 
 void VegetationPass::createTextureSet()
@@ -497,8 +503,8 @@ void VegetationPass::createTextureSet()
     if (descriptorManager == nullptr)
         return;
 
-    VkDescriptorSetLayoutBinding bindings[3]{};
-    for (uint32_t i = 0; i < 3; ++i)
+    VkDescriptorSetLayoutBinding bindings[4]{};
+    for (uint32_t i = 0; i < 4; ++i)
     {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -509,19 +515,22 @@ void VegetationPass::createTextureSet()
         std::vector<VkDescriptorSetLayoutBinding>(std::begin(bindings), std::end(bindings)));
     textureSet = descriptorManager->allocateSet(textureSetLayout);
 
-    if (leafAtlasTexture == nullptr || needleAtlasTexture == nullptr || barkTexture == nullptr)
+    if (leafAtlasTexture == nullptr || needleAtlasTexture == nullptr || barkTexture == nullptr ||
+        grassAtlasTexture == nullptr)
         return;
 
-    const VkDescriptorImageInfo infos[3] = {
+    const VkDescriptorImageInfo infos[4] = {
         { leafAtlasTexture->getSampler(), leafAtlasTexture->getView(),
           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { needleAtlasTexture->getSampler(), needleAtlasTexture->getView(),
           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { barkTexture->getSampler(), barkTexture->getView(),
           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { grassAtlasTexture->getSampler(), grassAtlasTexture->getView(),
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
-    std::vector<VkWriteDescriptorSet> writes(3);
-    for (uint32_t i = 0; i < 3; ++i)
+    std::vector<VkWriteDescriptorSet> writes(4);
+    for (uint32_t i = 0; i < 4; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = textureSet;
@@ -538,6 +547,7 @@ void VegetationPass::destroyTextures()
     leafAtlasTexture.reset();
     needleAtlasTexture.reset();
     barkTexture.reset();
+    grassAtlasTexture.reset();
     if (textureSetLayout != VK_NULL_HANDLE)
     {
         vkDestroyDescriptorSetLayout(device.getDevice(), textureSetLayout, nullptr);

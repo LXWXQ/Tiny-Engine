@@ -53,7 +53,7 @@ struct Params
 // 只由 (params, seed) 决定，与相机无关；相机移动时只需补齐新进入视野的分块。
 inline constexpr float kChunkSize = 16.0f;
 
-// 草 3 级 LOD（近景多叶片 / 中景少叶片 / 远景单段叶），树 2 级 LOD。
+// 草 3 级 LOD（近景 4 张交叉卡片 / 中远景各 2 张且卡片更宽），树 2 级 LOD。
 inline constexpr uint32_t kGrassLodCount = 3;
 inline constexpr uint32_t kTreeLodCount = 2;
 
@@ -89,7 +89,7 @@ struct MeshSet
     LodRange broadleafLods[kTreeLodCount];
 };
 
-// 草 = 多片弯曲锥形叶片组成的草簇（3 级 LOD）；针叶树 = 弯干 + 多层锯齿垂枝裙
+// 草 = 草簇图集交叉卡片簇（Foliage001 2×2 图集 alpha cutout，3 级 LOD）；针叶树 = 弯干 + 多层锯齿垂枝裙
 // + 根部接触圆盘；阔叶树 = 弯干 + 分枝 + 不规则叶团（2 级 LOD）。
 bool buildMeshes(MeshSet& meshes, std::string* errorMessage = nullptr);
 

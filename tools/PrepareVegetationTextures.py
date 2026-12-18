@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""植被贴图预处理：把 ambientCG (CC0) 素材拼成引擎用的三张图。
+"""植被贴图预处理：把 ambientCG (CC0) 素材拼成引擎用的四张图。
 
 输入（--source 目录里放 ambientCG 的 1K-JPG 压缩包，或已解压的 *_Color.jpg / *_Opacity.jpg）：
     LeafSet009  -> 阔叶叶簇图集（2x2，4 个变体）
     LeafSet019  -> 针叶枝图集（2x2）
     Bark012     -> 树皮（512，平铺）
+    Foliage001  -> 草簇图集（2x2，每格一簇草叶）
 
 输出（默认 Resources/Texture/Vegetation）：
     leaf_atlas.png     1024x1024 RGBA sRGB   2x2 叶簇（每格 512，UV 放进对应格）
     needle_atlas.png   1024x1024 RGBA sRGB   2x2 针叶枝（枝根在下方 v=0，枝梢在上方 v=1）
     bark_albedo.png     512x512  RGB  sRGB   平铺树皮
+    grass_atlas.png    1024x1024 RGBA sRGB   2x2 草簇（每格 512，叶根在格底、叶尖向上）
 
 用法：
     python tools/PrepareVegetationTextures.py --source .tmp/veg_assets
@@ -26,6 +28,7 @@ from PIL import Image
 LEAF_SOURCE = 'LeafSet009'
 NEEDLE_SOURCE = 'LeafSet019'
 BARK_SOURCE = 'Bark012'
+GRASS_SOURCE = 'Foliage001'
 
 ATLAS = 1024
 CELL = 512
@@ -186,6 +189,57 @@ def build_needle_atlas(source_dir):
     return atlas
 
 
+
+def split_grass_blades(source_dir):
+    """Foliage001 是一排横向排开的单根草叶（带 alpha），按列投影切出每根叶。"""
+    img = load_cutout(source_dir, GRASS_SOURCE)
+    a = np.array(img)[..., 3] > 90
+    cols = a.mean(axis=0)
+    runs, start = [], None
+    for x in range(img.width):
+        if cols[x] > 0.01 and start is None:
+            start = x
+        elif cols[x] <= 0.01 and start is not None:
+            if x - start > 8:
+                runs.append((start, x))
+            start = None
+    if start is not None and img.width - start > 8:
+        runs.append((start, img.width))
+    return [crop_to_alpha(img.crop((x0, 0, x1, img.height)), pad=2) for (x0, x1) in runs]
+
+
+def build_grass_atlas(source_dir):
+    """2x2 草簇图集：每格把 3-5 根实拍草叶按扇面摆到格底一点，像一簇从根部散开的草。"""
+    blades = split_grass_blades(source_dir)
+    print('grass blades:', [b.size for b in blades])
+    atlas = Image.new('RGBA', (ATLAS, ATLAS), (0, 0, 0, 0))
+    # (叶序号, 扇面角度, 高度占比, 根部 x 偏移(格宽比例), 镜像)
+    variants = [
+        # 0: 三根高草，居中
+        [(0, -32, 0.88, -0.05, False), (3, 2, 0.92, 0.00, False), (6, 34, 0.84, 0.05, True)],
+        # 1: 四根，偏左一簇 + 右侧斜叶
+        [(1, -40, 0.80, -0.09, True), (2, -14, 0.88, -0.03, False),
+         (5, 16, 0.86, 0.02, False), (7, 42, 0.78, 0.08, True)],
+        # 2: 四根，宽扇面
+        [(2, -46, 0.82, -0.10, False), (4, -18, 0.90, -0.04, True),
+         (6, 14, 0.88, 0.02, False), (0, 44, 0.80, 0.09, True)],
+        # 3: 五根，含一根枯黄叶（Foliage001 最右那根）
+        [(3, -38, 0.86, -0.08, False), (5, -16, 0.80, -0.03, True),
+         (1, 6, 0.90, 0.01, False), (8, 28, 0.84, 0.06, False),
+         (4, 46, 0.76, 0.10, True)],
+    ]
+    for i, blades_def in enumerate(variants):
+        cx, cy = (i % 2) * CELL, (i // 2) * CELL
+        cell = Image.new('RGBA', (CELL, CELL), (0, 0, 0, 0))
+        for (idx, ang, height, xoff, mir) in blades_def:
+            base = (CELL * (0.5 + xoff), CELL * 0.975)
+            place_leaf(cell, blades[idx % len(blades)], base, ang,
+                       CELL * height, mir)
+        # 裁掉旋转后越出格子的部分（place_leaf 已经按格尺寸变换，不会越界，这里保险）
+        atlas.paste(cell, (cx, cy))
+    return atlas
+
+
 def build_bark(source_dir):
     img = Image.open(find_file(source_dir, BARK_SOURCE, '_Color.jpg')).convert('RGB')
     img = img.resize((512, 512), Image.LANCZOS)
@@ -205,7 +259,9 @@ def main():
     needle.save(os.path.join(args.out, 'needle_atlas.png'), optimize=True)
     bark = build_bark(args.source)
     bark.save(os.path.join(args.out, 'bark_albedo.png'), optimize=True)
-    for name in ('leaf_atlas.png', 'needle_atlas.png', 'bark_albedo.png'):
+    grass = build_grass_atlas(args.source)
+    grass.save(os.path.join(args.out, 'grass_atlas.png'), optimize=True)
+    for name in ('leaf_atlas.png', 'needle_atlas.png', 'bark_albedo.png', 'grass_atlas.png'):
         p = os.path.join(args.out, name)
         print('wrote', p, os.path.getsize(p))
 

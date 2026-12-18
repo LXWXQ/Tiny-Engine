@@ -59,60 +59,59 @@ Vertex vertex(const glm::vec3& position, const glm::vec3& normal,
 }
 
 // ---------------------------------------------------------------------------
-// 草：一簇多片「弯曲锥形叶片」（真几何，不靠片元裁形）。每片叶带弧度、尖部下垂，
-// 叶根宽、叶尖收成细尖；uv.x 横跨叶宽，uv.y 从叶根 0 到叶尖 1。
+// 草：交叉卡片簇（2x2 草簇图集 alpha cutout，CC0 ambientCG Foliage001 预处理）。
+// 每张卡 = 3 排顶点的竖平面（y = 0 / 0.55 / 1，顶排让风摆弯曲），uv 直接烘焙到图集格；
+// 贴图缺失时片元着色器按格内程序化叶片回退（不依赖贴图也能看出草叶轮廓）。
 // ---------------------------------------------------------------------------
 
-void addGrassBlade(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
-                   uint32_t bladeSeed, int segments, float widthMul)
+void addGrassCard(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                  uint32_t cell, float yaw, float halfWidth, uint32_t seed)
 {
-    const float yaw = kTwoPi * hash01(bladeSeed ^ 0x9e3779b9U);
-    const float radial = 0.020f + 0.30f * std::sqrt(hash01(bladeSeed ^ 0x7f4a7c15U));
-    const float height = 0.46f + 0.62f * hash01(bladeSeed ^ 0x94d049bbU);
-    const float lean = 0.16f + 0.74f * hash01(bladeSeed ^ 0x2545f491U);
-    const float width = (0.026f + 0.024f * hash01(bladeSeed ^ 0x1b56c4e9U)) * widthMul;
-    const float bladeRand = hash01(bladeSeed ^ 0x4f1bbcdcU);
-    const float twist = hash01(bladeSeed ^ 0x3c6ef372U) - 0.5f;
-
     const glm::vec3 dir(std::cos(yaw), 0.0f, std::sin(yaw));
     const glm::vec3 side(-dir.z, 0.0f, dir.x);
-    const glm::vec3 up(0.0f, 1.0f, 0.0f);
-    const glm::vec3 bendDir = glm::normalize(dir + side * twist * 0.9f);
-    const glm::vec3 base = dir * radial;
-    const glm::vec3 normal = glm::normalize(up * 0.72f + dir * 0.42f + bendDir * 0.22f);
-
+    const glm::vec3 normal = glm::normalize(glm::vec3(0.0f, 0.82f, 0.0f) + side * 0.34f);
+    const float lean = (hash01(seed ^ 0x3c6ef372U) - 0.5f) * 0.30f;
+    const float shade = 0.42f + 0.30f * hash01(seed ^ 0x1b56c4e9U);
+    const float u0 = static_cast<float>(cell & 1u) * kAtlasCell;
+    const float rowTop = static_cast<float>((cell >> 1) & 1u) * kAtlasCell;
+    static const float kRows[3] = { 0.0f, 0.55f, 1.0f };
     const uint32_t baseVertex = static_cast<uint32_t>(verts.size());
-    for (int s = 0; s <= segments; ++s)
+    for (int r = 0; r < 3; ++r)
     {
-        const float t = static_cast<float>(s) / static_cast<float>(segments);
-        const float curve = t * t * (1.15f - 0.15f * t);
-        glm::vec3 center = base + up * (height * t) + bendDir * (lean * 0.62f * curve * height);
-        center.y -= lean * 0.30f * curve * height;   // 叶尖向下垂
-        const float w = width * (1.0f - 0.93f * std::pow(t, 1.35f)) + 0.0012f;
-        // 中段略宽、基部收窄，像真实草叶的「披针形」轮廓。
-        const float wMid = w * (0.72f + 0.42f * std::sin(kPi * std::min(1.0f, t * 1.35f)));
-        verts.push_back(vertex(center - side * wMid, normal, { 0.0f, t }, 0.0f, bladeRand));
-        verts.push_back(vertex(center + side * wMid, normal, { 1.0f, t }, 0.0f, bladeRand));
+        const float t = kRows[r];
+        const glm::vec3 center = glm::vec3(0.0f, t, 0.0f) + side * (lean * t * t);
+        // 卡片底边（t=0，叶根）→ 图集格底部（v 大）；叶尖（t=1）→ 格顶（v 小）。
+        const float v = rowTop + (1.0f - t) * kAtlasCell;
+        verts.push_back(vertex(center - dir * halfWidth, normal, { u0, v }, 0.0f, shade));
+        verts.push_back(vertex(center + dir * halfWidth, normal,
+                               { u0 + kAtlasCell, v }, 0.0f, shade));
     }
-    for (int s = 0; s < segments; ++s)
+    for (int r = 0; r < 2; ++r)
     {
-        const uint32_t a = baseVertex + static_cast<uint32_t>(s) * 2u;
-        indices.insert(indices.end(), { a, a + 1u, a + 3u, a, a + 3u, a + 2u });
+        const uint32_t a = baseVertex + static_cast<uint32_t>(r) * 2u;
+        const uint32_t b = a + 2u;
+        indices.insert(indices.end(), { a, a + 1u, b + 1u, a, b + 1u, b });
     }
 }
 
 void buildGrassLod(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
                    uint32_t lod, LodRange& range)
 {
-    static const int kBlades[kGrassLodCount] = { 18, 8, 4 };
-    static const int kSegments[kGrassLodCount] = { 4, 2, 1 };
-    static const float kWidthMul[kGrassLodCount] = { 1.0f, 1.35f, 2.05f };
+    // 每 lod 的卡片数 / 卡片半宽 / 卡片朝向（交叉角度）/ 图集格变体（2x2：4 格）。
+    static const int kCards[kGrassLodCount] = { 4, 2, 2 };
+    static const float kHalfWidth[kGrassLodCount] = { 0.56f, 0.88f, 1.16f };
+    static const float kYaw[kGrassLodCount][4] = {
+        { 0.0f, 0.7854f, 1.5708f, 2.3562f },   // 0° / 45° / 90° / 135°
+        { 0.0f, 1.5708f, 0.0f, 0.0f },         // 0° / 90°
+        { 0.0f, 1.5708f, 0.0f, 0.0f },
+    };
+    static const uint32_t kCell[kGrassLodCount] = { 0u, 3u, 1u };
     range.indexOffset = static_cast<uint32_t>(indices.size());
-    for (int b = 0; b < kBlades[lod]; ++b)
+    for (int c = 0; c < kCards[lod]; ++c)
     {
-        const uint32_t bladeSeed = 0x51ed270bU + static_cast<uint32_t>(b) * 0x9e3779b9U +
-                                    lod * 0x7f4a7c15U;
-        addGrassBlade(verts, indices, bladeSeed, kSegments[lod], kWidthMul[lod]);
+        const uint32_t cell = (kCell[lod] + static_cast<uint32_t>(c)) & 3u;
+        addGrassCard(verts, indices, cell, kYaw[lod][c], kHalfWidth[lod] * 0.5f,
+                     0x51ed270bU + static_cast<uint32_t>(c) * 0x9e3779b9U + lod * 0x7f4a7c15U);
     }
     range.indexCount = static_cast<uint32_t>(indices.size()) - range.indexOffset;
 }
@@ -647,8 +646,9 @@ void generateChunk(int chunkX, int chunkZ, const Params& params,
 
                 const float shape = hash01(h ^ 0x7f4a7c15U);
                 // 生态权重也调制草高：群落边缘/稀疏带更矮，成片核心更高。
-                const float scale = params.grassHeight * (0.50f + 0.80f * shape) *
-                                    (0.84f + 0.36f * weight);
+                // 卡片簇是「整簇」高度（贴图里叶片画满格高），比旧几何叶片略放大 1.2x 保持草丛体量。
+                const float scale = params.grassHeight * (0.60f + 0.96f * shape) *
+                                    (0.84f + 0.36f * weight) * 1.20f;
                 const float sink = 0.04f + 0.22f * scale * slopeRaw;
                 const float tint = 0.78f + 0.34f * hash01(h ^ 0x94d049bbU);
                 const float warmth = hash01(h ^ 0x2c1b3c6dU);

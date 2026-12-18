@@ -2876,9 +2876,28 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 
 **代价**：`VegetationPass` 每帧多 1 次 set1 绑定与 3 张常驻贴图（约 2 MB）；阔叶/针叶片元多 1 次 RGBA 采样（草不变）；阴影片元从空 `main` 变成 1 次 alpha 采样；alpha 仍是 1-bit 硬边（无 alpha-to-coverage）。
 
-**边界与遗留**：只有 albedo 贴图（无 normal/roughness/透光）；草仍无贴图；模型仍程序化（无外部树模型/风场贴图）。
+**边界与遗留**：只有 albedo 贴图（无 normal/roughness/透光）；模型仍程序化（无外部树模型/风场贴图）。
 
 **验证**：--selftest 20 --empty-scene --terrain-test 与 --selftest 90 --empty-scene --streaming-world 3 --vegetation-demo 均 Validation 0/0 且日志打印 [Vegetation] textures | leaf_atlas=external needle_atlas=external bark=external；	ools/PrepareVegetationTextures.py 重生成三张 PNG 逐字节一致（幂等）；近景实拍确认阔叶/针叶 cutout 叶形与树皮纹理生效（.tmp/veg_textured_1.png 等）；PreCommit Standard 30/30 PASS；Golden 82/82 PASS（未重录，植被不在 82 条金标内；6-vegetation 属 Validate.ps1 套件，已单独跑过）；EffectBudgetCheck 通过（Geometry 预算未因多一次采样超限）。
+
+## 决策 245：草也接入 CC0 外部贴图 —— Foliage001 2×2 草簇图集 + 交叉卡片 alpha cutout（2026-12-18）
+
+**背景**：用户（m21665，原文）：「接着做下一步吧，草可以看看有没有开源的贴图，如果没有开源贴图话那么我们是否可以看看有没有不需要或者对贴图要求很低的方案也可以。」决策 244 后草仍是 18 片程序化几何披针形叶片，近看「糙」。
+
+**取舍**：
+
+- 放弃"继续用程序化几何叶片"：草改用 **ambientCG CC0 `Foliage001`**（9 根带 alpha 的实拍草叶）预处理成 2×2 草簇图集 `Resources/Texture/Vegetation/grass_atlas.png`（每格把 3–5 根叶按扇面摆到格底同一点、含 1 格枯黄叶变体）；`tools/PrepareVegetationTextures.py` 新增 `split_grass_blades()`（列投影切叶）与 `build_grass_atlas()`，--source 只需多放 `Foliage001_1K-JPG.zip`，其余三张输出字节不变。
+- 放弃"一簇 18 片真几何叶片"：`VegetationGenerator.cpp` 的 `addGrassBlade()` 换成 `addGrassCard()`（3 排顶点 y = 0 / 0.55 / 1 的竖平面，顶排让风摆弯曲，uv 直接烘焙到图集格：卡片底边 t=0 → 格底 v 大）；`buildGrassLod` 改为 lod0 4 张卡片 0°/45°/90°/135°（半宽 0.56）、lod1/2 各 2 张 0°/90°（0.88 / 1.16，卡片随 LOD 变宽），实例缩放 ×1.2 保住草丛体量（`scale = grassHeight * (0.60 + 0.96 * shape) * (0.84 + 0.36 * weight) * 1.2`）；草网格顶点 244 → 48（三 LOD 合计）。
+- 放弃"草另开一套贴图绑定"：set1 加 binding 3 `grassAtlas`（`createTextureSet` 3 → 4 个 `COMBINED_IMAGE_SAMPLER`，`VegetationPass::grassAtlasTexture` 与 1×1 白占位同上）；`shaders/vegetation.frag` 草分支 `textureParams.x > 0.5` 时采图集 `tex.a < 0.34 discard`，`t = fragLocalY`（0 叶根→1 叶尖），`albedo = tex.rgb * mix(vec3(1.0), hue, 0.45) * ao * 1.10`（`hue = fragTint / luma` 只做色相偏移，`ao = mix(0.46, 1.0, smoothstep(0, 0.42, t))`），叶尖偏黄 + 逆光透亮；缺失回退「格内 5 片程序化披针形叶片」（`localU = fract(fragUV.x * 2)` 列哈希定宽窄/弯向）；法线向 +Y 混 35%、`ssaoMask = 0` 不变。
+
+**代价**：set1 多 1 张 1024² 常驻贴图（约 0.5 MB）；草片元多 1 次 RGBA 采样（比旧几何叶片少做 2 次 valueNoise，同屏开销基本持平）；草卡片是竖平面 4 张交叉，低角度斜看会露片；alpha 仍是 1-bit 硬边。
+
+**边界与遗留**：只有 albedo（无 normal/roughness/透光贴图，无风场贴图、无 alpha-to-coverage）；草卡片没有随机切线/弯曲网格，是竖平面 + 顶点风摆；树仍是程序化网格。
+
+**验证**：`--selftest 20 --empty-scene --terrain-test` 与 `--selftest 90 --empty-scene --streaming-world 3 --vegetation-demo` 均 `[Validation] errors=0 warnings=0`，日志 `[Vegetation] meshes | grassVerts=48` 与 `[Vegetation] textures | leaf_atlas=external needle_atlas=external bark=external grass_atlas=external`；同机位截图 v7_grass / v7_grass_mid 草簇从几何叶片变为实拍草叶簇，近看叶形自然。
+
+**文档**：`docs/30-systems/vegetation.md`、`docs/20-pipeline/shaders.md`、`docs/00-meta/doc-map.md`、`docs/50-validation/test-matrix.md`（用例 77）、`Resources/Texture/Vegetation/README.txt`；全量金标 	ools/Golden.ps1 82/82 PASS，	ools/PreCommit.ps1 -Mode Standard 30/30 PASS。
+
 
 ---
 
