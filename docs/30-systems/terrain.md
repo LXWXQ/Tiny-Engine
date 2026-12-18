@@ -5,7 +5,7 @@ type: system
 scope: src/Terrain/, src/Render/TerrainGpuMeshBuilder.*, Scene 地形生成接口, shaders/terrain_mesh.comp（材质与 Set2 见 terrain-materials）
 read-when: 改地形生成算法、网格规则、顶点色、创建/重建流程、地形存读或地形自检
 size: ~590 行
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # 程序化地形
@@ -351,6 +351,30 @@ lod0/lod1/lod2 firstIndex+indexCount
 容量为 64 terrain entities、1024 chunk records。compute 对每条 record：
 
 1. 用 world AABB + view-projection 六平面做 frustum cull；
+
+**单块地形 LOD（决策 249）**：`chunkGridX = chunkGridZ = 1`（8192 m 模板）时
+chunk AABB 覆盖整块地形、相机永远在 AABB 内，`distanceToBounds` 恒为 0 →
+`rawLod` 只会给 LOD0。`GeometrySystemGpu.cpp` 的 `prepareTerrainGpuSelection`
+因此为这类 record 多传 `lodParams.z/.w`（其余选层、滞回、过渡、indirect 命令不变）：
+
+- `lodParams.z = spacing × ratio / 1.25`，`spacing = sizeX / (resolutionX − 1)`（8192 m /
+  1025 → 8 m），`ratio` = CVar `r.terrain.singleChunkLodRatio`（默认 40，范围 0..400，
+  0 = 关闭回到旧行为）→ `rawLod` 阈值变成 `spacing × ratio × 2^(lod−1)` m（ratio 40、
+  spacing 8 m：LOD1 = 320 m、LOD2 = 640 m，等价于「视野内最近地形每网格边 ≤ ~23 px」）；
+- `lodParams.w` = 视野内最近可见地形距离：`invViewProj` 把 9 个 NDC 探针（画面下缘 3 点、
+  −0.4 高 3 点、−0.7 高 2 点、中心 0.1 高 1 点）沿反投影射线从 t = 2 m 以 ×1.22 步进，
+  命中 `cpuHeightField->worldHeightAt`（地形世界原点取 `worldTransform->matrix[3]`）后
+  6 次二分，取所有射线最小命中距离；无命中（看天）取 `max(sizeX, sizeZ)` → LOD2；
+  用「最近可见地形距离」而不是「相机离地高度」——后者在 288 m 山坡上俯瞰谷地时只有 73 m，
+  永远 LOD0；
+- `shaders/terrain_lod.comp` 在 `uint lodCount…; float distanceScale…` 之后：
+  `if (record.lodParams.z > 0.0) { distanceToBounds = record.lodParams.w; extent = record.lodParams.z; }`；
+  parity 镜像读同一对字段（`if (record.lodParams.z > 0.0f) …`）；
+- 日志（每次运行最多 2 行）：`[Terrain] single-chunk LOD | nearest=769.632 spacing=8 ratio=40
+  threshold1=320 threshold2=640`；实测（test.scene.json 俯视相机）ratio 0 → 40.51 FPS /
+  GPU 17.00 ms / 2.92M 三角形；ratio 40（默认）→ 48.53 FPS / 12.86 ms / 0.96M 三角形；
+- 多 chunk（2×2 / 4×4）与流送 chunk 的 `lodParams.z` 仍为 0，行为完全不变。
+
 2. 计算相机到 AABB 的最近距离与世界 chunk extent；
 3. 在 per-frame-slot SSBO 中维护 `stableLod/from/to/elapsed`；
 4. 执行与 `SubMeshCulling` 相同的 LOD 阈值和 15% 滞回；
@@ -626,6 +650,8 @@ Surface Style）单独写在 [terrain-materials](terrain-materials.md)，这里�
   单 chunk mesh builder 资源与 4 个异步 slot 就绪；
 - `[Terrain] GPU mesh assembly selfTest PASS | vertices=6691 indices=37824 ...`：
   GPU 顶点/索引与 CPU `TerrainMeshBuilder` 逐项一致；
+- `[Terrain] single-chunk LOD | nearest=... spacing=... ratio=... threshold1=... threshold2=...`：
+  单块地形按视野内最近可见地形距离选层（决策 249），阈值 = 网格间距 × ratio 起、每级翻倍。
 - `[Terrain] async GPU upload PASS | resolution=257x257 chunks=1 ...
   gpuMesh=1`：257² 单 chunk 异步重建主线程 poll 时长低于同步创建 baseline；
 - `[Terrain] streaming chunk test PASS | chunks=9 independentModels=9 gpuMesh=9`：

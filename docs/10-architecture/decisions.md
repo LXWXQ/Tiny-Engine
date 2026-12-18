@@ -2990,3 +2990,25 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **边界与遗留**：未做 HZB 遮挡剔除、屏幕误差 LOD、近景 GTAO 降步数/降采样；草仍连续实例化、未做 alpha LOD。金标未重录（改动未引起金标阈值外差异）。
 
 **文档**：`docs/30-systems/vegetation.md` §6（着色：实例视锥剔除、ssaoMask 距离规则）、§7（实测与回退尝试）、§8（已知边界）；`docs/50-validation/test-matrix.md` 用例 77 描述。
+
+## 决策 249：单块地形（1×1 chunk）按「视野内最近可见地形距离」选 LOD（2026-12-18）
+
+**背景**：用户（m23390 要求参考 RTR4-KB 低损压帧时间，m24211「继续压」）。`--gpu-timing-csv` 在用户 `Resources/Scenes/test.scene.json` 相机（`-397.3938,361.4098,-71.2469,0.08687055,-1.06634`，站在 288 m 山坡上俯瞰谷地）测得 GPU 合计 17.00 ms：Geometry 8.62 ms（地形 LOD0 满分辨率 2,097,152 三角形）与 PlanarReflection.GBuffer 3.20 ms（重画同一地形）占大头，植被已压到 0.26 ms。根因是 `shaders/terrain_lod.comp` 用「相机到 chunk AABB 的最近距离」定 LOD：单块地形（`chunkGridX = chunkGridZ = 1`，8192 m 模板）的 AABB 覆盖整块地形，相机永远在 AABB 内 → `distanceToBounds = 0` → `rawLod` 永远返回 LOD0，哪怕相机在 360 m 高处看 770 m 外的谷地。
+
+**取舍**：
+- 不改 GPU 选层本体（`rawLod` / `hysteresisLod` / 0.24 s from-to 过渡 / indirect 命令都不动），只是让 CPU 在 record 里多传两个数：`lodParams.z = spacing × ratio / 1.25`、`lodParams.w = nearest`；`shaders/terrain_lod.comp` 在 `uint lodCount…; float distanceScale…` 之后加 `if (record.lodParams.z > 0.0) { distanceToBounds = record.lodParams.w; extent = record.lodParams.z; }`。`rawLod` 的阈值于是变成 `spacing × ratio × 2^(lod−1)`（`ratio` = 新 CVar `r.terrain.singleChunkLodRatio`，默认 40，范围 0..400，0 = 关闭回到旧行为；`spacing = sizeX / (resolutionX − 1)`，8192 m/1025 时为 8 m → LOD1 阈值 320 m、LOD2 阈值 640 m）。
+- **CPU 侧只在单块地形生效**（`src/Render/GeometrySystemGpu.cpp` `prepareTerrainGpuSelection`：`terrainLodRatio > 0 && chunkGridX == 1 && chunkGridZ == 1 && cpuHeightField`）：`invViewProj` 把 9 个 NDC 探针（画面下缘 3 点、−0.4 高 3 点、−0.7 高 2 点、中心 0.1 高 1 点）沿反投影射线从 t=2 m 以 ×1.22 步进、命中地形（`cpuHeightField->worldHeightAt`，地形世界原点取 `worldTransform->matrix[3]`）后 6 次二分求交，取所有射线最小命中距离；无命中（看天）取 `max(sizeX, sizeZ)` → LOD2。
+- 用「视野内最近可见地形距离」而非「相机离地高度」：先按高度做过一版，用户相机 `camY=361.41`、地形表面 288.14 → 离地仅 73 m < 320 m → 永远 LOD0，无效（该视角是山坡俯瞰，不是高空）。
+- parity 镜像（`frameInfo.settings.terrainGpuSelectionSelfTest`）与 compute 读同一对 `lodParams.z/.w`（`if (record.lodParams.z > 0.0f) { distance = record.lodParams.w; extent = record.lodParams.z; }`）；新 CVar 注册在 `src/Core/ApplicationCVars.cpp` 末尾。
+
+**代价**：每帧每单块地形一次 9 探针 × ~42 步进 + 6 次二分的高度场求交（微秒级 CPU）；俯视远景视角地形降 LOD（本视角默认 ratio 40 → LOD2，地形三角形 2.92M → 0.96M），LOD0 vs LOD2 截图 mean 4.998/255、px>8 481,084（与硬编码强制 LOD2 的 `.tmp/tl_lod2.png` md5 相同），LOD0 vs LOD1 mean 2.897；近景（nearest < 320 m）仍 LOD0，与旧行为逐像素一致；滞回仍由 `hysteresisLod`（15%）负责，切换有 0.24 s dither 过渡。多 chunk / 流送地形不受影响（`lodParams.z` 保持 0）。
+
+**验证**（`Resources/Scenes/test.scene.json`，`--set r.ui.panels=false --camera -397.3938,361.4098,-71.2469,0.08687055,-1.06634 --selftest 70 --gpu-timing-csv`，脚本 `.tmp/tlv.py`）：
+- `--set r.terrain.singleChunkLodRatio=0`（旧行为）：40.51 FPS、triangles 2,922,908、GPU 合计 17.004 ms（Geometry 8.623 / PlanarReflection.GBuffer 3.202 / Cloud 2.638 / Vegetation 0.257）；
+- 默认 40：`[Terrain] single-chunk LOD | nearest=769.632 spacing=8 ratio=40 threshold1=320 threshold2=640` → 48.53 FPS、triangles 959,900、GPU 合计 12.856 ms（Geometry 5.724 / PlanarReflection.GBuffer 2.021 / Cloud 2.588 / Vegetation 0.234）→ −4.15 ms（约 −24% GPU）、FPS +20%；
+- ratio 60（LOD1）：45.78 FPS / 14.484 ms；`.tmp/tl_sc60.png` 与 `.tmp/tl_lod1.png`、`.tmp/tl_sc40.png` 与 `.tmp/tl_lod2.png` md5 相同（正式实现 = 强制 LOD 实验）；
+- 低空视角 `-5924,95,-568,0.12,0.9`：`nearest=609.243` → LOD1，`[Validation] errors=0 warnings=0`；
+- 既有问题（与本次无关，未修）：`tools/Validate.ps1` 在 M1-A2 门禁因 `src/Editor/EditorLayerSelfTest.cpp` / `src/Scene/SceneSelfTest.cpp` 的裸 `registry.destroy()` 直接抛错；`--empty-scene --terrain-test` 手跑 exit 0，但 `[Terrain] GPU selection selfTest PASS` 在本次改动前的基线构建（git stash 后重建）同样不打印（该自检场景 GPU selection `recordCursor=0`）。
+- Goldens 82/82（未重录）；PreCommit Standard 30/30；DocCheck / RepoGuards / EffectBudgetCheck PASS。
+
+**文档**：`docs/30-systems/terrain.md` §7.1（单块地形 LOD 规则、CVar、日志行）与 §10（稳定标记）；`docs/50-validation/test-matrix.md` 用例 80；本节。

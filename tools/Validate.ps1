@@ -415,6 +415,12 @@ $tests = @(
     # 与地形分离悬空）。流送巡航越过 rebase 阈值，断言 rebase、terrain moved 日志与验证层零消息。
     @{ Name = "f6-vegetation-rebase"; Exe = "engine"; Args = @("--selftest", "200", "--empty-scene", "--streaming-world", "3", "--vegetation-demo", "--streaming-fly", "60", "--origin-threshold", "64");
        MustContain = @("[Origin] rebased |", "[Vegetation] terrain moved | rebuild sampler/chunks/far cells |", "[Validation] errors=0 warnings=0") }
+
+    # 决策 249：单块地形（1x1 chunk）按「视野内最近可见地形距离」选 LOD。模板地形 8192 m / 1025
+    # （spacing 8 m），相机在 760 m 高度 17 度俯视 -> nearest=1024.56 >= 640 -> LOD2，
+    # 断言单块 LOD 日志行与验证层零消息。
+    @{ Name = "f6-terrain-single-lod"; Exe = "engine"; Args = @("--selftest", "20", "--scene", "tools\scenes\templates\terrain.scene.json", "--camera", "0,760,-3300,0.3,0")
+       MustContain = @("[Terrain] single-chunk LOD | nearest=", "spacing=8 ratio=40 threshold1=320 threshold2=640", "[Validation] errors=0 warnings=0") }
 )
 
 # Only meaningful for a profiling build (-EnableProfiling).

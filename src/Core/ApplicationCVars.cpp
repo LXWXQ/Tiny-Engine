@@ -758,6 +758,11 @@ registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁�
     registry.registerBool("r.render.noVsm", false, "旧 --no-vsm（决策 152 迁移）");
     registry.registerBool("r.render.vsm", false, "旧 --vsm：请求 VSM，同时决定图集是否分配（决策 152 迁移）");
     registry.registerBool("r.streaming.noOriginRebase", false, "旧 --no-origin-rebase（决策 152 迁移）");
+    // 单块地形（chunkGrid 1x1）：相机永远在块 AABB 内，旧的距离判据恒为 0 → 恒 LOD0。
+    // 改成按「网格间距 × 倍率」做阈值、按视野内最近可见地形距离选 LOD
+    // （见 GeometrySystemGpu.cpp / shaders/terrain_lod.comp）；0 = 关，回到旧的恒 LOD0。
+    registry.registerFloat("r.terrain.singleChunkLodRatio", 40.0, 0.0, 400.0,
+        "单块地形按视野内最近可见地形距离选 LOD：LOD1 阈值 = 网格间距 × 倍率（米），默认 40（8m 间距 → 320m，约等于 1080p/60° 下网格边 ≤23px）；0 = 关");
 }
 
 void FirstApp::applyEngineCVars()

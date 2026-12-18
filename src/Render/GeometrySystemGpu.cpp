@@ -1,4 +1,5 @@
 #include "GeometrySystem.h"
+#include "Core/CVar.h"
 #include "Render/SubMeshCulling.h"
 
 #include <algorithm>
@@ -403,6 +404,92 @@ void GeometrySystem::prepareTerrainGpuSelection(VkCommandBuffer commandBuffer,
 
         const uint32_t lodCount = std::clamp(terrain->config.lodLevelCount, 1u, 3u);
         const float distanceScale = terrain->config.lodDistanceScale;
+
+        // Single-chunk terrain: the AABB spans the whole terrain so the camera
+        // sits inside it and the bounds-distance LOD never leaves LOD0. Feed
+        // shaders/terrain_lod.comp a spacing-derived reference extent and the
+        // distance to the nearest terrain the current view can see (found by
+        // marching the CPU height field along a few frustum probe rays). The
+        // LOD thresholds then behave like a screen-space edge-length budget:
+        // spacing * ratio metres to LOD1, doubled per further level.
+        float terrainLodExtent = 0.0f;
+        float terrainLodDistance = 0.0f;
+        const float terrainLodRatio =
+            tiny::cvar::Registry::instance().getFloat("r.terrain.singleChunkLodRatio");
+        if (terrainLodRatio > 0.0f && terrain->config.chunkGridX == 1u &&
+            terrain->config.chunkGridZ == 1u && terrain->cpuHeightField &&
+            terrain->cpuHeightField->width > 1u && terrain->cpuHeightField->height > 1u)
+        {
+            const terrain::HeightField& field = *terrain->cpuHeightField;
+            const glm::vec3 terrainOrigin(worldTransform->matrix[3]);
+            const float halfX = field.sizeX * 0.5f;
+            const float halfZ = field.sizeZ * 0.5f;
+            const float spacing = field.sizeX / static_cast<float>(field.width - 1u);
+            const auto groundAt = [&](float worldX, float worldZ) -> float
+            {
+                return terrainOrigin.y + field.worldHeightAt(worldX - terrainOrigin.x,
+                                                             worldZ - terrainOrigin.z);
+            };
+            // Probe rays: the lower half of the screen (where the ground is)
+            // plus the middle band; rays that never meet the terrain are
+            // ignored. The nearest hit drives the LOD.
+            static constexpr float kProbeNdc[][2] = {
+                { 0.0f, -1.0f },  { -1.0f, -1.0f }, { 1.0f, -1.0f },
+                { 0.0f, -0.4f },  { -0.85f, -0.4f }, { 0.85f, -0.4f },
+                { -0.5f, -0.7f }, { 0.5f, -0.7f },  { 0.0f, 0.1f },
+            };
+            const glm::mat4 invViewProj =
+                glm::inverse(frameInfo.projectionMatrix * frameInfo.viewMatrix);
+            const float maxDistance = std::max(field.sizeX, field.sizeZ);
+            float nearest = maxDistance;
+            for (const auto& ndc : kProbeNdc)
+            {
+                const glm::vec4 farPoint = invViewProj * glm::vec4(ndc[0], ndc[1], 1.0f, 1.0f);
+                if (std::fabs(farPoint.w) < 1e-6f)
+                    continue;
+                glm::vec3 dir = glm::vec3(farPoint) / farPoint.w - cameraPosition;
+                const float dirLength = glm::length(dir);
+                if (dirLength < 1e-6f)
+                    continue;
+                dir /= dirLength;
+                float previous = 0.0f;
+                for (float t = 2.0f; t < nearest && t < maxDistance; t *= 1.22f)
+                {
+                    const glm::vec3 p = cameraPosition + dir * t;
+                    const bool inside = std::fabs(p.x - terrainOrigin.x) <= halfX &&
+                                        std::fabs(p.z - terrainOrigin.z) <= halfZ;
+                    if (inside && p.y <= groundAt(p.x, p.z))
+                    {
+                        float lo = previous;
+                        float hi = t;
+                        for (uint32_t i = 0; i < 6u; ++i)
+                        {
+                            const float mid = 0.5f * (lo + hi);
+                            const glm::vec3 q = cameraPosition + dir * mid;
+                            if (q.y <= groundAt(q.x, q.z))
+                                hi = mid;
+                            else
+                                lo = mid;
+                        }
+                        nearest = std::min(nearest, 0.5f * (lo + hi));
+                        break;
+                    }
+                    previous = t;
+                }
+            }
+            terrainLodExtent = spacing * terrainLodRatio / 1.25f;
+            terrainLodDistance = nearest;
+            static int dbgTerrainLodLog = 0;
+            if (dbgTerrainLodLog < 2)
+            {
+                ++dbgTerrainLodLog;
+                std::cout << "[Terrain] single-chunk LOD | nearest=" << nearest
+                          << " spacing=" << spacing << " ratio=" << terrainLodRatio
+                          << " threshold1=" << terrainLodExtent * distanceScale * 1.25f
+                          << " threshold2=" << terrainLodExtent * distanceScale * 1.25f * 2.0f
+                          << std::endl;
+            }
+        }
         std::array<int32_t, kTerrainGpuChunksPerEntity> chunkRecords{};
         chunkRecords.fill(-1);
         bool hasRecords = false;
@@ -429,6 +516,11 @@ void GeometrySystem::prepareTerrainGpuSelection(VkCommandBuffer commandBuffer,
                 record.boundsMax = glm::vec4(subMesh.boundsMax, 1.0f);
                 record.lodParams = glm::vec4(distanceScale, static_cast<float>(lodCount),
                                              0.0f, 0.0f);
+                if (terrainLodExtent > 0.0f)
+                {
+                    record.lodParams.z = terrainLodExtent;
+                    record.lodParams.w = terrainLodDistance;
+                }
                 record.commandParams = glm::uvec4(
                     slotIndex * kTerrainGpuCommandsPerEntity,
                     slotIndex * kTerrainGpuChunksPerEntity + chunkKey,
@@ -505,9 +597,14 @@ void GeometrySystem::prepareTerrainGpuSelection(VkCommandBuffer commandBuffer,
                     render::worldBounds(glm::vec3(record.boundsMin), glm::vec3(record.boundsMax),
                                         record.worldMatrix, worldMin, worldMax);
                     const glm::vec3 closest = glm::clamp(cameraPosition, worldMin, worldMax);
-                    const float distance = glm::length(cameraPosition - closest);
-                    const float extent = std::max(worldMax.x - worldMin.x,
-                                                  worldMax.z - worldMin.z);
+                    float distance = glm::length(cameraPosition - closest);
+                    float extent = std::max(worldMax.x - worldMin.x,
+                                            worldMax.z - worldMin.z);
+                    if (record.lodParams.z > 0.0f)
+                    {
+                        distance = record.lodParams.w;
+                        extent = record.lodParams.z;
+                    }
                     const render::TerrainLodSelection selection =
                         render::updateTerrainLodSelection(
                             distance, extent, distanceScale, lodCount,

@@ -259,6 +259,17 @@ void main()
     uint lodCount = uint(max(record.lodParams.y, 1.0));
     float distanceScale = max(record.lodParams.x, 0.01);
 
+    // Single-chunk terrain (lodParams.z > 0): the chunk AABB covers the whole
+    // terrain, so the camera is always inside it and the bounds distance would
+    // pin every chunk to LOD0. The CPU then supplies a spacing-derived
+    // reference extent (z) and the camera's distance from the terrain surface
+    // (w); thresholds behave like a screen-space edge-length budget.
+    if (record.lodParams.z > 0.0)
+    {
+        distanceToBounds = record.lodParams.w;
+        extent = record.lodParams.z;
+    }
+
     if (stableLod < 0 || uint(stableLod) >= lodCount)
     {
         stableLod = int(rawLod(distanceToBounds, extent, distanceScale, lodCount));
