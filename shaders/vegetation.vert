@@ -46,6 +46,38 @@ float hash21(vec2 p)
 void main()
 {
     const bool isTree = push.timeWind.z > 0.5;
+
+    // RTR4-KB 19.7（剔除置于最前置）/ 19.9（实例级包围球测试）：远景树按 512 m 格整格提交，
+    // 格内大量树在视锥之外；逐实例把整个包围球测一遍，球在视锥外的树把顶点压到裁剪外
+    // （视锥内的树不受影响 —— 不是距离剔除，画面不变）。
+    if (isTree)
+    {
+        const float w = instancePositionScale.w;          // 实例高度（m）
+        // 中心放树冠中部、半径取 1.0w：覆盖树顶（1.19 几何 × 1.24 stretch = 1.48w）、
+        // 树冠最大径向 0.79w 与倾斜 0.27w 的合成，略保守所以不会剔掉可见的树。
+        const vec3 center = instancePositionScale.xyz + vec3(0.0, w * 0.70, 0.0);
+        const float radius = w * 1.00;
+        const mat4 M = ubo.projectionView;
+        const vec4 r0 = vec4(M[0].x, M[1].x, M[2].x, M[3].x);
+        const vec4 r1 = vec4(M[0].y, M[1].y, M[2].y, M[3].y);
+        const vec4 r2 = vec4(M[0].z, M[1].z, M[2].z, M[3].z);
+        const vec4 r3 = vec4(M[0].w, M[1].w, M[2].w, M[3].w);
+        const vec4 c = vec4(center, 1.0);
+        vec4 pl;
+        bool outside = false;
+        pl = r3 + r0; outside = outside || (dot(pl, c) < -radius * length(pl.xyz));   // 左
+        pl = r3 - r0; outside = outside || (dot(pl, c) < -radius * length(pl.xyz));   // 右
+        pl = r3 + r1; outside = outside || (dot(pl, c) < -radius * length(pl.xyz));   // 下
+        pl = r3 - r1; outside = outside || (dot(pl, c) < -radius * length(pl.xyz));   // 上
+        pl = r2;      outside = outside || (dot(pl, c) < -radius * length(pl.xyz));   // 近
+        pl = r3 - r2; outside = outside || (dot(pl, c) < -radius * length(pl.xyz));   // 远
+        if (outside)
+        {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+        }
+    }
+
     const float yaw = instanceRotationTint.x;
     const float widthMul = instanceRotationTint.y;
     const float phase = instanceRotationTint.z;

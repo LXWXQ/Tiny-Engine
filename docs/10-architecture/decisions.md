@@ -2966,3 +2966,27 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **文档**：`docs/30-systems/vegetation.md` §7（签名/日志/自检）、`docs/10-architecture/world-origin.md` §3 第 6 条与 §6、`docs/50-validation/test-matrix.md` 用例 79。
 
 **边界与遗留**：rebase 后地形着色噪声与植被生态门都随局部坐标平移（同源，但局部景观会变）；未处理其它缓存世界坐标的 pass。
+## 决策 248：植被性能第二轮 —— 顶点着色器实例级视锥剔除 + 150 m 外树退出 SSAO（2026-12-18）
+
+**背景**：用户（m23390，原文）：「我记得之前还是有100多帧的，但是加了草与树后帧率下降了30-40%，这个消耗还是太大了，你读一下C:\Users\Admin\Desktop\Vs code Demo\docs\RTR4-KB，看看里面有没有一些很好的方法可以避免这么大的性能消耗，并且不怎么降低当前的草和植被的效果的。」决策 246 把 CPU 瓶颈解掉后，`--gpu-timing-csv` 显示残存开销全在 GPU：`Vegetation` ~3.2–3.5 ms（远景树即使整格在视锥外也要逐株顶点处理、hash、风摆）与 `SSAO` ~3.3 ms（树冠 `ssaoMask=1`，6×6 GTAO 逐像素跑满）；草全程只 ~+0.5 ms。RTR4-KB 里可用的办法（19.7 球/视锥剔除与 HZB 遮挡、19.9 先剔除再选 LOD / 屏幕面积 / 限时预算 / 迟滞、13.6 广告片紧包、18.4 overdraw）里挑了改动最小、对观感零影响的两项。
+
+**取舍**：
+- **顶点着色器实例级球体视锥剔除**（`shaders/vegetation.vert`，RTR4 19.7/19.9）：树实例包围球中心 `instancePositionScale.xyz + (0, 0.70 w, 0)`、半径 `1.00 w`（覆盖局部 y ≤ 1.19 × 拉伸 1.24 与冠径向 0.79w + 倾斜 0.27w），对 `ubo.projectionView` 构造的六个视锥平面 `r3±r0, r3±r1, r2, r3-r2` 做 `dot(pl, center) < -radius * length(pl.xyz)` 判定，外侧 `gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;`。只对树（`push.timeWind.z > 0.5`），草仍按 16 m 分块 CPU 剔除。保守性验证：临时把半径改成 `w * 100000.0`（不剔除）重建，与剔除版在 B、D 两视点 1920×1080 截图逐像素比对 **maxdiff = 0**。它按视锥平面剔除整株，**不是距离剔除**——可见视线内任意距离的树都不因距离被去掉（m21997 约束仍成立）。
+- **150 m 外树退出 SSAO**（`shaders/vegetation.frag`）：写 G-Buffer 前 `if (push.timeWind.z > 0.5) { if (length(fragWorldPos - ubo.cameraPos.xyz) > 150.0) ssaoMask = 0.0; }`，与草/接触圆盘一致让 `ssao.frag` 早退返回 1.0。依据 `r.ssaoRadius=0.5` m、`r.gtao.directions=6 / steps=6`：150 m 处 0.5 m AO 半径不足 1 像素。`ssgi.frag` 不看 mask，SSGI 不受影响。150 m 内树的 AO 原样保留。
+- 放弃：HZB 遮挡剔除（树是 alpha cutout 薄片、保守遮挡收益不确定且要重做两遍正确性）、屏幕误差定 LOD3 阈值（改整格切 LOD 的观感）、限时 LOD 预算（此时 CPU 已富余）、广告片/紧包网格（会改剪影）。
+
+**代价**：顶点着色器每顶点约 20 FLOP 的平面测试；150 m 外的树失去屏幕空间 AO（仅有接触圆盘与地形 AO 着色，属细微差异）。曾试 90 m 阈值：B 视点 SSAO 1.16→0.99 ms、D 视点（林内）1.47→1.47 ms 无收益，而画面与 150 m 版差 1.2–1.5 万像素（max 34–41）→ 回退 150 m。
+
+**验证**（`Resources/Scenes/test.scene.json`，`--selftest 200`，`--gpu-timing-csv`，同批跑 `enabled=false` 对照）：
+- 视点 B `-5400,120,-500,0.15,0.9`：关植被 57.56 FPS / GPU 15.20 ms（Vegetation 0.00、SSAO 0.05）→ 开植被 48.41 FPS / 18.01 ms（Vegetation 0.99、SSAO 1.16、SSGI +0.08、Geometry +0.23）；增量 +2.81 ms。
+- 视点 D `-5400,75,-700,0.04,0.9`：关植被 63.48 FPS / 13.60 ms → 开植被 52.33 FPS / 16.63 ms（Vegetation 1.44、SSAO 1.53）；增量 +3.03 ms。
+- 改动前同脚本测得全开比关植被多 +6.56 ms（B：Vegetation 3.20、SSAO ~3.3；C：+3.45 ms）→ 植被净增量降到 ~2.8–3.0 ms，开启植被的帧率损失从 ~35–40% 降到 ~15–19%。剩余增量约一半是 150 m 内近景树的 GTAO（1.1–1.5 ms），一半是植被 pass 本身（1.0–1.4 ms）。
+- 剔除正确性：ρ=1e5 不剔除对照 maxdiff = 0（`.tmp/ref_D.png` vs `.tmp/nocull_D.png`、`.tmp/ref_B.png` vs `.tmp/nocull_B.png`）。
+- 自检：`f6-vegetation`（`--selftest 90 --empty-scene --streaming-world 3 --vegetation-demo`）与 `f6-vegetation-rebase`（`--selftest 200 … --streaming-fly 60 --origin-threshold 64`）手跑退出码 0、`[Validation] errors=0 warnings=0`、日志含 `[Origin] rebased |` 与 `[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=…`。（`tools/Validate.ps1` 的 M1-A2 守卫在本仓库因正则把 `testRegistry.destroy(` 也匹配到而在进入用例前失败——既有问题，与本次无关。）
+- `tools/Golden.ps1 -BuildDir build-ninja -Config Release`：82/82 PASS（未重录金标）。DocCheck PASS；EffectBudgetCheck PASS。
+
+**顺带修复**：自检守卫（`src/Core/ApplicationDiagnostics.cpp`）在流送场景且植被启用时要求 `getTerrainReloadCount() >= scene->getOriginRebaseCount()`；但首帧植被初始化之前若已发生一次 rebase（出生点已在阈值外），`terrainReloadCount` 的计数从初始签名起算会少 1 → `VegetationPass::getTerrainReloadBaseline()` 记下首帧已发生的 rebase 数作基线，守卫改为 `getTerrainReloadCount() + getTerrainReloadBaseline() < getOriginRebaseCount()` 才报错。`VegetationPass::buildDrawState()` 增诊断日志 `[Vegetation] drawmix | grassInst=… grassTris=… nearLod0=… nearLod1=… nearTris=… farLod2=… farLod3=… farTris=…`（仅构成变化时打印），用于本次拆分草/近景树/远景树的实例与三角形数。
+
+**边界与遗留**：未做 HZB 遮挡剔除、屏幕误差 LOD、近景 GTAO 降步数/降采样；草仍连续实例化、未做 alpha LOD。金标未重录（改动未引起金标阈值外差异）。
+
+**文档**：`docs/30-systems/vegetation.md` §6（着色：实例视锥剔除、ssaoMask 距离规则）、§7（实测与回退尝试）、§8（已知边界）；`docs/50-validation/test-matrix.md` 用例 77 描述。

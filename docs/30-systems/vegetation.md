@@ -4,7 +4,7 @@ title: 地形植被
 type: system
 scope: src/Vegetation/, src/Render/VegetationPass.{h,cpp}, shaders/vegetation.vert, shaders/vegetation.frag, shaders/vegetation_shadow.vert, shaders/vegetation_shadow.frag
 read-when: 改草/树的分布、外观、风摆、阴影、分块流送与 LOD，或排查植被不出现、长在水下/陡坡/雪顶上、修改地形后不更新、帧率骤降
-size: ~293 行
+size: ~308 行
 updated: 2026-12-18
 ---
 
@@ -199,12 +199,14 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 实例变换 + 每株连续哈希：`cellHash = hash21(xz * 1.37 + (phase * 17.3, phase * 9.1))`；
   高度拉伸 `0.80~1.24`、扭转 `±0.65`、倾斜 `0.02~0.17`；
 - 风摆：草整簇摆、树冠摆（权重 = `color.r`，`weight *= color.r²` 防根部漂移），阵风项叠加；
+- **实例级视锥剔除**（决策 248，RTR4 19.7/19.9）：树实例先按其包围球（中心 `instancePositionScale.xyz + (0, 0.70 w, 0)`、半径 `1.00 w`，`w = instancePositionScale.w` 为树高基准）对 `ubo.projectionView` 的六个视锥平面逐一测试，`dot(plane, center) < -radius * length(plane.xyz)` 即球在平面外，置 `gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;`；只对树（`push.timeWind.z > 0.5`），草按 16 m 分块在 CPU 剔除。**不是距离剔除**：视野内任意距离的树都保留，剔除版与「半径 ×1e5 不剔除」版逐像素 maxdiff = 0；
 - 输出 `fragTreeType = instanceColor.a`（树类型/草哈希）。
 
 片元着色器（`shaders/vegetation.frag`）写 G-Buffer 四输出：
 
 - `outPosition = vec4(worldPos, 1)`；`outNormal = vec4(normal, 1)`（草法线向 +Y 混 62%、树冠 30%，`outNormal.a = ssaoMask`）；
 - `outAlbedo = vec4(albedo, 1)`；`outPBR = vec4(0, roughness, 0, 1)`（草 0.86、阔叶 0.82、针叶 0.84、树干 0.92，metallic 0）；
+- `ssaoMask`（`outNormal.a`）：草、接触圆盘 = 0；树的干/冠在相机 150 m 内 = 1，**150 m 外写 0**（决策 248：GTAO 半径 `r.ssaoRadius` 默认 0.5 m，150 m 外 AO 足迹不足 1 像素；`shaders/ssao.frag` 对 `normalSample.w < 0.5` 直接返回 1.0 并跳过 6×6 采样；`shaders/ssgi.frag` 只看 `length(normalSample.xyz)`、不看 `.w`，所以 SSGI 不受影响）；
 - **草**：贴图就绪时采 `grassAtlas(fragUV)`，`tex.a < 0.34 discard`，`t = fragLocalY`（0 叶根 → 1 叶尖），
   `albedo = tex.rgb * mix(vec3(1.0), hue, 0.45) * ao * 1.10`（`hue = fragTint / luma` 只做色相偏移、`ao = mix(0.46, 1.0, smoothstep(0, 0.42, t))`），
   叶尖偏黄 + 逆光 `back = pow(dot(viewDir, -sunDir), 3)`，法线向 +Y 混 35%、`ssaoMask = 0`；
@@ -263,10 +265,18 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 实测（`Resources/Scenes/test.scene.json`，`--set r.ui.panels=false --selftest 300`）：优化前 30.9 FPS（32.3 ms）→ 缓存采样器/流送预算/远景静态格后 45.2 FPS → 加 LOD3 后 **52.3 FPS（19.1 ms）**；GPU 总 17.0 ms（Geometry 6.18 / Vegetation 2.15 / PlanarReflection.GBuffer 2.29 / SSAO 1.76 / SSGI 1.66 / Cloud 1.06），每帧三角形 12.65M → 4.87M。无植被基线 64.6 FPS。
 
+第二轮（决策 248，RTR4-KB 19.7 遮挡/视锥剔除 + 19.9 实例 LOD 批量）：GPU 计时拆出植被增量主要在 `Vegetation`（远景树在视锥内也是逐株顶点处理）与 `SSAO`（树冠像素全屏跑 6×6 GTAO，`r.gtao.directions=6 / r.gtao.steps=6`），草只约 +0.5 ms。加入顶点着色器实例级球体视锥剔除 + 150 m 外树退出 SSAO 后（`--selftest 200`，`--gpu-timing-csv`，同批对照关闭植被）：
+- 视点 B `-5400,120,-500,0.15,0.9`：关植被 57.56 FPS / 15.20 ms → 开植被 48.41 FPS / 18.01 ms（+2.81 ms：Vegetation 0.99、SSAO 1.16、SSGI +0.08）；
+- 视点 D `-5400,75,-700,0.04,0.9`（林内）：关植被 63.48 FPS / 13.60 ms → 开植被 52.33 FPS / 16.63 ms（+3.03 ms：Vegetation 1.44、SSAO 1.53）；
+- 改前同脚本测得全开比关植被多约 +6.56 ms（B：Vegetation 3.20、SSAO ~3.3）。→ 植被净增量约减半到 ~2.8–3.0 ms，帧率损失从 ~35–40% 降到 ~15–19%。
+- 曾试把 SSAO 阈值收到 90 m：B 视点 SSAO 1.16→0.99 ms、D 视点基本不变（林内 90 m 内已占满屏），而画面与 150 m 版差 1.2–1.5 万像素（max 34–41）→ 回退到 150 m。
+- 金标全量 82/82 PASS（未重录）。
+
 日志：`[Vegetation] meshes | grassVerts=... coniferVerts=... broadleafVerts=... grassLods=3 treeLods=4 maxGrass=65536 maxTrees=16384 maxFarTrees=327680`、
 `[Vegetation] treeLod N | coniferTris=... broadleafTris=...`（每级 LOD）、
 `[Vegetation] placed | grass=... trees=... farTrees=... farCells=... farDraws=... ...`、
-`[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=... farTrees=... farDraws=...`。
+`[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=... farTrees=... farDraws=...`、
+`[Vegetation] drawmix | grassInst=... grassTris=... nearLod0=... nearLod1=... nearTris=... farLod2=... farLod3=... farTris=...`（绘制构成变化时打印：草 / 近景树 LOD0-1 / 远景树 LOD2-3 的实例与三角形数，决策 248）。
 `[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=<n>`（地形实体世界矩阵变化：rebase / 编辑器移动地形，决策 247）。
 
 ## 8. 已知边界
@@ -281,6 +291,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 只长在 `TerrainComponent` 上；体素世界的地面不会自动长草/树。
 - 分块按参数/种子生成，切 `seed` 或调密度会重生成所有分块（当帧一次峰值）；相机快速
   移动时按 1.5 ms 预算补块，边界处可能出现若干帧的植被空窗。
+- 近景树（< 150 m）仍全量跑 6×6 GTAO（决策 248 保留近景 AO 观感，占当前植被 GPU 增量约一半）；未做 HZB 遮挡剔除、屏幕误差 LOD 阈值、限时 LOD；
 - 远景格粒度 512 m：格内全树同一 LOD，整格最近点跨过 1400 m 时整格从 LOD2 切到 LOD3（整格 LOD 跳变）；
   全岛远景树静态缓冲上限 327680 株（当前场景约 17.7 万株，约占 54%）。
 

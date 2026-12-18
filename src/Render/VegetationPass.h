@@ -92,6 +92,8 @@ public:
 
     // 地形世界矩阵变化（浮动原点 rebase / 地形实体移动）触发植被缓存重建的次数（诊断与 selftest 回归）。
     uint32_t getTerrainReloadCount() const { return terrainReloadCount; }
+    // 首帧植被初始化前已发生的 rebase 次数（初始签名不算一次重建，决策 247 守卫用它作基线）。
+    uint32_t getTerrainReloadBaseline() const { return terrainReloadBaseline; }
 
 private:
     struct GpuBuffer
@@ -245,6 +247,7 @@ private:
     uint64_t lastTerrainSignature = 0;
     bool hasTerrainSignature = false;
     uint32_t terrainReloadCount = 0;
+    uint32_t terrainReloadBaseline = 0;
     bool drawStateValid = false;
     bool hasLastCamera = false;
     glm::vec3 lastCameraPosition{ 0.0f };
@@ -258,5 +261,6 @@ private:
     uint32_t lastLoggedTrees = 0xFFFFFFFFu;
     uint32_t lastLoggedChunks = 0xFFFFFFFFu;
     uint32_t lastLoggedFarCells = 0xFFFFFFFFu;
+    uint64_t lastLoggedDrawMix = 0;
     bool loggedFirstDraw = false;
 };

@@ -238,6 +238,16 @@ void main()
         roughness = 0.92;
     }
 
+    // RTR4-KB 18.4（按距离简化着色器）/ 19.9（以屏幕误差选 LOD）：GTAO 半径只有 0.5 m，
+    // 树在 150 m 外 AO 特征已不足数像素，却和近景一样按整屏像素付 GTAO+SSGI 的逐像素步进。
+    // 与草一致：超出该距离的树写 ssaoMask = 0，ssao.frag 读样本后直接早退成 1.0。
+    if (push.timeWind.z > 0.5)
+    {
+        const float aoDist = length(fragWorldPos - ubo.cameraPos.xyz);
+        if (aoDist > 150.0)
+            ssaoMask = 0.0;
+    }
+
     outPosition = vec4(fragWorldPos, 1.0);
     outNormal = vec4(normal, ssaoMask);
     outAlbedo = vec4(albedo, 1.0);

@@ -1132,6 +1132,52 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
     const uint32_t farCellsCount = static_cast<uint32_t>(farCells.size());
     const uint32_t farDrawsCount =
         static_cast<uint32_t>(farConiferDraws.size() + farBroadleafDraws.size());
+
+    // 诊断：绘制构成（草 / 近景树各 LOD / 远景树各 LOD 的实例数与三角形数），仅变化时打印。
+    uint64_t grassTris = 0;
+    uint64_t nearTris = 0;
+    uint64_t farTris = 0;
+    uint32_t nearLod0 = 0;
+    uint32_t nearLod1 = 0;
+    uint32_t farLod2 = 0;
+    uint32_t farLod3 = 0;
+    for (uint32_t lod = 0; lod < vegetation::kGrassLodCount; ++lod)
+        grassTris += static_cast<uint64_t>(grassGroups[lod].count) *
+            (meshes.grassLods[lod].indexCount / 3u);
+    for (uint32_t lod = 0; lod < vegetation::kTreeLodCount; ++lod)
+    {
+        nearTris += static_cast<uint64_t>(coniferGroups[lod].count) *
+                        (meshes.coniferLods[lod].indexCount / 3u) +
+            static_cast<uint64_t>(broadleafGroups[lod].count) *
+                (meshes.broadleafLods[lod].indexCount / 3u);
+        if (lod == 0)
+            nearLod0 += coniferGroups[lod].count + broadleafGroups[lod].count;
+        else
+            nearLod1 += coniferGroups[lod].count + broadleafGroups[lod].count;
+    }
+    for (const FarCellDraw& d : farConiferDraws)
+    {
+        farTris += static_cast<uint64_t>(d.count) * (meshes.coniferLods[d.lod].indexCount / 3u);
+        (d.lod == farLod ? farLod2 : farLod3) += d.count;
+    }
+    for (const FarCellDraw& d : farBroadleafDraws)
+    {
+        farTris += static_cast<uint64_t>(d.count) * (meshes.broadleafLods[d.lod].indexCount / 3u);
+        (d.lod == farLod ? farLod2 : farLod3) += d.count;
+    }
+    const uint64_t drawMix = static_cast<uint64_t>(nearLod0) * 1000003ull +
+        static_cast<uint64_t>(nearLod1) * 10007ull + static_cast<uint64_t>(farLod2) * 1009ull +
+        static_cast<uint64_t>(farLod3) * 101ull + grassTris + nearTris + farTris;
+    if (drawMix != lastLoggedDrawMix)
+    {
+        std::cout << "[Vegetation] drawmix | grassInst=" << grassCount
+                  << " grassTris=" << grassTris
+                  << " nearLod0=" << nearLod0 << " nearLod1=" << nearLod1
+                  << " nearTris=" << nearTris
+                  << " farLod2=" << farLod2 << " farLod3=" << farLod3
+                  << " farTris=" << farTris << "\n";
+        lastLoggedDrawMix = drawMix;
+    }
     if (grassCount != lastLoggedGrass || treeCount != lastLoggedTrees ||
         chunkCount != lastLoggedChunks || farCellsCount != lastLoggedFarCells)
     {
@@ -1496,6 +1542,11 @@ void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraP
                 ++terrainReloadCount;
                 std::cout << "[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count="
                           << terrainReloadCount << std::endl;
+            }
+            else
+            {
+                // 首帧：相机出生点可能在阈值外、初始化前就会 rebase 一次，记下基线避免守卫误报。
+                terrainReloadBaseline = scene != nullptr ? scene->getOriginRebaseCount() : 0u;
             }
         }
         lastParams = params;

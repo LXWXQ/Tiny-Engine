@@ -682,7 +682,8 @@ if (streamingWorldEnabled)
 	    scene->getOriginRebaseCount() > 0u)
 	{
 		const auto* vegPass = static_cast<const VegetationPass*>(renderPipeline.findPass("Vegetation"));
-		if (vegPass == nullptr || vegPass->getTerrainReloadCount() < scene->getOriginRebaseCount())
+		if (vegPass == nullptr ||
+		    vegPass->getTerrainReloadCount() + vegPass->getTerrainReloadBaseline() < scene->getOriginRebaseCount())
 			throw std::runtime_error("vegetation cache not rebuilt after origin rebase");
 	}
 
