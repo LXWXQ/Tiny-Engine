@@ -3285,3 +3285,10 @@ un_build.bat"` Release OK；
 - 人物哑光：`Material::specularFactor`（默认 1）经 `DescriptorManager::updateMaterialFactors(..., specularFactor)` 写入 `MaterialFactorRecord::metalRough.w`；`Combat::begin` 对 `Soldier.glb` 的 2 个材质置 0（玩家与敌兵共用，武器材质不动）。`shaders/mrt.frag` 把它写成 `outPBR.b` 哑光标志（<0.5 → 1，其余 pbr 写者原本写 0.0）；`shaders/lighting.frag` 以 `gSpecularScale = 1 - pbr.b` 统一缩放直接光 Fresnel / specular 与 IBL 的 F0 / F_ambient / specularIBL，并把哑光像素的 metallic 清零，漫反射能量不变。
 - 验证：A/B（角色区平均亮度 42.4 vs 44.0、像素差 4.64 vs 草地噪声 2.01）、`.tmp/final5_tp.png`（越肩 + 哑光人物）、`.tmp/final5_fp.png`（第一人称无回归）。
 
+**修正（六，2026-12-23，用户 m37432 反馈「走路和发射的时候有点卡顿，而且枪不应该扛在肩膀上，我去 GitHub 上找了一些开源的」）**：
+- 走路 / 开火卡顿：`Scene::updateCharacterController` 固定步长多次 `applyAnimation`，渲染帧与固定步不对齐导致 CPU 蒙皮顶点在帧间跳变 → `Combat::update` 用渲染帧时间 `renderAnimTime` 每帧重采样角色当前 clip（对齐 `renderAnim->time`、按 `playbackSpeed*dt` 推进、取模循环）后 `rebuildSkinnedPose()`。
+- 第一人称 viewmodel 手臂：引入开源 `Resources/Models/Character/arms_wrad.glb`（wrad HL1 风格手臂，CC0，872 顶点、50 关节、无动画、`viewArmsScale = 0.095`），`Combat::begin` 建独立实体 `viewArmsEntity`，每帧 `Combat::solveViewModelArms` 把两臂按侧身 28°、右肩根 `(0.205,-0.215,-0.030)`（相机系）摆位并两骨解析 IK 到枪的扳机 / 护木目标（节点 `bicep.r/l → forearm.r/l → wrist.r/l → socket.r/l`）；第一人称（`viewArmsFP`）跳过 `solvePlayerArms` 与可达性回收，士兵手臂不再入画。
+- 无动画蒙皮模型崩溃修复：`Model::initializeSkinning` 在 `bindSkeletonNodes = builder.skeleton;` 后补 `posedSkeletonNodes = bindSkeletonNodes;`（无动画模型从不调 `applyAnimation`，姿态缓冲为空 → 写骨骼越界 0xC0000005）；`solveViewModelArms` 入口加尺寸保护。
+- 第一人称枪位前推：`fpX = mix(0.120,0.115,fpReachK)`、`fpY = mix(-0.135,-0.175,fpReachK)`、`fpZ = mix(0.135,0.150,fpReachK)`（原 0.115/0.110、-0.125/-0.170、0.085/0.095）。
+- 第三人称胸前持枪：右肩骨锚点、侧身 38° 不变；三点混合 `low = (0.030,-0.195+hUp*0.5,halfLen*0.60)`、`hold = (0.020+hRight*0.5,-0.105+hUp*0.5,halfLen-0.02+hFwd*0.5)`、`aim = (0.030+hRight*0.5,0.015+hUp*0.5,halfLen-0.06+hFwd*0.5)`，`readyBlend`（瞄准或开火后 1.15 s）在 low↔hold 间混合再按 `aimBlend` 到 aim；低姿枪口下垂 40°、内转 22°、右滚 12°，枪体不再贴肩 / 耳。
+- 验证：`.tmp/vm_hip2.png / vm_ads2.png / vm_w2.png / vms_sheet.png / vms_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。

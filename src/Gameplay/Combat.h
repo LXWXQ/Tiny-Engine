@@ -239,6 +239,10 @@ private:
     // 解完写回手臂骨骼局部旋转并重建蒙皮姿态；useLeftHand=false 时左臂保持动画姿态。
     bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& poseQuat,
                          const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand);
+    // 决策 260（修正六）：第一人称 viewmodel 手臂——实体摆到相机系，再两骨 IK 到两只手腕落点。
+    bool solveViewModelArms(Scene& scene, const glm::quat& poseQuat, const glm::vec3& cameraPos,
+                            const glm::vec3& wristRWorld, const glm::vec3& wristLWorld,
+                            const glm::vec3& gunFwd, const glm::vec3& gunUp);
     // 决策 260（修正四）：IK 之前取两只上臂根（肩关节）的世界位置，用来做「够不着就把枪往回收」的可达性修正。
     bool playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const;
     // 敌兵枪械逐帧跟随手骨，并把枪口位置记到 e.muzzleWorld 供射击使用。
@@ -285,6 +289,14 @@ private:
     glm::quat aimArmLocal[4] = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f },
                                  { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
     bool aimArmLocalValid = false;
+    // 决策 260（修正六）：玩家骨骼动画按渲染帧重采样的时钟（固定 60 Hz 姿态在 45~50 FPS 下会让四肢抖）。
+    int renderClip = -1;
+    std::string renderClipName;
+    float renderAnimTime = 0.0f;
+    // 决策 260（修正六）：第一人称 viewmodel 手臂（开源 wrad-arms，CC0）。
+    std::shared_ptr<Model> viewArmsModel;
+    entt::entity viewArmsEntity = entt::null;
+    float viewArmsScale = 0.095f;
 
     std::vector<Enemy> enemies;
     int pendingSpawns = 0;

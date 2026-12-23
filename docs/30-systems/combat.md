@@ -4,7 +4,7 @@ title: 枪战模组（Combat）
 type: system
 scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
 read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
-size: ~91 行
+size: ~145 行
 updated: 2026-12-23
 ---
 
@@ -95,6 +95,15 @@ updated: 2026-12-23
   - 光照：`shaders/lighting.frag` 新增文件级 `float gSpecularScale = 1.0`，`main` 里 `gSpecularScale = 1.0 - clamp(pbr.b, 0.0, 1.0)`、哑光时 `metallic = 0.0`；`CalcLightBRDF` 中 `F = fresnelSchlick(...) * gSpecularScale`、`specular = (numerator / denominator) * gSpecularScale`（F0 为 0 时 Fresnel 仍有 `(1-cos)^5` 边缘项，必须显式乘系数），IBL 侧 `F0`、`F_ambient`、`specularIBL` 同乘。结果：哑光材质只剩漫反射（直接光 + irradiance 漫射），掠射角不再有白边 / 塑料高光，kD 保留完整（金属度清零）。
   - 验证：A/B 对比（临时 `r.combat.debugSpec` 开关，已删）——同帧同机位角色区域平均亮度 42.4（哑光）vs 44.0（开镜面）、角色区像素差均值 4.64（同期草地风摆噪声 2.01），确认生效且只作用于人物；`.tmp/final5_tp.png`（越肩 + 哑光人物）、`.tmp/final5_fp.png`（第一人称无回归）。
 
+### 4.6 修正六（2026-12-23，用户 m37432 反馈「走路和发射的时候有点卡顿，而且枪不应该扛在肩膀上，我去 GitHub 上找了一些开源的」）：渲染帧动画重采样 + 第一人称 viewmodel 手臂
+
+- **走路 / 开火卡顿（手臂抖动）**：根因是 `Scene::updateCharacterController` 以固定步长多次 `Model::applyAnimation`，渲染帧率高于 / 低于固定步时一帧内可能跑 0 或 2 次，CPU 蒙皮顶点在相邻渲染帧间来回跳（渲染插值不覆盖蒙皮顶点）。修法：`Combat::update` 用成员 `renderAnimTime` 逐渲染帧跟随角色当前片段（`renderAnim->time` 对齐、按 `playbackSpeed*dt` 推进、循环取模），再 `pm.applyAnimation(renderAnim->currentClip, renderAnimTime)` 重采样一次——第三人称与敌兵的手臂 IK 因此始终对应本渲染帧的骨架。
+- **第一人称 viewmodel 手臂**（`Resources/Models/Character/arms_wrad.glb`，GitHub 开源 wrad HL1 风格手臂，CC0；872 顶点、50 关节、1 张手部贴图、无动画）：`Combat::begin` 用 `scene.createModelEntity("Combat View Arms", viewArmsModel, ...)` 建独立视图模型实体（`viewArmsScale = 0.095`），每帧 `Combat::solveViewModelArms(poseQuat, cameraPos, wristR, wristL, gunFwd, gunUp)`：两臂侧身 28°（`yawQ = angleAxis(28°, Y)`）、右肩根落到相机系 `(0.205, -0.215, -0.030)`（`originView = rightShoulderTarget - yawQ*(bicepLocal*scale)`，`tf->setTranslation(cameraPos + poseQuat*originView)`、`tf->setOrientation(poseQuat*yawQ)`）；再用两骨解析 IK 把 `wrist.r / wrist.l` 钉到枪的扳机手 / 托前手目标（`bicep.r/l → forearm.r/l → wrist.r/l → socket.r/l`，肘极点 `poleR = right*0.55 - up*0.90 - fwd*0.30`、`poleL` 镜像），手骨按 `socket - wrist` 轴对齐，结果写回 `model.mutablePosedSkeletonNodes()` + `rebuildSkinnedPose()`。第一人称时 `viewArmsFP = firstPersonFlag && viewArmsModel && viewArmsEntity != entt::null` → 跳过 `solvePlayerArms` 与可达性回收，`Soldier.glb` 的手臂不再出现在第一人称画面。
+- **无动画蒙皮模型的姿态缓冲**：`Model::initializeSkinning`（`src/Scene/Model.cpp`）原先只在 `applyAnimation` 里给 `posedSkeletonNodes` 赋值，无动画 clip 的 viewmodel 读 `mutablePosedSkeletonNodes()` 越界访问崩溃（0xC0000005）→ 在 `bindSkeletonNodes = builder.skeleton;` 后补 `posedSkeletonNodes = bindSkeletonNodes;`，并在 `solveViewModelArms` 入口保护 `mutablePosedSkeletonNodes().size() != restSkeletonNodes().size()` 返回 false。
+- **第一人称枪位前推**：`fpX = mix(0.120, 0.115, fpReachK)`、`fpY = mix(-0.135, -0.175, fpReachK)`、`fpZ = mix(0.135, 0.150, fpReachK)`（原 0.115/0.110、-0.125/-0.170、0.085/0.095）——枪体前推 4~5 cm，前臂从画面下缘入镜、枪不再顶满右下角，同时仍远离近裁剪面。
+- **第三人称胸前持枪（取消「扛在肩上」）**：锚点仍是右肩骨世界位置（侧身 38° 不变），但姿态从单点「就绪 / 低姿」改为三点混合：就绪 `hold = (0.020 + hRight*0.5, -0.105 + hUp*0.5, halfLen - 0.02 + hFwd*0.5)`（枪托抵在右肩前下方、枪体横在胸口中部偏右）、瞄准 `aim = (0.030 + hRight*0.5, 0.015 + hUp*0.5, halfLen - 0.06 + hFwd*0.5)`（贴腮高度）、低姿 `low = (0.030, -0.195 + hUp*0.5, halfLen*0.60)`；`readyBlend`（瞄准或开火后 1.15 s 内上升 11/s、否则回落 5/s）在 `low ↔ hold` 间混合，再按 `aimBlend` 混到 `aim`；低姿时枪口下垂 40°、内转 22°、右滚 12°（`holdU` 比旧版低约 12 cm，不再贴肩 / 耳高度）。
+- **验证**：`.tmp/vm_hip2.png`（Thompson 腰射：枪身右下指向准星、左前臂自下缘入画托枪）、`.tmp/vm_ads2.png`（铁瞄居中 + 枪口焰 + 爆头 +150）、`.tmp/vm_w2.png`（Kar98k 长枪自右下伸向中心、左手托护木）、`.tmp/vms_sheet.png`（MP40 / M1 Garand / Mosin-Nagant / Tokarev 四联）、`.tmp/vms_tp.png`（`r.combat.firstPerson=0;r.combat.demo=1` 第三人称胸前持枪 + 开火无回归）；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` 与 `TinyEditor.exe --scene Resources/Scenes/test.scene.json --hidden --selftest 30` 均 exit 0（`[Validation] errors=0 warnings=0`）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -123,11 +132,14 @@ updated: 2026-12-23
 
 - 修正四（持枪动作 / 铁瞄，2026-12-23）：`.tmp/fp11_hip.png`（Thompson 腰射：枪在右下、双手入画无「爪子」）、`.tmp/fp11_ads.png`（铁瞄：前准星柱正对十字、无遮挡）、`.tmp/w_sheet_fp.png`（Tokarev 手枪双手右下 / 铁瞄居中、Mosin 长枪同）、`.tmp/combat_fp_final.png`（demo 开火：枪口焰在准星下方）、`.tmp/combat_tp_final.png`（`r.combat.firstPerson=0` 越肩瞄准）；`r.combat.debugPose=1` 日志 `[CombatPose] fp=1 aim=1 ... errR=1.25e-5 errL=3.92e-5`；`TinyEngine.exe --selftest 30` exit 0（executed=20）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` exit 0（executed=34）。
 
+- 修正六（viewmodel 手臂 / 第三人称胸前持枪 / 动画重采样，2026-12-23）：`.tmp/vm_hip2.png`、`.tmp/vm_ads2.png`、`.tmp/vm_w2.png`、`.tmp/vms_sheet.png`（6 把枪第一人称）、`.tmp/vms_tp.png`（第三人称回归）；`git diff --stat` 为 `src/Gameplay/Combat.cpp`、`src/Gameplay/Combat.h`、`src/Scene/Model.cpp` + 新增 `Resources/Models/Character/arms_wrad.glb`；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --hidden --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
+
 ## 8. 限制
 
 - 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；角色模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射。
+- 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Soldier.glb` 不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
-- 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；`r.combat.firstPerson=0` 时退回的第三人称越肩在正后方视角枪仍被透视缩短。
+- 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素射线，不含植被与模型网格。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。

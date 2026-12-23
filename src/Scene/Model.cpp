@@ -661,6 +661,8 @@ void Model::initializeSkinning(VkCommandPool commandPool, const Builder& builder
     skinJoints = builder.skinJoints;
     skinWeights = builder.skinWeights;
     bindSkeletonNodes = builder.skeleton;
+    // 决策 260（修正六）：无动画的蒙皮模型（如 viewmodel 手臂）从不调 applyAnimation，姿态缓冲要先等于绑定姿态。
+    posedSkeletonNodes = bindSkeletonNodes;
     jointNodes = builder.jointNodes;
     inverseBindMatrices = builder.inverseBindMatrices;
     animations = builder.animations;
