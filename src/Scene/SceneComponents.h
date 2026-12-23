@@ -164,9 +164,11 @@ struct SceneVegetationComponent
     bool enabled = true;
     float grassDensity = 0.8f;
     float grassDistance = 50.0f;
+    float grassMaxDistance = 45.0f;       // 草最大渲染半径（0=跟随 grassDistance）
     float grassHeight = 0.55f;
     float treeDensity = 1.2f;
     float treeDistance = 120.0f;
+    float treeBillboardDistance = 90.0f;  // 3D 树半径，之外改用广告牌（0=跟随 treeDistance）
     float treeHeight = 7.0f;
     float windStrength = 0.6f;
     int seed = 1337;
@@ -296,7 +298,34 @@ struct SceneSkyComponent
     float horizon = 1.0f;
 };
 
-// 注册 24 个 Scene scope 组件。Scene 构造时调用一次。
+// F6-08：场景散布岩石。RockPass 在地形上按 64 m 格确定性撒石（巨石 / 板岩 / 尖石），
+// 贴图来自 ambientCG CC0 的 Rock058 / Rock030；纯程序化实例，不等于存档实体。
+struct SceneRocksComponent
+{
+    bool enabled = true;
+    float density = 1.0f;         // 每 1000 平方米岩石数
+    float drawDistance = 320.0f;  // 可见距离（米）
+    float minScale = 0.45f;       // 岩石半径（米）下限
+    float maxScale = 2.4f;        // 岩石半径（米）上限
+    int seed = 7919;
+};
+
+// F6-09：地形洼地水体（池塘 / 小湖）。PondPass 只在地形自然闭合洼地注水，
+// 水色比海面更清、更绿、更静；不需要手工摆放。
+struct ScenePondsComponent
+{
+    bool enabled = true;
+    int count = 6;
+    float minRadius = 14.0f;
+    float maxRadius = 70.0f;
+    float maxDepth = 5.0f;
+    float rippleStrength = 1.0f;
+    int seed = 7919;
+    glm::vec4 shallowColor{ 0.30f, 0.52f, 0.45f, 1.0f };
+    glm::vec4 deepColor{ 0.05f, 0.16f, 0.17f, 1.0f };
+};
+
+// 注册 26 个 Scene scope 组件。Scene 构造时调用一次。
 void registerSceneComponents(ComponentRegistry& registry);
 
 // 把当前挂载的场景组件写回渲染器缓存的 EngineSettings。

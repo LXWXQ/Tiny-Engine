@@ -33,13 +33,15 @@ layout(set = 1, binding = 0) uniform sampler2D leafAtlas;
 layout(set = 1, binding = 1) uniform sampler2D needleAtlas;
 layout(set = 1, binding = 2) uniform sampler2D barkAlbedo;
 layout(set = 1, binding = 3) uniform sampler2D grassAtlas;
+// 4 = 远景树广告牌 impostor 图集（启动时由 LOD0 针叶/阔叶树网格烘焙，左格针叶右格阔叶）。
+layout(set = 1, binding = 4) uniform sampler2D treeImpostorAtlas;
 
 layout(push_constant) uniform Push {
-    vec4 timeWind;      // x=time, y=wind, z=mode, w=grass draw radius
+    vec4 timeWind;      // x=time, y=wind, z=mode, w=grass fade radius / 3D tree radius
     vec4 grassColor;
     vec4 treeColor;
     vec4 trunkColor;
-    vec4 textureParams; // x = 1 表示三张植被贴图已就绪（alpha cutout 路径）
+    vec4 textureParams; // x = 1 植被贴图就绪（alpha cutout 路径），y = 1 impostor 图集就绪
 } push;
 
 float hash21(vec2 p)
@@ -73,7 +75,37 @@ void main()
     const vec3 sunDir = normalize(-ubo.lightDirection.xyz);
     const vec3 viewDir = normalize(fragWorldPos - ubo.cameraPos.xyz);
 
-    if (push.timeWind.z < 0.5)
+    if (push.timeWind.z > 1.5)
+    {
+        // ---- 远景树广告牌（mode 2）：impostor 图集已烘焙则直接采样（颜色含烘焙光照/树干/冠层），
+        //      否则按格内坐标程序化剪影回退。法线朝相机并向上偏，AO 掩码 0 跳过 GTAO。 ----
+        normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.40));
+        if (push.textureParams.y > 0.5)
+        {
+            const vec4 tex = texture(treeImpostorAtlas, fragUV);
+            if (tex.a < 0.40)
+                discard;
+            const float h = clamp(fragLocalY, 0.0, 1.0);
+            const float shade = mix(0.78, 1.06, smoothstep(0.0, 0.60, h));
+            const float back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 2.0);
+            albedo = tex.rgb * shade * (0.94 + 0.24 * back);
+        }
+        else
+        {
+            const float cx = fract(fragUV.x * 2.0) - 0.5;
+            const float h = clamp(fragLocalY, 0.0, 1.0);
+            const bool broad = fragTreeType > 0.5;
+            const float halfW = broad
+                ? 0.46 * sin(clamp((h - 0.18) / 0.82, 0.0, 1.0) * 3.14159)
+                : 0.42 * (1.0 - h) + 0.03;
+            if (abs(cx) > max(halfW, 0.001) || h < 0.18)
+                discard;
+            albedo = mix(fragTint, vec3(0.18, 0.26, 0.10), 0.25) * mix(0.55, 1.05, h);
+        }
+        roughness = 0.86;
+        ssaoMask = 0.0;
+    }
+    else if (push.timeWind.z < 0.5)
     {
         // ---- 草：交叉卡片簇（Foliage001 草簇图集 alpha cutout；缺贴图时按格内程序化叶片回退）----
         // 距离抖动淡出：草半径外缘用 4x4 Bayer 网点渐渐散掉，不再是一条被切齐的圆边。

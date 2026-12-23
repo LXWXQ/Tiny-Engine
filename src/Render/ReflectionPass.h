@@ -65,16 +65,21 @@ public:
                          // 传空句柄时按"未启用 VSM"写占位（不采样）。
                          VkSampler vsmSampler,
                          const std::array<VkImageView, kFramesInFlight>& vsmViews,
-                         const std::array<VkBuffer, kFramesInFlight>& vsmPageTables);
+                         const std::array<VkBuffer, kFramesInFlight>& vsmPageTables,
+                         const VkDescriptorImageInfo& skyInfo);
     void rebuildDescriptors();
 
     bool isActive() const { return active; }
+    // 决策 254：最近一次实际渲染平面反射时用的镜面水位（海平面或某个池塘水位）。
+    // prepareFrame 传入的水位与它不一致会强制本帧重渲，避免节流帧沿用另一平面的反射图。
+    float getMirrorLevel() const { return renderedLevel; }
     VkImageView getColorView(uint32_t frame) const;
     RenderGraph::TextureHandle getColorHandle(uint32_t frame) const;
     VkSampler getColorSampler() const { return colorSampler; }
 
 private:
     void createTextures(VkExtent2D extent);
+    void resizeTextures(VkExtent2D extent);
     void createUniformBuffers();
     void destroyUniformBuffers();
     // TD-35：平面反射的第二遍 Lighting 与主通道共用同一份 lighting.frag，
@@ -165,12 +170,16 @@ private:
     glm::mat4 mainView{ 1.0f };
     glm::mat4 projection{ 1.0f };
     float waterLevel = 2.0f;
+    float renderedLevel = 0.0f;   // 决策 254：当前反射图对应的镜面水位
 
     VkDescriptorImageInfo envInfo{};
     VkDescriptorImageInfo irradianceInfo{};
     VkDescriptorImageInfo prefilteredInfo{};
     VkDescriptorImageInfo brdfLutInfo{};
     VkDescriptorImageInfo ssaoInfo{};
+    // 决策 235/254：binding 22 天空球贴图。反射通道自建的 set 0 必须补齐它，
+    // 否则反射图里天空球采到的是未定义描述符内容（暖白垃圾色）。
+    VkDescriptorImageInfo skyInfo{};
     VkSampler shadowSampler = VK_NULL_HANDLE;
     std::array<VkImageView, kFramesInFlight> shadowViews{};
     VkSampler vsmSampler = VK_NULL_HANDLE;
@@ -178,6 +187,13 @@ private:
     std::array<VkBuffer, kFramesInFlight> vsmPageTables{};
 
     VkExtent2D currentExtent{ 0, 0 };
+    // 平面反射降本（决策 252）：mainExtent 是主渲染尺寸，currentExtent = 按倍率缩放后的反射缓冲尺寸。
+    // r.reflection.resolutionScale 默认 0.35（原固定 0.5），r.reflection.interval 默认 2 帧重渲一次。
+    VkExtent2D mainExtent{ 1, 1 };
+    float appliedScale = 0.5f;
+    bool hasRendered = false;
+    uint64_t lastRenderedFrame = 0;
+    bool loggedSkip = false;
     bool active = false;
     bool loggedInit = false;
     bool loggedFirstDraw = false;

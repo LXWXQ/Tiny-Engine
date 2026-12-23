@@ -626,3 +626,54 @@ bool Scene::raycastTerrainWorld(const glm::vec3& rayOrigin,
     return std::isfinite(outDistance) && std::isfinite(outHitPoint.x) &&
            std::isfinite(outHitPoint.y) && std::isfinite(outHitPoint.z);
 }
+
+std::shared_ptr<Model> Scene::loadModelAsset(const std::string& glbPath)
+{
+    if (!device || !descriptorManager || glbPath.empty())
+        return nullptr;
+
+    tiny::GLTFLoadContext ctx;
+    ctx.device = device;
+    ctx.commandPool = commandPool;
+    ctx.materialSystem = &materialSystem;
+    ctx.descriptorManager = descriptorManager;
+    return tiny::loadGLTFModel(ctx, glbPath);
+}
+
+entt::entity Scene::createModelEntity(const std::string& name,
+                                      const std::shared_ptr<Model>& model,
+                                      const glm::vec3& position,
+                                      const glm::quat& rotation,
+                                      const glm::vec3& scale,
+                                      bool withAnimationComponent)
+{
+    if (!model)
+        return entt::null;
+
+    const entt::entity entity = createTransformEntity(registry);
+    attachDirtyTracking(entity);
+    auto& transform = registry.get<TransformComponent>(entity);
+    transform.setTranslation(position);
+    transform.setOrientation(glm::normalize(rotation));
+    transform.setScale(scale);
+    registry.emplace<NameComponent>(entity, NameComponent{ name });
+    registry.emplace<MeshComponent>(entity, MeshComponent{ model });
+    registry.emplace<RenderTagComponent>(entity, RenderTagComponent{});
+    if (withAnimationComponent && model->isSkinned())
+    {
+        CharacterAnimationComponent animation;
+        animation.model = model;
+        animation.idleClip = "Idle";
+        animation.currentClip = model->findAnimation(animation.idleClip);
+        if (animation.currentClip >= 0)
+        {
+            animation.currentClipName = animation.idleClip;
+            model->applyAnimation(animation.currentClip, 0.0f);
+        }
+        registry.emplace<CharacterAnimationComponent>(entity, std::move(animation));
+    }
+    setModelBounds(registry, entity, model, &dirtySpatialEntities);
+    markTransformDirty(entity);
+    refreshTransformsAndVisibility();
+    return entity;
+}

@@ -181,9 +181,11 @@ namespace
 		vegetation["enabled"] = s.vegetationEnabled;
 		vegetation["grassDensity"] = s.vegetationGrassDensity;
 		vegetation["grassDistance"] = s.vegetationGrassDistance;
+		vegetation["grassMaxDistance"] = s.vegetationGrassMaxDistance;
 		vegetation["grassHeight"] = s.vegetationGrassHeight;
 		vegetation["treeDensity"] = s.vegetationTreeDensity;
 		vegetation["treeDistance"] = s.vegetationTreeDistance;
+		vegetation["treeBillboardDistance"] = s.vegetationTreeBillboardDistance;
 		vegetation["treeHeight"] = s.vegetationTreeHeight;
 		vegetation["windStrength"] = s.vegetationWindStrength;
 		vegetation["seed"] = s.vegetationSeed;
@@ -196,6 +198,7 @@ namespace
 		writeVec(light, "direction", s.directionalLightDir);
 		writeVec(light, "color", s.directionalLightColor);
 		light["exposure"] = s.exposure;
+		light["ambientScale"] = s.ambientScale;
 
 		// F6：阴影从 planned 挪进 lighting —— 它已经是真实功能，不再是「计划中的项」。
 		json shadows;
@@ -313,9 +316,11 @@ namespace
 			out.vegetationEnabled = read(n, "enabled", out.vegetationEnabled, warnings);
 			out.vegetationGrassDensity = read(n, "grassDensity", out.vegetationGrassDensity, warnings);
 			out.vegetationGrassDistance = read(n, "grassDistance", out.vegetationGrassDistance, warnings);
+			out.vegetationGrassMaxDistance = read(n, "grassMaxDistance", out.vegetationGrassMaxDistance, warnings);
 			out.vegetationGrassHeight = read(n, "grassHeight", out.vegetationGrassHeight, warnings);
 			out.vegetationTreeDensity = read(n, "treeDensity", out.vegetationTreeDensity, warnings);
 			out.vegetationTreeDistance = read(n, "treeDistance", out.vegetationTreeDistance, warnings);
+			out.vegetationTreeBillboardDistance = read(n, "treeBillboardDistance", out.vegetationTreeBillboardDistance, warnings);
 			out.vegetationTreeHeight = read(n, "treeHeight", out.vegetationTreeHeight, warnings);
 			out.vegetationWindStrength = read(n, "windStrength", out.vegetationWindStrength, warnings);
 			out.vegetationSeed = read(n, "seed", out.vegetationSeed, warnings);
@@ -330,6 +335,7 @@ namespace
 			out.directionalLightDir = readVec(n, "direction", out.directionalLightDir);
 			out.directionalLightColor = readVec(n, "color", out.directionalLightColor);
 			out.exposure = read(n, "exposure", out.exposure, warnings);
+			out.ambientScale = read(n, "ambientScale", out.ambientScale, warnings);
 		}
 
 		const bool hasSsrNode = j.contains("ssr") && j["ssr"].is_object();

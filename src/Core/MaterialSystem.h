@@ -2,6 +2,7 @@
 #include <string>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 #include "Material.h"
 #include "RHI/Device.h"
 #include "Core/DescriptorManager.h"
@@ -14,6 +15,8 @@ public:
 	void cleanup();
 
 	std::shared_ptr<Material> getOrCreateMaterial(const std::string& name);
+	// 决策 260：按 key（filepath#material[i]）片段查找已创建的材质，枪战玩家/敌兵模型在黄昏场景里提亮用。
+	std::vector<std::shared_ptr<Material>> findMaterialsContaining(const std::string& needle) const;
 	// srgb = true：颜色贴图（albedo / emissive），用 VK_FORMAT_*_SRGB 加载；
 	// srgb = false：数据贴图（normal / metallic-roughness / AO），必须保持 UNORM。
 	std::shared_ptr<Texture> loadTexture(const std::string& filepath, Device& device, VkCommandPool commandPool, bool srgb = false);

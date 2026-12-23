@@ -13,6 +13,7 @@
 
 class SceneGpuBatch;
 struct TerrainComponent;
+class TerrainTileSystem;
 
 namespace tiny::meshletrender { class MeshletRenderPath; }
 namespace tiny::meshlet { class MeshletCullPass; }
@@ -145,6 +146,8 @@ public:
     VkPipelineLayout getPipelineLayout() const { return pipelineLayout; }
     // A2：反射通道要自己的剔除，它得拿到 SceneGpuBatch 在渲染通道之外先跑一遍 compute。
     SceneGpuBatch* getSceneGpuBatch() const { return sceneGpuBatch; }
+    // A5：地形瓦片系统（四叉树 LOD）。非空且就绪时接替地形实体与地形合批的绘制。
+    void setTerrainTiles(TerrainTileSystem* tiles) { terrainTiles = tiles; }
     // 决策 169：B1 线框档切档要立刻生效 —— 管线在创建时写死多边形模式，只能重建。
     // 内部复用 createPipelines()（那里用 make_unique 赋值，旧管线会被析构销毁）。
     // 调用方必须在帧首、命令缓冲未开始录制时调用。
@@ -156,6 +159,10 @@ private:
                               VkDescriptorSetLayout terrainSetLayout,
                               VkDescriptorSetLayout sceneInstanceSetLayout);
     void createPipelines();
+    void drawTerrainTiles(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
+                          const glm::mat4& viewProjection,
+                          const GeometryViewOverride* viewOverride,
+                          uint32_t fallbackMatId);
     void createTerrainIndirectBuffers();
     void destroyTerrainIndirectBuffers();
     void createTerrainGpuSelection();
@@ -343,6 +350,8 @@ private:
     static constexpr uint32_t kTerrainChunkInstanceStride = 288u; // sizeof(SceneGpuBatch::InstanceRecord)：model+normal+flags+misc+uv+boundsMin+boundsMax+draw+previousModel
     // F2-f：arena 由 Scene 持有并负责把几何拷进去，这里只借用指针绘制。
     TerrainMeshArena* terrainMeshArena = nullptr;
+    TerrainTileSystem* terrainTiles = nullptr;
+    std::vector<uint32_t> terrainTileVisible;
     std::array<TerrainGpuBuffer, kFramesInFlight> terrainChunkInstances{};
     std::array<VkDescriptorSet, kFramesInFlight> terrainChunkInstanceSets{};
     VkDescriptorPool terrainChunkInstancePool = VK_NULL_HANDLE;

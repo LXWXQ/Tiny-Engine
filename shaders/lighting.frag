@@ -946,7 +946,8 @@ void main() {
     float grazingSpecular = mix(0.12, 1.0, smoothstep(0.0, 0.25, NdotV));
     specularIBL *= grazingSpecular;
 
-    vec3 ambient = kD_ambient * diffuseIBL + specularIBL;
+    // 决策 257：环境光缩放（夜间 / 暴风雨气候带压暗 IBL；闪电补光在下一行单独叠加，不受影响）。
+    vec3 ambient = (kD_ambient * diffuseIBL + specularIBL) * ubo.ambientLightColor.x;
     // A20 闪电补光：闪电照亮的是整片天空，所以直接加在环境项上，而不是当方向光打。
     ambient += extras.weather.y * vec3(0.75, 0.80, 1.00) * 0.18;
 
@@ -1014,7 +1015,8 @@ void main() {
             fogAmount = 1.0 - pow(1.0 - clamp(fogAmount, 0.0, 1.0), clamp(profile, 0.0, 1.0));
         }
 
-        vec3 fogColour = SampleFogColor(V);
+        // 决策 257：雾色同样按环境光缩放，否则夜间雾会亮成白天的地平线色。
+        vec3 fogColour = SampleFogColor(V) * ubo.ambientLightColor.x;
 
         // A5：Henyey-Greenstein 相函数。g = 0 时整段跳过（旧画面）。
         // 光是「朝向太阳方向」的内散射更强：太阳侧雾发亮、背阳侧变暗。

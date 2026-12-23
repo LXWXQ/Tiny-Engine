@@ -53,6 +53,64 @@ glm::mat4 modelNodeWorldMatrix(const std::vector<Model::Node>& nodes, uint32_t n
     return world;
 }
 
+glm::mat4 Model::getPosedNodeWorldMatrix(uint32_t nodeIndex) const
+{
+    const std::vector<SkeletonNode>& skeletonNodes =
+        posedSkeletonNodes.size() == bindSkeletonNodes.size() ? posedSkeletonNodes : bindSkeletonNodes;
+    if (nodeIndex >= skeletonNodes.size())
+        return glm::mat4(1.0f);
+
+    // 沿 parent 链收集到根，再自顶向下乘，和 buildPoseMatrices 同一套 TRS 合成。
+    std::vector<uint32_t> chain;
+    int32_t cursor = static_cast<int32_t>(nodeIndex);
+    while (cursor >= 0 && static_cast<size_t>(cursor) < skeletonNodes.size() && chain.size() < 256)
+    {
+        chain.push_back(static_cast<uint32_t>(cursor));
+        cursor = skeletonNodes[static_cast<size_t>(cursor)].parent;
+    }
+    glm::mat4 world(1.0f);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+    {
+        const SkeletonNode& node = skeletonNodes[*it];
+        world = world * glm::translate(glm::mat4(1.0f), node.translation)
+                      * glm::mat4_cast(node.rotation)
+                      * glm::scale(glm::mat4(1.0f), node.scale);
+    }
+    return world;
+}
+
+int Model::findNodeByName(const std::string& name) const
+{
+    if (name.empty())
+        return -1;
+    auto lowerOf = [](std::string text)
+    {
+        for (char& ch : text)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return text;
+    };
+    const std::string needle = lowerOf(name);
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        if (lowerOf(nodes[i].name) == needle)
+            return static_cast<int>(i);
+    }
+    int best = -1;
+    size_t bestLength = 0;
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        const std::string candidate = lowerOf(nodes[i].name);
+        if (candidate.find(needle) == std::string::npos)
+            continue;
+        if (best < 0 || candidate.size() < bestLength)
+        {
+            best = static_cast<int>(i);
+            bestLength = candidate.size();
+        }
+    }
+    return best;
+}
+
 glm::mat4 Model::getNodeWorldMatrix(uint32_t node) const
 {
     return modelNodeWorldMatrix(nodes, node);
@@ -98,6 +156,12 @@ Model::Model(Device& device, VkCommandPool commandPool, const Model::Builder& bu
         cpuIndices = builder.indices;
     }
 
+    // 决策 260：节点表必须对所有模型都保留（以前蒙皮模型在下面提前 return 会跳过复制，
+    // 导致 findNodeByName / getPosedNodeWorldMatrix / getNodes 在 Soldier.glb 上全部失效，武器挂不上右手）。
+    nodes = builder.nodes;
+    nodeBoundsMin = builder.nodeBoundsMin;
+    nodeBoundsMax = builder.nodeBoundsMax;
+
     // 蒙皮模型：保留网格局部绑定姿态顶点，后面每帧由 CPU 重新蒙皮。
     // 注意不能用 node world 烘进顶点，否则 jointMatrix 会把变换算两遍。
     const bool skinned =
@@ -112,10 +176,6 @@ Model::Model(Device& device, VkCommandPool commandPool, const Model::Builder& bu
         initializeSkinning(commandPool, builder);
         return;
     }
-
-    nodes = builder.nodes;
-    nodeBoundsMin = builder.nodeBoundsMin;
-    nodeBoundsMax = builder.nodeBoundsMax;
 
     // F4：几何现在存在「节点局部空间」，模型空间 AABB 必须逐节点变换后求并，
     // 否则包围盒、相机自动取景、剔除半径全部会缩到一个节点的大小。
@@ -512,6 +572,23 @@ void Model::bind(VkCommandBuffer commandBuffer) const
     VkBuffer boundVertexBuffer = vertexBuffer;
     if (isSkinned())
     {
+        // 决策 260（修正三）：一帧只上传一次。rebuildSkinnedPose 只把蒙皮结果记到 CPU 侧的
+        // pendingSkinnedVertices，这里在「本帧第一次绑定」时写进环里的下一个槽位并推进索引；
+        // 同帧之后的绑定（主通道 / 阴影 / 反射等多次 draw）直接复用这个槽位。
+        // 这样无论一帧里重建多少次姿态，都不会覆盖 GPU 仍在读的上一帧槽位（闪烁的根因）。
+        if (skinnedPoseDirty && !dynamicVertexBuffers.empty())
+        {
+            const uint32_t nextSlot = (dynamicVertexBufferIndex + 1u) % static_cast<uint32_t>(dynamicVertexBuffers.size());
+            DynamicVertexBuffer& dynamic = const_cast<DynamicVertexBuffer&>(dynamicVertexBuffers[nextSlot]);
+            if (dynamic.mapped != nullptr && dynamic.allocation != VK_NULL_HANDLE && !pendingSkinnedVertices.empty())
+            {
+                const size_t copyCount = std::min(pendingSkinnedVertices.size(), static_cast<size_t>(vertexCount));
+                std::memcpy(dynamic.mapped, pendingSkinnedVertices.data(), sizeof(Vertex) * copyCount);
+                vmaFlushAllocation(const_cast<Device&>(device).getVmaAllocator(), dynamic.allocation, 0, VK_WHOLE_SIZE);
+                dynamicVertexBufferIndex = nextSlot;
+            }
+            skinnedPoseDirty = false;
+        }
         const DynamicVertexBuffer& dynamic = dynamicVertexBuffers[dynamicVertexBufferIndex];
         if (dynamic.buffer != VK_NULL_HANDLE)
             boundVertexBuffer = dynamic.buffer;
@@ -850,13 +927,26 @@ void Model::applyAnimation(int clipIndex, float time)
         }
     }
 
+    posedSkeletonNodes = posed;
+    rebuildSkinnedPose();
+}
+
+void Model::rebuildSkinnedPose()
+{
+    // 决策 260（持枪 IK）：只重建当前 posedSkeletonNodes 的关节矩阵和蒙皮顶点，不重新采样动画。
+    if (!isSkinned() || cpuVertices.empty() || posedSkeletonNodes.size() != bindSkeletonNodes.size())
+        return;
+    if (dynamicVertexBuffers.empty())
+        return;
+
     std::vector<glm::mat4> jointMatrices;
-    buildPoseMatrices(posed, jointMatrices);
+    buildPoseMatrices(posedSkeletonNodes, jointMatrices);
 
     std::vector<Vertex> skinned;
-    skinVertices(posed, jointMatrices, skinned);
-    dynamicVertexBufferIndex = (dynamicVertexBufferIndex + 1) % dynamicVertexBuffers.size();
-    writeDynamicVertices(skinned);
+    skinVertices(posedSkeletonNodes, jointMatrices, skinned);
+    // 决策 260（修正三）：只记到 CPU 侧，等本帧第一次 bind() 时再上传到动态顶点缓冲环的下一槽位。
+    pendingSkinnedVertices = std::move(skinned);
+    skinnedPoseDirty = true;
 }
 
 std::shared_ptr<Model> Model::createModelFromFile(Device& device, VkCommandPool commandPool, const std::string& filepath)

@@ -30,7 +30,7 @@ layout(set = 0, binding = 0) uniform GlobalUbo {
 } ubo;
 
 layout(push_constant) uniform Push {
-    vec4 timeWind;   // x=time, y=wind strength, z=mode (0 grass, 1 tree), w=grass draw radius
+    vec4 timeWind;   // x=time, y=wind strength, z=mode (0 grass, 1 near 3D tree, 2 far billboard), w=grass fade radius / 3D tree radius
     vec4 grassColor;
     vec4 treeColor;
     vec4 trunkColor;
@@ -45,6 +45,54 @@ float hash21(vec2 p)
 
 void main()
 {
+    // ---- mode 2：远景树广告牌 quad（朝向相机的 2 三角形卡片，顶点由 gl_VertexIndex 生成）----
+    // 实例数据与近景 3D 树完全相同（同一个静态远景格缓冲）；落在 3D 树半径内的实例在这里折叠掉，
+    // 与分块 3D 树按距离精确互补，不重不漏。颜色来自启动时烘焙的 impostor 图集（左格针叶、右格阔叶）。
+    if (push.timeWind.z > 1.5)
+    {
+        const float cornerX = float(gl_VertexIndex & 1);
+        const float cornerY = float((gl_VertexIndex >> 1) & 1);
+        const vec3 base = instancePositionScale.xyz;
+        const float treeH = instancePositionScale.w * 1.50;
+        const float treeW = treeH * 0.94;
+        const float nearR = push.timeWind.w;
+        const vec2 toCam2 = base.xz - ubo.cameraPos.xz;
+        const float d2 = dot(toCam2, toCam2);
+        if (d2 < nearR * nearR || d2 < 2.25)
+        {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+        }
+        vec3 fwd = ubo.cameraPos.xyz - base;
+        fwd.y = 0.0;
+        const float fl = length(fwd);
+        fwd = fl > 1e-4 ? fwd / fl : vec3(0.0, 0.0, 1.0);
+        const vec3 right = vec3(fwd.z, 0.0, -fwd.x);
+        // 顶部风摆：与 3D 树同一套风相位（只摆顶部，幅度小于网格树）
+        const float t = push.timeWind.x;
+        const float phase = instanceRotationTint.z;
+        const float wind = push.timeWind.y;
+        const float sway = sin(t * 1.7 + phase * 6.2831853 + base.x * 0.35 + base.z * 0.27);
+        const float flutter = sin(t * 3.1 + phase * 11.0 + base.x * 0.9 + base.z * 0.7);
+        vec3 world = base + right * ((cornerX - 0.5) * treeW) + vec3(0.0, cornerY * treeH, 0.0);
+        world.x += sway * 0.10 * wind * cornerY * treeH;
+        world.z += flutter * 0.03 * wind * cornerY * treeH;
+
+        const float cellU = instanceColor.a > 0.5 ? 0.5 : 0.0;
+        fragWorldPos = world;
+        fragNormal = normalize(vec3(fwd.x, 0.72, fwd.z));
+        fragUV = vec2(cellU + mix(0.004, 0.496, cornerX), mix(0.996, 0.004, cornerY));
+        fragTint = instanceColor.rgb;
+        fragShade = 1.0;
+        fragCanopy = 1.0;
+        fragShadowDisc = 0.0;
+        fragLocalY = cornerY;
+        fragPhase = phase;
+        fragTreeType = instanceColor.a;
+        gl_Position = ubo.projectionView * vec4(world, 1.0);
+        return;
+    }
+
     const bool isTree = push.timeWind.z > 0.5;
 
     // RTR4-KB 19.7（剔除置于最前置）/ 19.9（实例级包围球测试）：远景树按 512 m 格整格提交，

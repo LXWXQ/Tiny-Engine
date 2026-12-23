@@ -22,6 +22,7 @@
 #include "RHI/PipelineStats.h"
 #include "RHI/FrameStats.h"
 #include "RHI/StatRegistry.h"
+#include "Render/ClimateZone.h"
 #include "Render/ViewExtension.h"
 #include "Render/Extensions/FilmGrainExtension.h"
 #include "Render/Extensions/SkyOcclusionDebugExtension.h"
@@ -63,6 +64,8 @@
 #include "Render/ViewModelPass.h"
 #include "Render/VegetationPass.h"
 #include "Render/ReflectionPass.h"
+#include "Gameplay/Gameplay.h"
+#include "Render/PondPass.h"
 #include "Render/SSRPass.h"
 #include "Core/Material.h"
 #include "Scene/SceneComponents.h"
@@ -304,6 +307,29 @@ renderDoc.triggerCapture();
 			? std::clamp(cameraFarPlane * 2.0e-5f, 0.1f, 2.0f) : 0.1f;
 		const EngineSettings& settings = scene->getSettings();
 
+// 决策 257：局部气候带。先把组件同步回场景基线（上一帧气候带写进 EngineSettings 的
+// 混合值不能留到下一帧当基线），再按相机位置把所在区域的气候混进本帧设置。
+render::ClimateBlend climateBlend;
+{
+const bool climateEnabled = tiny::cvar::Registry::instance().getBool("r.climate.enabled");
+if (climateEnabled)
+{
+scene->syncSceneSettings();
+climateBlend = render::evaluateClimateZones(*scene,
+scene->getCameraTransform().getTranslation(), scene->getSettings());
+if (tiny::cvar::Registry::instance().getBool("r.climate.debug"))
+{
+const EngineSettings& cs = scene->getSettings();
+std::cout << "[Climate] active=" << climateBlend.activeCount
+<< " weight=" << climateBlend.weight << " preset=" << climateBlend.preset
+<< " fireflies=" << climateBlend.fireflyCount
+<< " weather=" << (cs.weatherEnabled ? 1 : 0) << " type=" << cs.weatherType
+<< " intensity=" << cs.weatherIntensity
+<< " ambientScale=" << cs.ambientScale << std::endl;
+}
+}
+}
+
 		// TAA：先取本帧的亚像素抖动，再抖一份投影给实际光栅化用。抖动只进 UBO
 		// （几何/玻璃/天空统一），不能污染阴影、CPU 剔除和 FrameInfo 的未抖动
 		// 投影 —— 编辑器线框/包围盒一旦跟着抖就会明显发颤。
@@ -381,6 +407,8 @@ const glm::mat4 currentViewProjection = unjitteredProjection * scene->getCamera(
 		ubo.cameraPos = glm::vec4(scene->getCameraTransform().getTranslation(), 1.0f);
 		ubo.lightDirection = scene->getSettings().directionalLightDir;
 		ubo.lightColor = scene->getSettings().directionalLightColor;
+		// 决策 257：GlobalUbo.ambientLightColor（偏移 64，原先无人读）现在承载环境光缩放。
+		ubo.ambientLightColor = glm::vec4(settings.ambientScale, 0.0f, 0.0f, 1.0f);
 		// TM-13：点光源。以前这里是 ubo.numLights = 0 —— 引擎此前根本没有点光源，
 		// lighting.frag 里的逐灯循环是死代码。现在两条路径都填：
 		//   逐灯路径：灯整块上传到 set 0 binding 19 的灯缓冲（P2-6 搬家前是 UBO
@@ -423,52 +451,90 @@ const glm::mat4 currentViewProjection = unjitteredProjection * scene->getCamera(
 		// 所以清空必须放在两条来源之前，而不是只在萤火虫分支里清。
 		lightSources.clear();
 
-		// 萤火虫：区域内 N 个有形状、有颜色的光源。形状走 ParticlePass 的 billboard，
-		// 光照仍走 LightSources —— 两边用同一份采样，光点与它照亮的地面才对得上。
-		if (diagnosticsOptions.fireflies > 0 && particlePassPtr != nullptr)
+		// 决策 260：枪战模组的瞬时点光（枪口焰 / 爆炸闪光）。
+		if (gameplayPtr != nullptr && gameplayPtr->combat().active() &&
+			tiny::cvar::Registry::instance().getBool("r.combat.enabled"))
 		{
-			if (fireflies.empty())
-			{
-				// 沿视线方向摆，而不是"猜地面高度"：地形网格与体素世界是两套数据，
-				// 拿任一套定高都可能把灯埋进山里或浮到海面上。沿视线摆在画面中段，
-				// 屏幕上看得到、半径也够照到它后面的地面。
-				const glm::mat4 view = scene->getCamera().getView();
-				const glm::vec3 forward(view[0][2], view[1][2], view[2][2]);
-				const glm::vec3 probe = scene->getCameraTransform().getTranslation() + forward * 25.0f;
-
-				fireflies.configure(diagnosticsOptions.fireflies, probe,
-					diagnosticsOptions.firefliesRadius);
-			}
-
-			fireflyClock += dt;
-			fireflies.update(fireflyClock);
-
-			// 光照：萤火虫自己带半径与亮度，直接转成点光源。
-			std::vector<ParticleInstance> fireflyInstances;
-			fireflyInstances.reserve(fireflies.size());
-			for (const FireflySample& sample : fireflies.samples())
-			{
-				const glm::vec3 color(sample.color);
-				// 照亮用的是 sample.light（半径 6~9 米），不是发光点的直径（0.4~0.8 米）——
-				// 这两件事混用的话，灯只有几十厘米范围，地面上一点光斑都看不到。
-				lightSources.addPointLight(glm::vec3(sample.positionSize),
-					sample.light.x, color, sample.light.y);
-
-				ParticleInstance instance;
-				instance.positionSize = sample.positionSize;
-				// 粒子着色器会把颜色乘 1.4，所以这里先乘 0.62 保住色相：
-				// 直接给饱和色会被削顶成白点，冷暖两群就分不出来了。
-				const float alpha = std::min(1.0f, sample.color.w * 0.85f);
-				instance.color = glm::vec4(color * 0.62f, alpha);
-				fireflyInstances.push_back(instance);
-			}
-
-			particlePassPtr->setExtraInstances(std::move(fireflyInstances));
+			std::vector<gameplay::CombatLight> combatLights;
+			gameplayPtr->appendCombatLights(combatLights);
+			for (const gameplay::CombatLight& cl : combatLights)
+				lightSources.addPointLight(cl.position, cl.radius, cl.color, cl.intensity);
 		}
-		else if (particlePassPtr != nullptr)
-		{
-			particlePassPtr->setExtraInstances({});
-		}
+
+// 粒子附加实例：气候带萤火虫 / 诊断萤火虫 / 天气降水共用一次提交 ——
+// ParticlePass 每帧只接受一份 setExtraInstances，分开调会互相覆盖。
+std::vector<ParticleInstance> extraInstances;
+
+// 萤火虫：区域内 N 个有形状、有颜色的光源。形状走 ParticlePass 的 billboard，
+// 光照仍走 LightSources —— 两边用同一份采样，光点与它照亮的地面才对得上。
+// 来源二选一：局部气候带的区域萤火虫（决策 257）；没有时才走诊断开关
+// (--set r.diag.fireflies N)，沿视线摆在画面中段。
+static uint32_t fireflyConfigCount = 0;
+static float fireflyConfigRadius = 0.0f;
+static bool fireflyConfigDiagnostic = false;
+if (particlePassPtr != nullptr)
+{
+const bool useClimate = climateBlend.fireflyCount > 0;
+const bool useDiagnostic = !useClimate && diagnosticsOptions.fireflies > 0;
+if (useClimate || useDiagnostic || !fireflies.empty())
+{
+if (useClimate)
+{
+const uint32_t wantCount = static_cast<uint32_t>(climateBlend.fireflyCount);
+if (fireflyConfigDiagnostic || fireflyConfigCount != wantCount
+|| fireflyConfigRadius != climateBlend.fireflyRadius)
+{
+fireflies.configure(wantCount, climateBlend.fireflyCenter,
+climateBlend.fireflyRadius);
+fireflyConfigCount = wantCount;
+fireflyConfigRadius = climateBlend.fireflyRadius;
+fireflyConfigDiagnostic = false;
+}
+}
+else if (useDiagnostic)
+{
+const uint32_t wantCount = static_cast<uint32_t>(diagnosticsOptions.fireflies);
+if (!fireflyConfigDiagnostic || fireflyConfigCount != wantCount
+|| fireflyConfigRadius != diagnosticsOptions.firefliesRadius)
+{
+// 沿视线方向摆，而不是"猜地面高度"：地形网格与体素世界是两套数据，
+// 拿任一套定高都可能把灯埋进山里或浮到海面上。沿视线摆在画面中段，
+// 屏幕上看得到、半径也够照到它后面的地面。
+const glm::mat4 view = scene->getCamera().getView();
+const glm::vec3 forward(view[0][2], view[1][2], view[2][2]);
+const glm::vec3 probe = scene->getCameraTransform().getTranslation() + forward * 25.0f;
+
+fireflies.configure(wantCount, probe, diagnosticsOptions.firefliesRadius);
+fireflyConfigCount = wantCount;
+fireflyConfigRadius = diagnosticsOptions.firefliesRadius;
+fireflyConfigDiagnostic = true;
+}
+}
+
+fireflyClock += dt;
+fireflies.update(fireflyClock);
+
+// 光照：萤火虫自己带半径与亮度，直接转成点光源。
+extraInstances.reserve(fireflies.size());
+for (const FireflySample& sample : fireflies.samples())
+{
+const glm::vec3 color(sample.color);
+// 照亮用的是 sample.light（半径 6~9 米），不是发光点的直径（0.4~0.8 米）——
+// 这两件事混用的话，灯只有几十厘米范围，地面上一点光斑都看不到。
+lightSources.addPointLight(glm::vec3(sample.positionSize),
+sample.light.x, color, sample.light.y);
+
+ParticleInstance instance;
+instance.positionSize = sample.positionSize;
+// 粒子着色器会把颜色乘 1.4，所以这里先乘 0.62 保住色相：
+// 直接给饱和色会被削顶成白点，冷暖两群就分不出来了。
+const float alpha = std::min(1.0f, sample.color.w * 0.85f);
+instance.color = glm::vec4(color * 0.62f, alpha);
+extraInstances.push_back(instance);
+}
+}
+}
+
 // A20 天气：降水粒子 + 闪电脉冲。粒子不存状态 —— 位置由 (粒子序号, 累计时间)
 // 直接算出来，所以没有粒子池、没有生命周期，掉帧也不会穿帮。
 		// A20：天气值每帧从组件刷新一次。syncSceneSettings 只在「组件变化」时跑，
@@ -493,6 +559,11 @@ const glm::mat4 currentViewProjection = unjitteredProjection * scene->getCamera(
 			scene->getSettings().weatherEnabled = false;
 			scene->getSettings().weatherFlash = 0.0f;
 		}
+// 决策 257：气候带天气必须在组件重读之后覆盖（否则场景基线会把区域天气盖回去）。
+if (climateBlend.weatherWeight > 0.0f)
+{
+render::applyWeather(scene->getSettings(), climateBlend.weather, climateBlend.weatherWeight);
+}
 const bool weatherOn = tiny::cvar::Registry::instance().getFloat("r.weather.enabled") > 0.5f
 && scene->getSettings().weatherEnabled;
 
@@ -603,7 +674,7 @@ for (int index = 0; index < count; ++index)
         precip.push_back(instance);
     }
 }
-particlePassPtr->setExtraInstances(std::move(precip));
+extraInstances.insert(extraInstances.end(), precip.begin(), precip.end());
 
 if (tiny::cvar::Registry::instance().getFloat("r.weather.debug") > 0.5f)
 {
@@ -616,6 +687,47 @@ else
 {
 // 天气关掉时把脉冲清零，否则上一帧的闪电会一直亮着。
 scene->getSettings().weatherFlash = 0.0f;
+}
+
+// 生灵与玩法：环境时钟驱动鱼群/飞鸟/野兔/鹿；探索光点作为附加粒子一起提交。
+const tiny::cvar::Entry* gameplayToggle = tiny::cvar::Registry::instance().find("r.gameplay.enabled");
+const bool gameplayEnabled = gameplayToggle == nullptr || gameplayToggle->boolValue;
+if (gameplayPtr != nullptr)
+{
+    const glm::vec3 ambientPos = scene->getCameraTransform().getTranslation();
+    gameplayClock += dt;
+    gameplayPtr->updateAmbient(*scene, ambientPos, gameplayClock, scene->getSettings().weatherWindSpeed);
+    std::vector<gameplay::OrbInstance> orbs;
+    if (gameplayEnabled)
+        gameplayPtr->appendOrbInstances(orbs, gameplayClock);
+    extraInstances.reserve(extraInstances.size() + orbs.size());
+    for (const gameplay::OrbInstance& orb : orbs)
+    {
+        ParticleInstance instance;
+        instance.positionSize = orb.positionSize;
+        instance.color = orb.color;
+        extraInstances.push_back(instance);
+    }
+    // 决策 260：枪战粒子（枪口焰、曳光、火花、血雾、抛壳）与光点共用一次提交。
+    if (gameplayPtr->combat().active() &&
+        tiny::cvar::Registry::instance().getBool("r.combat.enabled"))
+    {
+        std::vector<gameplay::CombatParticle> combatParticles;
+        gameplayPtr->appendCombatParticles(combatParticles);
+        for (const gameplay::CombatParticle& cp : combatParticles)
+        {
+            ParticleInstance instance;
+            instance.positionSize = cp.positionSize;
+            instance.color = cp.color;
+            extraInstances.push_back(instance);
+        }
+    }
+}
+
+// 统一提交本帧的附加粒子（萤火虫 + 降水 + 光点 + 枪战效果）。
+if (particlePassPtr != nullptr)
+{
+particlePassPtr->setExtraInstances(std::move(extraInstances));
 }
 
 // A2：光照预设。启动按 CVar 应用一次；编辑器下拉框改 CVar 后下一帧自动重应用。
@@ -974,7 +1086,11 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 
 		// C1：开关在运行时变化时重新绑定 binding12。关闭平面反射后若还留着
 		// 反射纹理，该纹理本帧没有 Pass 写入/转换布局，验证层会报 40 条错误。
-		const bool reflectionWanted = settings.waterEnabled && settings.waterPlanarReflection &&
+		// 决策 254：池塘/小湖也借用平面反射通道（镜面水位跟着相机附近的池塘走），
+		// 所以只要海面或池塘任一需要平面反射，binding12 就要绑定。
+		const bool waterPlanarWanted = settings.waterEnabled && settings.waterPlanarReflection;
+		const bool pondPlanarWanted = settings.pondsEnabled && pondPlanarReflectionEnabled();
+		const bool reflectionWanted = (waterPlanarWanted || pondPlanarWanted) &&
 			(scene->getRegistry().view<TerrainComponent>().size() > 0 ||
 			 scene->getRegistry().view<VoxelChunkComponent>().size() > 0);
 		// F6-01：SSR 同理 —— 关闭后若还绑着上一帧的 SSR 纹理，那张图本帧没有
@@ -988,9 +1104,13 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 
 		// C1：反射相机由未抖动的投影 + 镜像 view 推导，避免 TAA 抖动被放大成
 		// 反射里的位移；主 UBO 的副本在反射 pass 里再改 projectionView/cameraPos。
+		// 决策 254：平面反射的镜面水位跟随相机附近的池塘（周围没有池塘时留在海平面）。
+		float mirrorLevel = settings.waterLevel;
+		if (pondPassPtr != nullptr && settings.pondsEnabled && pondPlanarReflectionEnabled())
+			mirrorLevel = pondPassPtr->selectMirrorLevel(glm::vec3(ubo.cameraPos), settings.waterLevel);
 		if (reflectionPassPtr != nullptr)
 			reflectionPassPtr->prepareFrame(ubo, scene->getCamera().getView(),
-				unjitteredProjection, settings.waterLevel);
+				unjitteredProjection, mirrorLevel);
 
 		// B18 阶段 2：场景里第一个反射探头就是捕获源。捕获分 6 帧完成，
 		// 期间平面反射让路（见 ReflectionPass::addToGraph 的早退分支）。
@@ -1026,6 +1146,10 @@ ubo.debugFlags = glm::vec4(tiny::cvar::Registry::instance().getBool("r.render.un
 			&scene->getCameraController()
 		};
 		frameInfo.cameraFarPlane = scene->getCameraFarPlane();
+		// 决策 254：本帧平面反射的镜面水位与是否生效（WaterPass / PondPass 据此判断能否采反射图）。
+		frameInfo.planarReflectionLevel = reflectionPassPtr != nullptr
+			? reflectionPassPtr->getMirrorLevel() : settings.waterLevel;
+		frameInfo.planarReflectionActive = reflectionPassPtr != nullptr && reflectionPassPtr->isActive();
 
 		// A4（决策 185）：后处理体积 —— 相机在盒内的软边权重把 bloom / 曝光 / 雾乘到本帧设置上。
 		// 求值放 CPU（每帧一次）：这三项本来就是每帧一个标量，GPU 化只会多一次 UBO 与三个分支。
@@ -1311,6 +1435,11 @@ if (editorState.gizmo.isDragging())
 allowCameraInput = false;
 // B-07: Play 模式下键盘归角色控制器，编辑器相机保持不动。
 if (editorState.playState != editor::PlayState::Editing)
+allowCameraInput = false;
+// 决策 260（修正三）：运行模式（F8）下相机归运行时 / 枪战接管，编辑器相机控制器完全停用。
+// 否则玩家按住右键瞄准会被它当成"环视拖动"并捕获光标，松开右键时又把光标模式改回
+// GLFW_CURSOR_NORMAL —— 这就是"按 F8 没有隐藏鼠标"的根因。
+if (editorState.isRuntime())
 allowCameraInput = false;
 }
 

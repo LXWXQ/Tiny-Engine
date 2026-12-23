@@ -5,7 +5,7 @@ type: meta
 scope: docs/
 read-when: 第一次接触本项目、或要新增/移动/删除文档
 size: ~284 行
-updated: 2026-12-18
+updated: 2026-12-22
 ---
 # 文档系统总纲
 
@@ -14,8 +14,8 @@ updated: 2026-12-18
 
 ## 0. 为什么要有这一层
 
-本项目由 LLM 驱动开发：每次新对话的上下文是**有限预算**，而代码规模（410 个源文件、约 12.0 万行、
-1917 行的 `RenderGraph.cpp`、67 个 shader）远超一次能全读的量。
+本项目由 LLM 驱动开发：每次新对话的上下文是**有限预算**，而代码规模（437 个源文件、约 13.02 万行、
+1917 行的 `RenderGraph.cpp`、74 个 shader）远超一次能全读的量。
 
 所以文档系统的首要目标不是"写得多"，而是：
 
@@ -74,7 +74,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── descriptors.md             Set0 全局 + Set1 bindless
     │   ├── gpu-driven-submission.md   实例缓冲 / compute 剔除 / 间接绘制
     │   ├── world-origin.md            浮动原点 / 大世界坐标 / 地形噪声锚点
-    │   ├── decisions.md               100 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
+    │   ├── decisions.md               111 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
     │   └── weak-points.md             架构薄弱点（按影响排序）
     ├── 20-pipeline/
     │   ├── README.md
@@ -83,7 +83,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── intermediate.md            中间目标 / Bloom 金字塔 / TAA 历史 / HDR
     │   ├── ibl.md                     split-sum 烘焙三步
     │   ├── shadow.md                  级联阴影（F6-a）
-    │   └── shaders.md                 67 个 shader 清单与编译管线
+    │   └── shaders.md                 74 个 shader 清单与编译管线
     ├── 30-systems/
     │   ├── README.md
     │   ├── scene-ecs.md               EnTT / Transform 层级 / 空间索引
@@ -103,7 +103,8 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── vegetation.md              地形植被：草/树网格 + CC0 贴图 / 放置规则 / 实例化
     │   ├── voxel.md                   方块体素：chunk / 贪心网格 / 挖放 / 玻璃
     │   ├── fog-volume.md              局部体积雾：雾盒摆放 / raymarch / 噪声 / 调参
-    │   └── water.md                   水面：径向网格 / footprint 波浪过滤 / 反射 / 泡沫 / 距离雾
+    │   ├── water.md                   水面：径向网格 / footprint 波浪过滤 / 反射 / 泡沫 / 距离雾
+    │   └── combat.md                  枪战模组：6 把枪参数 / 握持锚点 / 敌兵波次 / HUD
     ├── 40-build/
     │   ├── README.md
     │   ├── dependencies.md            9 个固定版本第三方依赖 / 目录布局 / setup 脚本
@@ -261,6 +262,7 @@ updated: 2026-11-30
 | systems | [voxel](30-systems/voxel.md) | 改体素网格、挖放、玻璃透明 |
 | systems | [fog-volume](30-systems/fog-volume.md) | 摆放局部雾、调浓度/高度/噪声/风 |
 | systems | [water](30-systems/water.md) | 改水面外观 / 波浪过滤 / 反射 / 距离雾 |
+| systems | [combat](30-systems/combat.md) | 改枪战：枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD / 出生点 |
 | build | [dependencies](40-build/dependencies.md) | 换机器 / 加依赖 |
 | build | [build](40-build/build.md) | 每次构建 |
 | build | [compile-speed](40-build/compile-speed.md) | 觉得编译慢 / 改 pch.h |

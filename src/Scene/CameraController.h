@@ -46,6 +46,11 @@ float panPixelsPerFrameValue() const { return panPixelsPerFrame; }
 // 输入框里打字（比如资产过滤框里敲 "wasd"）相机会跟着跑。
 bool inputEnabled = true;
 
+// 决策 260（修正三）：外部（运行模式 / 枪战）自己管理鼠标捕获（GLFW_CURSOR_DISABLED）。
+// 为 true 时本控制器只复位自己的拖动状态，绝不调用 glfwSetInputMode 改光标模式 ——
+// 否则玩家按住右键瞄准时它会把右键当成"环视拖动"，松开右键又把光标改回 NORMAL，鼠标就冒出来了。
+bool externalCursorControl = false;
+
 float moveSpeed = 5.0f;
 float sprintMultiplier = 3.0f;
 float lookSensitivity = 0.01f;

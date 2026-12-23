@@ -361,6 +361,9 @@ void registerSceneComponents(ComponentRegistry& registry)
             floatProperty<SceneVegetationComponent>("grassDistance", "草距离", &SceneVegetationComponent::grassDistance,
                                                     10.0f, 80.0f, 1.0f,
                                                     "草围绕相机的生成半径（米）。越小越省，但远处会露出裸地"),
+            floatProperty<SceneVegetationComponent>("grassMaxDistance", "草最大绘制距离", &SceneVegetationComponent::grassMaxDistance,
+                                                    0.0f, 120.0f, 1.0f,
+                                                    "草实际渲染的最大半径（米）：超出不绘制，外缘抖动淡出。0 = 跟随草距离"),
             floatProperty<SceneVegetationComponent>("grassHeight", "草高度", &SceneVegetationComponent::grassHeight,
                                                     0.05f, 2.0f, 0.01f,
                                                     "草簇的世界高度（米）"),
@@ -370,6 +373,9 @@ void registerSceneComponents(ComponentRegistry& registry)
             floatProperty<SceneVegetationComponent>("treeDistance", "树距离", &SceneVegetationComponent::treeDistance,
                                                     20.0f, 200.0f, 5.0f,
                                                     "树围绕相机的生成半径（米）。远处的树会逐渐稀疏"),
+            floatProperty<SceneVegetationComponent>("treeBillboardDistance", "3D 树半径（广告牌距离）", &SceneVegetationComponent::treeBillboardDistance,
+                                                    0.0f, 200.0f, 5.0f,
+                                                    "该半径内用 3D 树网格（含阴影）；更远的树改用朝向相机的广告牌 impostor。0 = 跟随树距离"),
             floatProperty<SceneVegetationComponent>("treeHeight", "树高度", &SceneVegetationComponent::treeHeight,
                                                     1.0f, 20.0f, 0.1f,
                                                     "树的世界高度（米）"),
@@ -385,6 +391,50 @@ void registerSceneComponents(ComponentRegistry& registry)
                                                     "树冠的基色；树冠内部会根据法线产生明暗"),
             colorProperty<SceneVegetationComponent>("trunkColor", "树干颜色", &SceneVegetationComponent::trunkColor,
                                                     "树干与枝条的基色"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<SceneRocksComponent>(
+        "scene.rocks", "散布岩石", "地形",
+        {
+            boolProperty<SceneRocksComponent>("enabled", "启用", &SceneRocksComponent::enabled,
+                                              "在地形上确定性散布岩石并写入 G-Buffer（贴图 ambientCG CC0）"),
+            floatProperty<SceneRocksComponent>("density", "密度", &SceneRocksComponent::density,
+                                               0.0f, 8.0f, 0.05f,
+                                               "每 1000 平方米岩石数；1.0 约等于每 31m 一块"),
+            floatProperty<SceneRocksComponent>("drawDistance", "可见距离", &SceneRocksComponent::drawDistance,
+                                               40.0f, 900.0f, 5.0f,
+                                               "岩石围绕相机的绘制半径（米）"),
+            floatProperty<SceneRocksComponent>("minScale", "最小半径", &SceneRocksComponent::minScale,
+                                               0.1f, 4.0f, 0.01f, "小石头半径（米）"),
+            floatProperty<SceneRocksComponent>("maxScale", "最大半径", &SceneRocksComponent::maxScale,
+                                               0.2f, 8.0f, 0.02f, "大巨石半径（米）"),
+            intProperty<SceneRocksComponent>("seed", "随机种子", &SceneRocksComponent::seed,
+                                             0, 999999, "改变岩石的位置、大小与朝向"),
+        },
+        sceneOptions));
+
+    registry.add(makeComponentDescriptor<ScenePondsComponent>(
+        "scene.ponds", "池塘与湖泊", "水体",
+        {
+            boolProperty<ScenePondsComponent>("enabled", "启用", &ScenePondsComponent::enabled,
+                                              "在地形自然闭合洼地里注入水体，颜色与海面分开配置"),
+            intProperty<ScenePondsComponent>("count", "数量", &ScenePondsComponent::count,
+                                             0, 192, "最多生成的池塘/小湖数量；实际数量受地形洼地限制"),
+            floatProperty<ScenePondsComponent>("minRadius", "最小半径", &ScenePondsComponent::minRadius,
+                                               4.0f, 80.0f, 0.5f, "小池塘的水面半径（米）"),
+            floatProperty<ScenePondsComponent>("maxRadius", "最大半径", &ScenePondsComponent::maxRadius,
+                                               8.0f, 200.0f, 1.0f, "小湖的水面半径（米）"),
+            floatProperty<ScenePondsComponent>("maxDepth", "最大水深", &ScenePondsComponent::maxDepth,
+                                               0.5f, 30.0f, 0.1f, "注水上限（相对洼地底部的最大水深，米）"),
+            floatProperty<ScenePondsComponent>("rippleStrength", "波纹强度", &ScenePondsComponent::rippleStrength,
+                                               0.0f, 3.0f, 0.01f, "水面微扰强度；0 = 镜面静水"),
+            intProperty<ScenePondsComponent>("seed", "随机种子", &ScenePondsComponent::seed,
+                                             0, 999999, "改变池塘的挑选顺序与目标半径"),
+            colorProperty<ScenePondsComponent>("shallowColor", "浅水色", &ScenePondsComponent::shallowColor,
+                                               "浅水区（<1m）透出底床的颜色"),
+            colorProperty<ScenePondsComponent>("deepColor", "深水色", &ScenePondsComponent::deepColor,
+                                               "深水区吸收后的水体颜色"),
         },
         sceneOptions));
 
@@ -592,6 +642,8 @@ void clearSceneComponents(entt::registry& registry, entt::entity settingsEntity)
     registry.remove<SceneCloudsComponent>(settingsEntity);
     registry.remove<SceneSunComponent>(settingsEntity);
     registry.remove<SceneVegetationComponent>(settingsEntity);
+    registry.remove<SceneRocksComponent>(settingsEntity);
+    registry.remove<ScenePondsComponent>(settingsEntity);
     registry.remove<SceneWeatherComponent>(settingsEntity);
     registry.remove<SceneGodRaysComponent>(settingsEntity);
     registry.remove<SceneSsgiComponent>(settingsEntity);
@@ -706,9 +758,11 @@ void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity set
     vegetation.enabled = settings.vegetationEnabled;
     vegetation.grassDensity = settings.vegetationGrassDensity;
     vegetation.grassDistance = settings.vegetationGrassDistance;
+    vegetation.grassMaxDistance = settings.vegetationGrassMaxDistance;
     vegetation.grassHeight = settings.vegetationGrassHeight;
     vegetation.treeDensity = settings.vegetationTreeDensity;
     vegetation.treeDistance = settings.vegetationTreeDistance;
+    vegetation.treeBillboardDistance = settings.vegetationTreeBillboardDistance;
     vegetation.treeHeight = settings.vegetationTreeHeight;
     vegetation.windStrength = settings.vegetationWindStrength;
     vegetation.seed = settings.vegetationSeed;
@@ -716,6 +770,26 @@ void resetSceneComponentsFromSettings(entt::registry& registry, entt::entity set
     vegetation.treeColor = settings.vegetationTreeColor;
     vegetation.trunkColor = settings.vegetationTrunkColor;
     registry.emplace<SceneVegetationComponent>(settingsEntity, vegetation);
+    SceneRocksComponent rocks;
+    rocks.enabled = settings.rocksEnabled;
+    rocks.density = settings.rocksDensity;
+    rocks.drawDistance = settings.rocksDrawDistance;
+    rocks.minScale = settings.rocksMinScale;
+    rocks.maxScale = settings.rocksMaxScale;
+    rocks.seed = settings.rocksSeed;
+    registry.emplace<SceneRocksComponent>(settingsEntity, rocks);
+
+    ScenePondsComponent ponds;
+    ponds.enabled = settings.pondsEnabled;
+    ponds.count = settings.pondsCount;
+    ponds.minRadius = settings.pondsMinRadius;
+    ponds.maxRadius = settings.pondsMaxRadius;
+    ponds.maxDepth = settings.pondsMaxDepth;
+    ponds.rippleStrength = settings.pondsRippleStrength;
+    ponds.seed = settings.pondsSeed;
+    ponds.shallowColor = settings.pondsShallowColor;
+    ponds.deepColor = settings.pondsDeepColor;
+    registry.emplace<ScenePondsComponent>(settingsEntity, ponds);
     SceneWeatherComponent weather;
     weather.enabled = settings.weatherEnabled;
     weather.type = settings.weatherType;
@@ -831,6 +905,7 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
     // 先把本函数拥有的字段全部恢复默认，再让“存在的组件”覆盖。
     // 这样移除组件不是留下脏值，而是确定性地关闭对应功能。
     settings.exposure = defaults.exposure;
+    settings.ambientScale = defaults.ambientScale;
     settings.renderScale = defaults.renderScale;
     settings.directionalLightDir = defaults.directionalLightDir;
     settings.directionalLightColor = defaults.directionalLightColor;
@@ -969,15 +1044,32 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
     settings.vegetationEnabled = defaults.vegetationEnabled;
     settings.vegetationGrassDensity = defaults.vegetationGrassDensity;
     settings.vegetationGrassDistance = defaults.vegetationGrassDistance;
+    settings.vegetationGrassMaxDistance = defaults.vegetationGrassMaxDistance;
     settings.vegetationGrassHeight = defaults.vegetationGrassHeight;
     settings.vegetationTreeDensity = defaults.vegetationTreeDensity;
     settings.vegetationTreeDistance = defaults.vegetationTreeDistance;
+    settings.vegetationTreeBillboardDistance = defaults.vegetationTreeBillboardDistance;
     settings.vegetationTreeHeight = defaults.vegetationTreeHeight;
     settings.vegetationWindStrength = defaults.vegetationWindStrength;
     settings.vegetationSeed = defaults.vegetationSeed;
     settings.vegetationGrassColor = defaults.vegetationGrassColor;
     settings.vegetationTreeColor = defaults.vegetationTreeColor;
     settings.vegetationTrunkColor = defaults.vegetationTrunkColor;
+    settings.rocksEnabled = defaults.rocksEnabled;
+    settings.rocksDensity = defaults.rocksDensity;
+    settings.rocksDrawDistance = defaults.rocksDrawDistance;
+    settings.rocksMinScale = defaults.rocksMinScale;
+    settings.rocksMaxScale = defaults.rocksMaxScale;
+    settings.rocksSeed = defaults.rocksSeed;
+    settings.pondsEnabled = defaults.pondsEnabled;
+    settings.pondsCount = defaults.pondsCount;
+    settings.pondsMinRadius = defaults.pondsMinRadius;
+    settings.pondsMaxRadius = defaults.pondsMaxRadius;
+    settings.pondsMaxDepth = defaults.pondsMaxDepth;
+    settings.pondsRippleStrength = defaults.pondsRippleStrength;
+    settings.pondsSeed = defaults.pondsSeed;
+    settings.pondsShallowColor = defaults.pondsShallowColor;
+    settings.pondsDeepColor = defaults.pondsDeepColor;
     settings.weatherEnabled = defaults.weatherEnabled;
     settings.weatherType = defaults.weatherType;
     settings.weatherIntensity = defaults.weatherIntensity;
@@ -1113,15 +1205,40 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.vegetationEnabled = true;
         settings.vegetationGrassDensity = vegetation->grassDensity;
         settings.vegetationGrassDistance = vegetation->grassDistance;
+        settings.vegetationGrassMaxDistance = vegetation->grassMaxDistance;
         settings.vegetationGrassHeight = vegetation->grassHeight;
         settings.vegetationTreeDensity = vegetation->treeDensity;
         settings.vegetationTreeDistance = vegetation->treeDistance;
+        settings.vegetationTreeBillboardDistance = vegetation->treeBillboardDistance;
         settings.vegetationTreeHeight = vegetation->treeHeight;
         settings.vegetationWindStrength = vegetation->windStrength;
         settings.vegetationSeed = vegetation->seed;
         settings.vegetationGrassColor = vegetation->grassColor;
         settings.vegetationTreeColor = vegetation->treeColor;
         settings.vegetationTrunkColor = vegetation->trunkColor;
+    }
+    if (const auto* rocks = registry.try_get<SceneRocksComponent>(settingsEntity);
+        rocks != nullptr && rocks->enabled)
+    {
+        settings.rocksEnabled = true;
+        settings.rocksDensity = rocks->density;
+        settings.rocksDrawDistance = rocks->drawDistance;
+        settings.rocksMinScale = rocks->minScale;
+        settings.rocksMaxScale = rocks->maxScale;
+        settings.rocksSeed = rocks->seed;
+    }
+    if (const auto* ponds = registry.try_get<ScenePondsComponent>(settingsEntity);
+        ponds != nullptr && ponds->enabled)
+    {
+        settings.pondsEnabled = true;
+        settings.pondsCount = ponds->count;
+        settings.pondsMinRadius = ponds->minRadius;
+        settings.pondsMaxRadius = ponds->maxRadius;
+        settings.pondsMaxDepth = ponds->maxDepth;
+        settings.pondsRippleStrength = ponds->rippleStrength;
+        settings.pondsSeed = ponds->seed;
+        settings.pondsShallowColor = ponds->shallowColor;
+        settings.pondsDeepColor = ponds->deepColor;
     }
 
     if (const auto* weather = registry.try_get<SceneWeatherComponent>(settingsEntity);
@@ -1264,6 +1381,10 @@ void syncSceneSettings(entt::registry& registry, entt::entity settingsEntity,
         settings.sunEnabled = false;
     if (const auto* vegetation = registry.try_get<SceneVegetationComponent>(settingsEntity); vegetation != nullptr && !vegetation->enabled)
         settings.vegetationEnabled = false;
+    if (const auto* rocks = registry.try_get<SceneRocksComponent>(settingsEntity); rocks != nullptr && !rocks->enabled)
+        settings.rocksEnabled = false;
+    if (const auto* ponds = registry.try_get<ScenePondsComponent>(settingsEntity); ponds != nullptr && !ponds->enabled)
+        settings.pondsEnabled = false;
     if (const auto* godRays = registry.try_get<SceneGodRaysComponent>(settingsEntity); godRays != nullptr && !godRays->enabled)
         settings.godRaysEnabled = false;
     if (const auto* ssgi = registry.try_get<SceneSsgiComponent>(settingsEntity); ssgi != nullptr && !ssgi->enabled)

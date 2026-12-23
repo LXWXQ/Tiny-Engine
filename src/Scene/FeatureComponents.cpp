@@ -831,6 +831,20 @@ glm::mat4 PostProcessVolumeComponent::localMatrix() const
     return placementMatrix() * glm::scale(glm::mat4(1.0f), glm::max(size, glm::vec3(1e-3f)));
 }
 
+glm::mat4 ClimateZoneComponent::placementMatrix() const
+{
+    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), center);
+    matrix = glm::rotate(matrix, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+    matrix = glm::rotate(matrix, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+    return matrix;
+}
+
+glm::mat4 ClimateZoneComponent::localMatrix() const
+{
+    return placementMatrix() * glm::scale(glm::mat4(1.0f), glm::max(size, glm::vec3(1e-3f)));
+}
+
 glm::mat4 DecalComponent::localMatrix() const
 {
     glm::mat4 matrix = glm::translate(glm::mat4(1.0f), center);
@@ -1098,6 +1112,64 @@ void registerFeatureComponents(ComponentRegistry& registry)
     fogOptions.description =
         "可放置的局部体积雾盒：在 Inspector 里调中心、尺寸与旋转；"
         "实体 Transform 可整体移动/旋转雾盒。最多同时渲染 8 个。";
+    // 局部气候带（决策 257）：雨夜暴风雨 / 冬日雪湖 / 夏夜萤火虫。
+    scene::ComponentOptions climateOptions;
+    climateOptions.requiresTransform = true;
+    climateOptions.description =
+        "地图局部气候带：进入体积后切换为预设的天气/天空/光照/氛围（1 雨夜暴风雨、"
+        "2 冬日雪湖、3 夏夜萤火虫），离开按 soft edge 平滑淡回场景基线。最多同时 8 个。";
+    registry.add(makeComponentDescriptor<ClimateZoneComponent>(
+        "effects.climateZone", "气候带 (Climate Zone)", "效果",
+        { withEnumOptions(makeIntProperty<ClimateZoneComponent>(
+                              "preset", "Preset", &ClimateZoneComponent::preset, 1, 3,
+                              "1 = 雨夜暴风雨，2 = 冬日雪湖，3 = 夏夜萤火虫"),
+                          { "雨夜暴风雨", "冬日雪湖", "夏夜萤火虫" }),
+          makeVec3Property<ClimateZoneComponent>(
+              "center", "Center (local)", &ClimateZoneComponent::center, 0.05f,
+              "盒心相对实体原点的局部偏移（米）"),
+          withRange(makeVec3Property<ClimateZoneComponent>(
+                        "size", "Size (m)", &ClimateZoneComponent::size, 0.1f,
+                        "区域全尺寸（米）；XYZ 可分别调整"),
+                    0.05f, 4000.0f, 0.1f),
+          withRange(makeVec3Property<ClimateZoneComponent>(
+                        "rotation", "Rotation (deg)", &ClimateZoneComponent::rotation, 0.5f,
+                        "局部欧拉角（度）"),
+                    -360.0f, 360.0f, 0.5f),
+          withRange(makeFloatProperty<ClimateZoneComponent>(
+                        "blendRadius", "Blend Radius (m)", &ClimateZoneComponent::blendRadius,
+                        0.01f, 200.0f, "软边宽度（米）：进入后效果在此距离内从 0 过渡到全量", 0.1f),
+                    0.01f, 400.0f),
+          withRange(makeFloatProperty<ClimateZoneComponent>(
+                        "weight", "Weight", &ClimateZoneComponent::weight, 0.0f, 1.0f,
+                        "本区域气候的总权重（1 = 完全使用区域气候）"),
+                    0.0f, 1.0f, 0.01f),
+          makeBoolProperty<ClimateZoneComponent>(
+              "enabled", "Enabled", &ClimateZoneComponent::enabled,
+              "关闭后本区域不参与混合"),
+          withRange(makeIntProperty<ClimateZoneComponent>(
+                        "weatherType", "Weather Type Override", &ClimateZoneComponent::weatherType,
+                        -1, 1, "-1 = 沿用预设；0 = 雨，1 = 雪"),
+                    -1.0f, 1.0f),
+          withRange(makeFloatProperty<ClimateZoneComponent>(
+                        "weatherIntensity", "Weather Intensity Override",
+                        &ClimateZoneComponent::weatherIntensity, -1.0f, 4.0f,
+                        "-1 = 沿用预设；降水强度倍率"),
+                    -1.0f, 4.0f, 0.01f),
+          withRange(makeIntProperty<ClimateZoneComponent>(
+                        "fireflyCount", "Firefly Count Override", &ClimateZoneComponent::fireflyCount,
+                        -1, 600, "-1 = 沿用预设；0 = 关闭萤火虫"),
+                    -1.0f, 600.0f),
+          withRange(makeFloatProperty<ClimateZoneComponent>(
+                        "fireflyRadius", "Firefly Radius Override",
+                        &ClimateZoneComponent::fireflyRadius, -1.0f, 120.0f,
+                        "-1 = 沿用预设；萤火虫分布圆盘半径（米）"),
+                    -1.0f, 120.0f, 0.1f),
+          makeVec3Property<ClimateZoneComponent>(
+              "fireflyOffset", "Firefly Offset", &ClimateZoneComponent::fireflyOffset, 0.05f,
+              "萤火虫中心相对区域盒心的偏移（米）") }));
+    // 面板绘制由气候带专用面板接管（与其它效果组件一致）。
+    climateOptions.drawProperties = true;
+
     registry.add(makeComponentDescriptor<PostProcessVolumeComponent>(
         "effects.fxVolume", "后处理体积 (Post FX Volume)", "效果",
         { makeVec3Property<PostProcessVolumeComponent>(

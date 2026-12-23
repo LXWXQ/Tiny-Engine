@@ -267,10 +267,13 @@ void WaterPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
         indexBuffer == VK_NULL_HANDLE || waterPipeline == nullptr)
         return;
 
+    // 决策 254：镜面水位可能被池塘占用（相机贴近池塘时 ReflectionPass 的镜面在池塘水位），
+    // 此时反射图里是另一个平面的镜像，海面不能采它，只能退回 IBL + SSR。
     const bool planarReflection =
         frameInfo.settings.waterPlanarReflection && reflectionPass != nullptr &&
         reflectionPass->isActive() &&
-        reflectionPass->getColorHandle(frame).valid();
+        reflectionPass->getColorHandle(frame).valid() &&
+        std::fabs(reflectionPass->getMirrorLevel() - frameInfo.settings.waterLevel) < 0.08f;
 
     // F6-01：SSR 只覆盖平面反射看不到的近场。关闭开关/没有 SSR 输出时，
     // 水面行为和之前完全一致（IBL + 可选平面反射），不会多读一张图。

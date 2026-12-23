@@ -313,6 +313,15 @@ CubeFieldTemplate loadCubeFieldTemplate();
     // B-07: lightweight kinematic character. The transform is the feet position.
     entt::entity createCharacterEntity(const std::string& name,
                                        const glm::vec3& spawnPosition);
+    // 决策 260（枪战模组）：加载一个 GLB 资源为 Model（不建实体），失败返回 nullptr。
+    std::shared_ptr<Model> loadModelAsset(const std::string& glbPath);
+    // 决策 260：把已加载的 Model 挂成一个可渲染实体（枪械 / 敌兵 / 尸体）。
+    entt::entity createModelEntity(const std::string& name,
+                                   const std::shared_ptr<Model>& model,
+                                   const glm::vec3& position,
+                                   const glm::quat& rotation,
+                                   const glm::vec3& scale,
+                                   bool withAnimationComponent = false);
     bool updateCharacterController(entt::entity entity,
                                    const glm::vec3& worldMoveDirection,
                                    bool jump,

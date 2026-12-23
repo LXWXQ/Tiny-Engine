@@ -10,6 +10,8 @@
 #include <array>
 #include "Core/FrameInFlight.h"
 
+class TerrainTileSystem;
+
 // 几何通道：把场景写进 G-Buffer。
 // D-1(b) 起不再持有 VkRenderPass / VkFramebuffer，改为把工作声明进渲染图。
 class GeometryPass : public IRenderPass
@@ -31,6 +33,14 @@ public:
     // C1：平面反射复用同一套几何提交路径。
     GeometrySystem* getGeometrySystem() const { return geometrySystem.get(); }
 
+    // A5：地形瓦片系统（Application 创建并登记；本类只借用）。
+    void setTerrainTiles(TerrainTileSystem* tiles)
+    {
+        terrainTiles = tiles;
+        if (geometrySystem != nullptr)
+            geometrySystem->setTerrainTiles(tiles);
+    }
+
     // T-04 / P2 的读数入口：剔除统计在 SceneGpuBatch 里，退出摘要需要它。
     SceneGpuBatch* getSceneGpuBatch() const { return sceneGpuBatch.get(); }
 
@@ -51,5 +61,6 @@ private:
     // F2-f：地形几何的 arena 由 Scene 持有，这里只借用。
     TerrainMeshArena* terrainMeshArena = nullptr;
 
+    TerrainTileSystem* terrainTiles = nullptr;
     std::unique_ptr<GeometrySystem> geometrySystem;
 };

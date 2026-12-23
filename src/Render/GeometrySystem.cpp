@@ -9,6 +9,7 @@
 #include "AssetPaths.h"
 #include "Render/SubMeshCulling.h"
 #include "Render/SceneGpuBatch.h"
+#include "Render/TerrainTileSystem.h"
 #include "Render/MeshletAsset.h"
 #include "Render/MeshletRenderPath.h"
 #include "Core/CVar.h"
@@ -85,6 +86,8 @@ static_assert(offsetof(GlobalUbo, previousProjectionView) == geometryVertReflect
               "GlobalUbo.previousProjectionView 偏移漂移（mrt.vert 视角）");
 #include "Scene/RenderInterpolation.h"
 #include "Scene/SkyCamera.h"
+#include <cstdlib>
+#include <cstdio>
 #include <iostream>
 #include <algorithm>
 #include <array>
@@ -1386,6 +1389,11 @@ void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
                             const GeometryViewOverride* viewOverride)
 {
     DescriptorManager& descMgr = *frameInfo.descriptorManager;
+    // A5：瓦片系统每帧只准备一次（幂等）；就绪后地形改走瓦片绘制。
+    if (terrainTiles != nullptr)
+        terrainTiles->prepare(frameInfo);
+    const bool terrainTilesActive = terrainTiles != nullptr && terrainTiles->isReady() &&
+        !frameInfo.settings.terrainGpuSelectionSelfTest;
     const bool reflection = viewOverride != nullptr && viewOverride->reflection;
     // A2：视图槽位 —— 主视图 0，平面反射 1。两套命令/统计/remap 互不干扰。
     const uint32_t viewIndex = reflection ? 1u : 0u;
@@ -1665,6 +1673,9 @@ void GeometrySystem::render(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
         // commands for a terrain entity that could not get a slot: both paths
         // would write the same indirect buffer. Skipping the overflow entity is
         // safer and explicit (capacity is 64 entities / 1024 chunk records).
+        // A5：瓦片接管后，地形实体不再走旧的分块 / 单 chunk / GPU 选择绘制路径。
+        if (isTerrain && terrainTilesActive)
+            continue;
         if (isTerrain && gpuRun.enabled && !terrainGpuEntity)
             continue;
 
@@ -2176,7 +2187,11 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         }
     }
 
-    if (gpuRun.batchActive && terrainMeshArena && terrainChunkInstancesReady)
+    if (terrainTilesActive)
+    {
+        drawTerrainTiles(commandBuffer, frameInfo, viewProjection, viewOverride, fallbackMatId);
+    }
+    else if (gpuRun.batchActive && terrainMeshArena && terrainChunkInstancesReady)
     {
         SimplePushConstantData batchTerrainPush{};
         batchTerrainPush.modelMatrix = glm::mat4(1.0f);
@@ -2436,4 +2451,83 @@ const uint64_t renderTick = interpolation != nullptr ? interpolation->tick : 0;
         }
     }
 
+}
+
+// A5：地形瓦片绘制。顶点是地形局部坐标，模型矩阵取地形实体的世界矩阵
+// （TerrainTileSystem::getTerrainWorldMatrix），每个可见瓦片一条普通
+// vkCmdDrawIndexed。主视图 / 平面反射 / 反射探针共用。
+void GeometrySystem::drawTerrainTiles(VkCommandBuffer commandBuffer, FrameInfo& frameInfo,
+                                      const glm::mat4& viewProjection,
+                                      const GeometryViewOverride* viewOverride,
+                                      uint32_t fallbackMatId)
+{
+    if (terrainTiles == nullptr || !terrainTiles->isReady())
+        return;
+    const TerrainTileSystem::Shading& shading = terrainTiles->getShading();
+    if (!shading.valid)
+        return;
+    const glm::mat4& terrainWorld = terrainTiles->getTerrainWorldMatrix();
+    terrainTiles->gatherVisible(viewProjection * terrainWorld, terrainTileVisible);
+    if (terrainTileVisible.empty())
+        return;
+
+    DescriptorManager& descMgr = *frameInfo.descriptorManager;
+    const uint32_t materialSetIndex = shading.materialSetIndex < DescriptorManager::kTerrainSetCount
+        ? shading.materialSetIndex : (DescriptorManager::kTerrainSetCount - 1u);
+    VkDescriptorSet terrainSet = descMgr.getTerrainSet(materialSetIndex);
+    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                            2, 1, &terrainSet, 0, nullptr);
+    frameInfo.telemetry.descriptorBinds += 1u;
+
+    geometryPipeline->bind(commandBuffer);
+    tiny::statecache::bindVertexBuffer(commandBuffer, terrainTiles->getVertexBuffer(), 0);
+    tiny::statecache::bindIndexBuffer(commandBuffer, terrainTiles->getIndexBuffer(), 0,
+                                      VK_INDEX_TYPE_UINT32);
+
+    SimplePushConstantData push{};
+    push.modelMatrix = terrainWorld;
+    push.normalMatrix = glm::mat4(glm::transpose(glm::inverse(glm::mat3(terrainWorld))));
+    push.terrainMode = 1u;
+    push.terrainBatched = 0u;
+    push.gpuScene = 0u;
+    push.terrainLodBlend = 1.0f;
+    push.terrainLodBlendMode = 0u;
+    push.materialValid = 0u;
+    push.materialId = fallbackMatId;
+    push.albedoFallback = 0u;
+    push.alphaMasked = 0u;
+    push.terrainMinY = shading.minY;
+    push.terrainHeightRange = shading.heightRange;
+    push.terrainDetailStrength = shading.detailStrength;
+    push.terrainUvTiling = shading.uvTiling;
+    push.terrainMaterialStyle = shading.materialStyle;
+    push.clipY = viewOverride != nullptr ? viewOverride->clipY : 0.0f;
+    push.clipMode = viewOverride != nullptr ? viewOverride->clipMode : 0u;
+    vkCmdPushConstants(commandBuffer, pipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       geometryVertReflect::kPushBlockSize, &push);
+
+    const std::vector<TerrainTileSystem::TileInfo>& tiles = terrainTiles->getTiles();
+    uint32_t lodCounts[3] = { 0u, 0u, 0u };
+    uint32_t drawCalls = 0u;
+    uint64_t triangles = 0u;
+    for (uint32_t index : terrainTileVisible)
+    {
+        const TerrainTileSystem::TileInfo& tile = tiles[index];
+        if (tile.indexCount == 0u)
+            continue;
+        vkCmdDrawIndexed(commandBuffer, tile.indexCount, 1u, tile.firstIndex, tile.baseVertex, 0u);
+        ++drawCalls;
+        triangles += tile.indexCount / 3u;
+        ++lodCounts[tile.level < 2u ? tile.level : 2u];
+    }
+    if (drawCalls > 0u)
+    {
+        frameInfo.telemetry.drawCalls += drawCalls;
+        frameInfo.telemetry.triangles += triangles;
+        frameInfo.telemetry.terrainLod0Chunks += lodCounts[0];
+        frameInfo.telemetry.terrainLod1Chunks += lodCounts[1];
+        frameInfo.telemetry.terrainLod2Chunks += lodCounts[2];
+        terrainTiles->addDrawStats(drawCalls);
+    }
 }

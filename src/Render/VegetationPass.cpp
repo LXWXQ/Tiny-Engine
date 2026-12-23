@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstddef>
 #include <cstring>
 #include <chrono>
@@ -17,6 +18,8 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
+
+#include <stb_image.h>
 
 namespace
 {
@@ -171,13 +174,236 @@ float vegetationBiomeWeight(const glm::vec2& worldXZ, float height, float minY,
     return glm::clamp(open * alpine * clump * lush * dryThin, 0.0f, 1.0f);
 }
 
+// ---------------- 远景树广告牌 impostor 烘焙 ----------------
+// 启动时把 LOD0 针叶/阔叶树网格正交投影光栅化到 2x1 图集（每格 256x256，RGBA8）：
+// 树冠三角形用针叶/叶簇图集的 alpha 做 cutout，树干采样树皮；只烘焙颜色与覆盖率，
+// 光照/雾/色调在 vegetation.frag 里按当前帧状态完成。这样中远景树用 2 个三角形的
+// 朝向相机 quad 代替 50~90 个三角形的 LOD2/LOD3 网格。
+struct ImpostorSourceAtlas
+{
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+bool loadImpostorSource(const std::string& path, ImpostorSourceAtlas& out)
+{
+    int w = 0, h = 0, channels = 0;
+    stbi_uc* data = stbi_load(path.c_str(), &w, &h, &channels, 4);
+    if (data == nullptr || w <= 0 || h <= 0)
+    {
+        if (data != nullptr)
+            stbi_image_free(data);
+        return false;
+    }
+    out.width = w;
+    out.height = h;
+    out.rgba.assign(data, data + static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+    stbi_image_free(data);
+    return true;
+}
+
+inline float impostorSrgbToLinear(float c)
+{
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+inline uint8_t impostorLinearToSrgb8(float c)
+{
+    c = glm::clamp(c, 0.0f, 1.0f);
+    const float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+    return static_cast<uint8_t>(glm::clamp(s, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
+void sampleImpostorAtlas(const ImpostorSourceAtlas& atlas, float u, float v, float out[4])
+{
+    const int x = ((static_cast<int>(std::floor(u * atlas.width)) % atlas.width) + atlas.width) % atlas.width;
+    const int y = ((static_cast<int>(std::floor(v * atlas.height)) % atlas.height) + atlas.height) % atlas.height;
+    const uint8_t* p = atlas.rgba.data() + (static_cast<size_t>(y) * atlas.width + x) * 4u;
+    for (int i = 0; i < 4; ++i)
+        out[i] = static_cast<float>(p[i]) / 255.0f;
+}
+
+void rasterizeImpostorCell(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
+                           const vegetation::LodRange& range, bool broadleaf,
+                           const ImpostorSourceAtlas& needle, const ImpostorSourceAtlas& leaf,
+                           const ImpostorSourceAtlas& bark,
+                           uint8_t* cellPixels, uint32_t cellSize)
+{
+    // 世界窗口（单位 = 实例高度 w）：y ∈ [0, 1.5]（含每株 0.80~1.24 的 stretch），x ∈ [-0.75, 0.75]。
+    const float yMax = 1.5f;
+    const float xHalf = 0.75f;
+    const size_t pixelCount = static_cast<size_t>(cellSize) * cellSize;
+    std::vector<float> depth(pixelCount, std::numeric_limits<float>::infinity());
+    std::vector<uint8_t> coverage(pixelCount, 0u);
+    for (uint32_t i = 0; i + 2 < range.indexCount; i += 3)
+    {
+        const Vertex& a = vertices[indices[range.indexOffset + i]];
+        const Vertex& b = vertices[indices[range.indexOffset + i + 1]];
+        const Vertex& c = vertices[indices[range.indexOffset + i + 2]];
+        if (a.color.b > 0.5f && b.color.b > 0.5f && c.color.b > 0.5f)
+            continue;   // 树脚接触阴影盘不进 impostor（广告牌不写接触阴影）
+        auto toScreen = [&](const Vertex& v) -> glm::vec3
+        {
+            const float sx = (v.position.x + xHalf) / (2.0f * xHalf) * static_cast<float>(cellSize);
+            const float sy = (yMax - v.position.y) / yMax * static_cast<float>(cellSize);
+            return glm::vec3(sx, sy, v.position.z);
+        };
+        const glm::vec3 p0 = toScreen(a);
+        const glm::vec3 p1 = toScreen(b);
+        const glm::vec3 p2 = toScreen(c);
+        const float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+        if (std::fabs(area) < 1e-6f)
+            continue;
+        const int minX = std::max(0, static_cast<int>(std::floor(std::min({ p0.x, p1.x, p2.x }))));
+        const int maxX = std::min(static_cast<int>(cellSize) - 1, static_cast<int>(std::ceil(std::max({ p0.x, p1.x, p2.x }))));
+        const int minY = std::max(0, static_cast<int>(std::floor(std::min({ p0.y, p1.y, p2.y }))));
+        const int maxY = std::min(static_cast<int>(cellSize) - 1, static_cast<int>(std::ceil(std::max({ p0.y, p1.y, p2.y }))));
+        for (int py = minY; py <= maxY; ++py)
+        {
+            for (int px = minX; px <= maxX; ++px)
+            {
+                const float fx = static_cast<float>(px) + 0.5f;
+                const float fy = static_cast<float>(py) + 0.5f;
+                const float w0 = ((p1.x - fx) * (p2.y - fy) - (p2.x - fx) * (p1.y - fy)) / area;
+                const float w1 = ((p2.x - fx) * (p0.y - fy) - (p0.x - fx) * (p2.y - fy)) / area;
+                const float w2 = 1.0f - w0 - w1;
+                if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f)
+                    continue;
+                const float z = w0 * p0.z + w1 * p1.z + w2 * p2.z;
+                const size_t pixel = static_cast<size_t>(py) * cellSize + static_cast<size_t>(px);
+                if (z >= depth[pixel])
+                    continue;
+                const float canopy = w0 * a.color.r + w1 * b.color.r + w2 * c.color.r;
+                const float shade = w0 * a.color.g + w1 * b.color.g + w2 * c.color.g;
+                const float disc = w0 * a.color.b + w1 * b.color.b + w2 * c.color.b;
+                if (disc > 0.5f)
+                    continue;
+                const float u = w0 * a.uv.x + w1 * b.uv.x + w2 * c.uv.x;
+                const float v = w0 * a.uv.y + w1 * b.uv.y + w2 * c.uv.y;
+                const float localY = w0 * a.position.y + w1 * b.position.y + w2 * c.position.y;
+                const float ny = w0 * a.normal.y + w1 * b.normal.y + w2 * c.normal.y;
+                const float up = glm::clamp(ny * 0.5f + 0.5f, 0.0f, 1.0f);
+                float sample[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                float lr = 0.0f, lg = 0.0f, lb = 0.0f;
+                if (canopy > 0.5f)
+                {
+                    sampleImpostorAtlas(broadleaf ? leaf : needle, u, v, sample);
+                    if (sample[3] < (broadleaf ? 0.32f : 0.30f))
+                        continue;
+                    const float sh = broadleaf
+                        ? glm::mix(0.42f, 1.08f, glm::clamp(shade, 0.0f, 1.0f))
+                        : glm::mix(0.34f, 1.08f, glm::clamp(shade, 0.0f, 1.0f));
+                    const float factor = sh * glm::mix(0.60f, 1.05f, up);
+                    lr = impostorSrgbToLinear(sample[0]) * factor;
+                    lg = impostorSrgbToLinear(sample[1]) * factor;
+                    lb = impostorSrgbToLinear(sample[2]) * factor;
+                }
+                else
+                {
+                    sampleImpostorAtlas(bark, u * 2.0f, localY * 5.0f, sample);
+                    const float foot = glm::mix(0.55f, 1.0f, glm::smoothstep(0.0f, 0.22f, localY));
+                    const float lit = (0.78f + 0.28f * up) * foot;
+                    lr = impostorSrgbToLinear(sample[0]) * 1.000f * lit;
+                    lg = impostorSrgbToLinear(sample[1]) * 0.836f * lit;
+                    lb = impostorSrgbToLinear(sample[2]) * 0.716f * lit;
+                }
+                uint8_t* dst = cellPixels + pixel * 4u;
+                dst[0] = impostorLinearToSrgb8(lr);
+                dst[1] = impostorLinearToSrgb8(lg);
+                dst[2] = impostorLinearToSrgb8(lb);
+                dst[3] = 255u;
+                depth[pixel] = z;
+                coverage[pixel] = 1u;
+            }
+        }
+    }
+    // 透明像素颜色扩散：给 alpha=0 的像素填邻近颜色，避免线性过滤/mip 时边缘发黑。
+    std::vector<uint8_t> filled(coverage);
+    for (int pass = 0; pass < 6; ++pass)
+    {
+        bool changed = false;
+        for (uint32_t py = 0; py < cellSize; ++py)
+        {
+            for (uint32_t px = 0; px < cellSize; ++px)
+            {
+                const size_t pixel = static_cast<size_t>(py) * cellSize + px;
+                if (coverage[pixel])
+                    continue;
+                int count = 0;
+                int sr = 0, sg = 0, sb = 0;
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    for (int dx = -1; dx <= 1; ++dx)
+                    {
+                        const int nx = static_cast<int>(px) + dx;
+                        const int nyp = static_cast<int>(py) + dy;
+                        if (nx < 0 || nyp < 0 || nx >= static_cast<int>(cellSize) || nyp >= static_cast<int>(cellSize))
+                            continue;
+                        const size_t np = static_cast<size_t>(nyp) * cellSize + static_cast<size_t>(nx);
+                        if (!coverage[np])
+                            continue;
+                        sr += cellPixels[np * 4u + 0];
+                        sg += cellPixels[np * 4u + 1];
+                        sb += cellPixels[np * 4u + 2];
+                        ++count;
+                    }
+                }
+                if (count > 0)
+                {
+                    cellPixels[pixel * 4u + 0] = static_cast<uint8_t>(sr / count);
+                    cellPixels[pixel * 4u + 1] = static_cast<uint8_t>(sg / count);
+                    cellPixels[pixel * 4u + 2] = static_cast<uint8_t>(sb / count);
+                    filled[pixel] = 1u;
+                    changed = true;
+                }
+            }
+        }
+        coverage.swap(filled);
+        if (!changed)
+            break;
+    }
+}
+
+bool bakeTreeImpostorAtlas(const vegetation::MeshSet& meshes, const std::string& directory,
+                           std::vector<uint8_t>& outPixels, uint32_t& outSize)
+{
+    ImpostorSourceAtlas needle, leaf, bark;
+    if (!loadImpostorSource(directory + "needle_atlas.png", needle) ||
+        !loadImpostorSource(directory + "leaf_atlas.png", leaf) ||
+        !loadImpostorSource(directory + "bark_albedo.png", bark))
+        return false;
+    if (meshes.coniferLods[0].indexCount == 0 || meshes.broadleafLods[0].indexCount == 0)
+        return false;
+    const uint32_t cell = 256;
+    const uint32_t size = cell * 2;
+    std::vector<uint8_t> cellConifer(static_cast<size_t>(cell) * cell * 4u, 0u);
+    std::vector<uint8_t> cellBroadleaf(static_cast<size_t>(cell) * cell * 4u, 0u);
+    rasterizeImpostorCell(meshes.coniferVertices, meshes.coniferIndices, meshes.coniferLods[0], false,
+                          needle, leaf, bark, cellConifer.data(), cell);
+    rasterizeImpostorCell(meshes.broadleafVertices, meshes.broadleafIndices, meshes.broadleafLods[0], true,
+                          needle, leaf, bark, cellBroadleaf.data(), cell);
+    outPixels.assign(static_cast<size_t>(size) * size * 4u, 0u);
+    for (uint32_t y = 0; y < cell; ++y)
+    {
+        std::memcpy(outPixels.data() + (static_cast<size_t>(y) * size) * 4u,
+                    cellConifer.data() + static_cast<size_t>(y) * cell * 4u, cell * 4u);
+        std::memcpy(outPixels.data() + (static_cast<size_t>(y) * size + cell) * 4u,
+                    cellBroadleaf.data() + static_cast<size_t>(y) * cell * 4u, cell * 4u);
+    }
+    outSize = size;
+    return true;
+}
+
 bool sameParams(const vegetation::Params& a, const vegetation::Params& b)
 {
     return a.grassDensity == b.grassDensity &&
            a.grassDistance == b.grassDistance &&
+           a.grassMaxDistance == b.grassMaxDistance &&
            a.grassHeight == b.grassHeight &&
            a.treeDensity == b.treeDensity &&
            a.treeDistance == b.treeDistance &&
+           a.treeBillboardDistance == b.treeBillboardDistance &&
            a.treeHeight == b.treeHeight &&
            a.windStrength == b.windStrength &&
            a.seed == b.seed &&
@@ -497,6 +723,26 @@ void VegetationPass::createTextures()
         grassAtlasTexture.reset();
     }
 
+    if (vegetationTexturesReady)
+    {
+        try
+        {
+            std::vector<uint8_t> impostorPixels;
+            uint32_t impostorSize = 0;
+            if (bakeTreeImpostorAtlas(meshes, directory, impostorPixels, impostorSize))
+            {
+                impostorAtlasTexture = std::make_unique<Texture>(device, impostorPixels.data(),
+                    impostorSize, impostorSize, VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+                impostorAtlasReady = true;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            std::cout << "[Vegetation] impostor bake failed: " << error.what() << "\n";
+            impostorAtlasTexture.reset();
+            impostorAtlasReady = false;
+        }
+    }
     if (!vegetationTexturesReady)
     {
         // 1x1 白色占位：描述符集合始终有效；着色器在 textureParams.x=0 时不会采样。
@@ -510,11 +756,19 @@ void VegetationPass::createTextures()
         grassAtlasTexture = std::make_unique<Texture>(device, white, 1, 1,
             VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
     }
+    if (impostorAtlasTexture == nullptr)
+    {
+        static const uint8_t white[4] = { 255, 255, 255, 255 };
+        impostorAtlasTexture = std::make_unique<Texture>(device, white, 1, 1,
+            VK_FORMAT_R8G8B8A8_SRGB, commandPool, false, false);
+        impostorAtlasReady = false;
+    }
 
     std::cout << "[Vegetation] textures | leaf_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
               << " needle_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
               << " bark=" << (vegetationTexturesReady ? "external" : "fallback")
-              << " grass_atlas=" << (vegetationTexturesReady ? "external" : "fallback") << "\n";
+              << " grass_atlas=" << (vegetationTexturesReady ? "external" : "fallback")
+              << " impostor=" << (impostorAtlasReady ? "baked" : "fallback") << "\n";
 }
 
 void VegetationPass::createTextureSet()
@@ -522,8 +776,8 @@ void VegetationPass::createTextureSet()
     if (descriptorManager == nullptr)
         return;
 
-    VkDescriptorSetLayoutBinding bindings[4]{};
-    for (uint32_t i = 0; i < 4; ++i)
+    VkDescriptorSetLayoutBinding bindings[5]{};
+    for (uint32_t i = 0; i < 5; ++i)
     {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -535,10 +789,10 @@ void VegetationPass::createTextureSet()
     textureSet = descriptorManager->allocateSet(textureSetLayout);
 
     if (leafAtlasTexture == nullptr || needleAtlasTexture == nullptr || barkTexture == nullptr ||
-        grassAtlasTexture == nullptr)
+        grassAtlasTexture == nullptr || impostorAtlasTexture == nullptr)
         return;
 
-    const VkDescriptorImageInfo infos[4] = {
+    const VkDescriptorImageInfo infos[5] = {
         { leafAtlasTexture->getSampler(), leafAtlasTexture->getView(),
           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { needleAtlasTexture->getSampler(), needleAtlasTexture->getView(),
@@ -547,9 +801,11 @@ void VegetationPass::createTextureSet()
           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
         { grassAtlasTexture->getSampler(), grassAtlasTexture->getView(),
           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { impostorAtlasTexture->getSampler(), impostorAtlasTexture->getView(),
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
     };
-    std::vector<VkWriteDescriptorSet> writes(4);
-    for (uint32_t i = 0; i < 4; ++i)
+    std::vector<VkWriteDescriptorSet> writes(5);
+    for (uint32_t i = 0; i < 5; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = textureSet;
@@ -567,6 +823,8 @@ void VegetationPass::destroyTextures()
     needleAtlasTexture.reset();
     barkTexture.reset();
     grassAtlasTexture.reset();
+    impostorAtlasTexture.reset();
+    impostorAtlasReady = false;
     if (textureSetLayout != VK_NULL_HANDLE)
     {
         vkDestroyDescriptorSetLayout(device.getDevice(), textureSetLayout, nullptr);
@@ -649,6 +907,11 @@ void VegetationPass::createBuffers()
                          sizeof(vegetation::Instance),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, "Vegetation.FarTreeInstances",
                      farTreeInstanceBuffer);
+    // 广告牌 quad 索引：corner 0=(0,0) 1=(1,0) 2=(0,1) 3=(1,1)。
+    static const uint32_t billboardIndices[6] = { 0, 1, 2, 2, 1, 3 };
+    createHostBuffer(sizeof(billboardIndices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                     "Vegetation.BillboardIndices", billboardIndexBuffer);
+    std::memcpy(billboardIndexBuffer.mapped, billboardIndices, sizeof(billboardIndices));
 
     std::cout << "[Vegetation] meshes | grassVerts=" << meshes.grassVertices.size()
               << " grassIndices=" << meshes.grassIndices.size()
@@ -687,6 +950,7 @@ void VegetationPass::destroyBuffers()
         destroy(treeInstanceBuffers[frame]);
     }
     destroy(farTreeInstanceBuffer);
+    destroy(billboardIndexBuffer);
 }
 
 void VegetationPass::createPipeline()
@@ -920,9 +1184,11 @@ void VegetationPass::updateStreaming(FrameInfo& frameInfo, const glm::vec3& came
         }
         vegetation::ChunkData data;
         vegetation::generateChunk(job.cx, job.cz, params,
-            [&sampler](float x, float z, float& height)
+            [&sampler, this](float x, float z, float& height)
             {
-                return sampler.sample(x, z, height);
+                if (!sampler.sample(x, z, height))
+                    return false;
+                return !pond::insidePond(pondBasins, x, z, height);
             },
             job.needGrass, treeR > 0.01f, data);
 
@@ -960,8 +1226,16 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
 
     const float grassR = params.grassDensity > 0.0001f ? params.grassDistance : 0.0f;
     const float treeR = params.treeDensity > 0.0001f ? params.treeDistance : 0.0f;
-    const float grassR2 = grassR * grassR;
-    const float treeR2 = treeR * treeR;
+    // 草：LOD 分档仍按 grassDistance，但实际只绘制到 grassCut（grassMaxDistance 硬上限）。
+    const float grassCut = params.grassMaxDistance > 0.01f
+        ? std::min(grassR, params.grassMaxDistance) : grassR;
+    grassFadeRadius = grassCut;
+    const float grassR2 = grassCut * grassCut;
+    // 树：3D 网格只画到 nearTreeRadius（treeBillboardDistance），之外全由远景格广告牌接管。
+    const float nearTreeR = params.treeBillboardDistance > 0.01f
+        ? std::min(treeR, params.treeBillboardDistance) : treeR;
+    nearTreeRadius = nearTreeR;
+    const float treeR2 = nearTreeR * nearTreeR;
     const float grassLod0 = vegetation::grassLod0Distance(grassR);
     const float grassLod1 = vegetation::grassLod1Distance(grassR);
     const float treeLod0 = vegetation::treeLod0Distance(treeR);
@@ -1031,56 +1305,23 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
             }
         }
     }
-    // 远景格（kFarTreeChunkSize 米）：
-    //   * 整格与近景树半径不相交 → 直接用静态缓冲按格 draw（不逐棵筛、不按距离剔除）；
-    //   * 跨边界格（格包围球与 treeR 圆相交）→ 每帧只筛出 d2 > treeR2 的树打进近景
-    //     实例缓冲按 LOD2 画；与分块树 d2 <= treeR2 精确互补，不重不漏。
-    const uint32_t farLod = vegetation::kTreeFarLod;
-    for (const auto& entry : farCells)
+    // 远景格（kFarTreeChunkSize 米）：全部树实例常驻静态缓冲，整格视锥剔除后以广告牌提交
+    // （每格每类 1 个 draw）。落在 nearTreeRadius 内的实例由顶点着色器折叠，与近景分块
+    // 3D 树（d2 <= nearTreeR2）精确互补，不重不漏。
+    if (treeR > 0.01f)
     {
-        const FarCell& cell = entry.second;
-        const float dx = cell.center.x - cameraPosition.x;
-        const float dz = cell.center.z - cameraPosition.z;
-        const float dist2 = dx * dx + dz * dz;
-        const float reach = cell.radius + treeR;
-        if (treeR > 0.01f && dist2 <= reach * reach)
+        for (const auto& entry : farCells)
         {
+            const FarCell& cell = entry.second;
             if (!sphereVisible(frustum, cell.center, cell.radius))
                 continue;
-            for (const vegetation::Instance& instance : cell.trees)
-            {
-                const float ix = instance.positionScale.x - cameraPosition.x;
-                const float iz = instance.positionScale.z - cameraPosition.z;
-                const float d2 = ix * ix + iz * iz;
-                if (d2 <= treeR2 || d2 < 2.25f)
-                    continue;
-                const float trunkH = instance.positionScale.w;
-                const glm::vec3 treeCenter(instance.positionScale.x,
-                                           instance.positionScale.y + trunkH * 0.55f,
-                                           instance.positionScale.z);
-                if (!sphereVisible(frustum, treeCenter, trunkH * 0.72f))
-                    continue;
-                if (instance.color.a >= 0.5f)
-                    broadleafTemp[farLod].push_back(instance);
-                else
-                    coniferTemp[farLod].push_back(instance);
-            }
-            continue;
+            if (cell.coniferCount > 0)
+                farConiferDraws.push_back(
+                    FarCellDraw{ cell.coniferFirst, cell.coniferCount, vegetation::kTreeFarLod });
+            if (cell.broadleafCount > 0)
+                farBroadleafDraws.push_back(
+                    FarCellDraw{ cell.broadleafFirst, cell.broadleafCount, vegetation::kTreeFarLod });
         }
-        if (!sphereVisible(frustum, cell.center, cell.radius))
-            continue;
-        // 整格最近点超过 kTreeHorizonDistance → 地平线 LOD3（几枚三角的轮廓），
-        // 否则 LOD2；两者都画全量实例，不做距离剔除。
-        const float nearest = std::sqrt(dist2) - cell.radius;
-        const uint32_t cellLod = nearest > vegetation::kTreeHorizonDistance
-            ? vegetation::kTreeHorizonLod
-            : farLod;
-        if (cell.coniferCount > 0)
-            farConiferDraws.push_back(
-                FarCellDraw{ cell.coniferFirst, cell.coniferCount, cellLod });
-        if (cell.broadleafCount > 0)
-            farBroadleafDraws.push_back(
-                FarCellDraw{ cell.broadleafFirst, cell.broadleafCount, cellLod });
     }
 
 
@@ -1157,13 +1398,13 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
     }
     for (const FarCellDraw& d : farConiferDraws)
     {
-        farTris += static_cast<uint64_t>(d.count) * (meshes.coniferLods[d.lod].indexCount / 3u);
-        (d.lod == farLod ? farLod2 : farLod3) += d.count;
+        farTris += static_cast<uint64_t>(d.count) * 2ull;
+        farLod2 += d.count;
     }
     for (const FarCellDraw& d : farBroadleafDraws)
     {
-        farTris += static_cast<uint64_t>(d.count) * (meshes.broadleafLods[d.lod].indexCount / 3u);
-        (d.lod == farLod ? farLod2 : farLod3) += d.count;
+        farTris += static_cast<uint64_t>(d.count) * 2ull;
+        farLod2 += d.count;
     }
     const uint64_t drawMix = static_cast<uint64_t>(nearLod0) * 1000003ull +
         static_cast<uint64_t>(nearLod1) * 10007ull + static_cast<uint64_t>(farLod2) * 1009ull +
@@ -1174,7 +1415,7 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
                   << " grassTris=" << grassTris
                   << " nearLod0=" << nearLod0 << " nearLod1=" << nearLod1
                   << " nearTris=" << nearTris
-                  << " farLod2=" << farLod2 << " farLod3=" << farLod3
+                  << " farBillboards=" << farLod2
                   << " farTris=" << farTris << "\n";
         lastLoggedDrawMix = drawMix;
     }
@@ -1187,7 +1428,9 @@ void VegetationPass::buildDrawState(FrameInfo& frameInfo, const glm::vec3& camer
                   << " farCells=" << farCellsCount
                   << " farDraws=" << farDrawsCount
                   << " grassRadius=" << params.grassDistance
+                  << " grassFade=" << grassCut
                   << " treeRadius=" << params.treeDistance
+                  << " nearTreeRadius=" << nearTreeR
                   << " seed=" << params.seed
                   << " chunks=" << chunkCount << "\n";
         lastLoggedGrass = grassCount;
@@ -1449,7 +1692,7 @@ void VegetationPass::updateFarCells(FrameInfo& frameInfo, const glm::vec3& camer
             vegetation::generateFarTrees(minX, minZ, minX + size, minZ + size, params,
                 [this](float x, float z, float& height)
                 {
-                    return heightSampler.sample(x, z, height);
+                    return sampleVegetationGround(x, z, height);
                 },
                 trees);
             vkDeviceWaitIdle(device.getDevice());
@@ -1462,19 +1705,21 @@ void VegetationPass::updateFarCells(FrameInfo& frameInfo, const glm::vec3& camer
         job.generation = farGeneration;
         job.result = std::make_shared<std::vector<vegetation::Instance>>();
         const VegetationHeightSampler samplerCopy = heightSampler;
+        const std::vector<pond::Basin> basinsCopy = pondBasins;
         const vegetation::Params paramsCopy = params;
         auto result = job.result;
         // 作业只读共享采样器索引、写自己的 result，不触碰 this。
-        job.handle = jobSystem->submit([samplerCopy, paramsCopy, result, cx, cz]()
+        job.handle = jobSystem->submit([samplerCopy, basinsCopy, paramsCopy, result, cx, cz]()
         {
             const float size = vegetation::kFarTreeChunkSize;
             const float minX = static_cast<float>(cx) * size;
             const float minZ = static_cast<float>(cz) * size;
             result->reserve(2048);
             vegetation::generateFarTrees(minX, minZ, minX + size, minZ + size, paramsCopy,
-                [&samplerCopy](float x, float z, float& height)
+                [&samplerCopy, &basinsCopy](float x, float z, float& height)
                 {
-                    return samplerCopy.sample(x, z, height);
+                    return samplerCopy.sample(x, z, height) &&
+                        !pond::insidePond(basinsCopy, x, z, height);
                 },
                 *result);
         });
@@ -1494,9 +1739,11 @@ void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraP
     vegetation::Params params;
     params.grassDensity = frameInfo.settings.vegetationGrassDensity;
     params.grassDistance = frameInfo.settings.vegetationGrassDistance;
+    params.grassMaxDistance = frameInfo.settings.vegetationGrassMaxDistance;
     params.grassHeight = frameInfo.settings.vegetationGrassHeight;
     params.treeDensity = frameInfo.settings.vegetationTreeDensity;
     params.treeDistance = frameInfo.settings.vegetationTreeDistance;
+    params.treeBillboardDistance = frameInfo.settings.vegetationTreeBillboardDistance;
     params.treeHeight = frameInfo.settings.vegetationTreeHeight;
     params.windStrength = frameInfo.settings.vegetationWindStrength;
     params.seed = frameInfo.settings.vegetationSeed;
@@ -1560,6 +1807,31 @@ void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraP
         // 首帧或地形变化后建一次高度采样器缓存，之后复用（旧实现每帧重建约 14 ms）。
         heightSampler.build(frameInfo.registry);
         heightSamplerValid = true;
+        // F6-09：顺便算出当前地形的池塘盆地，让草/树/远林避开水面。
+        pondBasins.clear();
+        if (frameInfo.settings.pondsEnabled && !heightSampler.empty())
+        {
+            pond::Params pondParams;
+            pondParams.count = std::max(frameInfo.settings.pondsCount, 0);
+            pondParams.minRadius = std::max(frameInfo.settings.pondsMinRadius, 1.0f);
+            pondParams.maxRadius = std::max(frameInfo.settings.pondsMaxRadius, pondParams.minRadius);
+            pondParams.maxDepth = std::max(frameInfo.settings.pondsMaxDepth, 0.5f);
+            pondParams.seed = frameInfo.settings.pondsSeed;
+            pondParams.waterLevel = frameInfo.settings.waterLevel;
+            glm::vec4 bounds(1e30f, 1e30f, -1e30f, -1e30f);
+            for (const auto& surface : heightSampler.index->surfaces)
+            {
+                bounds.x = std::min(bounds.x, surface.center.x - surface.boundRadius);
+                bounds.y = std::min(bounds.y, surface.center.z - surface.boundRadius);
+                bounds.z = std::max(bounds.z, surface.center.x + surface.boundRadius);
+                bounds.w = std::max(bounds.w, surface.center.z + surface.boundRadius);
+            }
+            pondParams.bounds = bounds;
+            pond::findBasins(pondParams, [this](float wx, float wz, float& h)
+            {
+                return heightSampler.sample(wx, wz, h);
+            }, pondBasins);
+        }
     }
 
     updateStreaming(frameInfo, cameraPosition, params, heightSampler);
@@ -1581,6 +1853,13 @@ void VegetationPass::prepareFrame(FrameInfo& frameInfo, const glm::vec3& cameraP
     uploadInstances(frame);
     preparedFrame = frameInfo.frameNumber;
     preparedFrameValid = true;
+}
+
+bool VegetationPass::sampleVegetationGround(float x, float z, float& height) const
+{
+    if (!heightSampler.sample(x, z, height))
+        return false;
+    return !pond::insidePond(pondBasins, x, z, height);
 }
 
 void VegetationPass::prepareShadow(FrameInfo& frameInfo, uint32_t frame)
@@ -1663,11 +1942,12 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
 
     VegetationPushConstantData push{};
     push.timeWind = glm::vec4(elapsedTime, frameInfo.settings.vegetationWindStrength,
-                              0.0f, frameInfo.settings.vegetationGrassDistance);
+                              0.0f, grassFadeRadius);
     push.grassColor = frameInfo.settings.vegetationGrassColor;
     push.treeColor = frameInfo.settings.vegetationTreeColor;
     push.trunkColor = frameInfo.settings.vegetationTrunkColor;
-    push.textureParams = glm::vec4(vegetationTexturesReady ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    push.textureParams = glm::vec4(vegetationTexturesReady ? 1.0f : 0.0f,
+                                   impostorAtlasReady ? 1.0f : 0.0f, 0.0f, 0.0f);
 
     uint32_t drawCount = 0;
     uint32_t triangleCount = 0;
@@ -1724,37 +2004,36 @@ void VegetationPass::record(VkCommandBuffer cmd, FrameInfo& frameInfo, uint32_t 
             drawTrees(broadleafVertexBuffer, broadleafIndexBuffer, meshes.broadleafLods[lod],
                       broadleafGroups[lod]);
         }
-        // 远景树（静态格）：只按视锥/格剔除，不做距离剔除；整格共用同一 LOD 索引区间，
-        // 各 LOD 共用同一份索引缓冲，只按 indexOffset 切区间。
+        // 远景树广告牌（mode 2）：quad 顶点在 VS 里由 gl_VertexIndex 生成（billboardIndexBuffer
+        // = 0,1,2,2,1,3），实例来自常驻静态缓冲；每格每类一次 instanced draw（6 索引 = 2 三角形）。
+        // timeWind.w 传 3D 树半径，VS 把落在该半径内的实例折叠掉（与近景 3D 树互补）。
         if (hasFarTrees)
         {
-            auto drawFar = [&](const GpuBuffer& vertexBuffer, const GpuBuffer& indexBuffer,
-                               const vegetation::LodRange* lods,
-                               const std::vector<FarCellDraw>& draws)
+            push.timeWind.z = 2.0f;
+            push.timeWind.w = nearTreeRadius;
+            vkCmdPushConstants(cmd, pipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(push), &push);
+            auto drawFar = [&](const GpuBuffer& vertexBuffer, const std::vector<FarCellDraw>& draws)
             {
                 if (draws.empty())
                     return;
                 VkBuffer vertexBuffers[] = { vertexBuffer.buffer, farTreeInstanceBuffer.buffer };
                 VkDeviceSize offsets[] = { 0, 0 };
                 vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
-                vkCmdBindIndexBuffer(cmd, indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdBindIndexBuffer(cmd, billboardIndexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
                 for (const FarCellDraw& range : draws)
                 {
-                    if (range.count == 0 || range.lod >= vegetation::kTreeLodCount)
+                    if (range.count == 0)
                         continue;
-                    const vegetation::LodRange& lod = lods[range.lod];
-                    if (lod.indexCount == 0)
-                        continue;
-                    vkCmdDrawIndexed(cmd, lod.indexCount, range.count, lod.indexOffset, 0,
-                                     range.first);
+                    vkCmdDrawIndexed(cmd, 6, range.count, 0, 0, range.first);
                     drawCount += 1;
-                    triangleCount += range.count * (lod.indexCount / 3u);
-                    indexCountTotal += range.count * lod.indexCount;
+                    triangleCount += range.count * 2u;
+                    indexCountTotal += range.count * 6u;
                 }
             };
-            drawFar(coniferVertexBuffer, coniferIndexBuffer, meshes.coniferLods, farConiferDraws);
-            drawFar(broadleafVertexBuffer, broadleafIndexBuffer, meshes.broadleafLods,
-                    farBroadleafDraws);
+            drawFar(coniferVertexBuffer, farConiferDraws);
+            drawFar(broadleafVertexBuffer, farBroadleafDraws);
         }
     }
 

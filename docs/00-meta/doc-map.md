@@ -5,7 +5,7 @@ type: meta
 scope: src/, shaders/, tools/, CMakeLists.txt, main.cpp
 read-when: 改动任何源文件 / shader / 脚本之前
 size: ~254 行
-updated: 2026-12-18
+updated: 2026-12-22
 ---
 
 # 代码 <-> 文档反查表
@@ -73,6 +73,9 @@ updated: 2026-12-18
 | `ClusterBuildPass.*` / `shaders/cluster_build.comp` | GPU 建簇：每帧一次 dispatch、定长槽位（`3456 x 256`）；挂在图形流里而非异步 compute | [pass-order](../20-pipeline/pass-order.md)「建簇两条路径」、[decisions](../10-architecture/decisions.md) 决策 40 | pass-order |
 | `Fireflies.*` | 区域内 N 个自发光点：确定性布点 + 游走 + 呼吸；样本同时带发光点直径与照亮半径 | [pass-order](../20-pipeline/pass-order.md)、[cli-reference](../50-validation/cli-reference.md) | pass-order |
 | `WaterPass.*` / `water.vert` / `water.frag` | 相机中心径向网格、波浪位移、Fresnel/环境反射/厚度吸收/泡沫，HDR 前向混合 | [water](../30-systems/water.md)、[pass-order](../20-pipeline/pass-order.md) | water、pass-order |
+| `ClimateZone.h/.cpp` | 局部气候带求值与三套预设（雨夜暴风雨 / 冬日雪湖 / 夏夜萤火虫）、`blendEngineSettings` 按权重混合 `EngineSettings`、`applyWeather`、`evaluateClimateZones` | [climate-zone](../30-systems/climate-zone.md)、[decisions](../10-architecture/decisions.md) 决策 257 | climate-zone、decisions |
+| `Fauna.h/.cpp` / `FaunaGenerator.*` / `FaunaPass.*` / `fauna.vert` / `fauna.frag` | 环境生灵（鱼群 / 飞鸟 / 野兔 / 鹿）：围绕相机附近湖泊与地形生成实例、程序化低模 + 实例化前向绘制（Pond 后 / Particle 前） | [fauna-gameplay](../30-systems/fauna-gameplay.md)、[decisions](../10-architecture/decisions.md) 决策 258 | fauna-gameplay、decisions |
+| `Gameplay.h/.cpp` / `EditorLayerRuntime.cpp`（HUD、面板收起） | 探索玩法：24 个自然光点、气候带探访、生灵图鉴、完成判定、运行模式 HUD 与全屏视口 | [fauna-gameplay](../30-systems/fauna-gameplay.md)、[decisions](../10-architecture/decisions.md) 决策 258 | fauna-gameplay、decisions |
 | `VegetationPass.*` / `vegetation.vert` / `vegetation.frag` | 16 m 分块流送（1.5 ms 预算）+ 生态门控的草/树写 G-Buffer（Geometry 后、SSAO 前），分块视锥剔除 + 草 3 级/树 4 级 LOD + 512 m 远景格常驻静态缓冲；set1 采 `Resources/Texture/Vegetation/` 四张 CC0 图集做 alpha cutout（草簇/叶簇/针叶/树皮，缺失回退程序化裁形） | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) | vegetation、pass-order |
 | `ParticlePass.*` / `particle.vert` / `particle.frag` | 每帧 host-visible 粒子实例、billboard、圆形软遮罩，Water 后/TAA 前前向混合 HDR，按相机距离排序 | [particles](../30-systems/particles.md)、[scene-ecs](../30-systems/scene-ecs.md)、[pass-order](../20-pipeline/pass-order.md) | particles、scene-ecs、pass-order |
 | `CloudPass.*` / `cloud.frag` | 全屏体积云：读 G-Buffer 世界位置截断 + 64³ 3D 噪声（低频形状 + 7 倍频细节侵蚀，决策 233），4 步太阳自阴影，预乘 alpha 写 HDR；Lighting 后/反射前 | [pass-order](../20-pipeline/pass-order.md) | pass-order |

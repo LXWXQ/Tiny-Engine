@@ -82,6 +82,7 @@ if (!inputEnabled)
 {
 if (cursorCaptured)
 {
+if (!externalCursorControl)
 glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 cursorCaptured = false;
 }
@@ -104,7 +105,7 @@ setMode(Mode::FPS);
 else if (middlePressed)
 setMode(Mode::Orbit);
 
-if (lookDragging != cursorCaptured)
+if (lookDragging != cursorCaptured && !externalCursorControl)
 {
 glfwSetInputMode(window, GLFW_CURSOR,
 lookDragging ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);

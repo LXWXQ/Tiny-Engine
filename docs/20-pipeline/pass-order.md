@@ -5,7 +5,7 @@ type: pipeline
 scope: src/Core/Application.cpp, src/Render/*.cpp
 read-when: 调整 Pass 顺序、新增 Pass、排查"某张图为什么是黑的"
 size: ~214 行
-updated: 2026-12-15
+updated: 2026-12-22
 ---
 
 # Pass 顺序与原因
@@ -21,6 +21,7 @@ SceneGpuCull        F1：无附件 pass；摊平实例 + 逐实例视锥/屏率�
    |
 GeometryPass      写 G-Buffer 5 张附件（4 颜色 + 深度，全部 CLEAR），消费 GPU 命令
    |
+RockPass          F6-08：岩石实例化散布；LOAD G-Buffer 5 张颜色 + 深度，写深度开，4 变体 × 2 LOD 分桶绘制
    |
 VegetationPass    F6-07：实例化草/树；LOAD G-Buffer 四颜色 + 深度，深度测试 LESS_OR_EQUAL、写深度开，草叶 alpha-test discard
    |
@@ -34,13 +35,18 @@ CloudPass         F6-05：体积云；LOAD HDR；读 G-Buffer.Position + 64³ �
    |
 FogVolume         F6-08：局部体积雾；LOAD HDR；读 G-Buffer.Position，逐盒 raymarch，预乘 alpha 混合，无深度
    |
-PlanarReflection  半分辨率平面反射：镜像相机重画 960x540 G-Buffer + 延迟光照 -> 反射色，供水面倒影
+PlanarReflection  低分辨率平面反射（默认 0.35× → 672x378，r.reflection.resolutionScale 0.2–0.5）：镜像相机重画 G-Buffer + 延迟光照 -> 反射色，供水面倒影；默认每 2 帧刷新（r.reflection.interval 1–4，决策 252），跳过帧不注册这两个 Pass，水面沿用上一张反射图；镜面水位跟随相机附近最近的那口池塘（决策 254，PondPass::selectMirrorLevel），池水位不匹配时 Water 自动退回 SSR
    |
 SSRPass           半分辨率屏幕空间反射：读 HDR + G-Buffer.Position（世界坐标）-> 近场水面反射色，供 Water 混合
    |
 GlassPass         V-01：体素玻璃前向混合；LOAD HDR + 深度，写深度关，按面质心远->近，只画 Glass
    |
 WaterPass         水面前向混合：LOAD HDR + 深度，写深度关；径向网格铺到约 4km，逐像素 footprint 过滤波浪 + 距离雾
+   |
+Ponds.SceneCopy   F6-09：把 hdrScene 等比缩到半分辨率（Ponds.SceneCopy.FrameN），供 Ponds 片元采样湖底与屏幕空间反射；r.ponds.screenReflection=false 或未启用池塘时不注册
+   |
+PondPass          F6-09：地形洼地池塘（决策 253/254）；LOAD HDR + 深度（深度测开、写关，负深度偏移），前向混合，逐盆地 96B push constants，片元读 G-Buffer.Position + 环境图 + waterNormalMap + 平面反射（binding 12，仅镜面水位匹配的池，push.render.z=1）+ sceneSource（折射湖底 / 体积吸收 / SSR 反射 / 岸线泡沫）
+FaunaPass          决策 258 / 259：环境生灵（鱼群 / 飞鸟 / 野兔 / 鹿）实例化前向 pass；优先绘制 `Resources/Fauna/fauna.bin` 的高清蒙皮网格（set 1 binding 0 存储缓冲查表蒙皮 + 两 clip × 两帧混合，顶点阶段），资产缺失时回退 `FaunaGenerator` 程序化低模；LOAD hdrScene + gbDepth（深度测开、写开、alpha 混合；写深度避免背面盖住正面出现三角形伪破洞），排在 PondPass 之后、ParticlePass 之前，不写 G-Buffer、不进入反射 / SSR / 池水场景副本
    |
 ParticlePass      F5：粒子前向透明 billboard；LOAD HDR + 深度，写深度关，按相机距离远->近，可选 sprite（set1 bindless 材质），全局上限 16384
    |
@@ -59,11 +65,14 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 
 `TerrainGpuSelection` 与 `SceneGpuCull` 都由 `GeometryPass::addToGraph()` 在 `Geometry` 之前注册（顺序固定为 Terrain -> SceneGpuCull -> Geometry）：两者写的 indirect command 会被 `Geometry` 的 `vkCmdDrawIndexedIndirect` 直接消费。
 体素 chunk 走同一份 arena VBO/IBO，但实例表与命令由 `GeometrySystem` 每帧按可见集合写进专用 host-visible 缓冲，整批一条 `vkCmdDrawIndexedIndirect`；这条路径不经过 `SceneGpuCull`，反射视图也不复用它，而是逐块 arena draw。
+地形（决策 251）：单块地形改由 `TerrainTileSystem` 按相机到瓦片 AABB 距离做四叉树选层（LOD0 512 m / LOD1 1024 m / LOD2 2048 m 瓦片，边界满分辨率、无缝合），`Geometry`、`PlanarReflection.GBuffer` 与 `Shadow`（3 级 CSM）都逐瓦片 `vkCmdDrawIndexed`，push 的模型矩阵取地形世界矩阵；`terrainTilesActive` 时不再走旧的 `drawTerrainIndirect`，`--terrain-test` 自检时回退旧路径。默认相机实测三角形 2.82M → 0.41M、Geometry 9.6 → 7.5 ms、PlanarReflection.GBuffer 3.3 → 2.5 ms。
 `Hiz.Build`：2026-12-15 复辟（决策 224）。排在 `Geometry` 之后（`addGraphicsPass`，compute 流水线），读 `gbDepth[frame]`（`COMPUTE_SHADER_BIT` + `SHADER_SAMPLED_READ`）建 16 级 max 深度金字塔，给**下一帧**的 `SceneGpuCull` 消费（相机 / 分辨率不变且帧号连续才挂）。旧 `HiZBuild`（决策 109 删除）的消费者是 `scene_cull.comp` 的实例级遮挡 —— 那条链没有复辟。
 渲染图里注册的 pass 名依次是：
 `Shadow`, `TerrainGpuSelection`, `SceneGpuCull`, `Geometry`, `Hiz.Build`, `Vegetation`, `SSAO`, `SSAOBlur`, `Lighting`, `Cloud`, `FogVolume`, `PlanarReflection.GBuffer`, `PlanarReflection.Lighting`, `SSR`, `Glass`, `Water`, `Particle`, `TAA`, `SunFlare`,
 `Bloom.Bright`, `Bloom.Down0/1/2`, `Bloom.Up2/1/0`, `Present`,
 `PresentTransition`。
+
+`PlanarReflection.GBuffer`、`PlanarReflection.Lighting` 与按需的 `PlanarReflection.Cull` 默认隔帧注册（决策 252）：`r.reflection.interval` 默认 2，跳过帧的渲染图里没有这三个 Pass（执行 pass 数比渲染帧少 2）；`r.reflection.resolutionScale` 默认 0.35。
 
 > `PresentTransition` 不是 `IRenderPass`——它是 `RenderGraph::presentTransition()`
 > 临时 `addGraphicsPass` 出来的**没有颜色/深度附件**的 pass。
@@ -89,7 +98,8 @@ PresentTransition 只发一个布局转换到 PRESENT_SRC_KHR
 | FogVolume 在 Cloud **之后**、PlanarReflection/SSR/Glass/Water **之前** | 局部雾盒是叠在已着色 HDR 上的近景大气层，必须读 Lighting（含云）的输出；放在反射/透明之前，水面、玻璃和 SSR 读到的 HDR 才带雾。每个 `effects.fogVolume` 的 `center`/`size`/`rotation` 先组成局部盒体，再乘实体 WorldTransform；逐盒做世界空间 slab 相交，读 G-Buffer.Position 把步进截到最近不透明表面，盒内按高度/边缘/32³ 噪声/HG 相函数累积散射；预乘 alpha（`src=ONE`、`dst=ONE_MINUS_SRC_ALPHA`）保留 HDR alpha，无深度附件、不写深度。没有可渲染的 `effects.fogVolume` 实体时整个 pass 不注册，只打印一次 `[FogVolume] idle`。PlanarReflection 内部的第二套 Lighting 不跑雾，倒影里没有雾，作为已知边界 |
 | Glass 在 Lighting **之后**、Bloom **之前** | 玻璃必须混合在已经着色好的 HDR 上（延迟着色只存一个表面，玻璃进 G-Buffer 会把后面的层盖掉）；放在 Bloom 前，玻璃高光也参与辉光。深度 `LOAD` 但 `depthWrite = FALSE`、`compare = LESS_OR_EQUAL`：不透明几何仍挡住玻璃，玻璃之间由 CPU 排序（远->近）决定顺序 |
 | SSR 在 PlanarReflection **之后**、Glass/Water **之前** | 屏幕空间反射要读本帧已着色的 HDR 做颜色命中，并把结果留给 Water 混合；放在 Water 之前才能覆盖近场水面。只在水面启用、场景有地形/体素块、且 `ssrEnabled` 时注册；半分辨率 960x540，48 步 DDA 追踪，屏幕外/超过 200m 或无命中时返回 0，Water 再回退到平面反射/IBL。SSR 是纯屏幕空间效果，不写深度、不影响不透明几何 |
-| PlanarReflection 在 Lighting **之后**、Glass/Water **之前** | 反射必须用本帧 G-Buffer 和 IBL 重新着色；透明 Pass 之前写完，Water 才能把反射色当输入。只有水面启用、平面反射开启且场景有地形/体素块时才注册；镜像相机沿水面对称，用未抖动投影重画半分辨率 960x540 的 G-Buffer，再用第二套 Lighting 着色，开销约为全分辨率的一半 |
+| PlanarReflection 在 Lighting **之后**、Glass/Water **之前** | 反射必须用本帧 G-Buffer 和 IBL 重新着色；透明 Pass 之前写完，Water 才能把反射色当输入。只有水面启用、平面反射开启且场景有地形/体素块、或池塘启用且 `r.ponds.planarReflection` 开启时才注册；镜像相机沿水面对称（镜面水位 = 海面水位或相机附近最近的池塘水位，决策 254），用未抖动投影重画 0.35× 的 G-Buffer，再用第二套 Lighting 着色；反射 G-Buffer 绑 `reflectionSets[frame]`（含 binding 22 天空球贴图，决策 255） |
+| Fauna 在 Pond **之后**、Particle **之前** | 生灵直接叠在已着色的 HDR 上，不写 G-Buffer、不进入 `PlanarReflection` / `SSR` / `Ponds.SceneCopy`：不增加反射与 SSR 的开销。放在 `PondPass` 之后是因为池水不写深度，鱼按底床深度比较后可直接透出水面；放在 `ParticlePass` 之前，萤火虫与降水粒子按自己的深度排序叠在生灵之上。 |
 | Water 在 Glass **之后**、Particle **之前** | 水面要混合进已经着色的 HDR；先于 TAA 才能让水边缘参与时域抗锯齿；先于 Bloom 才能让太阳高光参与辉光。深度 `LOAD`、`depthWrite = FALSE`、`compare = LESS_OR_EQUAL`，不透明几何与玻璃都能挡住它；相机中心径向网格跟随相机，铺到约 4km。片元用 `dFdx/dFdy` 足迹过滤大波，并用 binding14 的 1024x1024 无缝法线贴图两层滚动补细节，未解析能量转成粗糙度/高光展宽；距离雾在 Lighting、Water、Glass 内共用 `fogParams`；Water 同时读平面反射（binding12）、SSR（binding13）与水面法线（binding14），按 Fresnel/置信度混合 |
 | Particle 在 Water **之后**、TAA **之前** | 粒子是半透明 billboard，要混在已经着色的 HDR 上；放在 TAA 前让粒子边缘参与时域抗锯齿，放在 Bloom 前让亮粒子参与辉光。深度 `LOAD`、`depthWrite = FALSE`、`compare = LESS_OR_EQUAL`，不透明几何与水面能正确遮挡；粒子之间按相机距离远->近排序，关闭深度写避免互相裁掉。CPU 模拟，每发射器默认 512（属性上限 4096），全局上限 16384。启动时 `ParticlePass` 预加载 `Texture/Particles` 下的 sprite（最多 64 张），为每张分配 bindless 材质槽位；实例带 materialId，set1 只绑一次，空/失效路径回退程序化圆形。粒子不进平面反射/阴影，也不参与 TAA 的运动向量（只有相机运动被补偿），新增贴图需重启 |
 | SunFlare 在 TAA **之后**、Bloom **之前** | 镜头光晕是屏幕空间后效（决策 232 起照 UE `PostProcessLensFlares`）：放在 TAA 后，快速摇镜时不会把光斑拖进历史（TAA 反投影只适合不透明表面）；放在 Bloom 前，光晕写进 `taaOutput` 的 HDR 高光才能被辉光放大。`LOAD` 已有 HDR、纯加色（`src=ONE`/`dst=ONE`，alpha `ZERO/ONE` 保留 TAA 的世界半径语义），不写深度；输入只有 `hdrScene` 一张图：亮度超过 Bloom 阈值的像素各撒一个 `KernelSize`（`3% × 宽`）的圆形散景斑（gather 16 抽样黄金角螺旋、权重 `(1-t)^2`、核面积 `π/(4·16)`，无三通道色散、无抖动），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边。日盘不在这个 pass 里 —— 它画在 `Lighting` 的天空分支（`AtmoLightDiskLuminance` = UE `GetLightDiskLuminance`），所以云吃日盘、日盘进 TAA 都是自然的。`scene.sun` 关闭时整个 pass 不注册 |

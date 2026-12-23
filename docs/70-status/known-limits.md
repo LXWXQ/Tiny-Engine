@@ -1,11 +1,11 @@
----
+﻿---
 id: status/known-limits
 title: 已知边界
 type: status
 scope: 空
 read-when: 判断某个需求现在能不能做
 size: ~171 行
-updated: 2026-12-18
+updated: 2026-12-22
 ---
 
 # 已知边界
@@ -24,7 +24,7 @@ updated: 2026-12-18
 后处理抗锯齿已有 TAA，但只有相机重投影、没有运动向量，物体自身运动不会被单独补偿。
 骨骼动画目前只服务运行模式的单角色（CPU 蒙皮，见 [character](../30-systems/character.md)），不是通用动画系统。
 地形单 chunk 子集已接 GPU culling、indirect count 与 GPU 顶点/索引组装；体素与地形共用 `TerrainMeshArena`，可见 chunk 合并成一条 `vkCmdDrawIndexedIndirect`（无 LOD）。
-体素世界半径上限 12（`Scene::kMaxVoxelRadius`）；玻璃（`Glass`）走独立 `GlassPass` 按面排序混合，树叶（`Leaves`）仍在不透明 G-Buffer（图集无 alpha 通道）。水面（`Water`）是独立的水平前向混合 Pass，只在有地形/体素块时注册；反射由半分辨率屏幕空间 SSR（只服务水面近场，默认 200m）与半分辨率平面反射（`ReflectionPass`，镜像相机重画不透明几何）共同提供：SSR 屏幕外/远水回退平面反射，再到环境图；玻璃/水面/粒子不进入平面反射倒影，仍无折射/水下后处理；水面细节来自 18m/42m 两层高通法线贴图（K>=32，低渲染倍率下不再形成平铺亮暗格），极近处仍可能看出周期；泡沫只覆盖岸边，由法线贴图低频噪声打散，没有独立的泡沫/白浪贴图；深水色与远水 alpha 是按观感调的常数，不是物理吸收/散射模型。粒子系统只有单一种 CPU 发射器（`effects.particles`）：无碰撞、子发射器、生命周期曲线、GPU 模拟、软粒子或阴影，也不进 G-Buffer/平面反射/阴影贴图，TAA 没有粒子运动向量；每个发射器默认 512（属性上限 4096），全局上限 16384。粒子 sprite 在启动时从 `Resources/Texture/Particles` 递归预加载（最多 64 张），每个发射器只能选一张，空/失效路径回退程序化圆形；新增或替换贴图需要重启，不支持运行时热重载、逐粒子旋转或图集动画。距离雾（`fog`）是均匀指数雾，没有高度衰减、体积光/太阳散射或时间变化；雾色固定取环境图地平线 LOD3，天空本身不参与。体积云（`scene.clouds`）是单层全屏 raymarch：64³ 静态可平铺噪声 + 4 步太阳自阴影，没有时域重投影/降噪、二次散射或高度分层；不进入平面反射与 CSM 阴影，默认关闭，最远 6500、步骤上限 128。云影（A27，`r.cloud.shadow.*`）是**单层**云覆盖率沿太阳方向正交投影成的 512² 覆盖度图（世界覆盖边长 8192 m，纹素 16 m）（`shaders/cloudshadow.frag` + `CloudShadowPass`），只压直射光与 55% 天光：没有多层高度衰减、没有时域累积，云影也不进入 CSM 贴图、平面反射与 SSR；太阳不在画面内或云关闭时整条 Pass 不注册；覆盖度图是世界空间方形区域，相机跑远后按相机跟随重投影，量大时会看到云影边缘随视角轻微位移。太阳与光晕（`scene.sun`，决策 232）拆成三处：日盘画在 `shaders/lighting.frag` 的天空分支（`AtmoLightDiskLuminance` = UE `GetLightDiskLuminance`：判 `viewDotLight > cosHalfApex`，盘边 `softEdge` 软化，亮度 = 到太阳的 `AtmoSampleTransmittance(0.013, sunDir.y)` × `min(r.atmosphere.sunScale / 太阳立体角, 9.6)`），所以 `r.atmosphere.enabled=0` 时也在黑背景上出盘（`AtmoSampleTransmittance` 换成 `vec3(1.0)`）、且在 TAA 之前（快速摇镜会留一点残影）；辉光由 Bloom 吃；镜头光晕是 `SunFlarePass` 读 `hdrScene` 的散景 gather（16 抽样、阈值 = Bloom 阈值、`DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边），不做逐源像素能量归一化（`flareIntensity` 能量不守恒），也不读深度、不乘云影。方向/光色只跟随 `scene.environment` 的方向光，不能单独移动太阳；`sun.angularRadius` 是半顶角（度）不是 UE 的全角 `LightSourceAngle`，`sun.flareGhosts` 已不起作用；云是 `ONE/ONE_MINUS_SRC_ALPHA` 叠在 HDR 上，所以云片会盖住日盘，但日盘不吃云影、也不进平面反射/SSR，默认关闭。屏幕空间神光（`r.godray.*`，A18）是「二值天空掩码 + 径向 march」：只用 G-Buffer 深度判断采样点是不是天空，**不采天空亮度、也不受云遮挡**，所以它本质是「太阳落在画面内时绕太阳的加色光晕」，showcase 那种纯黑天空上看着像雾而不是光柱；步数固定 24 步全分辨率、无降采样/模糊/时域抖动，太阳不在画面内或强度为 0 时整条 Pass 不注册（不是画一张黑图）。 地形植被（`scene.vegetation`）是纯程序化草/树（决策 243）：草为 12~18 片披针形叶簇、3 级 LOD，针叶 12 层垂枝 + 侧枝 + 树梢、阔叶 3 级枝 + 叶团 + 随机朝向卡片、各 2 级 LOD；16 m 分块按参数/种子流式生成，每帧只补 6 块 + 分块视锥剔除 + 距离 LOD + 远环哈希稀疏；生态门控（气候/坡度/海拔/岩石/沙滩/裸土，与 `mrt.frag` 逐字同公式）决定长不长与概率；每株形态随机由连续哈希给出（可见与阴影 shader 同一公式）。贴图接入 ambientCG CC0 三张 albedo（`Resources/Texture/Vegetation/`：`leaf_atlas`/`needle_atlas` 1024² RGBA 2×2 图集 + `bark_albedo` 512²，`tools/PrepareVegetationTextures.py` 生成）：阔叶/针叶/树干采样 + 1-bit alpha cutout（阈值 0.32/0.30），阴影 pass 同阈值 cutout；网格仍是程序化（无外部模型），草没有贴图（几何披针形叶片），没有 normal/roughness/透光贴图，贴图缺失回退程序化噪声裁形；仍没有风场贴图、alpha-to-coverage、虚拟纹理、物种谱系；树通过独立 shadow pipeline 投入 CSM（每级联 4 draw），草不投影并用接触圆盘兜底；不进入平面反射/SSR；只长在 `TerrainComponent` 上，不覆盖体素世界；参数/种子变化当帧重生成全部分块，相机快速移动时边界可能 1~2 帧空窗，循环取景仍有约 35 FPS 的峰值波动，默认关闭。局部体积雾（`effects.fogVolume`）是盒形区域雾：组件的 center/size/rotation 定义全尺寸长方体，再乘实体 WorldTransform，最多同时 8 个，单盒步数上限 32；32³ 静态可平铺噪声 + 高度衰减 + 边缘淡出 + HG 相函数，没有体积阴影/时域重投影/降噪/二次散射，也不参与 CSM 阴影与平面反射（PlanarReflection 内部第二套 Lighting 不跑雾）；只影响主 HDR，不写深度、不进 G-Buffer，默认不添加，需要显式挂组件或 `--fog-demo`；地形/流送地形/体素对象不能挂通用组件，需要雾盒时先创建空实体。
+体素世界半径上限 12（`Scene::kMaxVoxelRadius`）；玻璃（`Glass`）走独立 `GlassPass` 按面排序混合，树叶（`Leaves`）仍在不透明 G-Buffer（图集无 alpha 通道）。水面（`Water`）是独立的水平前向混合 Pass，只在有地形/体素块时注册；反射由半分辨率屏幕空间 SSR（只服务水面近场，默认 200m）与半分辨率平面反射（`ReflectionPass`，镜像相机重画不透明几何）共同提供：SSR 屏幕外/远水回退平面反射，再到环境图；玻璃/水面/粒子不进入平面反射倒影，仍无折射/水下后处理；水面细节来自 18m/42m 两层高通法线贴图（K>=32，低渲染倍率下不再形成平铺亮暗格），极近处仍可能看出周期；泡沫只覆盖岸边，由法线贴图低频噪声打散，没有独立的泡沫/白浪贴图；深水色与远水 alpha 是按观感调的常数，不是物理吸收/散射模型。粒子系统只有单一种 CPU 发射器（`effects.particles`）：无碰撞、子发射器、生命周期曲线、GPU 模拟、软粒子或阴影，也不进 G-Buffer/平面反射/阴影贴图，TAA 没有粒子运动向量；每个发射器默认 512（属性上限 4096），全局上限 16384。粒子 sprite 在启动时从 `Resources/Texture/Particles` 递归预加载（最多 64 张），每个发射器只能选一张，空/失效路径回退程序化圆形；新增或替换贴图需要重启，不支持运行时热重载、逐粒子旋转或图集动画。距离雾（`fog`）是均匀指数雾，没有高度衰减、体积光/太阳散射或时间变化；雾色固定取环境图地平线 LOD3，天空本身不参与。体积云（`scene.clouds`）是单层全屏 raymarch：64³ 静态可平铺噪声 + 4 步太阳自阴影，没有时域重投影/降噪、二次散射或高度分层；不进入平面反射与 CSM 阴影，默认关闭，最远 6500、步骤上限 128。云影（A27，`r.cloud.shadow.*`）是**单层**云覆盖率沿太阳方向正交投影成的 512² 覆盖度图（世界覆盖边长 8192 m，纹素 16 m）（`shaders/cloudshadow.frag` + `CloudShadowPass`），只压直射光与 55% 天光：没有多层高度衰减、没有时域累积，云影也不进入 CSM 贴图、平面反射与 SSR；太阳不在画面内或云关闭时整条 Pass 不注册；覆盖度图是世界空间方形区域，相机跑远后按相机跟随重投影，量大时会看到云影边缘随视角轻微位移。太阳与光晕（`scene.sun`，决策 232）拆成三处：日盘画在 `shaders/lighting.frag` 的天空分支（`AtmoLightDiskLuminance` = UE `GetLightDiskLuminance`：判 `viewDotLight > cosHalfApex`，盘边 `softEdge` 软化，亮度 = 到太阳的 `AtmoSampleTransmittance(0.013, sunDir.y)` × `min(r.atmosphere.sunScale / 太阳立体角, 9.6)`），所以 `r.atmosphere.enabled=0` 时也在黑背景上出盘（`AtmoSampleTransmittance` 换成 `vec3(1.0)`）、且在 TAA 之前（快速摇镜会留一点残影）；辉光由 Bloom 吃；镜头光晕是 `SunFlarePass` 读 `hdrScene` 的散景 gather（16 抽样、阈值 = Bloom 阈值、`DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边），不做逐源像素能量归一化（`flareIntensity` 能量不守恒），也不读深度、不乘云影。方向/光色只跟随 `scene.environment` 的方向光，不能单独移动太阳；`sun.angularRadius` 是半顶角（度）不是 UE 的全角 `LightSourceAngle`，`sun.flareGhosts` 已不起作用；云是 `ONE/ONE_MINUS_SRC_ALPHA` 叠在 HDR 上，所以云片会盖住日盘，但日盘不吃云影、也不进平面反射/SSR，默认关闭。屏幕空间神光（`r.godray.*`，A18）是「二值天空掩码 + 径向 march」：只用 G-Buffer 深度判断采样点是不是天空，**不采天空亮度、也不受云遮挡**，所以它本质是「太阳落在画面内时绕太阳的加色光晕」，showcase 那种纯黑天空上看着像雾而不是光柱；步数固定 24 步全分辨率、无降采样/模糊/时域抖动，太阳不在画面内或强度为 0 时整条 Pass 不注册（不是画一张黑图）。 地形植被（`scene.vegetation`）是纯程序化草/树（决策 243）：草为 12~18 片披针形叶簇、3 级 LOD，针叶 12 层垂枝 + 侧枝 + 树梢、阔叶 3 级枝 + 叶团 + 随机朝向卡片、各 2 级 LOD；16 m 分块按参数/种子流式生成，每帧只补 6 块 + 分块视锥剔除 + 距离 LOD + 远环哈希稀疏；生态门控（气候/坡度/海拔/岩石/沙滩/裸土，与 `mrt.frag` 逐字同公式）决定长不长与概率；每株形态随机由连续哈希给出（可见与阴影 shader 同一公式）。贴图接入 ambientCG CC0 三张 albedo（`Resources/Texture/Vegetation/`：`leaf_atlas`/`needle_atlas` 1024² RGBA 2×2 图集 + `bark_albedo` 512²，`tools/PrepareVegetationTextures.py` 生成）：阔叶/针叶/树干采样 + 1-bit alpha cutout（阈值 0.32/0.30），阴影 pass 同阈值 cutout；网格仍是程序化（无外部模型），草没有贴图（几何披针形叶片），没有 normal/roughness/透光贴图，贴图缺失回退程序化噪声裁形；仍没有风场贴图、alpha-to-coverage、虚拟纹理、物种谱系；树通过独立 shadow pipeline 投入 CSM（每级联 4 draw），草不投影并用接触圆盘兜底；不进入平面反射/SSR；只长在 `TerrainComponent` 上，不覆盖体素世界；参数/种子变化当帧重生成全部分块，相机快速移动时边界可能 1~2 帧空窗，循环取景仍有约 35 FPS 的峰值波动，默认关闭。局部体积雾（`effects.fogVolume`）是盒形区域雾：组件的 center/size/rotation 定义全尺寸长方体，再乘实体 WorldTransform，最多同时 8 个，单盒步数上限 32；32³ 静态可平铺噪声 + 高度衰减 + 边缘淡出 + HG 相函数，没有体积阴影/时域重投影/降噪/二次散射，也不参与 CSM 阴影与平面反射（PlanarReflection 内部第二套 Lighting 不跑雾）；只影响主 HDR，不写深度、不进 G-Buffer，默认不添加，需要显式挂组件或 `--fog-demo`；地形/流送地形/体素对象不能挂通用组件，需要雾盒时先创建空实体。植被（`VegetationPass`，决策 250）：近景 3D 树只画到 `treeBillboardDistance`（默认 90 m），之外是朝相机的 2 三角广告牌（启动时由 LOD0 网格烘焙 512² impostor 正面单图，无逐株色偏/轮廓风摆，不投 CSM、不进平面反射、俯视仍是竖片）；草绘制半径上限 `grassMaxDistance`（默认 45 m，≤ 流送半径 `grassDistance`）。
 水下的偏色、折射扰动与焦散全部是**屏幕空间后处理**（决策 180）：`PresentPass` 在色调映射之后按「水面下深度」做分通道吸收、推屏幕 UV、叠程序化正弦网焦散。几何不真的弯折（不做二次光栅），焦散不是光子模拟、只打朝上表面、不随水面波高与遮挡变化；自动判定要求水面真的被画出来（`waterEnabled` + 有地形/体素 + 相机低于水面 2 cm），否则任何低机位场景都不会变色。
 体积光的「云遮挡」只做在**屏幕空间**这一层：`GodRayPass` / `SunFlarePass` 乘云影覆盖度（决策 179），没有体积阴影、没有云内部散射；判据「太阳在云后亮度下降 ≥ 30%」现在能演示了（决策 209）：云影图原先只有 1024 m 覆盖边长，太阳仰角低于约 5° 时视线与云层中线的交点必然落在图外、遮挡恒为 0，把默认改成 8192 m 后，探针场景 `tools/scenes/probe/p7-cloud-sun-occlusion.scene.json`（云 base 600 / 相机 y=80 / 太阳 12° → 交点 2.7 km）实测 drop 30–40%（`strength=1.0`；默认 0.75 时 22–27%），金标 `p7-cloud-sun-occlusion` 锁住这条射程。`--sun-demo --cloud-demo` 那条旧视线仍落在 0.55 云量的晴空缺口里，不能用它验判据。
 
@@ -350,3 +350,56 @@ updated: 2026-12-18
 - `docs/10-architecture/decisions.md` 里编号 **186 / 192 / 193 / 194 / 196 / 197** 各出现两次（第二次在 1603 行起的批次，是 151 之后的补写），且编号 **169 / 203 / 210 / 211 / 212** 不存在。
 - 未重编号：引用号散在文档与代码注释里，重排会静默改义。引用这些号时以相邻标题为准。
 - `tools/RepoGuards.ps1` 的 Rule 5 只接受这份已知重复集（`$knownDupes = "186,192,193,194,196,197"`），出现新的重复会 FAIL。
+
+## 地形瓦片四叉树（决策 251）
+
+- `TerrainTileSystem` 只支持单地形实体；瓦片网格与 AABB 为地形局部坐标，选择/绘制/阴影/反射都必须带地形世界矩阵（非均匀缩放时法线矩阵不精确）。
+- 3 级瓦片（`kTileCells=64` 基格，LOD0/1/2 = 512/1024/2048 m）全驻留：8192 m 地形 336 瓦片 / 1,448,272 顶点 / 8,343,552 索引 / 92.6 MB VRAM；首帧或地形签名/世界矩阵变化时同步重建（有磁盘缓存 `.cache/terrain_tiles/` 也约 1.16 s）。
+- LOD 按相机到瓦片 AABB 距离 + 15% 滞后（约 380 m / 1200 m 两档，再乘 `lodDistanceScale`），不是屏幕误差度量，也不按视锥细化；瓦片边界永远满分辨率，相邻层拓扑一致故无运行时缝合。
+- 三角形已从 2.82M 降到 0.41M，但默认相机 `Geometry` 仍约 7.5 ms（主要来自地形逐像素着色与带宽），`PlanarReflection.GBuffer` 约 2.45 ms；后续可继续简化地形着色或降低反射频率/分辨率。
+- `--terrain-test` 会关闭瓦片路径走旧单块 GPU selection；关停时偶发退出码 `-1073741819`/`-1073740791` 在本轮之前已存在（旧路径同样复现），与瓦片无直接关系，尚未定位。
+
+## 池塘水面渲染（决策 253 / 254 / 255）
+
+- 岸线形状（决策 256）：盆地外轮廓是 56 条射线在 `findBasins` 里的等值线，水位被压到最低岸脊（溢流口）
+  以下后仍由同一组 56 射线给出，没有做岸线平滑 / 细分；方形像素俯视时边缘仍能看出 56 边形折线。极小 / 极浅
+  水洼（深度 0.43 m 起）岸缘浅水带在陡坡处会压缩成一两条像素宽的亮绿细线（`smoothstep(0, 0.07, thickness)` 的
+  岸缘散射色），不是几何破面。
+
+- 混合反射（决策 254）：平面反射同一时刻只有一张、一个镜面水位 —— 跟随相机附近（`selectMirrorLevel`：`reach = radius * 1.6 + 70 m`、得分 `dist - radius`）最近的那口池塘；同屏其余池塘退回环境图 + SSR（半分辨率场景副本、最多 32 步、无 mip 链、4 点邻域平均柔化）：屏幕外内容不在倒影里。镜面水位切换时该池可能沿用上一帧反射图直到下一帧刷新（`0.08 m` 容差门控）。
+- 平面反射图 0.35× 分辨率、每 2 帧刷新（决策 252/254）：近看掠射角倒影偏软、快速转头滞后 1 帧；反射模糊靠 `textureGrad` 梯度偏移（反射色目标无 mip 链），高粗糙度远处细节仍偏锐。海面与池塘共用这条通道：池塘占用镜面水位的帧，海面自动退回 SSR（`|getMirrorLevel() - waterLevel| < 0.08` 门控）。
+- 水色（`scene.ponds.shallowColor/deepColor`）是显示色：先 `pow(c, 2.2)` 解码再乘经验散射增益（`shallowLin * 0.60`、`deepLin * 5.5`，决策 254），不是物理单位。
+- 折射只在半分辨率副本上做 ±3.5% 屏幕空间偏移，底床判定依赖 G-Buffer 位置缓冲；水下视角只显示带吸收的深色玻璃。
+- 岸线泡沫 / 沙泥底床按厚度阈值（0.07 m / 0.12–0.60 m）切换，极陡岸（水平厚度变化快于 7 cm/像素）时过渡带可能只有一两个像素宽。
+- 反射通道自建 Set 0 的 binding 22（天空球贴图）与 `viewOverride.globalSet` 绑定曾出错（决策 255）：反射里的天空是所有后续天空贴图问题的第一排查点。
+
+## 局部气候带（决策 257）
+
+- 同一时刻只应用权重最高的一个区域，多区域重叠不叠加；权重仅按相机位置在盒体 + `blendRadius` 内线性变化，不是体积积分。
+- 每帧调一次 `scene->syncSceneSettings()` 重置并回写 26 个场景组件，换取基线干净；组件数量级的 CPU 开销，非零但很小。
+- 雪湖的白色地形来自海拔雪线（约 y≈444 以上），气候带不改地形反照率；低于雪线的区域套用「冬日雪湖」只有冷光 / 阴云 / 飘雪而没有积雪地面。
+- 天气降水仍是跟随相机的 billboard 粒子；气候带只覆盖氛围参数，不裁剪区域外粒子。
+- 预设为 C++ 硬编码（`src/Render/ClimateZone.cpp` 的 `climatePresetState`），上限 8 个区域（`kMaxClimateZones`）。
+
+## 生灵与玩法（决策 258）
+
+- 生灵为程序化低模，无骨骼 / 物理 / 碰撞 / 阴影：鱼群只在相机 85 m 内最近的 10 个湖、飞鸟在 340 m 内 4 群、野兔 / 鹿按 64 m / 128 m 格在 150 m 内生成，相机离开即消失。
+- 鱼群不贴底床游动，只在浅水层环形轨迹上移动；池水不写深度，鱼的可见性依赖深度测试与底床距离（鱼始终比底床更近）。
+- 探索进度（24 个自然光点、3 个气候带探访、5 类生灵图鉴）只在本次运行模式会话内有效，按 F8 退出再进入会重置，不写存档。
+- 收集点只按距离触发（2.4 m 自动拾取），没有交互键、音效与奖励动画；三项全部达成后只在 HUD 显示完成文案。
+- 运行模式下暂时隐藏除 Viewport 外的编辑器面板，退出时恢复；CVar `r.gameplay.enabled`（默认 true）只关闭玩法逻辑（光点 / 拾取 / 探访 / 图鉴 / HUD），不关闭生灵生成。
+
+## 高清生灵资产与动作（决策 259）
+
+- 模型与动作由 `tools/blender/build_fauna.py` 离线生成并提交为二进制 `Resources/Fauna/fauna.bin`（11.35 MB）；改模型 / 动作需重新运行 Blender 脚本，运行时不做程序化重建。
+- 蒙皮权重是离线按骨段距离衰减生成的近似值；每物种 4 段循环动作（鱼：巡游 / 冲刺 / 悬停 / 转向；鸟：振翅 / 滑翔 / 快振翅 / 侧滑；兔：蹲坐 / 跳跃 / 啃食 / 警戒；鹿：吃草 / 行走 / 警觉 / 奔跑），没有根运动位移，没有与地形 / 水面的碰撞，鱼仍不贴底床游动。
+- `fauna.bin` 缺失时自动回退到 `FaunaGenerator` 程序化低模（可用但较粗糙），日志 `[Fauna] high-detail assets unavailable`。
+
+## 枪战模组（决策 260）
+
+- 敌兵与玩家共用同一份 `Resources/Models/Character/Soldier.glb`（只有缩放 / 朝向 / 补光差异），敌人不会互相碰撞，也会穿过植被与岩石（只避开池塘水面）。
+- 持枪有双手两骨 IK（右臂 35/36/37 握扳机、左臂 24/25/13 托护木，`Combat::solvePlayerArms` 写回 `Model::mutablePosedSkeletonNodes()` 后 `rebuildSkinnedPose()`），默认第一人称 CF 式持枪（`r.combat.firstPerson=1`，相机抬到 1.70 m、枪锚在相机右前下方、手枪不 IK 左臂），`=0` 回退第三人称越肩；但只有静态持枪姿态：没有待机 / 瞄准呼吸摆动、没有换弹 / 拉栓 / 切枪的手臂动作（这些仍只有枪体动画：换弹 -52° 俯仰 + 14° 偏航、切枪下沉）。
+- 弹道是即时射线（球体头 / 胸 / 腿 + `Scene::traceRay` 的 Terrain | Voxel），不含植被、岩石、树木与模型网格；无穿透、无弹丸飞行时间、无抛壳碰撞、无音效。
+- 6 把枪的伤害 / 射速 / 散布 / 后坐力 / 弹匣是按 HL2 对应武器类的相对定位手工搬来的近似值（见 `docs/30-systems/combat.md` 第 3 节），并非逐项等于 Source SDK 数值；除 `handRight/handUp/handForward` 外没有每把枪单独的持枪姿态表。
+- 枪械模型以「包围盒中心」作为握持锚点（`WeaponRuntime::centerLocal`，模型空间未对齐；`muzzleAim = align * muzzleLocal` 为对齐后枪口偏移），这是对任意 GLB 的通用近似：非对称枪械（如无托 / 带脚架）握点不一定正好在扳机处，需要手调每把枪的 `handRight/handUp/handForward`；`Soldier.glb` 臂长 0.473 m 限制了枪的横向偏移（>0.22 m 左手够不到）。
+- 生命 / 击杀 / 得分 / 波次只在本次运行模式会话内有效，F8 退出再进入即重置；`r.combat.enabled=0` 时退回探索玩法（光点 / 图鉴 HUD）。

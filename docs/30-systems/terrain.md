@@ -444,6 +444,22 @@ heightRange=31.3566 heightMixed=0`（水面 y=0 作锚点，真实地形 -14.2..
 `[Terrain] chunk shading |` 都输出 `heightMin` / `heightRange` / `heightMixed`，
 用于确认所有 chunk 共用同一范围（`heightMixed=0`）。
 
+### 7.1.1 地形瓦片四叉树（决策 251）
+
+**问题**：单块地形只有整块 3 档 LOD，默认视角 `Geometry` 9.6 ms / 2.82M 三角形；整块降采样会连带近处地形一起变粗。
+
+**瓦片方案**（`src/Terrain/TerrainTileBuilder.{h,cpp}` 的 `TerrainTileScheme` + `src/Render/TerrainTileSystem.{h,cpp}`）：`kTileCells = 64u` 基格，第 `level` 级瓦片边长 `64 << level` 基格（8 m 网格下 LOD0 = 512 m、LOD1 = 1024 m、LOD2 = 2048 m；8192 m 地图 3 级共 336 瓦片）。瓦片**边界永远满分辨率（基格级顶点）**、内部格点按 `2^level` 抽稀 → 任意两级相邻瓦片的公共边顶点逐个重合，无 T 形接缝、不用裙边、不做运行时缝合；颜色/法线/UV 与 `TerrainMeshBuilder` 同一套公式（同一高度场、±step 中心差分法线），边界着色连续。每块瓦片写磁盘缓存 `.cache/terrain_tiles/<contentHash>/`（`contentHash(config, field)`），之后启动直接读缓存。
+
+**构建**：`TerrainTileSystem::prepare(FrameInfo&)` 每帧一次（幂等）；首次或地形签名/高度场版本/世界矩阵变化时 `rebuild()` 同步构建全部瓦片 → 合并成单个 VBO + IBO 上传（顶点为**地形局部坐标**），日志 `[Terrain] tiles ready | tiles=336 verts=1448272 indices=8343552 tris=2781184 levels=3 tileCells=64 built=0 cached=336 failed=0 ms=1162.18 vramMB=92.6`。
+
+**选择**：`updateSelection(cameraPosition, lodDistanceScale)` 从最高级根（LOD2）递归；`base = level>=2 ? kSplitL2ToL1(1200 m) : kSplitL1ToL0(380 m)`，`threshold = base * lodDistanceScale * (wasSplit ? 1.15 : 1.0)`（15% 滞后防抖），相机到瓦片 AABB 距离 < threshold 且 `level>0` 有子瓦片则分裂；选择集合变化时日志 `[Terrain] tiles selected | selected=40 lod0Tiles=8 lod1Tiles=22 lod2Tiles=10 tris=340992 camY=342.825`。`gatherVisible(viewProjection, out)` 用 `render::SubMeshCuller` 对主相机选择集合做视锥剔除，主视图 / 3 级 CSM 阴影 / 平面反射 / 反射探针各用自己的矩阵调用。
+
+**坐标（世界矩阵）**：瓦片顶点与包围盒都是地形局部坐标，terrain 实体的平移在 `WorldTransformComponent`。`prepare` 用 `inverse(terrainWorld) * vec4(cameraPosition,1)` 把相机转到地形局部后做距离选择；`GeometrySystem::drawTerrainTiles`（Geometry 与 PlanarReflection.GBuffer）与 `ShadowPass::recordCascade` 用 `TerrainTileSystem::getTerrainWorldMatrix()` 作 `modelMatrix`、`transpose(inverse(mat3(terrainWorld)))` 作 `normalMatrix`，并 `gatherVisible(viewProjection * terrainWorld)`。漏掉世界矩阵会把瓦片画到世界原点（表现为大片"白雾"+ 错位地形）。
+
+**绘制与回退**：`terrainTilesActive = terrainTiles && terrainTiles->isReady() && !settings.terrainGpuSelectionSelfTest`（`src/Render/GeometrySystem.cpp:1395`）；激活时主视图与反射走逐瓦片 `vkCmdDrawIndexed(cmd, tile.indexCount, 1, tile.firstIndex, tile.baseVertex, 0)`，不再发旧的 `drawTerrainIndirect`/`GeometrySystemGpu` 地形命令；瓦片未就绪或 `--terrain-test`（`terrainGpuSelectionSelfTest`）时回退旧的单块 GPU selection 路径。阴影 pass 在 `recordCascade` 里直接逐瓦片绘制。
+
+**读数（默认相机 -395.799,342.825,199.572，200 帧）**：三角形 2,819,875 → 408,636，顶点 8,102,934 → 360,033，draw calls 256 → 276；GPU 17.05 → 13.82 ms（`Geometry` 9.61 → 7.50，`PlanarReflection.GBuffer` 3.33 → 2.45，`Vegetation` 0.27 → 0.12）；帧率 36.4–37.1 → 40.0–41.2 FPS；主视角 `--camera -397.394,361.41,-71.2469,0.08687,-38.7654` 140 帧 3.99 s（35.0 FPS，`selected=46 tris=389632`）；旧/新路径同机位裁切对照无可见接缝或色差。
+
 ### 7.2 GPU 网格与 Model 生命周期
 
 单 chunk 的 v0 路径是：
@@ -706,6 +722,7 @@ picking 与 delete/undo/redo。
   B-06 起 streaming chunk 另有 XZ region bucket；生产销毁统一走 `Scene::destroyEntity()`，
   地形实体总 AABB 仍用于视锥粗筛，chunk 剔除发生在 GeometrySystem 子网格级；
 - Scene 把被替换的旧 Model 放进 4 帧延迟回收队列；撤销历史额外持有新旧 Model，上限 256 条。
+- 地形瓦片四叉树（决策 251）只支持单地形实体与均匀缩放/旋转（非均匀缩放时 normalMatrix 不精确）；瓦片全驻留显存（8192 m / 3 级 / 64 基格 = 336 瓦片 ≈ 92.6 MB），首帧或地形/世界矩阵变化时同步重建（读缓存也约 1.16 s）；LOD 按相机到瓦片 AABB 距离 + 15% 滞后选择（1200 m / 380 m 两档），不是屏幕误差度量，也不按视锥细化；三角形已降 85% 但 Geometry 仍约 7.5 ms（地形逐像素着色与带宽是下一瓶颈）；`terrainGpuSelectionSelfTest`（`--terrain-test`）时回退旧单块路径。
 
 ## 异步创建地形（TD-24）
 

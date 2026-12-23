@@ -14,6 +14,7 @@
 #include "RHI/StateCache.h"
 #include "RHI/RenderGraph.h"
 #include "Render/TerrainMeshArena.h"
+#include "Render/TerrainTileSystem.h"
 #include "Scene/Components.h"
 
 // P4-5：三个级联各占一个视图槽（2/3/4），必须装得进 SceneGpuBatch 的槽位数。
@@ -1176,46 +1177,75 @@ void ShadowPass::recordCascade(VkCommandBuffer cmd, uint32_t cascadeIndex, uint3
 
     entt::registry& registry = frameInfo.registry;
 
-    // ---- 地形 chunk：几何在 arena 里，subMesh 的 firstIndex 是模型内偏移 ----
     const bool arenaReady = terrainMeshArena != nullptr &&
                             terrainMeshArena->getVertexBuffer() != VK_NULL_HANDLE &&
                             terrainMeshArena->getIndexBuffer() != VK_NULL_HANDLE;
-    if (arenaReady)
-    {
-        bool buffersBound = false;
-        for (auto [entity, mesh, terrain] : registry.view<MeshComponent, TerrainComponent>().each())
-        {
-            if (terrain.arenaVertexBase == 0xFFFFFFFFu || terrain.arenaIndexBase == 0xFFFFFFFFu)
-                continue;
-            const auto* world = registry.try_get<WorldTransformComponent>(entity);
-            if (world == nullptr || !world->valid || !mesh.model)
-                continue;
-            // 阴影投射者不能按相机视锥裁剪：视野外的高处物体同样会把阴影投进画面。
-            // 所以这里不做剔除，靠深度测试和 4096² 分辨率兜住开销。
-            if (!buffersBound)
-            {
-                tiny::statecache::bindVertexBuffer(cmd, terrainMeshArena->getVertexBuffer(), 0);
-                vkCmdBindIndexBuffer(cmd, terrainMeshArena->getIndexBuffer(), 0,
-                                     VK_INDEX_TYPE_UINT32);
-                buffersBound = true;
-            }
 
-            PushData push{ world->matrix, cascade.viewProjection };
+    // ---- A5：地形瓦片（四叉树 LOD）按当前级联的光空间视锥剔除后绘制 ----
+    if (terrainTiles != nullptr && terrainTiles->isReady())
+    {
+        const glm::mat4& terrainWorld = terrainTiles->getTerrainWorldMatrix();
+        terrainTiles->gatherVisible(cascade.viewProjection * terrainWorld, terrainTileVisible);
+        if (!terrainTileVisible.empty())
+        {
+            tiny::statecache::bindVertexBuffer(cmd, terrainTiles->getVertexBuffer(), 0);
+            vkCmdBindIndexBuffer(cmd, terrainTiles->getIndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
+            PushData push{ terrainWorld, cascade.viewProjection };
             vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                sizeof(PushData), &push);
-
-            for (const SubMesh& subMesh : mesh.model->getSubMeshes())
+            const auto& tiles = terrainTiles->getTiles();
+            for (uint32_t index : terrainTileVisible)
             {
-                // 地形有 LOD 链；阴影只画 LOD 0（4096² 下细节差不出来，且省一半三角形）。
-                if (!subMesh.isTerrainChunk || subMesh.terrainLod != 0u || subMesh.indexCount == 0u)
+                const TerrainTileSystem::TileInfo& tile = tiles[index];
+                if (tile.indexCount == 0u)
                     continue;
-                vkCmdDrawIndexed(cmd, subMesh.indexCount, 1,
-                                 subMesh.firstIndex + terrain.arenaIndexBase,
-                                 static_cast<int32_t>(terrain.arenaVertexBase), 0);
+                vkCmdDrawIndexed(cmd, tile.indexCount, 1, tile.firstIndex, tile.baseVertex, 0);
                 stats.drawCalls += 1;
-                stats.triangles += subMesh.indexCount / 3;
+                stats.triangles += tile.indexCount / 3;
+                stats.drewTerrainChunks += 1;
             }
-            stats.drewTerrainChunks += 1;
+        }
+    }
+    else
+    {
+        // ---- 地形 chunk：几何在 arena 里，subMesh 的 firstIndex 是模型内偏移 ----
+        if (arenaReady)
+        {
+            bool buffersBound = false;
+            for (auto [entity, mesh, terrain] : registry.view<MeshComponent, TerrainComponent>().each())
+            {
+                if (terrain.arenaVertexBase == 0xFFFFFFFFu || terrain.arenaIndexBase == 0xFFFFFFFFu)
+                    continue;
+                const auto* world = registry.try_get<WorldTransformComponent>(entity);
+                if (world == nullptr || !world->valid || !mesh.model)
+                    continue;
+                // 阴影投射者不能按相机视锥裁剪：视野外的高处物体同样会把阴影投进画面。
+                // 所以这里不做剔除，靠深度测试和 4096² 分辨率兜住开销。
+                if (!buffersBound)
+                {
+                    tiny::statecache::bindVertexBuffer(cmd, terrainMeshArena->getVertexBuffer(), 0);
+                    vkCmdBindIndexBuffer(cmd, terrainMeshArena->getIndexBuffer(), 0,
+                                         VK_INDEX_TYPE_UINT32);
+                    buffersBound = true;
+                }
+
+                PushData push{ world->matrix, cascade.viewProjection };
+                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                                   sizeof(PushData), &push);
+
+                for (const SubMesh& subMesh : mesh.model->getSubMeshes())
+                {
+                    // 地形有 LOD 链；阴影只画 LOD 0（4096² 下细节差不出来，且省一半三角形）。
+                    if (!subMesh.isTerrainChunk || subMesh.terrainLod != 0u || subMesh.indexCount == 0u)
+                        continue;
+                    vkCmdDrawIndexed(cmd, subMesh.indexCount, 1,
+                                     subMesh.firstIndex + terrain.arenaIndexBase,
+                                     static_cast<int32_t>(terrain.arenaVertexBase), 0);
+                    stats.drawCalls += 1;
+                    stats.triangles += subMesh.indexCount / 3;
+                }
+                stats.drewTerrainChunks += 1;
+            }
         }
     }
 

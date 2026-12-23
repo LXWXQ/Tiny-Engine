@@ -125,10 +125,19 @@ N = normalize(vec3(-gradient.x, 1.0, -gradient.y))
   `textureGrad` 并在 ±PI 接缝处折回导数，避免接缝退到最低 mip 出现亮线；导数再乘
   `1 + roughness * 12`，让远处未解析的波变成略模糊的反射，而不是随机镜面点。
 - **平面反射**：开启 `waterPlanarReflection` 时，Set0 binding12 绑定 `ReflectionPass`
-  输出的 960x540 反射色，片元按 `screenUV + N.xz * (0.0015 + roughness * 0.006)`
+  输出的低分辨率反射色（默认 672x378 = 0.35×，见下条），片元按 `screenUV + N.xz * (0.0015 + roughness * 0.006)`
   扰动后采样，覆盖环境图反射；关闭时 binding12 回退到环境图。反射通道用镜像相机
   重画不透明几何并做第二套延迟光照，水面以下几何被 `clipY` 裁掉；玻璃、水面和
-  调试网格不进入倒影。半分辨率结果直接按屏幕 UV 上采样，边缘比全分辨率软。
+  调试网格不进入倒影。低分辨率结果直接按屏幕 UV 上采样，边缘比全分辨率软。
+- **分辨率与刷新节流（决策 252）**：反射目标按主渲染尺寸 × `r.reflection.resolutionScale`
+  （默认 **0.35**，范围 0.2–0.5 → 1920x1080 下 672x378）创建；`r.reflection.interval`
+  （默认 **2**，范围 1–4）> 1 时 `ReflectionPass::addPlanarPasses` 每 N 帧才往渲染图里加
+  `PlanarReflection.GBuffer/Lighting`（以及镜像 Cull），跳过帧不加任何反射 Pass，水面继续
+  采样上一张有效反射图，`active` 保持 true（避免 WaterPass 在平面反射/环境图之间逐帧切换）。
+  仅单帧共享目标模式生效（默认 `g_singleFrameTargets=true`；`r.render.noSingleFrameTargets=1`
+  强制 interval=1，否则双帧槽的另一张图永不更新）。运行中改倍率在下一帧
+  `vkDeviceWaitIdle → resizeTextures → rebuildDescriptors()`；关闭水面/平面反射再打开会把
+  `hasRendered` 复位，下一帧立即重渲。
 - **环境反射底色**：平面反射/SSR 之后，按反射亮度补天空底色：
   `luma = dot(reflection, (0.2126,0.7152,0.0722))`、
   `dark = 1 - smoothstep(0.04, 0.22, luma)`、
@@ -198,6 +207,7 @@ cullMode: NONE
 | 编辑器 Render 面板 / 运行时 ImGui | `Water` 分组：Enabled、Level、Wave Strength、Wave Speed、Planar Reflection、Screen Space Reflection、SSR Max Distance；另有 `距离雾` / `Atmosphere / Fog` 分组：Enabled、Start、Density |
 | `--no-water` | 关闭水面；Water/PlanarReflection/SSR 都不注册，打印一次 `[Water] disabled` |
 | `--no-ssr` | 关闭屏幕空间反射；SSR 不注册，打印一次 `[SSR] disabled`，水面 `ssr=0` |
+| CVar `r.reflection.resolutionScale` / `r.reflection.interval` | 平面反射分辨率倍率（默认 0.35，0.2–0.5）与刷新间隔帧数（默认 2，1–4）；`--set r.reflection.interval=1` 关闭节流 |
 | `config/engine.json` | `water: { enabled, level, waveStrength, waveSpeed, planarReflection }`、`ssr: { enabled, maxDistance }`、`fog: { enabled, start, density }` |
 | 水波法线贴图 | Set0 binding14 常驻；没有独立开关，文件缺失会在启动加载时报错 |
 
@@ -212,7 +222,7 @@ cullMode: NONE
 
 ```
 [Tiny] Water normal map loaded | 1024x1024 UNORM wrapped mips.
-[Reflection] planar reflection initialized | extent=960x540
+[Reflection] planar reflection initialized | extent=672x378 scale=0.35 interval=2
 [SSR] initialized | extent=960x540 steps=48
 [Water] initialized | rings=160 segments=192 vertices=30721 indices=183744 radius=4032m
 ```
@@ -228,6 +238,9 @@ cullMode: NONE
 平面反射关闭时没有 `[Reflection] first draw`，水面日志为 `planarReflection=0`；
 SSR 关闭时没有 `[SSR] first draw`，水面日志为 `ssr=0`。
 
+节流生效后首个跳过帧会打一次 `[Reflection] refresh throttled | every 2 frames | frame=3 lastRendered=2`；
+运行中改倍率会打 `[Reflection] resize | extent=672x378 | base=1920x1080 scale=0.35 (cvar)`。
+
 回归用例：
 
 | 名称 | 命令 | 断言 |
@@ -237,6 +250,7 @@ SSR 关闭时没有 `[SSR] first draw`，水面日志为 `ssr=0`。
 | `f3v-water-off` | `--selftest 20 --voxel-world 1 --no-water` | `[Water] disabled`、验证层 0/0 |
 | `f3v-ssr` | `--selftest 20 --voxel-world 1` | `[SSR] initialized`、`[SSR] first draw`、`[Water] first draw`、`ssr=1`、验证层 0/0 |
 | `f3v-ssr-off` | `--selftest 20 --voxel-world 1 --no-ssr` | `[SSR] disabled`、`[Water] first draw`、`ssr=0`、验证层 0/0 |
+| `refl-throttle` | `--selftest 20`（默认） | `[Reflection] planar reflection initialized \|` 含 `scale=0.35 interval=2`、`[Reflection] refresh throttled \| every 2 frames`、验证层 0/0；加 `--set r.reflection.interval=1` 后无 throttled 日志 |
 
 截图可以用 `--screenshot build/water_test.png --screenshot-frame 20` 目检水体颜色、
 反射与岸边泡沫；把相机转向开阔水面、拉远到 1~4km，可对比 `fog.enabled` 开关前后的
@@ -258,6 +272,9 @@ SSR 关闭时没有 `[SSR] first draw`，水面日志为 `ssr=0`。
 - 平面反射只渲染不透明几何：玻璃、水面、调试网格不进入倒影，粒子/透明材质也不会；
 - 反射用主相机的阴影级联，镜像视角下的阴影/SSAO 不精确；半分辨率且没有独立时域
   累积，快速移动相机时倒影边缘会偏软或有轻微抖动；
+- 平面反射默认每 2 帧刷新一次、分辨率默认 0.35×（决策 252）：快速转相机或水面变化时倒影最多
+  滞后 1 帧（两帧之间水面仍每帧采样反射图，不会闪烁）；`r.render.noSingleFrameTargets=1`
+  时强制每帧刷新；
 - TAA 只有相机重投影、没有运动向量，水面动画和物体自身运动不会被单独补偿；
 - `--no-water` 时 Pass 与 PlanarReflection/SSR 都完全不注册，没有"着色器短路"路径；
   `--no-ssr` 只关闭 SSR。雾没有命令行开关，平面反射只有 UI/配置开关；

@@ -1,4 +1,5 @@
 #include "GeometrySystem.h"
+#include "Render/TerrainTileSystem.h"
 #include "Core/CVar.h"
 #include "Render/SubMeshCulling.h"
 
@@ -126,6 +127,13 @@ void GeometrySystem::prepareTerrainGpuSelection(VkCommandBuffer commandBuffer,
                                                 FrameInfo& frameInfo)
 {
     TerrainGpuRunContext run;
+    // A5：瓦片接管后不再做旧的地形 GPU 选择。
+    if (terrainTiles != nullptr && terrainTiles->isReady() &&
+        !frameInfo.settings.terrainGpuSelectionSelfTest)
+    {
+        currentTerrainGpuRun = {};
+        return;
+    }
     if (!terrainGpuSelectionAvailable || !terrainGpuPipeline)
     {
         currentTerrainGpuRun = {};

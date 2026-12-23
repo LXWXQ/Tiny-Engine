@@ -310,7 +310,8 @@ bool Scene::selfTest()
         // B18 新增 effects.reflectionProbe，变成 39 个（探头本身没有系统：它只被面板与光照读取）。
         // 本轮补齐 11 个场景组件（scene.godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky）。
         // 39 → 50 个组件；系统数仍为 9。
-        if (componentCount != 50 || systemCount != 9)
+        // 决策 257 新增 effects.climateZone（局部气候带），50 → 53 个组件（52 → 53）；系统数仍为 9。
+        if (componentCount != 53 || systemCount != 9)
         {
             std::cerr << "[Scene] selfTest FAIL: built-in component/system registration mismatch\n";
             ok = false;
@@ -841,7 +842,7 @@ bool Scene::selfTest()
                 ++mountedSceneComponents;
         }
         // A20 新增 scene.weather（13 个）；本轮补齐 godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky 共 24 个。
-        if (sceneDescriptorCount != 24 || mountedSceneComponents != 24 ||
+        if (sceneDescriptorCount != 26 || mountedSceneComponents != 26 ||
             settingsEntity == entt::null || !testRegistry.valid(settingsEntity) ||
             testRegistry.any_of<TransformComponent>(settingsEntity) ||
             testRegistry.any_of<HierarchyComponent>(settingsEntity) ||
@@ -969,13 +970,13 @@ bool Scene::selfTest()
         }
 
         const auto defaultVegetation = scene.defaultComponentRecord("scene.vegetation");
-        if (!defaultVegetation || defaultVegetation->properties.size() != 12)
+        if (!defaultVegetation || defaultVegetation->properties.size() != 14)
         {
             std::cerr << "[Scene] selfTest FAIL: scene vegetation default record mismatch\n";
             ok = false;
         }
 
-        // 整场景导出：sceneComponents 总是 authored，且包含全部 12 项。
+        // 整场景导出：sceneComponents 总是 authored，且包含全部 14 项。
         const scene::SceneDescription captured = scene.captureDescription();
         bool capturedExposure = false;
         for (const scene::ComponentRecord& record : captured.sceneComponents)
@@ -986,7 +987,7 @@ bool Scene::selfTest()
             capturedExposure = exposure &&
                                std::abs(exposure->value.asFloat() - 1.75f) < 1e-4f;
         }
-        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 24 ||
+        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 26 ||
             !capturedExposure)
         {
             std::cerr << "[Scene] selfTest FAIL: scene component capture mismatch | authored="
@@ -1008,7 +1009,7 @@ bool Scene::selfTest()
         // 从一份真实的 engine.json 默认值恢复（clear 已把当前 settings 改成全关）。
         scene.getSettings() = EngineSettings{};
         scene.resetSceneComponentsFromSettings();
-        if (scene.captureSceneComponents().size() != 24 ||
+        if (scene.captureSceneComponents().size() != 26 ||
             !scene.getSettings().shadowEnabled || !scene.getSettings().bloomEnabled ||
             !scene.getSettings().fogEnabled)
         {

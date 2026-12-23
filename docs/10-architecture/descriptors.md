@@ -5,14 +5,14 @@ type: architecture
 scope: src/Core/DescriptorManager.*, src/Render/TerrainMaterial.*, src/Terrain/TerrainTextureGenerator.*, src/Render/GeometrySystem.cpp, shaders/mrt.frag, shaders/water.frag
 read-when: 修改材质/地形纹理系统、描述符布局、材质槽位分配或回收；或判断要不要上 push descriptor / descriptor buffer
 size: ~228 行
-updated: 2026-12-17
+updated: 2026-12-22
 ---
 
 # 描述符布局与 bindless 材质
 
 `DescriptorManager` 管理**三个主描述符布局**（Set 0 全局、Set 1 bindless 材质、Set 2 地形纹理），其余 Pass 用自己的局部布局。
 
-## 1. Set 0 —— 全局（19 个 binding）
+## 1. Set 0 —— 全局（23 个 binding）
 
 启动时构建（`Application::buildGlobalSet`），反射/SSR 开关变化时重建；之后所有 Pass 只读。
 
@@ -30,18 +30,24 @@ updated: 2026-12-17
 | 9 | 同上 | `brdfLut` | FRAGMENT |
 | 10 | `STORAGE_BUFFER` | 材质 factor 表（按材质槽位索引） | FRAGMENT |
 | 11 | `COMBINED_IMAGE_SAMPLER` | 3 级联方向光阴影图（`sampler2DArray`） | FRAGMENT |
-| 12 | 同上 | 半分辨率平面反射颜色，关闭时回退环境图 | FRAGMENT |
+| 12 | 同上 | 低分辨率平面反射颜色（默认 0.35×，`r.reflection.resolutionScale`），关闭时回退环境图 | FRAGMENT |
 | 13 | 同上 | 半分辨率水面 SSR 结果，关闭时回退环境图 | FRAGMENT |
 | 14 | 同上 | 1024x1024 无缝水面法线，世界 XZ 两层平铺 | FRAGMENT |
 | 15 | `STORAGE_BUFFER` | 聚簇参数（`inverseProjection` / `screenParams` / `grid`） | FRAGMENT |
 | 16 | 同上 | 每簇灯区间（`uvec2 offset/count`），3456 项 | FRAGMENT |
 | 17 | 同上 | 簇内灯索引表（`uint[]`） | FRAGMENT |
 | 18 | 同上 | 灯数组（`PointLight[]`，与 UBO 里的同构） | FRAGMENT |
+| 19 | `STORAGE_BUFFER` | 点光源数组（与簇内灯同构，容量 `kMaxPointLights`） | FRAGMENT |
+| 20 | `COMBINED_IMAGE_SAMPLER` | 虚拟阴影图深度图集（`sampler2D`，决策 208） | FRAGMENT |
+| 21 | `STORAGE_BUFFER` | VSM 页表 | FRAGMENT |
+| 22 | `COMBINED_IMAGE_SAMPLER` | 天空球贴图（等距柱状 HDR，`sky_sphere.frag` 用，决策 235） | FRAGMENT |
 
 > binding 15~18 每帧由 `DescriptorManager::updateClusterBindings` 用 `ScratchArena` 的四个切片重写；
 > **重建 Set 0 时必须补一句 `applyClusterBindings(globalSets[frame])`，否则占位数据会盖掉簇表** ——
 > 着色器把材质 factor 缓冲当簇参数读会让簇下标越界，实测直接挂驱动（决策 32）。
-> 另外 `ReflectionPass` 自建的 Set 0 只写 0~12，同样要补 15~18，否则验证层报 "never been updated"。
+> 另外 `ReflectionPass` 自建的 Set 0 写 0~12、15~18、20~21 与 22（`skyInfo`，决策 255；曾漏写 22 且平面反射
+> G-Buffer 误绑 `probeSets` 而非 `reflectionSets`，导致反射里的天空是一片暖白渐变），同样要补 15~18，
+> 否则验证层报 "never been updated"。
 
 > 采样器不由渲染图管理（图只管图像）。`ssaoSampler` 来自 `SSAOPass`，
 > IBL 三个来自 `IBLBaker` / `CubemapTexture`，G-Buffer 采样器来自 `GBuffer`。
@@ -166,6 +172,7 @@ releaseMaterialSet(slot)
 | `SSAOPass` | `descriptorManager->createSetLayout()` | binding 0 = `SSAOUbo`，binding 1 = 4×4 噪声图 | 1 |
 | `BloomPass` | 自己建 | binding 0 = 一张 sampler2D | 7（1 bright + 3 down + 3 up） |
 | `PresentPass` | 自己建 | Bloom 开：`hdrScene` + `bloomResult`；关：只有 `hdrScene` | 1（两套布局） |
+| `FaunaPass` | `descriptorManager->createSetLayout()` | binding 0 = `FaunaClipBuffer`（clip 表 / 物种包围盒 / 逐帧姿态，`STORAGE_BUFFER`，`VERTEX` 阶段） | 每帧槽 1（`kFramesInFlight`） |
 
 池容量按这个账算：`maxSets = maxMaterials + 72`，
 `COMBINED_IMAGE_SAMPLER = maxMaterials*4 + 192`。地形占用其中 1 个 set 和

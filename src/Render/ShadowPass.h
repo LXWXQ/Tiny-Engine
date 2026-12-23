@@ -12,6 +12,7 @@ class RenderGraph;
 class TerrainMeshArena;
 class Pipeline;
 class VegetationPass;
+class TerrainTileSystem;
 class SceneGpuBatch;
 class VirtualShadowMap;
 
@@ -93,6 +94,8 @@ public:
     // Optional: the shadow pass calls back into the vegetation pass so tree
     // instances land in the same cascades without a second render graph pass.
     void setVegetationPass(VegetationPass* pass) { vegetationPass = pass; }
+    // A5：地形瓦片系统（Application 创建并登记）—— 阴影里的地形改由它按级联视锥绘制。
+    void setTerrainTiles(TerrainTileSystem* tiles) { terrainTiles = tiles; }
 
     // P4-4：页标记要本帧的投影者包围盒，渲染管线启动时把虚拟阴影图挂上来。
     // 不挂（或没有 --dump-vsm-resources 建图）就一行都不执行。
@@ -156,6 +159,8 @@ private:
     RenderGraph& renderGraph;
     TerrainMeshArena* terrainMeshArena = nullptr;
     VegetationPass* vegetationPass = nullptr;
+    TerrainTileSystem* terrainTiles = nullptr;
+    std::vector<uint32_t> terrainTileVisible;
 
     VkSampler shadowSampler = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;

@@ -1,4 +1,5 @@
 #include "Application.h"
+#include "Render/TerrainTileSystem.h"
 #include "Render/AssetThumbnailCache.h"
 #include "CVar.h"
 
@@ -58,7 +59,11 @@
 #include "Render/SsgiPass.h"
 #include "Render/GlassPass.h"
 #include "Render/WaterPass.h"
+#include "Render/RockPass.h"
+#include "Render/PondPass.h"
 #include "Render/ParticlePass.h"
+#include "Render/FaunaPass.h"
+#include "Gameplay/Gameplay.h"
 #include "Render/ViewModelPass.h"
 #include "Render/VegetationPass.h"
 #include "Render/ReflectionPass.h"
@@ -1142,11 +1147,21 @@ streamingConfig.skirtsEnabled = false;
 	auto geoPass = std::make_unique<GeometryPass>(*vulkanDevice, gBufferPtrs, *renderGraph, *renderResources,
 		descriptorManager->getGlobalSetLayout(), descriptorManager->getMaterialSetLayout(),
 		descriptorManager->getTerrainSetLayout(), scene->getTerrainMeshArena());
+	// A5：地形瓦片系统（四叉树 LOD 网格）。几何与阴影 Pass 共用同一份瓦片集。
+	terrainTileSystem = std::make_unique<TerrainTileSystem>(*vulkanDevice, renderer->getCommandPool());
+	geoPass->setTerrainTiles(terrainTileSystem.get());
+	shadowPass->setTerrainTiles(terrainTileSystem.get());
 	// F6-07：植被。紧接 Geometry 之后写 G-Buffer，SSAO/Lighting/阴影都把它当
 	// 普通不透明几何处理；必须早于 SSAO，否则草和树不会参与环境光遮蔽。
 	auto vegetationPass = std::make_unique<VegetationPass>(*vulkanDevice, *renderGraph,
 		*renderResources, descriptorManager->getGlobalSetLayout(),
 		gBuffers[0]->getDepth().format, scene.get(), descriptorManager.get(),
+		renderer->getCommandPool());
+	// F6-08：岩石散布。与 Vegetation 同一阶段写 G-Buffer（Geometry 之后、SSAO 之前），
+	// 延迟光照 / SSAO / SSGI / 阴影 / 雾都把它当普通不透明几何处理。
+	auto rockPass = std::make_unique<RockPass>(*vulkanDevice, *renderGraph,
+		*renderResources, descriptorManager->getGlobalSetLayout(),
+		gBuffers[0]->getDepth().format, descriptorManager.get(),
 		renderer->getCommandPool());
 	// D3：第一人称手持物。独立投影 + 独立近远平面，画在粒子之后、TAA 之前，
 	// 永远压在场景内容之上（贴墙不裁切）。
@@ -1205,6 +1220,13 @@ streamingConfig.skirtsEnabled = false;
 		gBuffers[0]->getDepth().format);
 	waterPass->setReflectionPass(reflectionPass.get());
 	waterPass->setSSRPass(ssrPass.get());
+	// F6-09：池塘 / 小湖。与海面不同，只占地形洼地；在 Water 之后叠加到 HDR 颜色，
+	// 不写深度，只读全局 set（环境贴图反射 + G-Buffer 位置算厚度）。
+	auto pondPass = std::make_unique<PondPass>(*vulkanDevice, *renderGraph,
+		*renderResources, descriptorManager->getGlobalSetLayout(), descriptorManager.get(),
+		gBuffers[0]->getDepth().format);
+	// 决策 254：池塘借用平面反射通道 —— 镜面水位跟着相机附近的池塘走。
+	pondPass->setReflectionPass(reflectionPass.get());
 	// F5：粒子与 Glass/Water 同一段（Lighting 之后、TAA 之前），只做深度测试、
 	// 不写深度；实例缓冲由 ParticlePass 每帧按相机距离排序后上传。
 	auto particlePass = std::make_unique<ParticlePass>(*vulkanDevice, *renderGraph, *renderResources,
@@ -1213,6 +1235,14 @@ streamingConfig.skirtsEnabled = false;
 	// 萤火虫要往粒子管线里塞实例，而 particlePass 很快会被 move 进 renderPipeline，
 	// 所以先留一个裸指针 —— 它的生命周期由 renderPipeline 负责，比本对象活得久。
 	particlePassPtr = particlePass.get();
+	// 生灵与玩法：储入局方终端则监控生灵样本，Fauna 通道把与生灵写回场景。
+	gameplayPtr = std::make_unique<gameplay::Gameplay>();
+	gameplayPtr->initialize(*scene);
+	auto faunaPass = std::make_unique<FaunaPass>(*vulkanDevice, *renderGraph,
+		*renderResources, descriptorManager->getGlobalSetLayout(),
+		gBuffers[0]->getDepth().format, descriptorManager.get(),
+		renderer->getCommandPool());
+	faunaPass->setWorld(&gameplayPtr->faunaWorld());
 	// TAA：必须在 Glass/Water 之后（要拿混合后的 HDR）、Bloom 之前（辉光作用在
 	// 抗锯齿后的画面上）。每帧都注册 —— 否则 Bloom/Present 会读到没人写的
 	// taaOutput，渲染图的写覆盖校验会直接报错。
@@ -1260,6 +1290,7 @@ streamingConfig.skirtsEnabled = false;
 	ssgiPassPtr = ssgiPass.get();
 	lightingPassPtr = lightPass.get();
 	reflectionPassPtr = reflectionPass.get();
+pondPassPtr = pondPass.get();
 	ssrPassPtr = ssrPass.get();
 	geometryPassPtr = geoPass.get();
 	computeProbePassPtr = computeProbePass.get();
@@ -1268,6 +1299,7 @@ streamingConfig.skirtsEnabled = false;
 
 	renderPipeline.addPass(std::move(shadowPass));
 	renderPipeline.addPass(std::move(geoPass));
+	renderPipeline.addPass(std::move(rockPass));
 	renderPipeline.addPass(std::move(vegetationPass));
 	renderPipeline.addPass(std::move(ssaoPass));
 	renderPipeline.addPass(std::move(ssgiPass));
@@ -1282,6 +1314,9 @@ streamingConfig.skirtsEnabled = false;
 	renderPipeline.addPass(std::move(ssrPass));
 	renderPipeline.addPass(std::move(glassPass));
 	renderPipeline.addPass(std::move(waterPass));
+	renderPipeline.addPass(std::move(pondPass));
+	// 生灵在池水之后、粒子之前：池水不写深度，鱼借深度的底床比较直接叠在水面上可见，鸟/野兔/鹿也免被不透明水面遮挡。
+	renderPipeline.addPass(std::move(faunaPass));
 	renderPipeline.addPass(std::move(particlePass));
 renderPipeline.addPass(std::move(viewModelPass));
 	renderPipeline.addPass(std::move(taaPass));
@@ -1774,6 +1809,15 @@ FirstApp::~FirstApp()
 	// P4-2：虚拟阴影图自己持有 512 MiB 的图集与页表缓冲，必须在 Device（也就是
 	// VMA 分配器）之前销毁。放在成员析构里不行 —— 那会晚于这里的 vulkanDevice.reset()，
 	// 实测在 --dump-vsm-resources 下以 0xC0000005 收场。
+	// P4-2 同类问题：地形瓦片系统持有 VMA 顶点/索引缓冲，且析构会 vkDeviceWaitIdle。
+	// 它是成员（声明在 vulkanDevice 之后），不显式销毁就会在本函数体之后才析构 ——
+	// 那时光凭 vkDeviceWaitIdle 拿到的是已销毁的 VkDevice，加载过地形的场景退出必崩。
+	if (terrainTileSystem)
+	{
+		terrainTileSystem->shutdown();
+		terrainTileSystem.reset();
+	}
+
 	if (virtualShadowMap)
 	{
 		virtualShadowMap->destroy();
@@ -1986,7 +2030,7 @@ void FirstApp::rebuildGlobalDescriptors()
 	{
 		reflectionPassPtr->setSharedInputs(envInfo, irradianceInfo, prefilteredInfo, brdfLutInfo,
 			Material::defaultWhiteTextureInfo, shadowSampler, shadowViews,
-			vsmSampler, vsmViews, vsmPageTables);
+			vsmSampler, vsmViews, vsmPageTables, skyInfo);
 		reflectionPassPtr->rebuildDescriptors();
 	}
 }

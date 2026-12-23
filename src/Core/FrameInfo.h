@@ -321,6 +321,8 @@ struct EngineSettings
 	// D-2 起曝光在 PresentPass 里生效（在 Bloom 之后、tonemap 之前）——
 	// 放在光照通道里会让 Bloom 的阈值随曝光一起变，调曝光时辉光强度会乱跳。
 	float exposure = 1.0f;
+	// 决策 257：IBL / 雾色 / 水面环境反射的环境光缩放（1 = 正常，夜间气候带压暗）。
+	float ambientScale = 1.0f;
 
 	// TD-03：动态分辨率。只改变 G-Buffer / SSAO / HDR / Bloom 中间目标，
 	// 交换链和管线保持不变；Present 负责把低分辨率 HDR 上采样到窗口。
@@ -424,9 +426,13 @@ struct EngineSettings
 	bool  vegetationEnabled = false;
 	float vegetationGrassDensity = 0.8f;
 	float vegetationGrassDistance = 50.0f;
+	// 草最大绘制半径（米）：草只渲染在该半径内，外缘抖动淡出；0 = 跟随 vegetationGrassDistance。
+	float vegetationGrassMaxDistance = 45.0f;
 	float vegetationGrassHeight = 0.55f;
 	float vegetationTreeDensity = 1.2f;
 	float vegetationTreeDistance = 120.0f;
+	// 3D 树绘制半径（米）：超过该距离的树改用广告牌 impostor；0 = 跟随 vegetationTreeDistance。
+	float vegetationTreeBillboardDistance = 90.0f;
 	float vegetationTreeHeight = 7.0f;
 	float vegetationWindStrength = 0.6f;
 	int   vegetationSeed = 1337;
@@ -447,6 +453,24 @@ struct EngineSettings
 	glm::vec4 weatherRainColor{ 0.72f, 0.78f, 0.90f, 1.0f };
 	glm::vec4 weatherSnowColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 	glm::vec4 vegetationTrunkColor{ 0.22f, 0.14f, 0.08f, 1.0f };
+
+	// F6-08：场景散布岩石（RockPass 写入 G-Buffer）。数据源是场景组件 scene.rocks。
+	bool  rocksEnabled = false;
+	float rocksDensity = 2.0f;         // 每 1000 平方米岩石数
+	float rocksDrawDistance = 320.0f;  // 可见距离（米）
+	float rocksMinScale = 0.32f;       // 岩石半径（米）下限
+	float rocksMaxScale = 3.2f;        // 岩石半径（米）上限
+	int   rocksSeed = 7919;
+	// F6-09：地形洼地积水（池塘 / 小湖，PondPass 在 Water 之后叠加）。数据源 scene.ponds。
+	bool  pondsEnabled = false;
+	int   pondsCount = 128;
+	float pondsMinRadius = 6.0f;
+	float pondsMaxRadius = 85.0f;
+	float pondsMaxDepth = 6.0f;
+	float pondsRippleStrength = 1.0f;
+	int   pondsSeed = 7919;
+	glm::vec4 pondsShallowColor{ 0.30f, 0.52f, 0.45f, 1.0f };
+	glm::vec4 pondsDeepColor{ 0.05f, 0.16f, 0.17f, 1.0f };
 // ---- 场景效果组件（scene.godrays / scene.ssgi / scene.gtao / scene.contact /
 // scene.npr / scene.grade / scene.lens / scene.dof / scene.distort /
 // scene.atmosphere / scene.sky）的每帧缓存。
@@ -610,4 +634,9 @@ glm::mat4 renderProjectionMatrix{1.0f};
 // 大世界地形：本帧相机远裁剪面（Scene::update 按地形包围盒算出，默认 5000）。
 // 灯光簇、水面圆盘、角色射线等都要跟主投影同一个 far，否则剔除/建簇会错位。
 float cameraFarPlane = 5000.0f;
+
+// 决策 254：本帧平面反射的镜面水位与是否生效。ReflectionPass 的镜面会跟随相机附近
+// 的池塘水位（池塘高于海平面数十~数百米）；WaterPass / PondPass 据此判断能否采反射图。
+float planarReflectionLevel = 0.0f;
+bool planarReflectionActive = false;
 };

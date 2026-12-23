@@ -30,6 +30,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace gameplay { class Gameplay; }
+
 namespace editor
 {
 
@@ -45,7 +47,8 @@ public:
     EditorLayer& operator=(const EditorLayer&) = delete;
 
     // 引擎构造完成后调用一次。services 里的指针必须活到 shutdown()。
-    void initialize(const EngineServices& services, const std::string& defaultScenePath);
+    // preferDefaultScene：调用方（命令行 --scene）显式指定了初始场景时，优先打开 defaultScenePath 而不是上次记住的场景。
+    void initialize(const EngineServices& services, const std::string& defaultScenePath, bool preferDefaultScene = false);
     // --runtime-mode：启动后直接进入运行模式（CLI 截图/演练用）。
     void startInRuntimeMode();
 
@@ -72,6 +75,9 @@ public:
     // 引擎在构建 UI 之前告知本帧的 frame-in-flight 槽位（视口纹理按槽位选）。
     void setFrameSlot(uint32_t slot) { state.frameSlot = slot; }
 
+    // 生灵/玩法（Gameplay）：引擎侧持有，编辑器在运行模式里更新进度并画 HUD。
+    void setGameplay(gameplay::Gameplay* gameplay) { gameplayPtr = gameplay; }
+
     EditorState& getState() { return state; }
     const EditorState& getState() const { return state; }
 
@@ -91,6 +97,10 @@ private:
     // 都是固定矩形、不记忆位置 —— 它们是"框架"而不是可拖动面板。
     void drawToolbar();
     void drawStatusBar();
+    // 玩法 HUD：探索目标（气候带 / 生灵图鉴 / 自然光点）与最近提示，仅运行模式显示。
+    void drawGameplayHud();
+    // 决策 260：枪战 HUD —— 准星 / 弹药 / 血量 / 波次与计分 / 命中与受击反馈，仅运行模式显示。
+    void drawCombatHud();
     // B3：做了有回应。Toast 是短暂的回执/报错，状态栏是常驻摘要，
     // 两者都能一键跳到 Console 的那一行。
     void drawToast();
@@ -121,7 +131,7 @@ private:
     void drawUnsavedPrompt();
     void updateWindowTitle();
     void cancelPendingDocumentAction();
-    void restoreInitialScene(const std::string& fallbackPath);
+    void restoreInitialScene(const std::string& fallbackPath, bool preferFallback = false);
 
     // ---- 场景文件重命名 ----
     void drawRenameScenePrompt();
@@ -207,6 +217,9 @@ private:
 
     bool active = false;
     bool initialized = false;
+    gameplay::Gameplay* gameplayPtr = nullptr;
+    // 运行模式期间临时收起的编辑器面板（退出时按原样恢复）。
+    std::vector<bool> runtimeSavedPanelVisibility;
     float lastFrameDelta = 0.0f;
     // M1-C1b：播放/运行模式的模拟时钟（固定 1/60 tick）。
     scene::SimulationClock simulationClock;

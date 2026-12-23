@@ -210,9 +210,9 @@ TerrainConfig 默认值补齐）。`sampleOriginX/Z` 是连续噪声域的中心
 与 `equivalentTo()`；同时比较顶层 `sceneComponents` 的数量与内容。删除撤销、复制实体也会带走
 实体 record，见 [commands](commands.md)。
 
-### 场景级组件与 `sceneComponents`（v4，F5-06；F6-05~F6-07 扩到 12 个，决策 239 扩到 24 个）
+### 场景级组件与 `sceneComponents`（v4，F5-06；F6-05~F6-07 扩到 12 个，决策 239 扩到 24 个，F6-08/F6-09 扩到 26 个）
 
-24 个渲染功能组件（environment/shadows/bloom/ssao/ssr/motionBlur/taa/water/fog/clouds/sun/godrays/vegetation/weather/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky，决策 239）挂在
+26 个渲染功能组件（environment/shadows/bloom/ssao/ssr/motionBlur/taa/water/fog/clouds/sun/godrays/vegetation/rocks/ponds/weather/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky，决策 239 + F6-08/F6-09）挂在
 `Scene` 的隐藏设置实体上，存盘写在**顶层**：
 
 ```json
@@ -226,7 +226,7 @@ TerrainConfig 默认值补齐）。`sampleOriginX/Z` 是连续噪声域的中心
 
 - 容器复用 `ComponentRecord` 格式，`type` / `properties` 规则与实体组件相同。
 - `SceneDescription::sceneComponentsAuthored` 区分“旧文件没有字段”和“v4 空数组”：前者按当前
-  `EngineSettings` 调 `resetSceneComponentsFromSettings()` 重建 24 个组件；后者保留空容器，
+  `EngineSettings` 调 `resetSceneComponentsFromSettings()` 重建 26 个组件；后者保留空容器，
   等于用户把功能全部移除。
 - `captureDescription()` 总是把 `sceneComponentsAuthored` 置 true；`toJson` 总是写数组（可为空）。
 - 加载时逐条校验 `scope=Scene`，`scene.*` 写进实体 `components` 会被警告并跳过；

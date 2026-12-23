@@ -18,17 +18,23 @@
 
 #include "Scene/Scene.h"
 #include "Scene/Components.h"
+#include "Scene/SceneComponents.h"
+#include "Gameplay/Gameplay.h"
+#include "Gameplay/Combat.h"
+#include "Render/PondGenerator.h"
+#include "Core/CVar.h"
 #include "Core/Material.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <GLFW/glfw3.h>
 #include "AssetPaths.h"
 #include <iostream>
 #include <cmath>
 #include <algorithm>
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <filesystem>
 #include <unordered_map>
 #include <unordered_set>
@@ -40,6 +46,62 @@ namespace editor
 
 using namespace detail;
 
+namespace
+{
+// 决策 260：ImGui 的 GLFW 后端把 GLFWwindow* 存在 BackendPlatformUserData 指向的
+// ImGui_ImplGlfw_Data 里（第一个成员 Context、第二个成员 Window，见
+// 3rdParty/imgui/backends/imgui_impl_glfw.cpp:239-242）。这里只读这两个指针来开关鼠标
+// 捕获（GLFW_CURSOR_DISABLED / GLFW_CURSOR_NORMAL），避免为一个 glfwSetInputMode 改第三方后端。
+struct ImGuiGlfwWindowShim
+{
+    ImGuiContext* context;
+    GLFWwindow* window;
+};
+
+GLFWwindow* runtimeGlfwWindow()
+{
+    void* raw = ImGui::GetIO().BackendPlatformUserData;
+    return raw != nullptr ? reinterpret_cast<ImGuiGlfwWindowShim*>(raw)->window : nullptr;
+}
+
+void captureRuntimeMouse(bool captured)
+{
+    GLFWwindow* window = runtimeGlfwWindow();
+    if (window != nullptr)
+        glfwSetInputMode(window, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+}
+
+// 决策 260（修正三）：运行模式鼠标捕获的每帧兜底。枪战运行期间光标必须是 GLFW_CURSOR_DISABLED；
+// 一旦被别的代码（ImGui 后端、窗口焦点切换、相机控制器）改回 NORMAL，立刻纠正回来。
+void ensureRuntimeMouseCaptured(bool captured)
+{
+    GLFWwindow* window = runtimeGlfwWindow();
+    if (window == nullptr)
+        return;
+    const int want = captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL;
+    if (glfwGetInputMode(window, GLFW_CURSOR) != want)
+        glfwSetInputMode(window, GLFW_CURSOR, want);
+}
+
+bool combatEnabledByCvar()
+{
+    return tiny::cvar::Registry::instance().getBool("r.combat.enabled");
+}
+
+bool combatDemoByCvar()
+{
+    return tiny::cvar::Registry::instance().getBool("r.combat.demo");
+}
+
+// 与 Combat 的散布角同一口径的屏幕像素半径（按 60° 垂直 FOV 近似）。
+float spreadRadiusPixels(float spreadDeg, float viewportHeight)
+{
+    const float halfFov = glm::radians(30.0f);
+    return std::tan(glm::radians(std::max(0.0f, spreadDeg))) *
+        (viewportHeight * 0.5f / std::tan(halfFov));
+}
+} // namespace
+
 void EditorLayer::setEditorMode(EditorState::EditorMode mode)
 {
     if (state.mode == mode)
@@ -47,10 +109,17 @@ void EditorLayer::setEditorMode(EditorState::EditorMode mode)
     state.mode = mode;
     if (mode == EditorState::EditorMode::Runtime)
     {
-        // 运行模式不改数据也不改选中：把选中清掉，Inspector 自然变成空态。
         state.selection.clear();
         enterRuntimeMode();
-        state.notify(LogEntry::Level::Info, "运行模式：左键挖方块 / 地形笔刷，右键放方块（F8 回编辑模式）");
+        if (state.runtimeCombatActive)
+        {
+            state.notify(LogEntry::Level::Info,
+                "枪战模式：鼠标瞄准、左键射击、右键精确瞄准、R 换弹、1-6 / 滚轮切枪、Tab 释放鼠标、F8 回编辑");
+        }
+        else
+        {
+            state.notify(LogEntry::Level::Info, "运行模式：左键挖方块 / 地形笔刷，右键放方块（F8 回编辑模式）");
+        }
     }
     else
     {
@@ -64,6 +133,39 @@ void EditorLayer::startInRuntimeMode()
     setEditorMode(EditorState::EditorMode::Runtime);
 }
 
+namespace
+{
+// 决策 260：从 from 出发螺旋向外找最近的一块「不在池塘水面内」的干燥地面（地形采样成功、高度差 < 8 m）。
+bool relocateRuntimeSpawnOffWater(Scene* scene, const glm::vec3& from, glm::vec3& outSpawn)
+{
+    if (scene == nullptr)
+        return false;
+    const float startY = from.y;
+    for (float radius = 2.0f; radius <= 90.0f; radius += 2.0f)
+    {
+        const int steps = std::max(8, static_cast<int>(radius));
+        for (int k = 0; k < steps; ++k)
+        {
+            const float a = static_cast<float>(k) *
+                            (6.28318530717958647692f / static_cast<float>(steps));
+            const float x = from.x + std::sin(a) * radius;
+            const float z = from.z + std::cos(a) * radius;
+            if (pond::isInPondWater(x, z))
+                continue;
+            float g = 0.0f;
+            entt::entity ge = entt::null;
+            if (!scene->sampleTerrainGroundHeightWorld(x, z, g, &ge))
+                continue;
+            if (std::abs(g - startY) > 8.0f)
+                continue;
+            outSpawn = glm::vec3(x, g, z);
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 void EditorLayer::enterRuntimeMode()
 {
     Scene* scene = state.services.scene;
@@ -71,17 +173,28 @@ void EditorLayer::enterRuntimeMode()
     if (scene == nullptr || registry == nullptr || !state.runtimeCharacter.isNull())
         return;
 
+    // 运行时把编辑器面板收起来，只留视口、工具栏与玩法 HUD，让湖景 / 天气铺满窗口。
+    runtimeSavedPanelVisibility.clear();
+    runtimeSavedPanelVisibility.reserve(panels.size());
+    for (auto& panel : panels)
+    {
+        runtimeSavedPanelVisibility.push_back(panel->visible);
+        if (std::string(panel->name()) != "Viewport")
+            panel->visible = false;
+    }
+
+    // 决策 260（修正三）：运行时相机由本文件接管，编辑器相机控制器不再碰光标模式。
+    scene->getCameraController().externalCursorControl = true;
+
     TransformComponent& camera = scene->getCameraTransform();
     state.runtimeSavedCameraPosition = camera.getTranslation();
     state.runtimeSavedCameraEuler = camera.getEuler();
-    // 相机 euler 用的是弧度；runtimeYaw/runtimePitch 必须原样保存，
-    // 不能再按“度”转一次，否则角度会缩小约 57 倍（W/S/A/D 全部反向）。
+    // 相机 euler 用的是弧度；runtimeYaw/runtimePitch 必须原样保存。
     state.runtimeYaw = camera.getEuler().y;
     state.runtimePitch = glm::clamp(camera.getEuler().x,
         -glm::radians(85.0f), glm::radians(85.0f));
 
-    // 出生点优先取「相机视线打到地面的位置」，这样俯视地形/体素世界时
-    // 角色会站进画面里，而不是落在镜头前方两米的空气里一路坠落。
+    // 出生点优先取「相机视线打到地面的位置」。
     const float cosPitch = std::cos(state.runtimePitch);
     const glm::vec3 viewForward{
         std::sin(state.runtimeYaw) * cosPitch,
@@ -116,20 +229,86 @@ void EditorLayer::enterRuntimeMode()
         }
     }
 
+    // 决策 260：枪战模式下玩家不能出生在湖里（相机视线落在池塘水面时，地面采样点在水下）。
+    // 池塘盆地表由 PondPass 在第一帧渲染后才登记，这里查不到时把修正延后给 updateRuntimeMode。
+    state.runtimeSpawnFixPending = false;
+    if (combatEnabledByCvar() && gameplayPtr != nullptr)
+    {
+        if (pond::hasRuntimeBasins())
+        {
+            if (pond::isInPondWater(spawn.x, spawn.z))
+            {
+                glm::vec3 fixed = spawn;
+                if (relocateRuntimeSpawnOffWater(scene, spawn, fixed))
+                {
+                    spawn = fixed;
+                    std::cout << "[Runtime] spawn relocated off water | spawn=" << spawn.x << "," << spawn.y << ","
+                              << spawn.z << "\n";
+                }
+            }
+        }
+        else
+        {
+            state.runtimeSpawnFixPending = true;
+        }
+    }
+
     state.runtimeCharacter = scene::EntityHandle(scene->createCharacterEntity("Runtime Player", spawn));
-    // 初始朝向与进入运行模式时的视线一致，避免角色先面向镜头再被第一步转过去。
     registry->get<TransformComponent>(state.runtimeCharacter.entity()).setEuler(
         glm::vec3(0.0f, state.runtimeYaw, 0.0f));
     std::cout << "[Runtime] spawn=" << spawn.x << "," << spawn.y << "," << spawn.z
               << " onGround=" << (spawnOnGround ? 1 : 0) << std::endl;
-    const bool modelAttached = scene->attachCharacterModel(
-        state.runtimeCharacter.entity(),
-        std::string(TINY_RESOURCE_DIR) + "Models/Character/Character.glb",
-        0.5f);
+    state.runtimeCombatActive = false;
+    state.runtimeMouseCaptured = false;
+    if (gameplayPtr != nullptr)
+    {
+        gameplayPtr->resetProgress(*scene, spawn);
+        gameplayPtr->setRuntimeActive(true);
+    }
+
+    // 决策 260：枪战模组 —— 玩家改用高精度人形 Soldier.glb 并持枪射击；
+    // 模型或枪械加载失败时退回原来的探索模式（Character.glb + 体素挖放）。
+    bool combatStarted = false;
+    bool modelAttached = false;
+    if (combatEnabledByCvar() && gameplayPtr != nullptr)
+    {
+        modelAttached = scene->attachCharacterModel(
+            state.runtimeCharacter.entity(),
+            std::string(TINY_RESOURCE_DIR) + "Models/Character/Soldier.glb",
+            1.0f);
+        if (modelAttached)
+        {
+            gameplayPtr->combat().setMouseCaptured(true);
+            combatStarted = gameplayPtr->combat().begin(
+                *scene, state.runtimeCharacter.entity(), spawn, state.runtimeYaw);
+            if (combatStarted)
+            {
+                state.runtimeCombatActive = true;
+                state.runtimeMouseCaptured = true;
+                captureRuntimeMouse(true);
+            }
+            else
+            {
+                gameplayPtr->combat().end(*scene);
+            }
+        }
+    }
+    if (!combatStarted)
+    {
+        modelAttached = scene->attachCharacterModel(
+            state.runtimeCharacter.entity(),
+            std::string(TINY_RESOURCE_DIR) + "Models/Character/Character.glb",
+            0.5f);
+    }
+    std::cout << "[Runtime] combat=" << (combatStarted ? 1 : 0)
+              << " model=" << (modelAttached ? 1 : 0)
+              << " mouseCaptured=" << (state.runtimeMouseCaptured ? 1 : 0) << std::endl;
     state.notify(LogEntry::Level::Info,
-        modelAttached
-            ? "运行模式：WASD 走、Shift 跑、空格跳、中键拖动看、左键挖 / 右键放（F8 回编辑）"
-            : "运行模式：角色模型加载失败，使用空控制器（WASD 走、空格跳、F8 回编辑）");
+        combatStarted
+            ? "枪战模式：左键射击、右键瞄准、R 换弹、1-6 切枪、Tab 释放鼠标、F8 回编辑"
+            : (modelAttached
+                ? "运行模式：WASD 走、Shift 跑、空格跳、中键拖动看、左键挖 / 右键放（F8 回编辑）"
+                : "运行模式：角色模型加载失败，使用空控制器（WASD 走、空格跳、F8 回编辑）"));
 }
 
 void EditorLayer::exitRuntimeMode()
@@ -138,6 +317,26 @@ void EditorLayer::exitRuntimeMode()
     entt::registry* registry = state.services.registry;
     if (scene == nullptr || registry == nullptr)
         return;
+
+    if (runtimeSavedPanelVisibility.size() == panels.size())
+    {
+        for (size_t i = 0; i < panels.size(); ++i)
+            panels[i]->visible = runtimeSavedPanelVisibility[i];
+    }
+    runtimeSavedPanelVisibility.clear();
+
+    // 先收枪战（销毁敌兵 / 武器实体 / 清空效果），再销毁玩家角色。
+    if (gameplayPtr != nullptr)
+    {
+        if (state.runtimeCombatActive || gameplayPtr->combat().active())
+            gameplayPtr->combat().end(*scene);
+        gameplayPtr->setRuntimeActive(false);
+    }
+    if (state.runtimeMouseCaptured)
+        captureRuntimeMouse(false);
+    state.runtimeMouseCaptured = false;
+    scene->getCameraController().externalCursorControl = false;
+    state.runtimeCombatActive = false;
 
     if (!state.runtimeCharacter.isNull() && registry->valid(state.runtimeCharacter.entity()))
         scene->destroyEntity(state.runtimeCharacter.entity());
@@ -161,14 +360,7 @@ void EditorLayer::applyRuntimeCameraPose()
     if (feet == nullptr)
         return;
 
-    // 第三人称：相机沿“视线反方向”退到角色身后，焦点在胸口高度。
-    // 引擎相机的前方是 +w = (sin(yaw)cos(pitch), -sin(pitch), cos(yaw)cos(pitch))，
-    // pitch 为正表示向下看。
-    // M1-D3c：相机必须跟"正在渲染的那一帧"的角色位置走。
-    // 角色网格是按 alpha 在上一 tick 与当前 tick 之间插值的，而这里原来直接读
-    // TransformComponent（当前 tick 的最终位置）—— 两者最多差一个 tick 的位移
-    // （6 m/s 时约 10cm）。每个 tick 相机会先跳到终点、再等网格追上来，画面上
-    // 就是角色在相机焦点前后高频抖动。改用同一套插值结果后角色相对相机恒定。
+    // 第三人称相机：取"正在渲染的那一帧"的角色位置（按插值权重），焦点在胸口高度。
     glm::vec3 feetPosition = feet->getTranslation();
     if (const auto* feetWorld = registry->try_get<WorldTransformComponent>(state.runtimeCharacter.entity());
         feetWorld != nullptr)
@@ -181,18 +373,51 @@ void EditorLayer::applyRuntimeCameraPose()
         }
     }
     const glm::vec3 focus = feetPosition + glm::vec3(0.0f, 1.25f, 0.0f);
-    const float cosPitch = std::cos(state.runtimePitch);
+
+    // 决策 260：枪战时在瞄准角上叠加视觉后坐力，并把相机从正后方改为越肩（瞄准时拉近贴肩）。
+    const gameplay::Combat* combat = (gameplayPtr != nullptr && state.runtimeCombatActive)
+        ? &gameplayPtr->combat() : nullptr;
+    float viewYaw = state.runtimeYaw;
+    float viewPitch = state.runtimePitch;
+    if (combat != nullptr)
+    {
+        viewYaw += glm::radians(combat->viewRecoilYawDeg());
+        viewPitch -= glm::radians(combat->viewRecoilPitchDeg());
+    }
+    const float cosPitch = std::cos(viewPitch);
     const glm::vec3 viewForward{
-        std::sin(state.runtimeYaw) * cosPitch,
-        -std::sin(state.runtimePitch),
-        std::cos(state.runtimeYaw) * cosPitch
+        std::sin(viewYaw) * cosPitch,
+        -std::sin(viewPitch),
+        std::cos(viewYaw) * cosPitch
     };
-    glm::vec3 cameraPosition = focus - viewForward * 4.0f;
+
+    glm::vec3 cameraPosition;
+    if (combat != nullptr && combat->firstPerson())
+    {
+        // 决策 260（第一人称）：相机在角色眼睛位置并略向前挪出脸部（角色本体在相机后方，不会被看到），
+        // 枪与双臂由 Combat 在相机坐标系里摆放。
+        const glm::vec3 flatForward{ std::sin(viewYaw), 0.0f, std::cos(viewYaw) };
+        cameraPosition = feetPosition + glm::vec3(0.0f, 1.70f, 0.0f) + flatForward * 0.14f;
+    }
+    else if (combat != nullptr)
+    {
+        const float aim = combat->aiming() ? 1.0f : 0.0f;
+        const glm::vec3 rightAxis{ std::cos(viewYaw), 0.0f, -std::sin(viewYaw) };
+        // 决策 260（持枪 IK 配套）：机位挪到右肩正后方（约 0.34 m），让枪身处于画面中线附近、不被躯干挡住。
+        // 决策 260（修正三）：第三人称越肩机位——常态距角色 3.0 m；瞄准时拉近到 2.3 m 并再向右让 0.16 m、抬高 0.08 m，
+        // 枪身从右肩前伸出、不被躯干完全挡住。
+        cameraPosition = focus - viewForward * (3.0f - 0.7f * aim) +
+            rightAxis * (0.46f + 0.16f * aim) + glm::vec3(0.0f, 0.34f + 0.08f * aim, 0.0f);
+    }
+    else
+    {
+        cameraPosition = focus - viewForward * 4.0f;
+    }
     cameraPosition.y = std::max(cameraPosition.y, feetPosition.y + 0.6f);
 
     TransformComponent& camera = scene->getCameraTransform();
     camera.setTranslation(cameraPosition);
-    camera.setEuler(glm::vec3(state.runtimePitch, state.runtimeYaw, 0.0f));
+    camera.setEuler(glm::vec3(viewPitch, viewYaw, 0.0f));
     scene->markTransformDirty(scene->getCameraEntity());
 }
 
@@ -206,14 +431,88 @@ void EditorLayer::updateRuntimeMode(float dt)
         return;
 
     ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f))
+    gameplay::Combat* combat = (gameplayPtr != nullptr && state.runtimeCombatActive)
+        ? &gameplayPtr->combat() : nullptr;
+    const bool demo = combat != nullptr && combatDemoByCvar();
+
+    // 决策 260：枪战出生点延后修正（进入运行模式时池塘盆地表还没算出来，首帧渲染后才可用）。
+    if (state.runtimeSpawnFixPending && combat != nullptr && pond::hasRuntimeBasins())
     {
-        // 与 CameraController 保持同一套符号：dx 向右转，dy 向下看。
-        state.runtimeYaw += io.MouseDelta.x * 0.01f;
-        state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
-            -glm::radians(85.0f), glm::radians(85.0f));
+        state.runtimeSpawnFixPending = false;
+        TransformComponent& feetTr = registry->get<TransformComponent>(state.runtimeCharacter.entity());
+        const glm::vec3 feetNow = feetTr.getTranslation();
+        if (pond::isInPondWater(feetNow.x, feetNow.z))
+        {
+            glm::vec3 fixed = feetNow;
+            if (relocateRuntimeSpawnOffWater(scene, feetNow, fixed))
+            {
+                feetTr.setTranslation(fixed);
+                scene->markTransformDirty(state.runtimeCharacter.entity());
+                state.transformRefreshPending = true;
+                std::cout << "[Runtime] spawn relocated off water (late) | spawn=" << fixed.x << "," << fixed.y << ","
+                          << fixed.z << "\n";
+            }
+        }
     }
 
+    // ---- 视角 ----
+    if (combat == nullptr)
+    {
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f))
+        {
+            state.runtimeYaw += io.MouseDelta.x * 0.01f;
+            state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
+                -glm::radians(85.0f), glm::radians(85.0f));
+        }
+    }
+    else
+    {
+        if (!demo && ImGui::IsKeyPressed(ImGuiKey_Tab, false))
+        {
+            state.runtimeMouseCaptured = !state.runtimeMouseCaptured;
+            captureRuntimeMouse(state.runtimeMouseCaptured);
+        }
+        // 决策 260（修正三）：兜底保证运行模式下光标始终被隐藏（右键瞄准 / 松开、Tab 切换后都成立）。
+        ensureRuntimeMouseCaptured(state.runtimeMouseCaptured && !demo);
+        if (state.runtimeMouseCaptured && !demo)
+        {
+            // 鼠标捕获：直接按位移转视角；灵敏度随精确瞄准收窄。
+            // 无头截图 / 远程桌面下光标被收回到中心时会产生几百像素的假位移，超过阈值的跳变直接丢弃。
+            const float mouseDx = std::fabs(io.MouseDelta.x) > 220.0f ? 0.0f : io.MouseDelta.x;
+            const float mouseDy = std::fabs(io.MouseDelta.y) > 220.0f ? 0.0f : io.MouseDelta.y;
+            const float sensitivity = 0.0022f * combat->aimSensitivityScale();
+            state.runtimeYaw += mouseDx * sensitivity;
+            state.runtimePitch = glm::clamp(state.runtimePitch + mouseDy * sensitivity,
+                -glm::radians(85.0f), glm::radians(85.0f));
+        }
+        else if (!state.runtimeMouseCaptured && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f))
+        {
+            state.runtimeYaw += io.MouseDelta.x * 0.01f;
+            state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
+                -glm::radians(85.0f), glm::radians(85.0f));
+        }
+
+        if (demo)
+        {
+            // 演示模式（r.combat.demo=1，仅截图 / 回归）：朝最近敌兵自动瞄准。
+            glm::vec3 enemyFeet(0.0f);
+            if (combat->nearestLivingEnemy(enemyFeet))
+            {
+                const glm::vec3 feet = registry->get<TransformComponent>(state.runtimeCharacter.entity()).getTranslation();
+                const glm::vec3 eye = feet + glm::vec3(0.0f, 1.35f, 0.0f);
+                const glm::vec3 toTarget = (enemyFeet + glm::vec3(0.0f, 1.12f, 0.0f)) - eye;
+                if (glm::dot(toTarget, toTarget) > 0.01f)
+                {
+                    const glm::vec3 dir = glm::normalize(toTarget);
+                    state.runtimeYaw = std::atan2(dir.x, dir.z);
+                    state.runtimePitch = glm::clamp(-std::asin(glm::clamp(dir.y, -1.0f, 1.0f)),
+                        -glm::radians(85.0f), glm::radians(85.0f));
+                }
+            }
+        }
+    }
+
+    // ---- 移动 ----
     glm::vec3 move{ 0.0f };
     if (!io.WantTextInput)
     {
@@ -226,12 +525,10 @@ void EditorLayer::updateRuntimeMode(float dt)
     }
 
     const bool jump = !io.WantTextInput && ImGui::IsKeyDown(ImGuiKey_Space);
-    // Win32/远程桌面下 Shift 可能只上报通用修饰键，不一定落到 LeftShift/RightShift
-    // 两个具体键上，所以 io.KeyShift 也要认。
+    // Win32/远程桌面下 Shift 可能只上报通用修饰键，io.KeyShift 也要认。
     const bool sprint = !io.WantTextInput &&
         (io.KeyShift || ImGui::IsKeyDown(ImGuiKey_LeftShift) ||
          ImGui::IsKeyDown(ImGuiKey_RightShift));
-    // M1-C1b：与播放态同一套时钟；鼠标转向仍按帧更新（相机不进 tick）。
     scene::InputCmd cmd;
     cmd.moveWorld = move;
     cmd.jump = jump;
@@ -249,10 +546,59 @@ void EditorLayer::updateRuntimeMode(float dt)
             scene->stepSimulation(fixedDt);
         });
 
-    // C1c：运行模式同样把插值权重交给渲染侧。
+    // 运行模式同样把插值权重交给渲染侧。
     scene->setRenderInterpolationAlpha(simulationClock.tick() > 0 ? simulationClock.alpha() : 0.0f);
 
     applyRuntimeCameraPose();
+
+    // ---- 枪战：采集输入 -> 模拟开火 / 敌兵 -> 再更新一次相机（带上本帧后坐力）----
+    if (combat != nullptr)
+    {
+        gameplay::CombatInput combatInput;
+        combatInput.aimHeld = !demo && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        combatInput.fireHeld = demo ? false : ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        combatInput.firePressed = !demo && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        if (demo)
+        {
+            glm::vec3 enemyFeet(0.0f);
+            combatInput.fireHeld = combat->nearestLivingEnemy(enemyFeet);
+            combatInput.firePressed = combatInput.fireHeld;
+        }
+        combatInput.reloadPressed = !demo && ImGui::IsKeyPressed(ImGuiKey_R, false);
+        // 阵亡后 R / Enter 重新开始（R 同时是换弹键，阵亡时 Combat 只走重开分支）。
+        combatInput.restartPressed = ImGui::IsKeyPressed(ImGuiKey_R, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+        if (!demo && !io.WantTextInput)
+        {
+            static const ImGuiKey weaponKeys[gameplay::Combat::kWeaponCount] = {
+                ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5, ImGuiKey_6
+            };
+            for (int i = 0; i < gameplay::Combat::kWeaponCount; ++i)
+            {
+                if (ImGui::IsKeyPressed(weaponKeys[i], false))
+                    combatInput.switchTo = i;
+            }
+            if (io.MouseWheel > 0.5f)
+                combatInput.switchTo = (combat->weaponIndex() + 1) % gameplay::Combat::kWeaponCount;
+            else if (io.MouseWheel < -0.5f)
+                combatInput.switchTo = (combat->weaponIndex() + gameplay::Combat::kWeaponCount - 1) %
+                    gameplay::Combat::kWeaponCount;
+        }
+        const glm::vec3 cameraPos = scene->getCameraTransform().getTranslation();
+        combat->setMouseCaptured(state.runtimeMouseCaptured);
+        combat->update(*scene, state.runtimeCharacter.entity(), cameraPos,
+                       state.runtimeYaw, state.runtimePitch, combatInput, dt);
+        if (state.transformRefreshPending)
+            scene->refreshTransformsAndVisibility();
+        applyRuntimeCameraPose();
+    }
+
+    // 玩法：收集光点 / 探访气候带 / 观察生灵，按角色脚底位置判定。
+    if (gameplayPtr != nullptr)
+    {
+        const glm::vec3 feet = registry->get<TransformComponent>(state.runtimeCharacter.entity()).getTranslation();
+        gameplayPtr->updateRuntime(*scene, feet, dt);
+    }
 
     static std::string lastRuntimeClip;
     const auto* animation = registry->try_get<CharacterAnimationComponent>(state.runtimeCharacter.entity());
@@ -270,14 +616,12 @@ void EditorLayer::enterPlay()
 {
     if (!state.services.scene || state.playState != PlayState::Editing)
         return;
-
-    // 播放前必须先把"未保存的修改"落进快照，否则 Stop 会丢改动
     replayRecorder.clear();
     state.playSnapshot = state.services.scene->captureDescription();
     state.hasPlaySnapshot = true;
     state.playState = PlayState::Playing;
     simulationClock.reset();
-    state.commands.clear();          // 运行期的操作不该能撤销回编辑态
+    state.commands.clear();
     state.notify(LogEntry::Level::Info, "开始播放（F7 停止并恢复）");
 }
 
@@ -286,8 +630,7 @@ void EditorLayer::pausePlay()
     if (state.playState != PlayState::Playing)
         return;
     state.playState = PlayState::Paused;
-    simulationClock.reset();          // 决策 5：暂停清空 accumulator，恢复后不追帧
-    // C1c：暂停后姿态不再变化，插值权重必须归零，否则会停在两个 tick 中间。
+    simulationClock.reset();
     if (state.services.scene != nullptr)
         state.services.scene->setRenderInterpolationAlpha(0.0f);
     state.pushLog(LogEntry::Level::Info, "[Editor] paused");
@@ -306,30 +649,242 @@ void EditorLayer::stopPlay()
 {
     if (state.playState == PlayState::Editing)
         return;
-
     if (state.hasPlaySnapshot && state.services.scene)
     {
         std::string error;
         if (!state.services.scene->buildFromDescription(state.playSnapshot, error))
             state.pushLog(LogEntry::Level::Error, "[Editor] stop failed to restore: " + error);
     }
-
     simulationClock.reset();
-    // 回到编辑态：把播放期间起的声音停掉，避免循环音在编辑态继续响。
     audio::AudioService::instance().stopAll();
-
-    // D2：这一局吃了哪些输入、最终状态哈希是什么 —— 同样的操作跑两遍，哈希应当相同。
-    std::cout << "[Sim] replay | ticks=" << replayRecorder.size() << " hash=0x" << std::hex
-              << replayRecorder.hash() << std::dec << '\n';
+    std::cout << "[Sim] replay | ticks=" << replayRecorder.size()
+              << " hash=0x" << std::hex << replayRecorder.hash() << std::dec << '\n';
     state.hasPlaySnapshot = false;
     state.playSnapshot = scene::SceneDescription{};
     state.playState = PlayState::Editing;
-    // C1c：回到编辑态后渲染必须用精确姿态（回归基线依赖这一点）。
     if (state.services.scene != nullptr)
         state.services.scene->setRenderInterpolationAlpha(0.0f);
     state.selection.clear();
     state.commands.clear();
     state.notifySuccess("已停止播放，场景已恢复");
+}
+
+void EditorLayer::drawGameplayHud()
+{
+    if (gameplayPtr == nullptr || !initialized)
+        return;
+
+    // 运行模式不抢键盘/鼠标：面板常驻左上角、不接收输入。
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs;
+    ImGui::SetNextWindowPos(ImVec2(14.0f, 74.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.58f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 10.0f));
+    if (ImGui::Begin("##gameplay_hud", nullptr, flags))
+    {
+        ImGui::TextUnformatted("生灵与探索");
+        ImGui::Separator();
+        auto mark = [](bool done) { return done ? "[x] " : "[ ] "; };
+
+        ImGui::Text("探访气候带  %d / %d", gameplayPtr->zonesVisited(), gameplayPtr->zonesTotal());
+        const char* names[gameplay::Gameplay::kSpeciesCount] = { "鱼群", "飞鸟", "野兔", "鹿", "萤火虫" };
+        ImGui::TextUnformatted("生灵图鉴");
+        for (int species = 0; species < gameplay::Gameplay::kSpeciesCount; ++species)
+        {
+            char line[64];
+            ImFormatString(line, sizeof(line), "  %s%s", mark(gameplayPtr->speciesSeen(species)), names[species]);
+            ImGui::TextUnformatted(line);
+        }
+        const bool orbsDone = gameplayPtr->orbsTotal() > 0 &&
+            gameplayPtr->orbsCollected() >= gameplayPtr->orbsTotal();
+        ImGui::Text("自然光点  %s%d / %d", orbsDone ? "[x] " : "",
+                    gameplayPtr->orbsCollected(), gameplayPtr->orbsTotal());
+        if (gameplayPtr->toastRemaining() > 0.0f && !gameplayPtr->toastText().empty())
+        {
+            ImGui::Separator();
+            ImGui::TextUnformatted(gameplayPtr->toastText().c_str());
+        }
+        if (gameplayPtr->completed())
+            ImGui::TextUnformatted("探索完成。");
+        ImGui::TextDisabled("WASD 行走 / Shift 奔跑 / 空格 跳 / F8 回编辑");
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+void EditorLayer::drawCombatHud()
+{
+    if (gameplayPtr == nullptr || !state.runtimeCombatActive || !initialized)
+        return;
+
+    const gameplay::Combat& combat = gameplayPtr->combat();
+    const gameplay::WeaponSpec& weapon = gameplay::Combat::spec(combat.weaponIndex());
+
+    const float x = state.viewportX;
+    const float y = state.viewportY;
+    const float w = state.viewportWidth;
+    const float h = state.viewportHeight;
+    if (w < 64.0f || h < 64.0f)
+        return;
+
+    const float cx = x + w * 0.5f;
+    const float cy = y + h * 0.5f;
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    const ImU32 white = IM_COL32(245, 245, 245, 235);
+    const ImU32 danger = IM_COL32(232, 72, 64, 245);
+    const ImU32 accent = IM_COL32(255, 190, 92, 245);
+    const ImU32 shadow = IM_COL32(0, 0, 0, 170);
+
+    auto drawCentered = [&](float centerX, float centerY, float size, ImU32 color, const char* text)
+    {
+        const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+        draw->AddText(font, size, ImVec2(centerX - extent.x * 0.5f, centerY - extent.y * 0.5f), color, text);
+    };
+
+    // 受击红边：受伤后短暂在视口四周压暗红色。
+    if (combat.hurtFlashRemaining() > 0.0f)
+    {
+        const float a = ImClamp(combat.hurtFlashRemaining() / 0.45f, 0.0f, 1.0f);
+        const float thickness = 24.0f + 26.0f * a;
+        const ImU32 edge = IM_COL32(190, 24, 18, static_cast<int>(150.0f * a));
+        draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + thickness), edge);
+        draw->AddRectFilled(ImVec2(x, y + h - thickness), ImVec2(x + w, y + h), edge);
+        draw->AddRectFilled(ImVec2(x, y), ImVec2(x + thickness, y + h), edge);
+        draw->AddRectFilled(ImVec2(x + w - thickness, y), ImVec2(x + w, y + h), edge);
+    }
+
+    if (!combat.gameOver())
+    {
+        // 准星：开孔大小跟随当前散布（像素半径按 60° 垂直 FOV 近似）。
+        const float gap = 5.0f + spreadRadiusPixels(combat.currentSpreadDeg(), h);
+        const float length = 9.0f;
+        const float thickness = 2.0f;
+        const int alpha = combat.reloading() ? 90 : 230;
+        const ImU32 ink = IM_COL32(245, 245, 245, alpha);
+        const ImU32 outline = IM_COL32(0, 0, 0, alpha / 2);
+        const ImVec2 lines[4][2] = {
+            { ImVec2(cx - gap - length, cy), ImVec2(cx - gap, cy) },
+            { ImVec2(cx + gap, cy), ImVec2(cx + gap + length, cy) },
+            { ImVec2(cx, cy - gap - length), ImVec2(cx, cy - gap) },
+            { ImVec2(cx, cy + gap), ImVec2(cx, cy + gap + length) },
+        };
+        for (const auto& line : lines)
+        {
+            draw->AddLine(line[0], line[1], outline, thickness + 2.0f);
+            draw->AddLine(line[0], line[1], ink, thickness);
+        }
+        draw->AddCircleFilled(ImVec2(cx, cy), 1.8f, outline);
+        draw->AddCircleFilled(ImVec2(cx, cy), 1.2f, ink);
+
+        // 命中标记：命中白叉、击杀红叉并放大。
+        if (combat.hitMarkerRemaining() > 0.0f)
+        {
+            const bool kill = combat.hitMarkerKill();
+            const float r = kill ? 16.0f : 11.0f;
+            const ImU32 color = kill ? danger : white;
+            draw->AddLine(ImVec2(cx - r, cy - r), ImVec2(cx - r * 0.45f, cy - r * 0.45f), color, 2.3f);
+            draw->AddLine(ImVec2(cx + r, cy - r), ImVec2(cx + r * 0.45f, cy - r * 0.45f), color, 2.3f);
+            draw->AddLine(ImVec2(cx - r, cy + r), ImVec2(cx - r * 0.45f, cy + r * 0.45f), color, 2.3f);
+            draw->AddLine(ImVec2(cx + r, cy + r), ImVec2(cx + r * 0.45f, cy + r * 0.45f), color, 2.3f);
+        }
+
+        // 换弹进度条。
+        if (combat.reloading())
+        {
+            const float barWidth = 96.0f;
+            const ImVec2 barMin(cx - barWidth * 0.5f, cy + 42.0f);
+            const ImVec2 barMax(barMin.x + barWidth, barMin.y + 5.0f);
+            draw->AddRectFilled(barMin, barMax, IM_COL32(0, 0, 0, 140), 2.5f);
+            draw->AddRectFilled(barMin, ImVec2(barMin.x + barWidth * combat.reloadFraction(), barMax.y), accent, 2.5f);
+            drawCentered(cx, barMin.y + 20.0f, 15.0f, white, "换弹中");
+        }
+
+        if (combat.messageRemaining() > 0.0f && !combat.messageText().empty())
+        {
+            const float a = ImClamp(combat.messageRemaining() / 0.6f, 0.0f, 1.0f);
+            drawCentered(cx, cy + 96.0f, 18.0f, IM_COL32(255, 214, 140, static_cast<int>(235.0f * a)),
+                         combat.messageText().c_str());
+        }
+    }
+
+    // 波次横幅。
+    if (combat.bannerRemaining() > 0.0f && !combat.bannerText().empty())
+    {
+        const float a = ImClamp(combat.bannerRemaining() / 0.6f, 0.0f, 1.0f);
+        drawCentered(cx, y + h * 0.24f, 34.0f, IM_COL32(255, 216, 150, static_cast<int>(240.0f * a)),
+                     combat.bannerText().c_str());
+    }
+
+    // 左下：生命条。
+    {
+        const float frac = ImClamp(static_cast<float>(combat.hp()) / 100.0f, 0.0f, 1.0f);
+        const ImVec2 barMin(x + 28.0f, y + h - 58.0f);
+        const ImVec2 barMax(barMin.x + 230.0f, barMin.y + 16.0f);
+        draw->AddRectFilled(barMin, barMax, IM_COL32(0, 0, 0, 150), 3.0f);
+        const ImU32 fill = frac > 0.5f ? IM_COL32(110, 200, 120, 235)
+            : (frac > 0.25f ? IM_COL32(236, 186, 84, 235) : IM_COL32(226, 76, 68, 240));
+        draw->AddRectFilled(barMin, ImVec2(barMin.x + 230.0f * frac, barMax.y), fill, 3.0f);
+        char hpText[48];
+        ImFormatString(hpText, sizeof(hpText), "生命  %d", combat.hp());
+        draw->AddText(font, 15.0f, ImVec2(barMin.x, barMin.y - 20.0f), white, hpText);
+    }
+
+    // 右下：弹药与武器名。
+    {
+        const int clip = combat.clipAmmo();
+        char ammoText[48];
+        ImFormatString(ammoText, sizeof(ammoText), "%d / %d", clip, combat.reserveAmmo());
+        const ImVec2 ammoExtent = font->CalcTextSizeA(30.0f, FLT_MAX, 0.0f, ammoText);
+        const float rx = x + w - 28.0f;
+        const float by = y + h - 58.0f;
+        const bool low = clip <= std::max(1, weapon.clipSize / 5);
+        draw->AddText(font, 30.0f, ImVec2(rx - ammoExtent.x, by), low ? danger : white, ammoText);
+        const ImVec2 nameExtent = font->CalcTextSizeA(15.0f, FLT_MAX, 0.0f, weapon.displayName);
+        draw->AddText(font, 15.0f, ImVec2(rx - nameExtent.x, by - 22.0f), accent, weapon.displayName);
+        char info[96];
+        ImFormatString(info, sizeof(info), "%s · %.0f 伤害 · %.2fs/发", weapon.hl2Class, weapon.damage, weapon.cycleSeconds);
+        const ImVec2 infoExtent = font->CalcTextSizeA(12.0f, FLT_MAX, 0.0f, info);
+        draw->AddText(font, 12.0f, ImVec2(rx - infoExtent.x, by + 36.0f), IM_COL32(215, 215, 215, 210), info);
+    }
+
+    // 阵亡遮罩。
+    if (combat.gameOver())
+    {
+        draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(30, 4, 4, 150));
+        drawCentered(cx, cy - 70.0f, 52.0f, danger, "阵 亡");
+        char stats[128];
+        ImFormatString(stats, sizeof(stats), "坚持到第 %d 波 · 击杀 %d · 得分 %d",
+                       combat.wave(), combat.kills(), combat.score());
+        drawCentered(cx, cy + 4.0f, 20.0f, white, stats);
+        drawCentered(cx, cy + 56.0f, 16.0f, IM_COL32(225, 225, 225, 220), "按 R 或 Enter 重新开始 · F8 回编辑");
+    }
+
+    // 左上信息面板（不接收输入）。
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs;
+    ImGui::SetNextWindowPos(ImVec2(x + 14.0f, y + 14.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.58f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 10.0f));
+    if (ImGui::Begin("##combat_hud", nullptr, flags))
+    {
+        ImGui::Text("枪战模组 · 第 %d 波", combat.wave());
+        ImGui::Separator();
+        ImGui::Text("敌兵 %d · 击杀 %d · 得分 %d",
+                    combat.enemiesAlive() + combat.enemiesPending(), combat.kills(), combat.score());
+        ImGui::Text("武器 %d/%d  %s [%s]", combat.weaponIndex() + 1, gameplay::Combat::kWeaponCount,
+                    weapon.displayName, weapon.hl2Class);
+        if (combat.switching())
+            ImGui::Text("切换中 %.0f%%", combat.switchFraction() * 100.0f);
+        ImGui::TextDisabled(combat.mouseCaptured()
+            ? "鼠标已捕获 · Tab 释放 · F8 回编辑"
+            : "Tab 捕获鼠标 · 中键拖动视角 · F8 回编辑");
+        ImGui::TextDisabled("左键射击 / 右键瞄准 / R 换弹 / 1-6 或滚轮切枪");
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 } // namespace editor

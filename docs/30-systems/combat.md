@@ -1,0 +1,99 @@
+﻿---
+id: systems/combat
+title: 枪战模组（Combat）
+type: system
+scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
+read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
+size: ~91 行
+updated: 2026-12-22
+---
+
+# 枪战模组（Combat）
+
+## 1. 这篇解决什么
+
+运行模式（F8）从「散步 + 挖放方块」升级为**第一人称枪战**（CF 式持枪，`r.combat.firstPerson=1` 默认；`=0` 回退第三人称越肩）：玩家换成下载的高精度人形 `Resources/Models/Character/Soldier.glb`，右手挂一把高精度 GLB 枪械（`Resources/Models/Weapons/` 6 把），准星对着屏幕中心，左键射击、右键瞄准、R 换弹、1~6 切枪、Tab 释放鼠标；四周成波刷新同样模型的敌兵，玩家有血量、击杀计分、命中标记与受击红框（决策 260）。枪械手感参数取自本机 Source SDK 源码（`D:\HL\HalfLife_Leak\leak\hl2_src\game\server\hl2\weapon_*.cpp` 与 `cstrike` 武器脚本）。
+
+## 2. 入口与每帧流程
+
+- `gameplay::Gameplay` 持有 `Combat combat`（`src/Gameplay/Gameplay.h`），提供 `Combat& combat()` / `const Combat& combat() const` 与 `combatEnabled()` 之类的转发。
+- `EditorLayerRuntime.cpp::enterRuntimeMode()`：加载 `Soldier.glb`（`scene::attachCharacterModel(..., 0.01f)`，模型单位是厘米）→ `gameplayPtr->combat().begin(*scene, player, feet, yaw)`；`exitRuntimeMode()` 先 `combat().end(*scene)` 再销毁角色。
+- `EditorLayerRuntime.cpp::updateRuntimeMode(dt)`：采集 `gameplay::CombatInput{fireHeld, firePressed, reloadPressed, restartPressed, aimHeld, switchTo}` → `combat.update(scene, player, cameraPos, aimYaw, aimPitch, input, dt)`；`r.combat.demo=1` 时自动瞄准 `nearestLivingEnemy()` 并持续 `fireHeld`（仅截图 / 回归）。
+- `EditorLayerRuntime.cpp::applyRuntimeCameraPose()`：枪战时相机改为越肩 `cameraPosition = focus - viewForward * (3.7 - 1.4*aim) + rightAxis * (0.62 - 0.2*aim) + (0,0.10,0)`，并把 `combat.viewRecoilPitchDeg()/viewRecoilYawDeg()` 叠到 `viewPitch/viewYaw`。
+- `EditorLayer.cpp`（运行模式绘制）：`drawCombatHud()` 画准星、命中标记、弹药、武器栏、血条、波次 / 击杀 / 得分、横幅与提示、受击红框；`r.combat.enabled=0` 时退回 `drawGameplayHud()` 探索 HUD。
+- `src/Core/ApplicationRender.cpp`（约 456 行与 713 行）：每帧把 `combat.appendParticles()` 并入 `ParticlePass` 额外实例、`combat.appendLights()` 并入 `LightSources`。
+- `src/Editor/panels/ViewportPanel.cpp`：运行模式且 `state.runtimeCombatActive` 时禁用左键挖 / 右键放体素。
+
+## 3. 枪械参数对照表（`Combat::spec(int index)`）
+
+| # | id | 显示名 | 模型（`Resources/` 下） | HL2 原型 / 出处 | 全长 m | modelYawDeg | 自动 | 伤害 | 射速间隔 s | 散布° / 连射累积°（上限 / 恢复） | 弹匣 / 备弹 | 换弹 s | 射程 m | 后坐力（俯仰 / 偏航 / 恢复） |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | thompson | Thompson M1A1 | `Models/Weapons/thompson_m1a1_fire.glb` | `weapon_smg1`（`weapon_smg1.cpp` + `scripts/weapon_smg.txt`） | 0.81 | -90 | 是 | 8 | 0.08 | 1.6 / +0.30（4.5 / 6.0） | 45 / 225 | 1.6 | 70 | 0.55 / 0.35 / 9.0 |
+| 1 | mp40 | MP40 | `Models/Weapons/mp40_fire.glb` | `weapon_smg2`（`weapon_smg2.cpp`） | 0.63 | 0 | 是 | 9 | 0.085 | 1.8 / +0.32（5.0 / 6.5） | 32 / 192 | 1.7 | 60 | 0.60 / 0.40 / 9.5 |
+| 2 | kar98k | Kar98k | `Models/Weapons/kar98k_fire.glb` | `weapon_357` 单发高伤害定位 + `weapon_sniperrifle` | 1.11 | -90 | 否 | 85 | 1.15 | 0.35 / +1.2（2.4 / 4.0） | 5 / 30 | 2.4 | 120 | 3.8 / 0.8 / 7.0 |
+| 3 | m1garand | M1 Garand | `Models/Weapons/m1garand_fire.glb` | `weapon_ar2`（半自动 + 高单发） | 1.10 | 90 | 否 | 60 | 0.28 | 0.6 / +1.0（3.0 / 5.0） | 8 / 48 | 2.2 | 110 | 2.6 / 0.55 / 8.0 |
+| 4 | mosin | Mosin-Nagant | `Models/Weapons/mosin_nagant_fire2.glb` | `weapon_sniperrifle` + `svn-master/cfg/skill.cfg` | 1.23 | -90 | 否 | 95 | 1.30 | 0.3 / +1.2（2.4 / 4.0） | 5 / 25 |2.6 | 130 | 4.2 / 0.9 / 7.0 |
+| 5 | tokarev | Tokarev TT-33 | `Models/Weapons/tokarev_fire.glb` | `weapon_pistol`（`PISTOL_FASTEST_REFIRE_TIME`） | 0.20 | 0 | 否 | 14 | 0.10 | 1.2 / +1.5（6.5 / 8.0） | 8 / 48 | 1.5 | 45 | 1.9 / 0.6 / 10.0 |
+
+每把还有 `handRight / handUp / handForward`（握持偏移）、`aimSpreadScale`（瞄准散布倍率，0.35~0.5）、`aimSensitivityScale`（瞄准灵敏度倍率，0.6~0.7）、`flashColor / flashIntensity`（枪口焰）。`pellets` 全为 1（字段留给霰弹枪）。
+
+## 4. 模型归一化与握持（踩过的坑）
+
+### 4.1 第一人称持枪（CF 式，默认；`r.combat.firstPerson=0` 回退越肩）
+
+- **相机**（`applyRuntimeCameraPose`）：第一人称 `cameraPosition = feet + (0, 1.70, 0) + flatForward*0.14`（`flatForward = (sin yaw, 0, cos yaw)`），`camera.setEuler(runtimePitch, runtimeYaw, 0)`。相机抬到 1.70 m 让肩线落到画面下沿之外，否则手臂会以「大手套团」横在画面底部。
+- **枪体锚点**（`Combat::update`，全部在相机瞄准系 `aimQuat`：x 右 / y 上 / z 前）：`fpReachK = clamp((muzzleAim.z - 0.10)/0.30, 0, 1)`（手枪 0 → 长枪 1）；`fpX = mix(0.140, 0.130, fpReachK)`、`fpY = mix(-0.125, -0.170, fpReachK)`、`fpZ = mix(0.210, 0.220, fpReachK)`；`r = mix(fpX, 0.045, aimBlend) + handRight*0.5`、`u = mix(fpY, -0.100, aimBlend) + handUp*0.4 - 0.060*reloadPose - 0.160*switchPose`、`f = mix(fpZ + triggerBack, fpZ + triggerBack*0.75, aimBlend) + handForward*0.4 - 0.045*reloadPose`；`gunCenterWorld = cameraPos + aimRightV*r + aimUpV*u + aimFwdV*f`。`triggerBack = clamp(muzzleAim.z*0.30, 0.02, 0.20)`。**`fpZ` 是「扳机手手腕到相机」的距离**：右臂可及只有约 0.22 m，超过就会把手臂拉直、手套被 IK 夹在相机正前方糊成绿团；枪体中心 = 手腕 + triggerBack（长枪扳机离包围盒中心更远，枪身自然更靠前）。
+- **双手 IK**：`solvePlayerArms(scene, player, aimQuat, gunCenterWorld, foreFwd, triggerBack, blend)`；`wristR = gunCenter - fwd*triggerBack - up*handDropR`、`wristL = gunCenter + fwd*(foreFwd - 0.02) - up*handDropL`；第一人称 `handDropR = 0.095`、`handDropL = 0.015`、`poleR = right*0.55 - up*0.95 + fwd*0.25`、`poleL = -right*0.45 - up*0.85 + fwd*0.30`（肘部压低并略前送：右前臂从画面右下角进画、不再横切近裁剪面）；手枪（`foreFwd < 0.07`）不做左臂 IK，避免两只手套叠成一团；`foreFwd = clamp(muzzleAim.z*0.36, 0.05, mix(0.05, 0.09, fpReachK))`；身体侧转 `40° + 22°*fpReachK`（手枪 40°、长枪 62°），左肩前送让左手够到护木。
+- **补光**：第一人称 `fillLightPos = cameraPos - yawQuat*(0.32, 0, 0) + (0, 0.40, 0) + yawQuat*(0, 0, 0.85)`，`appendLights` 第一人称 `radius 2.6 / intensity 2.2`（第三人称 7.5 / 6.0）；否则枪正对相机的一面背对太阳，会黑成剪影。
+- **相机高度 / 俯仰不变**：`aimPitch` 仍由鼠标控制，枪口始终沿准星；`r.combat.demo=1` 时自动瞄准 + 开火 + 开镜。
+
+### 4.2 第三人称（`r.combat.firstPerson=0`）
+
+- **GLB 原点不统一**：下载的枪械 GLB 有的原点在枪托一侧、有的在半空，直接把「模型原点」放到手位会让枪埋进手臂或只露一小截。`loadWeapons` 对每把枪先算「节点变换后的包围盒」（`computeGunBounds`：各节点自己的局部包围盒 `Model::getNodeBounds` × `getNodeWorldMatrix` 后合并；**教训**：旧写法拿「整把枪的合并包围盒」去乘每个子网格的节点矩阵，对多节点、节点带非单位变换的 GLB 会放大 20%~50%——Kar98k 2.45×1.21×0.26 → 真实 2.00×0.33×0.12，导致归一化缩放偏小、锚点偏移）得到 `bmin/bmax`，取最长轴按 `modelLength` 归一化 `scale`，构造 `align = angleAxis(radians(modelYawDeg), Y)` 把枪口转到 +Z；再取 `centerModel = (bmin+bmax)*0.5`、`centerModel = (bmin+bmax)*0.5` 作为**握持锚点**（枪体以包围盒中心对齐手位），`muzzleLocal = (muzzleModel - centerModel) * scale` 为模型空间的枪口偏移、`muzzleAim = align * muzzleLocal` 为对齐后的偏移。日志 `[Combat] weapon loaded | i id | nodeBbox=(..) axis=.. scale=.. centerLocal=(..) muzzleLocal=(..)`（6 把枪 muzzleLocal.z 依次 ≈ 0.405 / 0.315 / 0.555 / 0.55 / 0.615 / 0.1，等于各自半长）。
+- **枪口方向**：`modelYawDeg = -90` 表示模型里枪口在 +X（Kar98k / Mosin），`+90` 表示在 -X（M1 Garand），`0` 表示枪已沿 Z（Thompson / Tokarev / **MP40**；MP40 长轴为 Z，一开始误填 -90 导致枪横在手上）。
+- **握持锚点与姿态**（`Combat::update`）：`WeaponRuntime::centerLocal / muzzleLocal` 是**模型空间（未对齐）**的包围盒中心与枪口偏移，`muzzleAim = align * muzzleLocal` 才是对齐后（右 / 上 / 前）的枪口偏移。锚点挂在玩家胸前的瞄准坐标系而不是手骨骼上：`gunCenterWorld = playerFeet + (0,1.36,0) + aimRightV*(0.225 + handRight*0.5) + aimUpV*(0.035 + handUp*0.5 - 0.075*reloadPose - 0.18*switchPose) + aimFwdV*(0.190 + handForward*0.5 - 0.045*reloadPose)`（`aimRightV = aimQuat*(1,0,0)`），`foreFwd = clamp(muzzleAim.z*0.42, 0.05, 0.22)` 为左手托枪的前护木距离；`gunPos = gunCenterWorld - mat3_cast(gunRot)*centerLocal`，`muzzleWorld = gunCenterWorld + mat3_cast(gunRot)*muzzleLocal`，`gunRot = aimQuat * angleAxis(5°, Y) * align`（换弹再叠 -52° 右 / +14° 上，开火叠 +3.2° pitch 与 `kickSlide` 后移）。**踩过的坑**：曾把 `align` 烘进 `centerLocal` 而 `gunRot` 又乘了一次 `align`，`R*centerLocal` 被转两次，枪体相对锚点偏移 2×包围盒中心 → 表现为「枪漂到身体左侧、横着拿」。
+- **双手持枪（两骨解析 IK，`Combat::solvePlayerArms`）**：右臂 `mixamorig:RightArm → RightForeArm → RightHand` 握扳机（`wristR = gunCenterWorld - fwd*triggerBack - up*0.040`，`triggerBack = clamp(foreFwd*0.45, 0.02, 0.14)`），左臂 `LeftArm → LeftForeArm → LeftHand` 托前护木（`wristL = gunCenterWorld + fwd*(foreFwd-0.02) - up*0.055`）；肘部极点 `poleR = right*0.65 - up*0.85 - fwd*0.20`、`poleL = -right*0.35 - up*0.90 + fwd*0.15`（`right = aimQuat*(1,0,0)`）；余弦定理求肘位 + `rotBetween` 最短旋转，把结果转成局部旋转写回 `Model::mutablePosedSkeletonNodes()` 再 `Model::rebuildSkinnedPose()`（并缓存 `aimArmLocal[4]`，敌兵在播放动画后套用同一组手臂局部旋转 + `syncEnemyWeapon` 把枪对齐到手上枪口）。可达性约束：上臂 0.2315 m + 前臂 0.2415 m = 0.473 m、肩高 y≈1.37、肩距 ±0.20 m，所以枪不能太偏右（否则左手够不到、IK 被拉直）。玩家实体额外侧身 22°（`yaw = aimYaw + kPlayerModelYawOffsetDeg(180) + 22°`）。
+- **越肩相机**（`applyRuntimeCameraPose`）：`cameraPosition = focus - viewForward*(3.0 - 1.1*aim) + rightAxis*0.46 + (0, 0.34 + 0.06*aim, 0)`（`rightAxis = aimQuat*(1,0,0)`），腰射 3.0 m、右键瞄准 1.9 m。正后方视角下枪沿视线方向被透视缩短显得小（正常；调试时用相机绕 focus 转 150° 到正面核对过双手持枪姿态自然）。
+- **手骨骼**：`Soldier.glb` 骨骼命名左右镜像（名为 `LeftHand` 的 node 13 在解剖学右侧），IK 按解剖学左右使用 `mixamorig:RightArm/RightForeArm/RightHand`（35/36/37）与 `LeftArm/LeftForeArm/LeftHand`（24/25/13），修正了早先绑 `LeftHand` 造成的手位偏差。`Model::applyAnimation` 保存 `posedSkeletonNodes`，`Model::mutablePosedSkeletonNodes()` 允许外部改局部旋转后 `rebuildSkinnedPose()`。`handPos` 仍可用于 `syncEnemyWeapon`：`handPos = playerWorld * model->getPosedNodeWorldMatrix(handNode)`。
+- **模型朝向**：`Soldier.glb` 正面朝 -Z，而 `aimYaw` 前向是 +Z，所以角色实体 `yaw = aimYaw + 180°`（`kPlayerModelYawOffsetDeg = kEnemyModelYawOffsetDeg = 180`）。
+- **亮度**：`Soldier.glb` 贴图偏暗，`loadModelAsset` 返回后把材质 `baseColorFactor` 乘 2.4（只针对该模型），并加了一盏跟随玩家的补光（`fillLightActive`）；近战 / 敌兵共用同一份 `Model`。
+
+### 4.3 修正三（2026-12-23，用户 m36043 反馈）：鼠标捕获 / 手部闪烁 / 第三人称重做
+
+- **按 F8 后鼠标不隐藏**：根因不在 ImGui 后端，而在 `src/Scene/CameraController.cpp:85`、`:108-111` 的 `processPCInput` —— 右键瞄准时它把 `cursorCaptured=true` 并设 `GLFW_CURSOR_DISABLED`，松手（`lookDragging` 变 false）或输入被禁用时又写回 `GLFW_CURSOR_NORMAL`，把运行模式刚设好的捕获冲掉。修法：① `CameraController.h:52` 新增 `bool externalCursorControl = false`，`CameraController.cpp:85/108` 的两处 `glfwSetInputMode` 在外部接管时跳过；② `src/Core/ApplicationRender.cpp:1424-1438` 运行模式（`editorLayer->getState().isRuntime()`）一律 `allowCameraInput = false`；③ `src/Editor/EditorLayerRuntime.cpp:74`（`captureRuntimeMouse`）与 `:475`（每帧兜底）在 `runtimeMouseCaptured && !demo` 时重新断言 `GLFW_CURSOR_DISABLED`，Tab 释放时恢复 `GLFW_CURSOR_NORMAL`。
+- **第三人称手部闪烁**：根因是 `Model` 的 3 槽动态顶点缓冲环被「同帧多次重建」覆盖——`updateCharacterAnimation` 在固定步长里多次 `applyAnimation`，随后主通道 / 阴影 / 反射又各自 `bind()` 推进槽位，GPU 读到的蒙皮顶点在帧间来回跳。修法（`src/Scene/Model.cpp:575`、`:947`，`Model.h:407`）：`rebuildSkinnedPose()` 只把蒙皮结果记到 CPU 侧「悬挂姿态」，`bind()` 时本帧第一次才上传到动态顶点缓冲环的下一槽位，同帧后续绑定复用该槽位。
+- **第三人称持枪重做**（`Combat.cpp:604-634`，`r.combat.firstPerson=0` 时生效）：锚点改用骨架里右肩骨（`mixamorig:RightArm`）世界位置（取不到时回退 `playerFeet + (0,1.39,0) + aimRightV*0.16 - aimFwdV*0.10`）；枪托比右肩关节略后 0.06 m 压进肩窝 → `gunCenterWorld = shoulderR + aimRightV*(0.030 + hRight*0.5) + aimUpV*(0.020 + hUp*0.5 - 0.075*reloadPose - 0.18*switchPose) + aimFwdV*(halfLen - 0.06 + hFwd*0.5 - 0.045*reloadPose)`（`halfLen = 0.5*modelLength`）；第三人称 `foreFwd = clamp(muzzleAim.z*0.15, 0.03, 0.10)`（左手托在枪腹前段）；身体侧转 38°（右肩后移、左肩前送，左臂可及护木）。
+- **越肩机位**（`EditorLayerRuntime.cpp:407-410`）：`cameraPosition = focus - viewForward*(3.0 - 0.7*aim) + rightAxis*(0.46 + 0.16*aim) + (0, 0.34 + 0.08*aim, 0)`（常态 3.0 m、瞄准 2.3 m）。
+- **验证**：`.tmp/tps_after.png`（右键瞄准实测：角色在画面左侧、右肩前伸枪口指向准星、无手部闪烁）、`.tmp/final_tps.png`、`.tmp/final_fp.png`（第一人称无回归）、`.tmp/flicker_w*.png`（修正三落盘后连拍 3 帧核查手臂无跳变）。
+
+## 5. 弹道、命中与伤害
+
+- 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
+- `fireRay`：先对敌兵做头 / 胸 / 腿三个球体求交（头 ×2.5 `kHeadshotMultiplier`），再 `Scene::traceRay`（`Terrain | Voxel`）取最近命中；命中敌兵扣血、产生血雾与受击方向，命中世界产生尘土 / 火花，更新 `hitMarkerTimer / hitMarkerKillFlag`；曳光 `addTracer(muzzleWorld, endPoint, ...)`。
+- 敌兵：`spawnEnemy()` 从玩家四周 16 m 外（`kEngageRange`）找 `isDryGroundAt`（`!pond::isInPondWater(x, z)`）且地形高度接近的位置刷新，`hp = 55 + waveIndex*7`；`updateEnemies`：推进（`kEnemyAdvanceSpeed = 2.6` m/s）→ 进入 16 m 停步 → 每 1.35~2.05 s 攻击一次，命中率 `clamp(0.55 - dist*0.012 - waveIndex*0.02, 0.18, 0.5)`，命中扣玩家 8~14 血并触发受击红框；死亡播放倒地后 `removeEnemy`。`kMaxEnemies = 10`，击杀 100 分（爆头 150）、下一波随击杀推进。
+
+## 6. CVar
+
+| 名称 | 默认 | 说明 |
+|---|---|---|
+| `r.combat.enabled` | true | 总开关；关闭后运行模式退回探索玩法 |
+| `r.combat.demo` | false | 自动瞄准最近敌兵并持续开火（截图 / 回归） |
+| `r.combat.weapon` | 0 | 进入枪战时手持的武器编号 0~5（Thompson / MP40 / Kar98k / M1 Garand / Mosin / Tokarev） |
+| `r.combat.firstPerson` | 1 | 第一人称 CF 式持枪（默认）；`0` 回退第三人称越肩 |
+
+## 7. 验证
+
+- `--editor --runtime-mode --set r.combat.demo=true`（`test.scene.json`）：日志 `[Combat] begin | weapons=6 enemyModel=1 enemyHandNode=37 enemyClips=0/1 nodes=68`、`[Combat] equip | 1 thompson clip=45 reserve=225`、`[Runtime] combat=1 model=1`；`.tmp/combat_demo8/9/10.png` 可见准星、命中标记、血雾、枪口焰、HUD「枪战模组 · 第 1 波 / 敌兵 N · 击杀 N · 得分 N / 生命 N」与受击红框。
+- 6 把枪逐一 `--set r.combat.weapon=1..5`：`.tmp/wpn1/2/3/5.png` 武器名与弹药正确（MP40 32/192、M1 Garand 8/48、Tokarev 8/48）。
+- 双手持枪 IK：`.tmp/ik8_zoom.png`（临时把相机绕 focus 转 150° 到正面，调试块已删）显示士兵在肩高双手持 Thompson、枪管水平指向准星；`.tmp/ik11_zoom.png / ik12_zoom.png / ik13_zoom.png` 为越肩视角（腰射 3.0 m / 瞄准 1.9 m）；`.tmp/ik14_tok_z.png`（Tokarev 0.20 m 手枪，双手并拢）、`.tmp/ik14_mp40_z.png`（MP40 0.63 m，枪身清晰握于右手）均正常；日志无 `[CombatIK]` 残留。
+- 出生点避水：`[Runtime] spawn relocated off water (late) | spawn=37.7795,274.72,15.2524`。
+- 自检：\uild-ninja/Release/TinyEngine.exe --selftest 30 --hidden\ 与 \TinyEditor.exe --selftest 30 --hidden\ 均 exit 0、\[Validation] errors=0 warnings=0\（编辑器自检里场景组件数、往返计数与运行模式角色 clip 校验已按决策 260 改为动态断言；\Resources/Scenes/test.scene.json\ 里旧自检残留的 \Runtime Player\ 实体已清掉）。
+- 第一人称持枪（定稿）：`r.combat.weapon=0..5` 6 把枪截图 `.tmp/v7_w0..5.png`（汇总 `.tmp/v7_sheet.png`）与 `.tmp/final_thomp.png / final_garand.png / final_demo.png`：长枪枪身在画面右下角指向准星、左手托护木、右手套落在画面外；`r.combat.demo=1`（`.tmp/v7_demo.png / v7_demo2.png`）第一人称开火：枪口焰、命中 / 击杀日志（`[Combat] kill | wave=1 kills=1 score=150 headshot`）、「装填完成」提示均正常。
+
+## 8. 限制
+
+- 默认第一人称持枪只有静态双手 IK 姿态：没有待机 / 瞄准呼吸摆动、没有换弹 / 拉栓 / 切枪的手臂动作（仍只有枪体动画）；手臂只按骨骼旋转不缩骨，长枪左手在极限距离时左臂接近拉直；`r.combat.firstPerson=0` 时退回的第三人称越肩在正后方视角枪仍被透视缩短。
+- 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；有双手两骨 IK（右手握扳机、左手托护木，敌兵复用玩家缓存的手臂局部旋转），但没有持枪待机 / 瞄准微动、没有换弹与拉栓的手臂动作（换弹 / 切枪仍只有枪体动画）；越肩正后方视角下枪被透视缩短显得偏小。
+- 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素射线，不含植被与模型网格。
+- 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
+- 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。

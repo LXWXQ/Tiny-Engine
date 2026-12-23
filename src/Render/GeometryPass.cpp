@@ -1,5 +1,6 @@
 #include "GeometryPass.h"
 #include "Core/DescriptorManager.h"
+#include "Render/TerrainTileSystem.h"
 #include <iostream>
 
 GeometryPass::GeometryPass(Device& device, const std::array<GBuffer*, kFramesInFlight>& gBuffers,
@@ -54,6 +55,8 @@ void GeometryPass::init()
                                                       sceneGpuBatch->getInstanceSetLayout(),
                                                       sceneGpuBatch.get(),
                                                       terrainMeshArena);
+    // A5：瓦片系统接管地形后，旧的地形实体/合批路径在 GeometrySystem 内自动退场。
+    geometrySystem->setTerrainTiles(terrainTiles);
     // P6-3 复辟（2A）：Hi-Z 生产者的缓冲与管线段。尺寸跟深度附件走，
     // 所以这里和 resize 都传 gBuffer 的 extent。
     geometrySystem->initHizPyramid(gBuffers[0]->getExtent());
@@ -112,6 +115,10 @@ void GeometryPass::resize(VkExtent2D extent)
 void GeometryPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 {
     const uint32_t frame = frameInfo.frameInFlightIndex;
+
+    // A5：在任何通道录制命令之前准备地形瓦片（地形变化时重建 + 上传、相机移动时重选）。
+    if (terrainTiles != nullptr)
+        terrainTiles->prepare(frameInfo);
 
     // 决策 116：替换绘制要在几何摊平之前定下「哪颗模型交给 meshlet」，
     // 否则 SceneGpuBatch::prepare 会先把那颗网格收进合并批次、本帧画两遍。

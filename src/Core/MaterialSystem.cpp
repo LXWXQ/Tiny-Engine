@@ -128,6 +128,17 @@ void MaterialSystem::cleanup()
 	defaultNormalTex.reset();
 }
 
+std::vector<std::shared_ptr<Material>> MaterialSystem::findMaterialsContaining(const std::string& needle) const
+{
+std::vector<std::shared_ptr<Material>> out;
+for (const auto& kv : materials)
+{
+if (kv.second && kv.first.find(needle) != std::string::npos)
+out.push_back(kv.second);
+}
+return out;
+}
+
 std::shared_ptr<Material> MaterialSystem::getOrCreateMaterial(const std::string& name)
 {
 	auto it = materials.find(name);

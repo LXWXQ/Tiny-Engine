@@ -1,0 +1,313 @@
+#pragma once
+
+// ===========================================================================
+// 枪战模组（决策 260）：高精度人形 / 枪械模型 + 半条命（Source SDK）枪械参数。
+//
+//   * 枪械：6 把下载的 GLB 地图枪（Resources/Models/Weapons），按 HL2 / CS:S 的
+//     weapon_*.cpp 与 scripts/weapon_*.txt 参数驱动伤害 / 射速 / 散布 / 后坐力 /
+//     换弹 / 弹药；模型按真实全长归一化（节点变换后的包围盒最长边 → modelLength）
+//     并把枪口转到 +Z。
+//   * 持枪：枪体以包围盒中心锚定在玩家胸口前方（瞄准空间：右 / 上 / 前），枪口沿准星；
+//     玩家模型每帧在 applyAnimation 之后做双臂两骨 IK（Model::mutablePosedSkeletonNodes +
+//     rebuildSkinnedPose）：扳机手（mixamorig:Left* 链，Soldier 骨架左右镜像）握把，
+//     前手（mixamorig:Right* 链）托护木，形成双手持枪姿态；换弹枪口下压，切枪枪身下沉，
+//     开火有后坐位移。敌兵共享模型复用同一套手臂局部旋转，枪按手骨位置逐帧同步。
+//   * 弹道：相机中心（准星）发出的细射线；命中 = 敌人头/胸/腿球体 + 世界 traceRay
+//     （Terrain | Voxel，M1-3 统一追踪接口）；霰弹枪多弹丸；全自动/半自动区分。
+//   * 效果：枪口焰、枪口烟、曳光、命中火花、尘土、血雾、抛壳（CombatParticle 由
+//     ApplicationRender 并入 ParticlePass 额外实例）；枪口瞬时光（CombatLight
+//     并入 LightSources）。
+//   * 敌人：复用 Soldier.glb（共享 Model，按多数状态驱动一份动画），从玩家四周
+//     地面成波刷新，推进 → 停步射击；头部命中 ×2.5 伤害。玩家血量归零 → 阵亡，
+//     按 R 重新开始。
+//
+// 所有数值以米 / 弧度 / 秒为单位；角度字段带 Deg 后缀的是度。
+// ===========================================================================
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <entt/entt.hpp>
+
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+class Scene;
+class Model;
+
+namespace gameplay
+{
+
+// 提交给 ParticlePass 的一颗粒子（与 gameplay::OrbInstance 同构）。
+struct CombatParticle
+{
+    glm::vec4 positionSize{ 0.0f };
+    glm::vec4 color{ 0.0f };
+};
+
+// 提交给 LightSources 的一个瞬时点光源（枪口焰）。
+struct CombatLight
+{
+    glm::vec3 position{ 0.0f };
+    float radius = 0.0f;
+    glm::vec3 color{ 1.0f };
+    float intensity = 0.0f;
+};
+
+// 一把武器的全部手感参数。
+// hl2Class / hl2Source 标注参数对应的 Source SDK 武器类与文件（见 docs/30-systems/combat.md）。
+struct WeaponSpec
+{
+    const char* id = "";
+    const char* displayName = "";
+    const char* modelFile = "";      // 相对 Resources/ 的 GLB 路径
+    const char* hl2Class = "";       // weapon_smg1 / weapon_smg2 / weapon_pistol / ...
+    const char* hl2Source = "";      // 参数在 Source SDK 里的出处
+    float modelLength = 1.0f;        // 现实全长（米）
+    float modelYawDeg = 0.0f;        // 让枪口对齐 +Z 的绕 Y 旋转：-90 = 原枪口 +X，+90 = 原枪口 -X
+    float handForward = 0.25f;       // 握把相对右手骨骼的偏移（瞄准空间：右 / 上 / 前）
+    float handRight = 0.05f;
+    float handUp = 0.02f;
+    bool automatic = false;
+    float damage = 10.0f;            // 每颗弹丸基础伤害
+    int pellets = 1;
+    float cycleSeconds = 0.1f;       // HL2 FASTEST_REFIRE_TIME
+    float spreadDeg = 1.0f;          // 静止时锥半角（HL2 VECTOR_CONE_*）
+    float bloomPerShotDeg = 0.5f;    // HL2 连续开火累积的精度惩罚
+    float bloomMaxDeg = 4.0f;
+    float bloomRecoverDegPerSec = 6.0f;
+    int clipSize = 30;
+    int reserveStart = 90;
+    float reloadSeconds = 1.8f;
+    float rangeMetres = 60.0f;
+    float recoilPitchDeg = 0.6f;
+    float recoilYawDeg = 0.35f;
+    float recoilRecoverDegPerSec = 9.0f;
+    float aimSpreadScale = 0.45f;    // 右键瞄准时的散布倍率
+    float aimSensitivityScale = 0.65f;
+    glm::vec3 flashColor{ 1.0f, 0.78f, 0.42f };
+    float flashIntensity = 5.0f;
+};
+
+// 一帧的玩家输入（由 EditorLayerRuntime 从 ImGui 采集）。
+struct CombatInput
+{
+    bool fireHeld = false;
+    bool firePressed = false;
+    bool reloadPressed = false;
+    bool restartPressed = false;
+    bool aimHeld = false;
+    int switchTo = -1;               // 0..5，-1 = 不切枪
+};
+
+class Combat
+{
+public:
+    static constexpr int kWeaponCount = 6;
+    static constexpr int kMaxEnemies = 10;
+    static constexpr int kPlayerMaxHp = 100;
+
+    // 进入运行模式时调用：加载 6 把枪 + 敌兵模型，给玩家右手挂上当前武器，开始第 1 波。
+    bool begin(Scene& scene, entt::entity player, const glm::vec3& feet, float yawRad);
+    // 退出运行模式时调用：销毁敌兵 / 枪械实体，清空状态与粒子。
+    void end(Scene& scene);
+    bool active() const { return activeFlag; }
+    // 决策 260（第一人称）：CF 式第一人称持枪视角（枪与手臂挂在相机前方），false 时退回第三人称越肩。
+    bool firstPerson() const { return firstPersonFlag; }
+
+    // 每帧：相机位置 / 瞄准角度（弧度，与 EditorLayerRuntime 同一套 yaw/pitch）、输入、dt。
+    void update(Scene& scene, entt::entity player, const glm::vec3& cameraPos,
+                float aimYawRad, float aimPitchRad, const CombatInput& input, float dt);
+
+    void appendParticles(std::vector<CombatParticle>& out) const;
+    void appendLights(std::vector<CombatLight>& out) const;
+
+    static const WeaponSpec& spec(int index);
+    const WeaponSpec& weapon(int index) const { return spec(index); }
+
+    int weaponIndex() const { return currentWeapon; }
+    int clipAmmo() const { return weapons[currentWeapon].clip; }
+    int reserveAmmo() const { return weapons[currentWeapon].reserve; }
+    bool reloading() const { return reloadTimer > 0.0f; }
+    bool switching() const { return switchTimer > 0.0f; }
+    bool aiming() const { return aimHeldFlag; }
+    bool mouseCaptured() const { return mouseCaptureFlag; }
+    void setMouseCaptured(bool captured) { mouseCaptureFlag = captured; }
+    float currentSpreadDeg() const;
+    float aimSensitivityScale() const;
+    float reloadFraction() const;
+    float switchFraction() const;
+
+    // 相机要叠加的视觉后坐力（正值 = 视线上抬 / 右偏，单位度）。
+    float viewRecoilPitchDeg() const { return viewRecoilPitch; }
+    float viewRecoilYawDeg() const { return viewRecoilYaw; }
+
+    float hitMarkerRemaining() const { return hitMarkerTimer; }
+    bool hitMarkerKill() const { return hitMarkerKillFlag; }
+    float hurtFlashRemaining() const { return hurtFlashTimer; }
+    float bannerRemaining() const { return bannerTimer; }
+    const std::string& bannerText() const { return banner; }
+    float messageRemaining() const { return messageTimer; }
+    const std::string& messageText() const { return messageStr; }
+
+    int hp() const { return playerHp; }
+    int kills() const { return killCount; }
+    int score() const { return scoreValue; }
+    int wave() const { return waveIndex; }
+    int enemiesAlive() const { return static_cast<int>(enemies.size()); }
+    int enemiesPending() const { return pendingSpawns; }
+    // 离玩家最近的存活敌兵脚底位置（演示模式自动瞄准 / 测试用）。
+    bool nearestLivingEnemy(glm::vec3& outFeet) const;
+    bool gameOver() const { return gameOverFlag; }
+
+private:
+    struct WeaponRuntime
+    {
+        int clip = 0;
+        int reserve = 0;
+        std::shared_ptr<Model> model;
+        glm::quat align{ 1.0f, 0.0f, 0.0f, 0.0f };
+        float scale = 1.0f;
+        glm::vec3 centerLocal{ 0.0f };   // 决策 260：归一化后（模型空间、未对齐）的包围盒中心偏移
+    glm::vec3 muzzleLocal{ 0.0f };   // 枪口相对包围盒中心的局部偏移（模型空间、未对齐）
+    glm::vec3 muzzleAim{ 0.0f, 0.0f, 0.5f };   // 对齐到瞄准空间(右/上/前)后的枪口偏移
+        entt::entity entity = entt::null;
+    };
+
+    struct Effect
+    {
+        glm::vec3 pos{ 0.0f };
+        glm::vec3 vel{ 0.0f };
+        float gravity = 0.0f;
+        float drag = 0.0f;
+        float age = 0.0f;
+        float life = 0.1f;
+        float size0 = 0.05f;
+        float size1 = 0.05f;
+        glm::vec4 color{ 1.0f };
+        bool fade = true;
+    };
+
+    struct PendingLight
+    {
+        glm::vec3 pos{ 0.0f };
+        float radius = 0.0f;
+        glm::vec3 color{ 1.0f };
+        float intensity = 0.0f;
+        float ttl = 0.0f;
+        float life = 0.0f;
+    };
+
+    struct Enemy
+    {
+        entt::entity entity = entt::null;
+        entt::entity gunEntity = entt::null;
+        glm::vec3 pos{ 0.0f };
+        float yaw = 0.0f;
+        float hp = 60.0f;
+        float shootTimer = 1.5f;
+        bool alive = true;
+        float deadTimer = 0.0f;
+        glm::vec3 gunPos{ 0.0f };
+        glm::quat gunRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3 muzzleWorld{ 0.0f };
+        bool gunSynced = false;
+    };
+
+    void loadWeapons(Scene& scene);
+    bool equipWeapon(Scene& scene, int index, const glm::vec3& gunPos, const glm::quat& gunRot);
+    void shoot(Scene& scene, const glm::vec3& cameraPos, float aimYaw,
+               float aimPitch, const glm::vec3& muzzleWorld, const glm::vec3& muzzleForward);
+    void fireRay(Scene& scene, const glm::vec3& origin, const glm::vec3& dir, float damage,
+                 const glm::vec3& muzzleWorld, const glm::vec3& tracerColor, bool fromEnemy);
+    void nextWave(Scene& scene, const glm::vec3& playerFeet);
+    void updateEnemies(Scene& scene, entt::entity player, const glm::vec3& playerFeet, float dt);
+    // 决策 260（持枪 IK）：把玩家双臂两骨 IK 到枪的握把 / 护木上，并重建蒙皮姿态。
+    bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& aimQuat,
+                         const glm::vec3& gunCenterWorld, float foreFwd, float triggerBack, float blend);
+    // 敌兵枪械逐帧跟随手骨，并把枪口位置记到 e.muzzleWorld 供射击使用。
+    void syncEnemyWeapon(Scene& scene, Enemy& e, const glm::vec3& dirXZ);
+    bool spawnEnemy(Scene& scene, const glm::vec3& playerFeet);
+    void addTracer(const glm::vec3& from, const glm::vec3& to, const glm::vec3& color, float seconds);
+    void addMuzzleFlash(const glm::vec3& pos, const glm::vec3& dir, float scale,
+                        const glm::vec3& color, float intensity);
+    void removeEnemy(Scene& scene, Enemy& enemy);
+    void clearEnemies(Scene& scene);
+    void restart(Scene& scene, const glm::vec3& playerFeet);
+    void updateEffects(float dt);
+    void spawnBlood(const glm::vec3& pos, const glm::vec3& dir, int count);
+    void spawnSparks(const glm::vec3& pos, const glm::vec3& normal, int count, const glm::vec3& color);
+    void spawnMuzzleSmoke(const glm::vec3& pos, const glm::vec3& dir);
+    void say(const std::string& text, float seconds = 1.6f);
+    void setBanner(const std::string& text, float seconds = 2.4f);
+
+    bool activeFlag = false;
+    bool gameOverFlag = false;
+    bool aimHeldFlag = false;
+    bool mouseCaptureFlag = true;
+    bool firstPersonFlag = true;
+
+    entt::entity playerEntity = entt::null;
+    WeaponRuntime weapons[kWeaponCount];
+    int currentWeapon = 0;
+    int pendingWeapon = -1;
+
+    // 敌兵共享的模型（CPU 蒙皮只驱动一份姿态）与敌兵枪械模型。
+    std::shared_ptr<Model> enemyModel;
+    int enemyHandNode = -1;
+    std::shared_ptr<Model> enemyGunModel;
+    float enemyGunScale = 1.0f;
+    glm::quat enemyGunAlign{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::vec3 enemyGunMuzzleLocal{ 0.0f };
+    glm::vec3 enemyGunCenterLocal{ 0.0f };
+    int enemyIdleClip = -1;
+    int enemyRunClip = -1;
+    float enemyAnimTime = 0.0f;
+    // 决策 260（持枪 IK）：玩家最近一次 IK 后得到的手臂局部旋转，复用给敌兵共享模型
+    // （局部旋转相对肩骨，与角色朝向无关，所以敌兵也能摆出同样的双手托枪姿态）。
+    int aimArmNodes[4] = { -1, -1, -1, -1 };
+    glm::quat aimArmLocal[4] = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f },
+                                 { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
+    bool aimArmLocalValid = false;
+
+    std::vector<Enemy> enemies;
+    int pendingSpawns = 0;
+    float spawnTimer = 0.0f;
+    float waveBreakTimer = 0.0f;
+    int waveIndex = 0;
+
+    int playerHp = kPlayerMaxHp;
+    int killCount = 0;
+    int scoreValue = 0;
+
+    float fireTimer = 0.0f;
+    float reloadTimer = 0.0f;
+    float switchTimer = 0.0f;
+    float bloomDeg = 0.0f;
+    float viewRecoilPitch = 0.0f;
+    float viewRecoilYaw = 0.0f;
+    float kickSlide = 0.0f;
+    float aimBlend = 0.0f;
+    bool enemyAdvancing = false;
+    float hitMarkerTimer = 0.0f;
+    bool hitMarkerKillFlag = false;
+    float hurtFlashTimer = 0.0f;
+    float bannerTimer = 0.0f;
+    std::string banner;
+    float messageTimer = 0.0f;
+    std::string messageStr;
+
+    glm::vec3 lastGunPos{ 0.0f };
+    glm::quat lastGunRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+
+    // 决策 260：跟随玩家的角色补光（黄昏场景里 Soldier 深色贴图 + 枪械几乎看不清）。
+    glm::vec3 fillLightPos{ 0.0f };
+    bool fillLightActive = false;
+
+    std::vector<Effect> effects;
+    std::vector<PendingLight> lights;
+    std::mt19937 rng{ 20261222u };
+};
+
+} // namespace gameplay

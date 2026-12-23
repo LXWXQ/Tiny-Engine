@@ -148,7 +148,7 @@ entt::entity EditorLayer::createTerrainFromUi()
     return entity;
 }
 
-void EditorLayer::restoreInitialScene(const std::string& fallbackPath)
+void EditorLayer::restoreInitialScene(const std::string& fallbackPath, bool preferFallback)
 {
     std::string lastError;
     const auto tryLoad = [&](const std::string& path, bool recordRecent) -> bool
@@ -175,6 +175,11 @@ void EditorLayer::restoreInitialScene(const std::string& fallbackPath)
         state.pushLog(LogEntry::Level::Info, "[Editor] restored scene: " + path);
         return true;
     };
+
+    // 命令行 --scene 显式指定了场景时以它为准，不被上次记住的 lastScenePath 覆盖；
+    // 否则 `--editor --scene X` 会打开别的场景（编辑器自检也会因组件数对不上而失败）。
+    if (preferFallback && tryLoad(fallbackPath, true))
+        return;
 
     if (tryLoad(preferences.lastScenePath, true))
         return;

@@ -1,14 +1,17 @@
 #include "ReflectionPass.h"
 
+#include "Core/CVar.h"
 #include "Core/DescriptorManager.h"
 #include "Render/Atmosphere.h"
 #include "Render/GeometrySystem.h"
 #include "Render/SceneGpuBatch.h"
 #include "Render/LightingSystem.h"
+#include "Render/PondPass.h"
 #include "RHI/CommandUtils.h"
 #include "Scene/Components.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -16,12 +19,40 @@
 
 namespace
 {
-VkExtent2D halfExtent(VkExtent2D extent)
+constexpr float kDefaultReflectionScale = 0.35f;
+constexpr float kMinReflectionScale = 0.2f;
+constexpr float kMaxReflectionScale = 0.5f;
+constexpr std::int64_t kDefaultReflectionInterval = 2;
+constexpr std::int64_t kMaxReflectionInterval = 4;
+
+// 平面反射缓冲相对主渲染尺寸的缩放（决策 252：原来固定 /2 = 0.5，现在可调）。
+VkExtent2D scaledExtent(VkExtent2D extent, float scale)
 {
+    const float clamped = std::clamp(scale, kMinReflectionScale, kMaxReflectionScale);
     return VkExtent2D{
-        std::max(1u, extent.width / 2u),
-        std::max(1u, extent.height / 2u)
+        std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(extent.width) * clamped))),
+        std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(extent.height) * clamped)))
     };
+}
+
+// 直接读注册表条目而不是 getFloat()：单测/工具在不经过 Application 的情况下构造本 Pass 时
+// CVar 可能还没注册，这里返回内置默认值即可。
+float reflectionResolutionScale()
+{
+    const tiny::cvar::Entry* entry =
+        tiny::cvar::Registry::instance().find("r.reflection.resolutionScale");
+    if (entry == nullptr)
+        return kDefaultReflectionScale;
+    return std::clamp(static_cast<float>(entry->floatValue), kMinReflectionScale, kMaxReflectionScale);
+}
+
+std::int64_t reflectionInterval()
+{
+    const tiny::cvar::Entry* entry =
+        tiny::cvar::Registry::instance().find("r.reflection.interval");
+    if (entry == nullptr)
+        return kDefaultReflectionInterval;
+    return std::clamp<std::int64_t>(entry->intValue, 1, kMaxReflectionInterval);
 }
 }
 
@@ -130,7 +161,9 @@ void ReflectionPass::init()
             break;
         }
     }
-    createTextures(halfExtent(baseExtent));
+    mainExtent = baseExtent;
+    appliedScale = reflectionResolutionScale();
+    createTextures(scaledExtent(baseExtent, appliedScale));
     createUniformBuffers();
 
     VkSamplerCreateInfo samplerInfo{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
@@ -152,8 +185,10 @@ void ReflectionPass::init()
     createLightingSkyDescriptors();
     lightingSystem = std::make_unique<LightingSystem>(device, globalSetLayout, lightingSkySetLayout);
 
+    const std::int64_t interval = g_singleFrameTargets ? reflectionInterval() : 1;
     std::cout << "[Reflection] planar reflection initialized | extent="
-              << currentExtent.width << "x" << currentExtent.height << "\n";
+              << currentExtent.width << "x" << currentExtent.height
+              << " scale=" << appliedScale << " interval=" << interval << "\n";
     loggedInit = true;
 }
 
@@ -382,6 +417,10 @@ void ReflectionPass::createTextures(VkExtent2D extent)
         colorDesc.format = kHdrSceneFormat;
         colorDesc.extent = extent;
         colorDesc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        // 决策 252：平面反射降频后，跳过帧 Water 仍要读这张图而本帧没有 Pass 写它。
+        // 标成 persistent（常驻、跨帧保留布局与内容）才满足 RenderGraph 的写覆盖校验，
+        // 否则 validateWriteCoverage 会报「读取了瞬时纹理但本帧无人写入」。
+        colorDesc.persistent = true;
         colorTextures[frame] = renderGraph.createTexture(colorDesc);
     }
 }
@@ -429,31 +468,48 @@ void ReflectionPass::prepareFrame(const GlobalUbo& mainUbo, const glm::mat4& vie
     frameUbo = mainUbo;
     mainView = view;
     projection = unjitteredProjection;
+    // 决策 254：镜面平面换了水位（海平面 ↔ 池塘）必须重渲，不能沿用节流帧里另一平面的反射图。
+    if (hasRendered && std::fabs(level - renderedLevel) > 0.08f)
+        hasRendered = false;
     waterLevel = level;
 }
 
-void ReflectionPass::resize(VkExtent2D extent)
+void ReflectionPass::resizeTextures(VkExtent2D extent)
 {
-    const VkExtent2D half = halfExtent(extent);
-    if (half.width == currentExtent.width && half.height == currentExtent.height)
+    if (extent.width == currentExtent.width && extent.height == currentExtent.height)
         return;
 
-    currentExtent = half;
+    currentExtent = extent;
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
     {
         for (uint32_t i = 0; i < 5; ++i)
         {
             if (gbufferTextures[frame][i].valid())
-                renderGraph.resizeOwnedTexture(gbufferTextures[frame][i], half);
+                renderGraph.resizeOwnedTexture(gbufferTextures[frame][i], extent);
         }
         if (depthTextures[frame].valid())
-            renderGraph.resizeOwnedTexture(depthTextures[frame], half);
+            renderGraph.resizeOwnedTexture(depthTextures[frame], extent);
         if (colorTextures[frame].valid())
-            renderGraph.resizeOwnedTexture(colorTextures[frame], half);
+            renderGraph.resizeOwnedTexture(colorTextures[frame], extent);
     }
 
     loggedFirstDraw = false;
-    std::cout << "[Reflection] resize | extent=" << half.width << "x" << half.height << "\n";
+    // 新图内容未定义：下一帧必须真渲一遍，节流状态跟着失效。
+    hasRendered = false;
+}
+
+void ReflectionPass::resize(VkExtent2D extent)
+{
+    mainExtent = extent;
+    appliedScale = reflectionResolutionScale();
+    const VkExtent2D target = scaledExtent(extent, appliedScale);
+    if (target.width == currentExtent.width && target.height == currentExtent.height)
+        return;
+
+    resizeTextures(target);
+    std::cout << "[Reflection] resize | extent=" << target.width << "x" << target.height
+              << " | base=" << extent.width << "x" << extent.height
+              << " scale=" << appliedScale << "\n";
 }
 
 void ReflectionPass::setSharedInputs(const VkDescriptorImageInfo& env,
@@ -465,9 +521,11 @@ void ReflectionPass::setSharedInputs(const VkDescriptorImageInfo& env,
                                      const std::array<VkImageView, kFramesInFlight>& shadowViewsIn,
                                      VkSampler vsmSamplerIn,
                                      const std::array<VkImageView, kFramesInFlight>& vsmViewsIn,
-                                     const std::array<VkBuffer, kFramesInFlight>& vsmPageTablesIn)
+                                     const std::array<VkBuffer, kFramesInFlight>& vsmPageTablesIn,
+                                     const VkDescriptorImageInfo& skyInfoIn)
 {
     envInfo = env;
+    skyInfo = skyInfoIn;
     irradianceInfo = irradiance;
     prefilteredInfo = prefiltered;
     brdfLutInfo = brdfLut;
@@ -602,6 +660,21 @@ void ReflectionPass::writeReflectionSet(VkDescriptorSet set, uint32_t frame,
         vsmPageTableWrite.pBufferInfo = &vsmPageTableInfo;
         writes.push_back(vsmPageTableWrite);
 
+        // 决策 235/254：sky_sphere.frag 在反射通道的 G-Buffer 里采 binding 22（天空球贴图）。
+        // 这个自建 set 之前没写 22，采到的是未定义描述符内容 —— 反射图里的天空是一片
+        // 没有云、只有暖白渐变的垃圾色，映到池塘上就是棕橙色条带/脏镜子观感。
+        VkDescriptorImageInfo skyInfoLocal = skyInfo;
+        if (probeExternalStub != VK_NULL_HANDLE)
+            skyInfoLocal.imageView = probeExternalStub;
+        VkWriteDescriptorSet skyWrite{};
+        skyWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        skyWrite.dstSet = set;
+        skyWrite.dstBinding = 22;
+        skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        skyWrite.descriptorCount = 1;
+        skyWrite.pImageInfo = &skyInfoLocal;
+        writes.push_back(skyWrite);
+
         descriptorManager->writeSet(set, writes);
         // lighting.frag 静态使用 binding 15~18（聚簇四张表）。这个 set 是反射通道
         // 自己建的，不会被 buildGlobalSet 覆盖，必须显式补齐，否则验证层会报未更新。
@@ -651,20 +724,69 @@ void ReflectionPass::addToGraph(RenderGraph& graph, FrameInfo& frameInfo)
 
 void ReflectionPass::addPlanarPasses(RenderGraph& graph, FrameInfo& frameInfo)
 {
-    if (!frameInfo.settings.waterEnabled || !frameInfo.settings.waterPlanarReflection)
-        return;
-    if (lightingSystem == nullptr)
-        return;
-    if (frameInfo.registry.view<TerrainComponent>().size() == 0 &&
-        frameInfo.registry.view<VoxelChunkComponent>().size() == 0)
-        return;
-
     const uint32_t frame = frameInfo.frameInFlightIndex;
-    if (frame >= kFramesInFlight || !colorTextures[frame].valid() ||
+    // 决策 254：池塘/小湖也可以借用平面反射通道（镜面水位由 Application 选成附近池塘水位）。
+    const bool waterWanted = frameInfo.settings.waterEnabled && frameInfo.settings.waterPlanarReflection;
+    const bool pondWanted = frameInfo.settings.pondsEnabled && pondPlanarReflectionEnabled();
+    const bool wanted = (waterWanted || pondWanted) &&
+        lightingSystem != nullptr &&
+        (frameInfo.registry.view<TerrainComponent>().size() > 0 ||
+         frameInfo.registry.view<VoxelChunkComponent>().size() > 0);
+    if (!wanted || frame >= kFramesInFlight || !colorTextures[frame].valid() ||
         reflectionSets[frame] == VK_NULL_HANDLE)
+    {
+        // 关掉再打开 / 资源没就绪：下一帧必须真渲，不能继续沿用陈旧反射图。
+        hasRendered = false;
+        frameInfo.planarReflectionActive = false;
+        frameInfo.planarReflectionLevel = renderedLevel;
         return;
+    }
+
+    // 分辨率倍率热更新（运行中改 CVar）。窗口 resize 走 resize()，随后 Application 会
+    // rebuildGlobalDescriptors；这里要自己重建描述符，先等设备空闲以免动到仍在执行的 set。
+    const float scale = reflectionResolutionScale();
+    const VkExtent2D target = scaledExtent(mainExtent, scale);
+    if (target.width != currentExtent.width || target.height != currentExtent.height)
+    {
+        vkDeviceWaitIdle(device.getDevice());
+        appliedScale = scale;
+        resizeTextures(target);
+        rebuildDescriptors();
+        std::cout << "[Reflection] resize | extent=" << target.width << "x" << target.height
+                  << " | base=" << mainExtent.width << "x" << mainExtent.height
+                  << " scale=" << appliedScale << " (cvar)\n";
+    }
+
+    // 降频（决策 252）：间隔 > 1 时非重渲帧不往渲染图里加任何平面反射 Pass，
+    // 水面继续采样上一张有效反射图。只有单帧共享目标模式下两帧槽才共用同一张图，
+    // 否则另一帧槽的图永不更新，强制每帧重渲。
+    const std::int64_t interval = g_singleFrameTargets ? reflectionInterval() : 1;
+    if (hasRendered && interval > 1 &&
+        frameInfo.frameNumber > lastRenderedFrame &&
+        frameInfo.frameNumber - lastRenderedFrame < static_cast<uint64_t>(interval))
+    {
+        // active 必须保持 true：WaterPass 据此在平面反射与环境贴图之间二选一，
+        // 跳过帧若翻成 false，水面会按帧在两套反射之间闪烁。
+        active = true;
+        // 决策 254：跳过帧沿用上一张反射图 → 下游拿到的镜面水位仍是上次真正渲染的水位。
+        frameInfo.planarReflectionActive = true;
+        frameInfo.planarReflectionLevel = renderedLevel;
+        if (!loggedSkip)
+        {
+            loggedSkip = true;
+            std::cout << "[Reflection] refresh throttled | every " << interval << " frames | frame="
+                      << frameInfo.frameNumber << " lastRendered=" << lastRenderedFrame << "\n";
+        }
+        return;
+    }
 
     active = true;
+    hasRendered = true;
+    renderedLevel = waterLevel;
+    lastRenderedFrame = frameInfo.frameNumber;
+    // 决策 254：本帧反射图的镜面水位就是 waterLevel（FrameInfo 早于建图构造，只能在这里回填）。
+    frameInfo.planarReflectionActive = true;
+    frameInfo.planarReflectionLevel = waterLevel;
 
     // 镜像反射矩阵：R = T(0, 2*level, 0) * S(1, -1, 1)。
     glm::mat4 mirror(1.0f);
@@ -720,7 +842,11 @@ void ReflectionPass::addPlanarPasses(RenderGraph& graph, FrameInfo& frameInfo)
             return;
 
         GeometrySystem::GeometryViewOverride viewOverride{};
-        viewOverride.globalSet = probeSets[frame];
+        // 决策 254 修复：平面反射的 G-Buffer 必须绑自己的 set 0（binding 0 = 反射 UBO，
+        // 上面刚写入 reflectionProjectionView / reflectionCamera）。以前这里错写成 probeSets[frame]：
+        // 探头 set 未分配时回落到主 global set（主相机矩阵，反射图变成主视角画面）；
+        // 分配后它的 UBO 里是探头/上一次的数据 —— 反射图天空/几何全错位。
+        viewOverride.globalSet = reflectionSets[frame];
         viewOverride.viewProjection = reflectionProjectionView;
         viewOverride.viewMatrix = reflectionView;
         viewOverride.cameraPosition = reflectionCamera;

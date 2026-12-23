@@ -763,6 +763,34 @@ registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁�
     // （见 GeometrySystemGpu.cpp / shaders/terrain_lod.comp）；0 = 关，回到旧的恒 LOD0。
     registry.registerFloat("r.terrain.singleChunkLodRatio", 40.0, 0.0, 400.0,
         "单块地形按视野内最近可见地形距离选 LOD：LOD1 阈值 = 网格间距 × 倍率（米），默认 40（8m 间距 → 320m，约等于 1080p/60° 下网格边 ≤23px）；0 = 关");
+    // 平面反射降本：每帧重画的半分辨率 G-Buffer + 光照约占 3~4 ms GPU（决策 252）。
+    // 水面反射本就被法线扰动和 Fresnel 打散，分辨率与刷新率都可压，且不影响地形画质。
+    // 0.35 相对原来的 0.5 像素数约 49%，配合 interval=2 每帧摊销约 1/4。
+    registry.registerFloat("r.reflection.resolutionScale", 0.35, 0.2, 0.5,
+        "平面反射缓冲相对主渲染分辨率的倍率（原来固定 0.5）；越小越省，默认 0.35（1080p 下约 672x378）");
+    registry.registerInt("r.reflection.interval", 2, 1, 4,
+        "平面反射每 N 帧重渲一次（1 = 每帧）；跳过帧水面复用上一张反射图，默认 2（仅单帧共享目标模式生效）");
+    registry.registerBool("r.ponds.screenReflection", true,
+        "池塘/湖泊水面是否启用屏幕空间反射与折射（PondPass 场景副本）；关闭后回退环境贴图反射 + alpha 混合");
+    registry.registerBool("r.fauna.enabled", true,
+        "生灵总开关（FaunaPass：鱼群 / 飞鸟 / 野兔 / 鹿）；关闭后场景里不再出现任何动物");
+    registry.registerBool("r.fauna.debug", false, "Log nearest ambient fauna positions for debugging");
+    registry.registerBool("r.gameplay.enabled", true,
+        "玩法总开关（自然光点收集 + 探索 HUD）；关闭后不生成光点也不统计进度");
+    registry.registerBool("r.climate.enabled", true,
+        "决策 257：局部气候带总开关（气候带组件 effects.climateZone）；关闭后区域天气/天空/萤火虫都不生效");
+    registry.registerBool("r.climate.debug", false,
+        "每帧打印当前生效的气候带（区域数 / 最大权重 / 预设 / 萤火虫数）+ 天气字段");
+    registry.registerBool("r.ponds.planarReflection", true,
+        "决策 254：池塘/湖泊水面是否复用平面反射通道（镜面水位跟随相机附近的池塘，周围无池塘时映海平面）；关闭后池塘只用环境贴图 + 屏幕空间反射");
+    registry.registerBool("r.combat.enabled", true,
+        "决策 260：枪战模组总开关（F8 运行模式高精度人形持枪射击 / 敌兵波次）；关闭后运行模式退回探索玩法");
+    registry.registerBool("r.combat.demo", false,
+        "决策 260：枪战自动演示（自动瞄准最近敌兵并持续开火，仅截图 / 回归用）");
+    registry.registerInt("r.combat.weapon", 0, 0, 5,
+        "决策 260：进入枪战模式时手持的武器编号（0 Thompson / 1 MP40 / 2 Kar98k / 3 M1 Garand / 4 Mosin / 5 Tokarev）");
+    registry.registerInt("r.combat.firstPerson", 1, 0, 1,
+        "枪战视角：1 = 第一人称（CF 式持枪，默认） / 0 = 第三人称越肩");
 }
 
 void FirstApp::applyEngineCVars()

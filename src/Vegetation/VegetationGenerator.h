@@ -31,9 +31,13 @@ struct Params
 {
     float grassDensity = 0.8f;
     float grassDistance = 50.0f;
+    // 草的最大渲染半径（米，仅渲染层使用）：>0 时草只在该半径内绘制、外缘抖动淡出；0 = 跟随 grassDistance。
+    float grassMaxDistance = 45.0f;
     float grassHeight = 0.55f;
     float treeDensity = 1.2f;
     float treeDistance = 120.0f;
+    // 3D 树网格的绘制半径（米，仅渲染层使用）：超过该距离的树改用朝向相机的广告牌 impostor；0 = 跟随 treeDistance。
+    float treeBillboardDistance = 90.0f;
     float treeHeight = 7.0f;
     float windStrength = 0.6f;
     int seed = 1337;

@@ -297,7 +297,7 @@ void ViewportPanel::draw(EditorState& state)
     // B17：按下 -> 拖动 -> 抬起算一次 stroke，整条 stroke 只进一条命令。
     bool terrainBrushConsumed = false;
     Scene* brushScene = state.services.scene;
-    if (!gizmoConsumed && viewportHovered && runtime && state.terrainBrushEnabled &&
+    if (!gizmoConsumed && viewportHovered && runtime && !state.runtimeCombatActive && state.terrainBrushEnabled &&
         brushScene != nullptr)
     {
         const auto hitTerrainUnderCursor = [&](glm::vec3& outPoint) -> bool
@@ -384,11 +384,12 @@ void ViewportPanel::draw(EditorState& state)
     // E8：运行模式 —— 左键挖掉命中方块，右键在命中面外侧放一块，不需要修饰键。
     // 一次点击 = 一条 VoxelEditCommand，所以撤销能逐块还原。
     bool voxelBrushConsumed = false;
-    const bool voxelLeftClick = runtime && viewportHovered &&
+    // 决策 260：枪战模式下左键/右键归射击与瞄准，不再挖/放体素。
+    const bool voxelLeftClick = runtime && !state.runtimeCombatActive && viewportHovered &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    const bool voxelRightClick = runtime && viewportHovered &&
+    const bool voxelRightClick = runtime && !state.runtimeCombatActive && viewportHovered &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-    if (!gizmoConsumed && viewportHovered && runtime &&
+    if (!gizmoConsumed && viewportHovered && runtime && !state.runtimeCombatActive &&
         !state.voxelWorld.isNull() &&
         (voxelLeftClick || voxelRightClick) &&
         state.services.scene != nullptr)

@@ -267,6 +267,13 @@ struct EditorState
     float runtimeYaw = 0.0f;     // 弧度，与相机 euler 一致
     float runtimePitch = 0.0f;   // 弧度（正值朝下，与 CameraController 一致）
 
+    // 决策 260：运行模式里的枪战模组（持枪射击）与鼠标视角捕获状态。
+    bool runtimeCombatActive = false;
+    // 决策 260：进入枪战模式时池塘盆地表还没算出来（第一帧渲染后才登记），
+    // 出生点的「不在水里」修正延后到 updateRuntimeMode 第一帧执行，执行后清除。
+    bool runtimeSpawnFixPending = false;
+    bool runtimeMouseCaptured = false;
+
     // 本帧对应的 frame-in-flight 槽位。视口纹理按槽位各一张，
     // ViewportPanel 需要用它挑出正确的那张。
     uint32_t frameSlot = 0;

@@ -52,7 +52,7 @@ using namespace detail;
 EditorLayer::EditorLayer() = default;
 EditorLayer::~EditorLayer() = default;
 
-void EditorLayer::initialize(const EngineServices& services, const std::string& defaultScenePath)
+void EditorLayer::initialize(const EngineServices& services, const std::string& defaultScenePath, bool preferDefaultScene)
 {
     state.services = services;
     state.documentPath.clear();
@@ -86,7 +86,7 @@ void EditorLayer::initialize(const EngineServices& services, const std::string& 
     rebuildCommandPalette();
 
     // 恢复上次退出时的场景；没有记录或文件缺失时回退到默认场景。
-    restoreInitialScene(defaultScenePath);
+    restoreInitialScene(defaultScenePath, preferDefaultScene);
 
     state.pushLog(LogEntry::Level::Info, "[Editor] initialized");
     if (!defaultScenePath.empty())
@@ -429,6 +429,15 @@ void EditorLayer::drawUI()
         layoutNeedsReset = false;
 
     drawStatusBar();
+
+    // 玩法 HUD：只在运行模式（第三人称探索）里显示。
+    if (state.isRuntime())
+    {
+        if (state.runtimeCombatActive)
+            drawCombatHud();
+        else
+            drawGameplayHud();
+    }
 
     drawToast();
     drawOpenFailurePrompt();

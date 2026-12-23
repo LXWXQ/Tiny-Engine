@@ -9,6 +9,7 @@
 #include "RHI/RenderGraph.h"
 #include "RHI/Texture.h"
 #include "Render/RenderResources.h"
+#include "Render/PondGenerator.h"
 #include "Terrain/TerrainHeightField.h"
 #include "Vegetation/VegetationGenerator.h"
 
@@ -64,11 +65,11 @@ struct VegetationHeightSampler
 //   * draw state 只在相机位姿/数据变化时重建，实例缓冲只在打包修订号变化时上传。
 struct VegetationPushConstantData
 {
-    alignas(16) glm::vec4 timeWind{ 0.0f };     // x=time, y=wind, z=mode(0 草 / 1 树)
+    alignas(16) glm::vec4 timeWind{ 0.0f };     // x=time, y=wind, z=mode(0 草 / 1 近景3D树 / 2 远景广告牌), w=草淡出半径(草) / 3D树半径(广告牌)
     alignas(16) glm::vec4 grassColor{ 0.0f };   // 保留：草颜色由实例色承载
     alignas(16) glm::vec4 treeColor{ 0.0f };    // 保留：树冠颜色由实例色承载
     alignas(16) glm::vec4 trunkColor{ 0.0f };
-    alignas(16) glm::vec4 textureParams{ 0.0f }; // x=1：植被贴图已就绪（alpha cutout 路径）
+    alignas(16) glm::vec4 textureParams{ 0.0f }; // x=1：植被贴图已就绪；y=1：树 impostor 图集已烘焙
 };
 
 class VegetationPass : public IRenderPass
@@ -195,7 +196,10 @@ private:
     std::unique_ptr<Texture> needleAtlasTexture;
     std::unique_ptr<Texture> barkTexture;
     std::unique_ptr<Texture> grassAtlasTexture;
+    // 远景树广告牌图集：启动时由 LOD0 针叶/阔叶树网格 CPU 光栅化烘焙（2x1 格，左针叶右阔叶）。
+    std::unique_ptr<Texture> impostorAtlasTexture;
     bool vegetationTexturesReady = false;
+    bool impostorAtlasReady = false;
 
     vegetation::MeshSet meshes;
 
@@ -209,9 +213,14 @@ private:
     std::array<GpuBuffer, kFramesInFlight> grassInstanceBuffers{};
     std::array<GpuBuffer, kFramesInFlight> treeInstanceBuffers{};
     GpuBuffer farTreeInstanceBuffer;
+    // 广告牌 quad 索引（0,1,2,2,1,3）：顶点在 VS 里由 gl_VertexIndex 生成。
+    GpuBuffer billboardIndexBuffer;
 
     // 高度采样器 / 远景格状态。
     VegetationHeightSampler heightSampler;
+    // F6-09：当前地形上探测到的池塘盆地（只在 pondsEnabled 时非空），供植被避开水体。
+    std::vector<pond::Basin> pondBasins;
+    bool sampleVegetationGround(float x, float z, float& height) const;
     bool heightSamplerValid = false;
     bool farGridBuilt = false;
     uint32_t farGeneration = 0;
@@ -241,6 +250,9 @@ private:
     uint32_t grassTotal = 0;
     uint32_t coniferTotal = 0;
     uint32_t broadleafTotal = 0;
+    // 当前帧的有效半径（buildDrawState 计算，record / 诊断用）。
+    float grassFadeRadius = 50.0f;
+    float nearTreeRadius = 120.0f;
 
     vegetation::Params lastParams{};
     bool paramsValid = false;

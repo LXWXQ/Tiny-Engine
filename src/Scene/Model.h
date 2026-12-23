@@ -284,6 +284,15 @@ public:
     bool hasNodes() const { return !nodes.empty(); }
     // 节点世界矩阵 = 从根一路乘下来的局部矩阵（模型空间，不含实体变换）。
     glm::mat4 getNodeWorldMatrix(uint32_t node) const;
+    // 枪战模组：CPU 蒙皮时把最近一次 applyAnimation 的骨骼姿态留下来，
+    // 武器实体就能挂到右手骨骼上（世界矩阵 = 角色实体世界矩阵 × 骨骼世界矩阵）。
+    glm::mat4 getPosedNodeWorldMatrix(uint32_t nodeIndex) const;
+    // 按名字查节点：先精确匹配，再子串匹配（都忽略大小写），子串取最短名。找不到返回 -1。
+    int findNodeByName(const std::string& name) const;
+    // 决策 260（持枪 IK）：CPU 蒙皮后的姿态改写入口。Combat 在 applyAnimation 之后写改手臂骨骼的局部旋转，
+    // 再调 rebuildSkinnedPose() 重建关节矩阵与蒙皮顶点。
+    std::vector<SkeletonNode>& mutablePosedSkeletonNodes() { return posedSkeletonNodes; }
+    void rebuildSkinnedPose();
     // 节点局部包围盒；该节点没有几何时返回 false。
     bool getNodeBounds(uint32_t node, glm::vec3& outMin, glm::vec3& outMax) const;
 
@@ -384,6 +393,7 @@ private:
     std::vector<glm::uvec4> skinJoints;
     std::vector<glm::vec4>  skinWeights;
     std::vector<SkeletonNode> bindSkeletonNodes;
+    std::vector<SkeletonNode> posedSkeletonNodes;
     std::vector<uint32_t> jointNodes;
     std::vector<glm::mat4> inverseBindMatrices;
     std::vector<AnimationClip> animations;
@@ -394,9 +404,17 @@ private:
         VmaAllocation allocation = VK_NULL_HANDLE;
         void* mapped = nullptr;
     };
-    // 3 个环：GPU 可能还在读上一帧/上上帧的顶点缓冲。
+    // 决策 260（修正三）：CPU 蒙皮结果先留在 CPU 侧的「悬挂姿态」里，真正上传发生在 bind()：
+    // 每个渲染帧第一次绑定时才写入环里的下一个槽位并推进索引（一帧只推进一格）。
+    // 为什么：GPU 最多还在读上一帧提交时绑定的槽位（kFramesInFlight = 2），而运行模式下每帧会重建
+    // 多次姿态（固定步长 0/1/2 步 × 动画重建 + 持枪 IK 重建，慢帧可达 4 次以上）——旧写法每次
+    // rebuildSkinnedPose 都推进索引并直接 memcpy 进映射内存，缓冲环只有 3 格，慢帧里必然写进 GPU
+    // 正在读的槽位，画面上手臂在「持枪」与「自然下垂」两套姿态之间撕裂闪烁。
+    mutable std::vector<Vertex> pendingSkinnedVertices;
+    mutable bool skinnedPoseDirty = false;
+    // 3 个环：GPU 可能还在读上一帧绑定的顶点缓冲（一帧只推进一格，所以 3 格足够）。
     std::array<DynamicVertexBuffer, 3> dynamicVertexBuffers{};
-    uint32_t dynamicVertexBufferIndex = 0;
+    mutable uint32_t dynamicVertexBufferIndex = 0;
 };
 // 节点世界矩阵 = 沿 parent 链把 localMatrix() 累乘起来（模型空间，不含实体变换）。
 // 独立成自由函数是为了能脱离 Device 直接自检：构造几条 Node 就能验证父链与 TRS 合成。

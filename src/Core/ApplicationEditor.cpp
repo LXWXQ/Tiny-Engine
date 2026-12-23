@@ -346,7 +346,13 @@ void FirstApp::initEditor()
     };
 
     editorLayer = std::make_unique<editor::EditorLayer>();
-    editorLayer->initialize(services, std::string(TINY_RESOURCE_DIR) + "Scenes/main.scene.json");
+    // 命令行显式给了 --scene 时，编辑器要打开的初始场景就应该是它，而不是硬编码的 main.scene.json；
+    // 否则编辑器自检（EditorLayer::selfTestWithScene 断言 26 个场景组件）与 --scene 指定的场景对不上。
+    const std::string editorInitialScene = diagnosticsOptions.scenePath.empty()
+        ? (std::string(TINY_RESOURCE_DIR) + "Scenes/main.scene.json")
+        : diagnosticsOptions.scenePath;
+    editorLayer->initialize(services, editorInitialScene, !diagnosticsOptions.scenePath.empty());
+    editorLayer->setGameplay(gameplayPtr.get());
     if (diagnosticsOptions.runtimeMode)
         editorLayer->startInRuntimeMode();
 

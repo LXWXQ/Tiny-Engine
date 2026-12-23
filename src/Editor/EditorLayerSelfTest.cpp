@@ -1687,18 +1687,18 @@ bool EditorLayer::selfTestWithScene()
 
         const scene::SceneDescription captured = scene.captureDescription();
         int worldManagers = 0;
-        int serializedChunks = 0;
-        int serializedCharacters = 0;
+        int capturedChunks = 0;
+        int capturedCharacters = 0;
         int capturedSpinComponents = 0;
         for (const scene::EntityDescription& entity : captured.entities)
         {
             if (entity.isTerrainWorld)
                 ++worldManagers;
             if (entity.isTerrain && entity.terrainConfig.chunkGridX == 1u)
-                ++serializedChunks;
+                ++capturedChunks;
             if (entity.isCharacter)
             {
-                ++serializedCharacters;
+                ++capturedCharacters;
                 if (std::abs(entity.characterRadius - 0.35f) > 1e-5f ||
                     std::abs(entity.characterHeight - 1.8f) > 1e-5f)
                 {
@@ -1724,7 +1724,7 @@ bool EditorLayer::selfTestWithScene()
             std::cerr << "[Editor] selfTestWithScene FAIL: metadata component not captured\n";
             return false;
         }
-        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 24)
+        if (!captured.sceneComponentsAuthored || captured.sceneComponents.size() != 26)
         {
             std::cerr << "[Editor] selfTestWithScene FAIL: scene components not captured | count="
                       << captured.sceneComponents.size() << "\n";
@@ -1732,13 +1732,38 @@ bool EditorLayer::selfTestWithScene()
         }
         scene::SceneDescription serialized;
         std::string serializationError;
-        if (!SceneSerializer::roundTrip(captured, serialized, serializationError) ||
-            worldManagers != 1 || serializedChunks != 0 || serializedCharacters != 1 ||
-            !serialized.sceneComponentsAuthored || serialized.sceneComponents.size() != 24)
+        const bool roundTripOk = SceneSerializer::roundTrip(captured, serialized, serializationError);
+        // 断言语义（2026-12-22 修正）：往返前后「地形流式管理器 / 单块地形 / 角色 / 场景级组件 / 实体总数」必须一致。
+        // 旧写法把 1 / 0 / 1 / 24 写死：场景模板后来加了 3 个气候带实体（决策 257）、场景级组件从 24 涨到 26
+        // （决策 250~260），硬编码就失真了。同时清掉了曾被旧版自检写进 test.scene.json 的 Runtime Player 实体。
+        int rttManagers = 0;
+        int rttChunks = 0;
+        int rttCharacters = 0;
+        for (const scene::EntityDescription& entity : serialized.entities)
+        {
+            if (entity.isTerrainWorld)
+                ++rttManagers;
+            if (entity.isTerrain && entity.terrainConfig.chunkGridX == 1u)
+                ++rttChunks;
+            if (entity.isCharacter)
+                ++rttCharacters;
+        }
+        if (!roundTripOk || worldManagers != 1 || capturedCharacters < 1 ||
+            !serialized.sceneComponentsAuthored ||
+            serialized.sceneComponents.size() != captured.sceneComponents.size() ||
+            serialized.entities.size() != captured.entities.size() ||
+            rttManagers != worldManagers || rttChunks != capturedChunks ||
+            rttCharacters != capturedCharacters)
         {
             std::cerr << "[Editor] selfTestWithScene FAIL: streaming serialization | "
                       << serializationError << " | sceneComponents="
-                      << serialized.sceneComponents.size() << "\n";
+                      << serialized.sceneComponents.size() << "/" << captured.sceneComponents.size()
+                      << " authored=" << serialized.sceneComponentsAuthored
+                      << " worldManagers=" << rttManagers << "/" << worldManagers
+                      << " chunks=" << rttChunks << "/" << capturedChunks
+                      << " characters=" << rttCharacters << "/" << capturedCharacters
+                      << " entities=" << serialized.entities.size() << "/" << captured.entities.size()
+                      << "\n";
             return false;
         }
         {
@@ -1870,7 +1895,7 @@ bool EditorLayer::selfTestWithScene()
             return false;
         }
         if (std::abs(scene.getSettings().exposure - 1.35f) > 1e-4f ||
-            scene.captureSceneComponents().size() != 24)
+            scene.captureSceneComponents().size() != 26)
         {
             std::cerr << "[Editor] selfTestWithScene FAIL: scene components missing after rebuild |"
                       << " exposure=" << scene.getSettings().exposure
@@ -1882,8 +1907,13 @@ bool EditorLayer::selfTestWithScene()
         for (auto [entity, controller] : registry.view<CharacterControllerComponent>().each())
         {
             (void)controller;
-            restoredCharacter = entity;
-            break;
+            // 场景文件里可能本来就有其它角色实体（例如地图自带的 Runtime Player），
+            // 这里要找回的是本测试创建的、带 effects.spin 元数据组件的那个角色。
+            if (scene.hasComponent(entity, "effects.spin"))
+            {
+                restoredCharacter = entity;
+                break;
+            }
         }
         if (restoredCharacter == entt::null)
         {
@@ -2356,17 +2386,22 @@ bool EditorLayer::selfTestWithScene()
             ? animation->model->getAnimations().size() : 0u;
         // Quaternius 的 clip 名带 "CharacterArmature|" 前缀；加载时必须剥掉，
         // 否则 findAnimation("Idle"/"Walk"/...) 全部落空，角色停在绑定姿态。
+        // 决策 260：枪战开启时运行模式挂的是高精度 Soldier.glb（4 个 clip：Idle / Run / TPose / Walk），
+        // 枪战关闭才退回 Quaternius Character.glb（18 个 clip，另有 Jump / Jump_Idle / Jump_Land）。
+        const bool combatRuntime = gameplayPtr != nullptr && state.runtimeCombatActive;
         const int idleClip = (animation && animation->model)
             ? animation->model->findAnimation("Idle") : -1;
         const bool clipsFound = animation && animation->model &&
             idleClip >= 0 &&
             animation->model->findAnimation("Walk") >= 0 &&
             animation->model->findAnimation("Run") >= 0 &&
-            animation->model->findAnimation("Jump") >= 0 &&
-            animation->model->findAnimation("Jump_Idle") >= 0 &&
-            animation->model->findAnimation("Jump_Land") >= 0;
+            (combatRuntime ||
+                (animation->model->findAnimation("Jump") >= 0 &&
+                 animation->model->findAnimation("Jump_Idle") >= 0 &&
+                 animation->model->findAnimation("Jump_Land") >= 0));
         const bool idleActive = animation && clipsFound &&
             animation->currentClip == idleClip && animation->currentClipName == "Idle";
+        const bool animationCountOk = combatRuntime ? (animations >= 4u) : (animations == 18u);
 
         TransformComponent* feet = registry->try_get<TransformComponent>(state.runtimeCharacter.entity());
         if (feet == nullptr)
@@ -2379,8 +2414,13 @@ bool EditorLayer::selfTestWithScene()
         const glm::vec3 cameraPosition = scene->getCameraTransform().getTranslation();
         const glm::vec3 toCamera = cameraPosition - feet->getTranslation();
         const glm::vec3 flatForward{ std::sin(state.runtimeYaw), 0.0f, std::cos(state.runtimeYaw) };
-        const bool follows = cameraPosition.y > feet->getTranslation().y + 0.5f &&
-            glm::dot(toCamera, flatForward) < -0.1f;
+        // 第一人称（决策 260）：相机 = 脚下 + (0,1.70,0) + flatForward*0.14，在角色前上方；
+        // 第三人称越肩 / 正后方：相机在角色后上方（dot < -0.1）。
+        const bool follows = combatRuntime
+            ? (std::abs(cameraPosition.y - (feet->getTranslation().y + 1.70f)) < 0.05f &&
+               glm::dot(toCamera, flatForward) > 0.05f)
+            : (cameraPosition.y > feet->getTranslation().y + 0.5f &&
+               glm::dot(toCamera, flatForward) < -0.1f);
 
         // M1-D3c：相机必须跟"渲染出来的"角色位置（插值后的），而不是当前 tick 的
         // 终点。之前两者差最多一个 tick 的位移，运行模式下角色会在相机焦点前后
@@ -2396,19 +2436,31 @@ bool EditorLayer::selfTestWithScene()
             scene->setRenderInterpolationAlpha(0.5f);
             applyRuntimeCameraPose();
             const glm::vec3 interpolatedCamera = scene->getCameraTransform().getTranslation();
-            // 用相机反推焦点：focus = camera + viewForward * 4（与 applyRuntimeCameraPose 同一公式）。
-            const float cosPitch = std::cos(state.runtimePitch);
-            const glm::vec3 viewForward{
-                std::sin(state.runtimeYaw) * cosPitch,
-                -std::sin(state.runtimePitch),
-                std::cos(state.runtimeYaw) * cosPitch
-            };
-            const glm::vec3 reconstructedFocus = interpolatedCamera + viewForward * 4.0f;
-            const glm::vec3 expectedFocus{ 4.0f, 3.0f + 1.25f, 0.0f };
-            const glm::vec3 currentFocus{ 8.0f, 3.0f + 1.25f, 0.0f };
-            const float focusError = glm::length(reconstructedFocus - expectedFocus);
-            const float currentError = glm::length(reconstructedFocus - currentFocus);
-            interpolatedFollows = focusError < 0.35f && focusError < currentError * 0.5f;
+            if (combatRuntime)
+            {
+                // 第一人称：相机 = 插值后的脚下 + (0,1.70,0) + flatForward*0.14，反推脚下位置应落在 x=4 而不是 8。
+                const glm::vec3 interpolatedFeet =
+                    interpolatedCamera - glm::vec3(0.0f, 1.70f, 0.0f) - flatForward * 0.14f;
+                const float feetError = glm::length(interpolatedFeet - glm::vec3(4.0f, 3.0f, 0.0f));
+                const float currentError = glm::length(interpolatedFeet - glm::vec3(8.0f, 3.0f, 0.0f));
+                interpolatedFollows = feetError < 0.35f && feetError < currentError * 0.5f;
+            }
+            else
+            {
+                // 用相机反推焦点：focus = camera + viewForward * 4（与 applyRuntimeCameraPose 同一公式）。
+                const float cosPitch = std::cos(state.runtimePitch);
+                const glm::vec3 viewForward{
+                    std::sin(state.runtimeYaw) * cosPitch,
+                    -std::sin(state.runtimePitch),
+                    std::cos(state.runtimeYaw) * cosPitch
+                };
+                const glm::vec3 reconstructedFocus = interpolatedCamera + viewForward * 4.0f;
+                const glm::vec3 expectedFocus{ 4.0f, 3.0f + 1.25f, 0.0f };
+                const glm::vec3 currentFocus{ 8.0f, 3.0f + 1.25f, 0.0f };
+                const float focusError = glm::length(reconstructedFocus - expectedFocus);
+                const float currentError = glm::length(reconstructedFocus - currentFocus);
+                interpolatedFollows = focusError < 0.35f && focusError < currentError * 0.5f;
+            }
             scene->setRenderInterpolationAlpha(0.0f);
             applyRuntimeCameraPose();
         }
@@ -2417,7 +2469,7 @@ bool EditorLayer::selfTestWithScene()
         const bool restored = state.runtimeCharacter.isNull() &&
             glm::length(scene->getCameraTransform().getTranslation() - savedPosition) < 1e-4f;
         if (!follows || !interpolatedFollows || !restored || !yawPreserved || !pitchPreserved ||
-            !skinned || animations != 18 || !clipsFound || !idleActive)
+            !skinned || !animationCountOk || !clipsFound || !idleActive)
         {
             std::cerr << "[Editor] runtime character selfTest FAIL: follows=" << follows
                       << " interpolatedFollows=" << interpolatedFollows

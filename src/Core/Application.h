@@ -41,6 +41,7 @@ class SSAOPass;
 class SsgiPass;
 class LightingPass;
 class ShadowPass;
+class TerrainTileSystem;
 class VirtualShadowMap;
 class TAAPass;
 class ITemporalUpscaler;
@@ -48,9 +49,13 @@ class SubresourceProbePass;
 class GeometryPass;
 class ParticlePass;
 class ReflectionPass;
+class PondPass;
+class FaunaPass;
 class SSRPass;
 class SunFlarePass;
 class AssetThumbnailCache;
+
+namespace gameplay { class Gameplay; }
 
 class FirstApp
 {
@@ -231,6 +236,8 @@ private:
 	// P4-2：虚拟阴影图的资源骨架。只有 --dump-vsm-resources 时才会真正建图集，
 	// 其余情况只建立 CPU 侧状态（页分配器 + 页表镜像）。
 	std::unique_ptr<VirtualShadowMap> virtualShadowMap;
+// A5：地形瓦片系统（四叉树 LOD）。几何与阴影 Pass 都引用它。
+std::unique_ptr<TerrainTileSystem> terrainTileSystem;
 	// TAA：Glass 之后、Bloom 之前，负责抖动重建与历史混合。
 	TAAPass* taaPassPtr = nullptr;
 	// P5-5 的接缝：所有时域上采样都从这个指针走，底下是 TAA。
@@ -239,6 +246,8 @@ private:
 	SunFlarePass* sunFlarePassPtr = nullptr;
 	// C1：半分辨率平面反射（Lighting 之后、Glass/Water 之前）。
 	ReflectionPass* reflectionPassPtr = nullptr;
+// 决策 254：池塘平面反射跟随池塘水位（ApplicationRender 用 basins 选镜面水位）。
+PondPass* pondPassPtr = nullptr;
 	// F6-01：水面近场 SSR（Lighting/Reflection 之后、Water 之前）。
 	SSRPass* ssrPassPtr = nullptr;
 	GeometryPass* geometryPassPtr = nullptr;
@@ -274,6 +283,9 @@ private:
 	Fireflies fireflies;
 	ParticlePass* particlePassPtr = nullptr;
 	float fireflyClock = 0.0f;
+	float gameplayClock = 0.0f;
+	// 生灵与玩法：持有 fauna::World 与探索进度，FaunaPass 只读它的实例。
+	std::unique_ptr<gameplay::Gameplay> gameplayPtr;
 	ClusteredLighting clusteredLighting;
 	// TM-13 第二步：GPU 建簇那一次 dispatch 的宿主（不持有所有权，管线由 RenderPipeline 管）。
 	ClusterBuildPass* clusterBuildPassPtr = nullptr;

@@ -244,6 +244,39 @@ struct PostProcessVolumeComponent
     glm::mat4 localMatrix() const;
 };
 
+// 局部气候带（决策 257）：地图中一块区域用它自己的天气 / 天空 / 光照 / 氛围 / 萤火虫。
+//
+// 与 PostProcessVolumeComponent 同一放置模型（center/size/rotation 在实体局部空间，
+// 权重按「米」软边），但覆盖的是一整组气候目标值；求值见 Render/ClimateZone.h。
+// preset 选预设（1 雨夜暴风雨 / 2 冬日雪湖 / 3 夏夜萤火虫），其余字段是可选覆盖，
+// 负值 / 负数表示沿用预设。
+struct ClimateZoneComponent
+{
+    bool enabled = true;
+
+    glm::vec3 center{ 0.0f, 0.0f, 0.0f };
+    glm::vec3 size{ 120.0f, 80.0f, 120.0f };
+    glm::vec3 rotation{ 0.0f, 0.0f, 0.0f };
+
+    // 软边宽度（米）：相机进入盒子后，气候参数在这个距离内从基线线性过渡到全量。
+    float blendRadius = 22.0f;
+    // 总权重 0..1（1 = 完全使用本区域的气候）。
+    float weight = 1.0f;
+
+    // 预设：1 = 雨夜 / 暴风雨，2 = 冬日雪湖，3 = 夏夜萤火虫。
+    int preset = 1;
+
+    // 覆盖（-1 = 沿用预设）：降水类型 0 雨 / 1 雪、降水强度、萤火虫数量与半径。
+    int weatherType = -1;
+    float weatherIntensity = -1.0f;
+    int fireflyCount = -1;
+    float fireflyRadius = -1.0f;
+    glm::vec3 fireflyOffset{ 0.0f, 5.0f, 0.0f };
+
+    glm::mat4 placementMatrix() const;
+    glm::mat4 localMatrix() const;
+};
+
 // 灯光（A1）：把「场景里能摆灯」变成数据，而不是 48 个 CVar 里的压力场。
 //
 // 与萤火虫/压力场的区别：那是渲染侧的程序化光源，这里是**可作者化**的实体组件 ——

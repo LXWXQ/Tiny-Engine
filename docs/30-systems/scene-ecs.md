@@ -176,16 +176,16 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 **边界**：组件和系统仍在 C++ 编译期注册，没有脚本/热重载/属性数组；属性范围/提示只是 UI 元数据，
 不参与序列化。系统在编辑模式也会随 `Scene::update()` 推进，撤销删除后实体 ID 会变。
 原生组件只把 Character/Render Tag 接进统一增删；Mesh/Material/Terrain chunk 等仍由
-专用创建流程或固定面板管理。场景组件只有 24 个渲染功能，不覆盖 GPU scene/merged buffer 等调试开关，
+专用创建流程或固定面板管理。场景组件只有 26 个渲染功能，不覆盖 GPU scene/merged buffer 等调试开关，
 也不改变“渲染器读 EngineSettings”的缓存结构。
 
 ### 1.2 场景级组件（scope=Scene，F5-06）
 
 用户要在场景里像挂组件一样管理渲染功能：添加阴影、启用 Bloom、调雾密度，移除即关闭，
-并且只维护一套组件 UI。F5-06 把 8 个渲染功能 + 场景环境做成 **Scene scope** 组件；后续 F6-05/F6-06/F6-07 扩到 12 个，本轮又把仅由 CVar 驱动的效果补成组件（godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky），共 24 个。
+并且只维护一套组件 UI。F5-06 把 8 个渲染功能 + 场景环境做成 **Scene scope** 组件；后续 F6-05/F6-06/F6-07 扩到 12 个，本轮又把仅由 CVar 驱动的效果补成组件（godrays/ssgi/gtao/contact/npr/grade/lens/dof/distort/atmosphere/sky），共 26 个；F6-08/F6-09 又加了 rocks / ponds。
 
 `ComponentScope` 在 `ComponentRegistry.h` 中定义，`Entity` / `Scene` 两种。描述符带 `scope`，
-`makeComponentDescriptor<T>` 透传。当前共 **42 个描述符**：18 个实体组件（9 个 `effects.*` + 9 个 `native.*`，§1.1）+ 24 个场景组件。
+`makeComponentDescriptor<T>` 透传。当前共 **44 个描述符**：18 个实体组件（9 个 `effects.*` + 9 个 `native.*`，§1.1）+ 26 个场景组件。
 
 | 组件 id | 名称 | 分类 | 属性（均含 `enabled`） |
 |---|---|---|---|
@@ -200,7 +200,9 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 | `scene.fog` | 距离雾 | 后处理 | `start` / `density` |
 | `scene.clouds` | 体积云 | 大气 | `coverage` / `density` / `baseHeight` / `thickness` / `speed` / `absorption` / `ambient` / `steps` / `color` |
 | `scene.sun` | 太阳光晕 | 大气 | `intensity` / `angularRadius` / `glow` / `flareIntensity` / `flareGhosts` / `occlusion` / `color` |
-| `scene.vegetation` | 地形植被 | 地形 | `grassDensity` / `grassDistance` / `grassHeight` / `treeDensity` / `treeDistance` / `treeHeight` / `windStrength` / `seed` / `grassColor` / `treeColor` / `trunkColor` |
+| `scene.vegetation` | 地形植被 | 地形 | `grassDensity` / `grassDistance` / `grassMaxDistance` / `grassHeight` / `treeDensity` / `treeDistance` / `treeBillboardDistance` / `treeHeight` / `windStrength` / `seed` / `grassColor` / `treeColor` / `trunkColor` |
+| `scene.rocks` | 地形岩石 | 地形 | `density` / `drawDistance` / `minScale` / `maxScale` / `seed` |
+| `scene.ponds` | 地形池塘 | 水体 | `count` / `minRadius` / `maxRadius` / `maxDepth` / `rippleStrength` / `seed` / `shallowColor` / `deepColor` |
 | `scene.godrays` | God Rays 体积光束 | 后处理 | `intensity` / `density` / `decay` / `weight` / `threshold` / `maxDistance` / `falloff` / `samples` / `cloudAttenuation` / `color` |
 | `scene.ssgi` | SSGI 屏幕空间全局光 | 后处理 | `strength` / `radius` |
 | `scene.gtao` | GTAO 环境遮蔽 | 后处理 | `directions` / `steps` / `strength` |
@@ -215,7 +217,9 @@ Character 面板的 8 个参数与 Render Tag 的移除按钮
 
 `scene.clouds` 不挂系统：它只把 10 个参数同步到 `EngineSettings`，由 `CloudPass` 在 Lighting 后做全屏 raymarch（默认关闭，`enabled=true` 才注册）。噪声是启动时 CPU 生成的 64³ RGBA8 可平铺体素，上传为 `VK_IMAGE_TYPE_3D`；采样时叠一层 7 倍频细节侵蚀（决策 233，sigma 同时降到 0.026），所以 thickness 大幅超过默认 110 m 时细节会偏细。参数范围与默认值见“体积云”里程碑。
 
-`scene.vegetation` 也不挂系统：它把 12 个参数同步到 `EngineSettings`，由 `VegetationGenerator` 在地形上确定性放置草/树、`VegetationPass` 在 Geometry 后写 G-Buffer（默认关闭，`enabled=true` 才放置/绘制）；放置去抖与地形/坡度筛选见 [vegetation](vegetation.md)。
+`scene.vegetation` 也不挂系统：它把 14 个参数同步到 `EngineSettings`，由 `VegetationGenerator` 在地形上确定性放置草/树、`VegetationPass` 在 Geometry 后写 G-Buffer（默认关闭，`enabled=true` 才放置/绘制）；放置去抖与地形/坡度筛选见 [vegetation](vegetation.md)。
+
+`scene.rocks` / `scene.ponds` 同样不挂系统：`RockPass` 在 Geometry 后按 64 m 格确定性撒石、按 (变体, LOD) 分桶写进 G-Buffer；`PondPass` 在 Water 后把地形自然闭合洼地注成不规则岸线水面，片元读 G-Buffer 底床厚度混浅/深水色 + 环境反射。两者都通过 `pond::insidePond` 互斥（植被/岩石不落进水里），细节见 [rocks-ponds](rocks-ponds.md)。
 
 `scene.sun` 也不挂系统：它把 8 个参数同步到 `EngineSettings`。决策 232 起日盘由 `lighting.frag` 的天空分支画（`r.atmosphere.enabled=0` 时也在黑背景上出盘，只是没有大气透过率；`angularRadius` 是半顶角），镜头光晕由 `SunFlarePass` 在 TAA 后、Bloom 前读 `hdrScene` 做散景（默认关闭，`enabled=true` 才注册；`r.sun.flare=0` 关）。太阳方向与光色不单独存一份，始终跟随 `scene.environment` 的 `lightDirection` / `lightColor`，所以调方向光就是移动太阳；`occlusion` 仍进 `EngineSettings`（云影继续压地表天光 55%），但不再单独调日盘或光晕；`flareGhosts` 自决策 232 起不起作用。
 

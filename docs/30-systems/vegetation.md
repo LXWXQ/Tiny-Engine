@@ -23,7 +23,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 2026-12-17 按 UE 植被系统的做法重做了一轮（参考 UE5 的「分块 + LOD + 生态门控 + 形态随机」）：
 - 草换成**披针形叶片 + 成簇/斑块生态门控**（12~18 叶簇、近中远 3 级 LOD）；
-- 树拆成**针叶（垂枝层叠 + 侧枝 + 树梢）与阔叶（枝干 + 叶团 + 随机朝向卡片）**，后扩为 4 级 LOD（近景 0/1、远景格 2、地平线 3）；
+- 树拆成**针叶（垂枝层叠 + 侧枝 + 树梢）与阔叶（枝干 + 叶团 + 随机朝向卡片）**，后扩为 4 级 LOD（近景 0/1、远景格 2、地平线 3）；2026-12-21 起**近景 3D 树只画到 `treeBillboardDistance`（默认 90 m），之外所有树改用朝向相机的广告牌 impostor**（决策 250），LOD2/LOD3 网格仍生成但不再用于绘制；
 - 放置从「整批重排」改为 **16 m 分块流式缓存**，每帧只做视锥剔除 / 距离 LOD / 远环稀疏；
 - 形态随机性由**每株连续哈希**给出（高矮、粗细、倾斜、扭转、叶色），可见与阴影 shader 同一公式。
 
@@ -41,7 +41,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 2026-12-18 性能优化（用户 m21997：草/树观感不变、帧率不能掉，且**可见视线内不做树的距离剔除**）：
 - **高度采样器缓存**：`VegetationHeightSampler` 只在首帧或地形签名变化时 `build()`（旧实现每帧重建 32 m 网格，约 14 ms/帧）；
 - **流送按时间预算**：`updateStreaming()` 每帧先补最近 1 块，再在 `kStreamBudgetMs = 1.5 ms` 预算内补块（单帧硬上限 `kMaxChunksPerPrepare = 24`），相机瞬移时摊到多帧；
-- **远景树层（常驻静态缓冲）**：`kFarTreeChunkSize = 512 m` 的格覆盖全岛，`JobSystem` 异步生成（`kMaxFarJobsInFlight = 8`），实例写入独立的 `farTreeInstanceBuffer`（`kMaxFarTreeInstances = 327680`）；每帧只做**格视锥剔除**，整格在 treeDistance 外按格 draw（不做距离剔除，只切 LOD）；与 treeDistance 圆相交的边界格逐株筛 `d² > treeR²` 进近景缓冲（不重不漏）；
+- **远景树层（常驻静态缓冲，广告牌）**：`kFarTreeChunkSize = 512 m` 的格覆盖全岛，`JobSystem` 异步生成（`kMaxFarJobsInFlight = 8`），实例写入独立的 `farTreeInstanceBuffer`（`kMaxFarTreeInstances = 327680`）；每帧只做**格视锥剔除**，整格每类（针叶/阔叶）一次 instanced draw，索引 = 共享的 6 索引 quad（`billboardIndexBuffer = {0,1,2,2,1,3}`），顶点在 VS 里由 `gl_VertexIndex` 生成；落在近景 3D 树半径（`treeBillboardDistance`）内的实例在 VS 折叠掉，与分块 3D 树按距离互补（`d² <= nearR²` 3D，`d² >= nearR²` 广告牌，不重不漏）；颜色来自启动时 CPU 光栅化烘焙的 **impostor 图集**（见 §6.6）；
 - **树 4 级 LOD**：近景 LOD0/1、远景格 LOD2（针叶 86 三角 / 阔叶 56 三角）、整格最近点 > `kTreeHorizonDistance = 1400 m` 用 LOD3（针叶 9 三角 / 阔叶 6 三角）；阴影只画 LOD0/1（`kTreeShadowLodCount = 2`）；
 - **绘制状态按相机矩阵缓存**：`buildDrawState()` 只在 view/projection 矩阵变化、分块/格变化或参数变化后重建；实例上传按 `packRevision` 去重（`uploadedRevision[kFramesInFlight]`）；
 - **远景缓冲写入同步**：`updateFarCells()` 先收集全部完成的作业，再 `vkDeviceWaitIdle()` 一次并批量 `commitFarCell()`（同步分支同样先等待）；
@@ -63,16 +63,18 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 
 ## 2. 组件与参数
 
-`scene.vegetation` 有 12 个属性，Inspector 的 Add Scene Component 里分类为「地形」：
+`scene.vegetation` 有 14 个属性，Inspector 的 Add Scene Component 里分类为「地形」：
 
 | 属性 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | false（引擎默认）/ true（手动添加时） | 总开关；关闭时 Pass 早退，不放置、不绘制 |
 | `grassDensity` | 0.8 | 每平方米草**接受**数；候选间距 = `1 / sqrt(density * 2.8)`，再按生态权重随机接受 |
-| `grassDistance` | 50 m | 草的放置半径（围绕相机）；`LOD0 = min(13, 0.26R)`、`LOD1 = min(28, 0.52R)` |
+| `grassDistance` | 50 m | 草的放置/流送半径（围绕相机）；`LOD0 = min(13, 0.26R)`、`LOD1 = min(28, 0.52R)` |
+| `grassMaxDistance` | 45 m | 草的**最大绘制半径**（硬上限，≤ `grassDistance`；0 = 跟随 `grassDistance`）；只影响绘制与淡出（`grassR2 = grassMaxDistance²`，淡出段 = 0.84R→R 的 Bayer 网点），流送半径仍按 `grassDistance`，调大 `grassDistance` 不会让草突然铺远 |
 | `grassHeight` | 0.55 m | 草簇高度基数；单簇再乘 `(0.50 + 0.80 * shape) * (0.84 + 0.36 * weight)` |
 | `treeDensity` | 1.2 | 每 1000 m² 树**接受**数；候选间距 = `sqrt(1000 / (density * 6.0))` |
-| `treeDistance` | 120 m | 树的放置半径；`LOD0 = min(52, 0.38R)` |
+| `treeDistance` | 120 m | 树的放置/流送半径（远景格覆盖全区）；`LOD0 = min(52, 0.38R)`，`LOD1` 到 `treeBillboardDistance` |
+| `treeBillboardDistance` | 90 m | 3D 网格树的最大绘制半径（≤ `treeDistance`；0 = 跟随 `treeDistance`）；之外改用远景格广告牌（每株 2 三角形）。应与 `scene.shadows.distance`（默认 90 m）一起调，超出该半径的树不再进入 CSM 阴影 |
 | `treeHeight` | 7 m | 树高基数；实例再乘 0.68–1.38 |
 | `windStrength` | 0.6 | 风摆幅度；0 时完全静止 |
 | `seed` | 1337 | 确定性种子；换种子会换整片分布与单株形态 |
@@ -81,7 +83,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 | `trunkColor` | (0.22, 0.14, 0.08) | 树干基础色 |
 
 `EngineSettings` 用同名的 `vegetation*` 字段保存这些值，`syncSceneSettings()`
-把它们写回；`engine.json` 的顶层 `vegetation` 节点与场景 v4 都按这 12 项存读。
+把它们写回；`engine.json` 的顶层 `vegetation` 节点与场景 v4 都按这 14 项存读。
 命令行 `--vegetation-demo` 只负责创建/启用组件并摆一个取景位，不改变默认配置。
 
 ## 3. 放置规则（分块 + 生态门控）
@@ -156,25 +158,26 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 `(Device&, RenderGraph&, RenderResources&, VkDescriptorSetLayout globalSetLayout, VkFormat depthFormat, Scene*, DescriptorManager* descriptorManager = nullptr, VkCommandPool commandPool = VK_NULL_HANDLE)`；
 `init()` 依次：建网格与实例缓冲 → `createTextures()`（`Texture` 从 `TINY_RESOURCE_DIR "Texture/Vegetation/"` 读四张 PNG，
 `leaf_atlas`/`needle_atlas`/`grass_atlas` `tileableMips=false`、`bark_albedo` `tileableMips=true`，失败打印
-`[Vegetation] texture load failed, procedural fallback: ...` 并换 1×1 白贴图）→ `createTextureSet()`
-（`descriptorManager->createSetLayout` 4 个 `COMBINED_IMAGE_SAMPLER` + `allocateSet`/`writeSet`，fragment stage）→
+`[Vegetation] texture load failed, procedural fallback: ...` 并换 1×1 白贴图；成功后 `bakeTreeImpostorAtlas()` 把 LOD0 针叶/阔叶网格光栅化成 512×512 2×1 impostor 图集 `impostorAtlasTexture`（失败打印 `[Vegetation] impostor bake failed: ...` 并换 1×1 白占位，`impostorAtlasReady=false`）→ `createTextureSet()`
+（`descriptorManager->createSetLayout` 5 个 `COMBINED_IMAGE_SAMPLER` + `allocateSet`/`writeSet`，fragment stage）→
 可见管线 → 阴影管线。贴图来源见 `Resources/Texture/Vegetation/README.txt`。
 
 **缓冲**
 
 - 静态顶点/索引：host-visible + mapped，`init()` 上传一次（草/针叶/阔叶各 2 套 LOD 共享顶点缓冲）；
 - 每帧槽位（`kFramesInFlight`）各一组草/树实例缓冲：`65536 × 48 B` 与 `16384 × 48 B`，仅打包内容变化（`packRevision`）时 `memcpy` + `vmaFlushAllocation`；
-- 远景树实例缓冲 `farTreeInstanceBuffer`：`327680 × 48 B` host-visible，整张常驻；单格在 `vkDeviceWaitIdle()` 后写入并 `vmaFlushAllocation`（`commitFarCell`）。
+- 远景树实例缓冲 `farTreeInstanceBuffer`：`327680 × 48 B` host-visible，整张常驻；单格在 `vkDeviceWaitIdle()` 后写入并 `vmaFlushAllocation`（`commitFarCell`）；
+- `billboardIndexBuffer`：6 个 `uint32`（`0,1,2,2,1,3`）索引缓冲，供远景广告牌 quad 使用。
 
 **可见管线**
 
 - 4 个颜色附件 = `GBufferFormat::Position/Normal/Albedo/Pbr`，1 个深度附件；
 - 无混合；深度测试 `LESS_OR_EQUAL`、深度写 **开**、`cullMode = NONE`；
 - 顶点输入 binding 0 = `Vertex`（44 B），binding 1 = 实例（48 B，`INSTANCE`）；
-- 描述符 set0 = GlobalUbo；set1 = 植被贴图（bind 0 `leafAtlas`、1 `needleAtlas`、2 `barkAlbedo`、3 `grassAtlas`）；
-  push constant 80 B：`timeWind`(x=时间, y=风强, z=模式 0 草/1 树, w=草绘制半径)；`grassColor/treeColor/trunkColor` 保留（颜色由实例色承载）；
-  `textureParams`(x=1 表示四张贴图已就绪，走 alpha cutout 路径；0 = 程序化回退)；
-- 每帧 draw 数 = 可见草 LOD 组（≤3）+ 近景树 LOD 组（≤2：针/阔 × LOD0/1）+ 远景格 draw（每格 1 个 `FarCellDraw`，针叶/阔叶各一列，按 `indexOffset` 切到 LOD2 或 LOD3）；打包顺序：草 LOD0→1→2，近景树 `[针叶0][阔叶0][针叶1][阔叶1]`。
+- 描述符 set0 = GlobalUbo；set1 = 植被贴图（bind 0 `leafAtlas`、1 `needleAtlas`、2 `barkAlbedo`、3 `grassAtlas`、4 `treeImpostorAtlas`）；
+  push constant 96 B：`timeWind`(x=时间, y=风强, z=模式 0 草 / 1 近景 3D 树 / 2 远景广告牌, w=草淡出半径 / 3D 树半径)；`grassColor/treeColor/trunkColor` 保留（颜色由实例色承载）；
+  `textureParams`(x=1 表示四张植被贴图已就绪，走 alpha cutout 路径；0 = 程序化回退；y=1 表示 impostor 图集已烘焙)；
+- 每帧 draw 数 = 可见草 LOD 组（≤3）+ 近景树 LOD 组（≤2：针/阔 × LOD0/1）+ 远景格广告牌 draw（每可见格每类 1 个 `FarCellDraw`，共用 6 索引 quad，每株 2 三角形）；打包顺序：草 LOD0→1→2，近景树 `[针叶0][阔叶0][针叶1][阔叶1]`。
 
 **阴影管线**
 
@@ -199,6 +202,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 实例变换 + 每株连续哈希：`cellHash = hash21(xz * 1.37 + (phase * 17.3, phase * 9.1))`；
   高度拉伸 `0.80~1.24`、扭转 `±0.65`、倾斜 `0.02~0.17`；
 - 风摆：草整簇摆、树冠摆（权重 = `color.r`，`weight *= color.r²` 防根部漂移），阵风项叠加；
+- **远景广告牌分支**（`push.timeWind.z > 1.5`，在 `main()` 最前判断，决策 250）：不读顶点属性，由 `gl_VertexIndex` 取角点 `corner = (idx & 1, (idx >> 1) & 1)`；树高 `treeH = instancePositionScale.w * 1.50`、宽 `treeW = treeH * 0.94`，卡片绕 Y 轴朝向相机（`fwd = normalize(camXZ - baseXZ)`、`right = (fwd.z, 0, -fwd.x)`）；`d² < nearR² || d² < 2.25`（`nearR = push.timeWind.w`）折叠到裁剪外（`gl_Position = vec4(2.0, 2.0, 2.0, 1.0)`）；顶部按与 3D 树相同的风相位摆动（`world.x += sway * 0.10 * wind * cornerY * treeH; world.z += flutter * 0.03 * wind * cornerY * treeH;`）；`fragUV` 取左格（`u ∈ [0.004, 0.496]`，针叶）或右格（`u ∈ [0.504, 0.996]`，阔叶，由 `instanceColor.a > 0.5` 选），`v = 0` 在树根、`1` 在树顶；`fragNormal = normalize(vec3(fwd.x, 0.72, fwd.z))`、`fragLocalY = cornerY`、`fragShade = 1.0`、`fragCanopy = 1.0`、`fragShadowDisc = 0.0`、`fragTreeType = instanceColor.a`；
 - **实例级视锥剔除**（决策 248，RTR4 19.7/19.9）：树实例先按其包围球（中心 `instancePositionScale.xyz + (0, 0.70 w, 0)`、半径 `1.00 w`，`w = instancePositionScale.w` 为树高基准）对 `ubo.projectionView` 的六个视锥平面逐一测试，`dot(plane, center) < -radius * length(plane.xyz)` 即球在平面外，置 `gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;`；只对树（`push.timeWind.z > 0.5`），草按 16 m 分块在 CPU 剔除。**不是距离剔除**：视野内任意距离的树都保留，剔除版与「半径 ×1e5 不剔除」版逐像素 maxdiff = 0；
 - 输出 `fragTreeType = instanceColor.a`（树类型/草哈希）。
 
@@ -207,6 +211,7 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - `outPosition = vec4(worldPos, 1)`；`outNormal = vec4(normal, 1)`（草法线向 +Y 混 62%、树冠 30%，`outNormal.a = ssaoMask`）；
 - `outAlbedo = vec4(albedo, 1)`；`outPBR = vec4(0, roughness, 0, 1)`（草 0.86、阔叶 0.82、针叶 0.84、树干 0.92，metallic 0）；
 - `ssaoMask`（`outNormal.a`）：草、接触圆盘 = 0；树的干/冠在相机 150 m 内 = 1，**150 m 外写 0**（决策 248：GTAO 半径 `r.ssaoRadius` 默认 0.5 m，150 m 外 AO 足迹不足 1 像素；`shaders/ssao.frag` 对 `normalSample.w < 0.5` 直接返回 1.0 并跳过 6×6 采样；`shaders/ssgi.frag` 只看 `length(normalSample.xyz)`、不看 `.w`，所以 SSGI 不受影响）；
+- **广告牌树**（`push.timeWind.z > 1.5`，最先判断，决策 250）：法线向 +Y 混 40%；`textureParams.y > 0.5`（impostor 图集已烘焙）时采 `treeImpostorAtlas(fragUV)`，`tex.a < 0.40 discard`，`shade = mix(0.78, 1.06, smoothstep(0.0, 0.60, h))`（`h = fragLocalY`）、`back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 2.0)`、`albedo = tex.rgb * shade * (0.94 + 0.24 * back)`（图集已含烘焙的冠层明暗/朝上项与树皮，无每株色偏）；图集未就绪时程序化剪影（`cx = fract(fragUV.x * 2.0) - 0.5`，针叶宽 `0.42 * (1 - h) + 0.03`、阔叶 `0.46 * sin(...)`，`h < 0.18` 或越过轮廓 `discard`）；`roughness = 0.86`、`ssaoMask = 0`；
 - **草**：贴图就绪时采 `grassAtlas(fragUV)`，`tex.a < 0.34 discard`，`t = fragLocalY`（0 叶根 → 1 叶尖），
   `albedo = tex.rgb * mix(vec3(1.0), hue, 0.45) * ao * 1.10`（`hue = fragTint / luma` 只做色相偏移、`ao = mix(0.46, 1.0, smoothstep(0, 0.42, t))`），
   叶尖偏黄 + 逆光 `back = pow(dot(viewDir, -sunDir), 3)`，法线向 +Y 混 35%、`ssaoMask = 0`；
@@ -238,13 +243,14 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
   没有 normal/roughness 贴图。
 - 图集格选与翻转：`VegetationGenerator` 用簇/枝哈希 `atlasCellOrigin()` 选 2×2 中的一格（`kAtlasCell = 0.5`），
   阔叶卡片再随机翻转 U/V，针叶枝横向只占格宽中间 `kNeedleAtlasStrip = 0.38` 并随机镜像 U。
+- **impostor 图集**（`tree_impostor_atlas`，启动时由 `bakeTreeImpostorAtlas()` CPU 光栅化烘焙，不落盘）：512×512 RGBA sRGB，左半 256² 为针叶 LOD0 网格、右半 256² 为阔叶 LOD0 网格；正交投影，世界窗口 `y ∈ [1.5, 0]`（顶→底）、`x ∈ [-0.75, 0.75]`；逐三角光栅化 LOD0 顶点色 `color.rgb × shade(y) × up = clamp(n.y*0.5+0.5)`（与片元叶团/针叶 `shade/up` 项同近似），透明像素做 6 轮颜色扩散填补（防 mip 黑边）；写入 set1 binding 4 `treeImpostorAtlas`，`textureParams.y = 1`。烘焙失败（网格为空/缓冲分配失败）打印 `[Vegetation] impostor bake failed: ...`，图集退回 1×1 白占位、`impostorAtlasReady=false`，广告牌走程序化剪影；
 - 缺失回退：`createTextures()` 任一失败 → 四张 1×1 白贴图 + `textureParams.x = 0`，shader 走程序化分支。
 
 ## 7. 流送、剔除与性能
 
 `prepareFrame()` 每帧（同一帧号只做一次）：
 
-1. 从 `FrameInfo::settings` 取 `vegetation*` 12 项 + `waterEnabled/waterLevel` 组成 `Params`，并挂生态门 `vegetationBiomeWeight`；
+1. 从 `FrameInfo::settings` 取 `vegetation*` 14 项 + `waterEnabled/waterLevel` 组成 `Params`，并挂生态门 `vegetationBiomeWeight`；
 2. `terrainSignature(registry)` 或参数变化时：`waitFarJobs()` → `resetFarCells()` → `chunks.clear()`，地形变化时再作废高度采样器；
    签名 = `terrain.revision` + `terrain.generated` + 地形实体 `WorldTransformComponent::matrix` 的 16 个 float 位模式，
    因此**浮动原点 rebase**（整场景平移，`WorldTransformComponent` 随之更新）或编辑器移动地形都会触发重建（非首帧时打一行
@@ -254,9 +260,9 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 4. `updateStreaming()`：半径 `max(grassDistance, treeDistance)`，每帧按 **1.5 ms 时间预算**补新进入半径的 16 m 分块（先补最近 1 块，单帧最多 24 块），回收超出 `keepR = R + 32 m` 的分块；
 5. `updateFarCells()`：回收已完成作业（收集后一次 `vkDeviceWaitIdle()` 再 `commitFarCell`），最多 8 个在飞作业；`JobSystem` 为空（自检）时每帧同步生成一格；整张远景格队列按距相机由近到远排一次（`buildFarQueue()`）；
 6. `buildDrawState()`：仅在 view/projection 矩阵变化、分块/远景格变化或参数变化后重建：
-   - 草：**分块球体视锥剔除** + 距离分 3 级 LOD + 远环 `instance.color.a >= keep`（`keep = mix(1.0, 0.22, t)`，t 为 LOD1 边界到 grassDistance 的归一化）；
-   - 近景树：`d² <= treeR²` 的分块树距离分 2 级 LOD（LOD0/1）+ **单株球体视锥剔除**（中心 `y + 0.55 * h`，半径 `0.72 * h`）；与 `treeR` 圆相交的远景格树按 `d² > treeR²` 筛出，以 LOD2 打进同一近景实例缓冲；
-   - 远景格：整格视锥剔除后每格一个 `FarCellDraw`（`nearest = sqrt(dist²) − cell.radius > kTreeHorizonDistance(1400 m)` 取 LOD3，否则 LOD2），从 `farTreeInstanceBuffer` 按 `indexOffset` 画对应 LOD；
+   - 草：**分块球体视锥剔除** + `d² > grassCut²` 剔除（`grassCut = grassMaxDistance > 0 ? grassMaxDistance : grassDistance`）+ 距离分 3 级 LOD（分档仍按 `grassDistance`）+ 远环 `instance.color.a >= keep`（`keep = mix(1.0, 0.22, t)`，t 为 LOD1 边界到 grassDistance 的归一化）；`grassFadeRadius = grassCut` 传给 shader 做 0.84R→R 的 Bayer 网点淡出（流送半径仍是 `grassDistance`，`grassMaxDistance` 只截绘制与淡出）；
+   - 近景树：`nearTreeR = min(treeR, treeBillboardDistance > 0 ? treeBillboardDistance : treeR)`，`d² <= nearTreeR²` 的分块树距离分 2 级 LOD（LOD0/1）+ **单株球体视锥剔除**（中心 `y + 0.55 * h`，半径 `0.72 * h`）；不再从远景格挑树进近景缓冲；
+   - 远景格（决策 250）：整格视锥剔除后每可见格推 2 个 `FarCellDraw{first, count, kTreeFarLod}`（针叶、阔叶各一，索引缓冲为共享 6 索引 quad，每株 2 三角形）；格内距离 `< nearTreeR` 的实例由 VS 折叠（`push.timeWind.w = nearTreeRadius`），与近景 3D 树按半径互补；`farBillboards` = 广告牌实例数、`farTris = farBillboards × 2`；
 7. `uploadInstances(frame)`：仅当 `uploadedRevision[frame] != packRevision` 时 `memcpy` + `vmaFlushAllocation`。
 
 地形高度查询由 `VegetationHeightSampler` 提供（`src/Render/VegetationPass.h`）：`build()` 快照所有
@@ -272,11 +278,21 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 曾试把 SSAO 阈值收到 90 m：B 视点 SSAO 1.16→0.99 ms、D 视点基本不变（林内 90 m 内已占满屏），而画面与 150 m 版差 1.2–1.5 万像素（max 34–41）→ 回退到 150 m。
 - 金标全量 82/82 PASS（未重录）。
 
+第三轮（决策 250，2026-12-21，用户 m26175「草只渲染离玩家/相机一定距离内的草，树用广告牌代替」）：
+- `Resources/Scenes/test.scene.json`（`grassDistance=60`、`treeDistance=180`；新属性 `grassMaxDistance=42`、`treeBillboardDistance=90`）。近景 3D 树只画到 90 m（= `scene.shadows.distance` 默认值，90 m 外本来就没有 CSM 阴影），之外全部是 512 m 远景格上的广告牌；草绘制半径 42 m（流送半径仍 60 m，不会出现「走近才突然长草」的边界空窗）。
+- 对照口径：`--set` 不能改场景组件属性，故用 `.tmp/scene_oldveg.scene.json`（把 `treeBillboardDistance` 改 180、`grassMaxDistance` 改 60，其余同）作「旧绘制范围」对照；注意新代码远景格始终是广告牌，所以与决策 248 及更早基线的差别主要在远景网格三角形（~39 万 → ~8.6 万）。
+  - 玩家默认相机（`engine.json` 相机 `-395.799,342.825,199.572`，`--selftest 140 --gpu-timing-csv`）：新 47.39 FPS / 2,344,252 三角 / GPU 16.74 ms（Geometry 9.45、PlanarReflection.GBuffer 3.35、Cloud 0.87、Vegetation **0.13**）；旧口径（140 帧）47.18 FPS / 2,352,710 三角 / GPU 16.81 ms（Vegetation 0.12）。`[SelfTest] performance: 200 frames in 4.31717 s (46.3266 FPS)`（决策 248 时同场景 200 帧 4.60 s / 43.43 FPS）。该视角视野内仅 5 棵近景树、0 丛草（`placed | grass=0 trees=5 farTrees=169809 farCells=189 farDraws=112 grassRadius=60 grassFade=42 treeRadius=180 nearTreeRadius=90 seed=2024 chunks=441`）。
+  - 林区俯瞰 `-472,290,316,0.14,-0.5796`：新 47.39 FPS / 2,421,858 三角 / GPU 16.47 ms（Geometry 8.16、Refl.GBuffer 2.85、Cloud 2.44、Vegetation 0.18），`drawmix | grassInst=649 grassTris=5192 nearLod1=14 nearTris=5158 farBillboards=77388 farTris=154776`；旧口径 47.54 FPS / 2,446,792 三角 / GPU 16.46 ms（Vegetation 0.19，`nearLod1=107 nearTris=24316`）。差异约 −1% 三角、±0.02 ms GPU（噪声级）。
+  - 其他机位：`-520,300,420,0.1,-0.3`（6 树 0 草）45.2 FPS；`-450,300,260,0.08,-0.5`（8 树）49.3 FPS；`-472,290,316,0.05,-0.5796`（203 草 14 树）47.2 FPS。
+  - **结论：植被不是当前帧时间的瓶颈**（`Vegetation` GPU 0.12–0.19 ms，较决策 248 的 0.27–0.99 ms 再降；远景树三角降约 78%）。同视角 GPU 大头是 `Geometry`（单块地形 LOD0，8.2–9.5 ms）与 `PlanarReflection.GBuffer`（重画同一地形，2.9–3.4 ms），其次 `Cloud`（0.9–2.4 ms）。参考（同一 exe、玩家默认相机、`--set r.terrain.singleChunkLodRatio=X`）：40（默认）47.93 FPS / GPU 16.53 ms（Geometry 9.29、Refl.GBuffer 3.30）→ 20：55.45 FPS / 13.03 ms（6.74 / 2.39）→ 16：55.43 FPS / 13.12 ms → 14：57.73 FPS / 12.29 ms（6.29 / 2.11）→ 10：60.62 FPS / 11.61 ms；`.tmp/cmp_B.png` 目检三档地形几乎无差别。该 CVar 默认值本次**未改**（决策 249 约定 40），需要时用 `--set r.terrain.singleChunkLodRatio=14` 或改默认。
+- 视觉：`.tmp/perf_a.png`（默认俯瞰）、`.tmp/bb_a.png`（林区）、裁剪 `.tmp/crop_bb_right.png` / `.tmp/crop_bb_mid.png`：近景 3D 针叶/阔叶细腻，中远景广告牌树有干有冠、色系接近、过渡无跳变（impostor 略亮一点，可接受）；日志 `[Vegetation] textures | leaf_atlas=external needle_atlas=external bark=external grass_atlas=external impostor=baked`。
+
 日志：`[Vegetation] meshes | grassVerts=... coniferVerts=... broadleafVerts=... grassLods=3 treeLods=4 maxGrass=65536 maxTrees=16384 maxFarTrees=327680`、
 `[Vegetation] treeLod N | coniferTris=... broadleafTris=...`（每级 LOD）、
-`[Vegetation] placed | grass=... trees=... farTrees=... farCells=... farDraws=... ...`、
+`[Vegetation] textures | leaf_atlas=... needle_atlas=... bark=... grass_atlas=... impostor=baked|fallback`、
+`[Vegetation] placed | grass=... trees=... farTrees=... farCells=... farDraws=... grassRadius=... grassFade=... treeRadius=... nearTreeRadius=... seed=... chunks=...`、
 `[Vegetation] first draw | grass=... conifers=... broadleaf=... draws=... farTrees=... farDraws=...`、
-`[Vegetation] drawmix | grassInst=... grassTris=... nearLod0=... nearLod1=... nearTris=... farLod2=... farLod3=... farTris=...`（绘制构成变化时打印：草 / 近景树 LOD0-1 / 远景树 LOD2-3 的实例与三角形数，决策 248）。
+`[Vegetation] drawmix | grassInst=... grassTris=... nearLod0=... nearLod1=... nearTris=... farBillboards=... farTris=...`（绘制构成变化时打印：草 / 近景 3D 树 LOD0-1 / 远景广告牌的实例与三角形数，决策 248/250）；`[Vegetation] impostor bake failed: ...`（烘焙失败回退）。
 `[Vegetation] terrain moved | rebuild sampler/chunks/far cells | count=<n>`（地形实体世界矩阵变化：rebase / 编辑器移动地形，决策 247）。
 
 ## 8. 已知边界
@@ -291,18 +307,20 @@ SSAO、级联阴影和延迟光照；树通过独立深度 pipeline 投入 CSM�
 - 只长在 `TerrainComponent` 上；体素世界的地面不会自动长草/树。
 - 分块按参数/种子生成，切 `seed` 或调密度会重生成所有分块（当帧一次峰值）；相机快速
   移动时按 1.5 ms 预算补块，边界处可能出现若干帧的植被空窗。
-- 近景树（< 150 m）仍全量跑 6×6 GTAO（决策 248 保留近景 AO 观感，占当前植被 GPU 增量约一半）；未做 HZB 遮挡剔除、屏幕误差 LOD 阈值、限时 LOD；
-- 远景格粒度 512 m：格内全树同一 LOD，整格最近点跨过 1400 m 时整格从 LOD2 切到 LOD3（整格 LOD 跳变）；
-  全岛远景树静态缓冲上限 327680 株（当前场景约 17.7 万株，约占 54%）。
+- 近景树（< 150 m）仍全量跑 6×6 GTAO（决策 248 保留近景 AO 观感）；未做 HZB 遮挡剔除、屏幕误差 LOD 阈值、限时 LOD；
+- 远景树全部是广告牌（决策 250）：固定竖立、绕 Y 轴朝相机（俯视时仍是竖片，不随俯仰倾斜）；只有顶部小幅风摆、无逐株色偏；无 CSM 阴影（`treeBillboardDistance` 之外的树不进阴影，`recordShadow` 只画近景 3D 树 LOD0/1）、不进平面反射；impostor 图集启动时由 LOD0 网格烘焙一次（512²，每格 256²，正交正面单图，无视角变化/无 mip 链细节层次，靠图集自身 mip）；烘焙失败回退程序化剪影；
+- 草 `grassMaxDistance` 截断表现为 0.84R→R 的 Bayer 网点淡出，若把 `grassMaxDistance` 调到明显小于 `grassDistance`，淡出带会变窄、远端草更硬（仍在 R 处彻底消失）；
+- 远景格粒度 512 m：格内全树同一广告牌，视锥剔除按整格做；全岛远景树静态缓冲上限 327680 株（当前场景约 17.7 万株，约占 54%），VS 仍逐株跑一次折叠判断；
+- 树网格 LOD2/LOD3 仍生成并上传，但已不用于绘制（保留给自检/日志）；
 
 ## 9. 相关文件
 
 - `src/Vegetation/VegetationGenerator.{h,cpp}`：分块放置、生态门控回调接口、草/针叶/阔叶三套网格与 LOD；
 - `src/Render/VegetationPass.{h,cpp}`：分块流送、视锥剔除/LOD 打包、可见/阴影管线、地形采样与生态门实现；
-- `shaders/vegetation.vert/.frag`：实例变换、逐株连续哈希、风摆、叶片/叶团/针叶裁形、G-Buffer 输出；
+- `shaders/vegetation.vert/.frag`：实例变换、逐株连续哈希、风摆、叶片/叶团/针叶裁形、G-Buffer 输出；远景广告牌 quad 生成（vert）与 impostor 采样（frag）（决策 250）；
 - `shaders/vegetation_shadow.vert` / `shaders/vegetation_shadow.frag`：树实例 CSM 深度 pass（与可见 shader 同形态随机；片元 alpha cutout + 接触盘剔除）；
 - `tools/PrepareVegetationTextures.py` + `Resources/Texture/Vegetation/{leaf_atlas,needle_atlas,bark_albedo,grass_atlas}.png`：CC0 贴图预处理与入库；
 - `src/Render/ShadowPass.{h,cpp}`：调用 `prepareShadow`/`recordShadow`；
 - `src/Scene/SceneComponents.{h,cpp}`：`scene.vegetation` 的注册/同步/存读；
 - `src/Scene/Scene.{h,cpp}`：`sampleTerrainOnlyGroundHeightWorld()`；
-- `src/Core/FrameInfo.h`：`EngineSettings::vegetation*` 12 个字段。
+- `src/Core/FrameInfo.h`：`EngineSettings::vegetation*` 14 个字段（含 `vegetationGrassMaxDistance`、`vegetationTreeBillboardDistance`）。

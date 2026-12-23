@@ -1,11 +1,11 @@
----
+﻿---
 id: architecture/decisions
 title: 关键设计决策（当前、151 之后）
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
 size: ~2760 行
-updated: 2026-12-18
+updated: 2026-12-22
 ---
 
 # 关键设计决策
@@ -2922,7 +2922,8 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 **边界与遗留**：仍不进入 PlanarReflection；无 GPU 剔除/间接提交；远景格每格 1 个 draw，随相机旋转重建 draw 列表；实例缓冲随 `kFramesInFlight = 2` 双份。
 
 **验证**：
-- 构建 `cmd /c ".tmpun_build.bat"` Release OK；
+- 构建 `cmd /c ".tmp
+un_build.bat"` Release OK；
 - `test.scene.json` 300 帧 `--gpu-timing-csv`：30.92 → 45.23（首版）→ **52.33 FPS（19.1 ms）**；GPU 总 17.04 ms（Geometry 6.18 / Vegetation 2.15 / PlanarReflection.GBuffer 2.29 / SSAO 1.76 / SSGI 1.66 / Cloud 1.06），telemetry 三角形 12.65M → 4.87M；`[Vegetation] placed | grass=10121 trees=2444 farTrees=176912 farCells=190 farDraws=288`；
 - LOD 三角形：`treeLod 0 | coniferTris=1964 broadleafTris=728`、`1 | 228 / 162`、`2 | 86 / 56`、`3 | 9 / 6`；
 - 视觉：远景对比 LOD3 前截图逐像素差 mean 0.109 / frac>16 0.18%，肉眼无差别；近景构图与观感一致；`[Validation] errors=0 warnings=0`。
@@ -3012,3 +3013,260 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - Goldens 82/82（未重录）；PreCommit Standard 30/30；DocCheck / RepoGuards / EffectBudgetCheck PASS。
 
 **文档**：`docs/30-systems/terrain.md` §7.1（单块地形 LOD 规则、CVar、日志行）与 §10（稳定标记）；`docs/50-validation/test-matrix.md` 用例 80；本节。
+
+## 决策 250：草按绘制半径上限截断 + 近景 3D 树改到 `treeBillboardDistance`，之外全部用烘焙 impostor 广告牌（2026-12-21）
+
+**背景**：用户（m26175）：「性能还是有点差，我估计问题出在草和树木上，能不能草只渲染离玩家或者相机一定距离内的草，然后树用广告牌或者什么其他技术来代替」。决策 248 后植被 GPU 已降到 0.27–0.99 ms，但远景树仍是每格 1 个 instanced draw 画 LOD2/LOD3 网格（视锥内约 3.9 万三角形、每株 9–86 三角形、逐株过 VS 变换 + 单株球剔除），草也在 `grassDistance` 全半径绘制（远环仅按优先级稀疏 + 2×2 网点淡出）。
+
+**取舍**：
+- **草**：新增 `scene.vegetation.grassMaxDistance`（默认 45 m，0 = 跟随 `grassDistance`，范围 0..200）。流送半径仍按 `grassDistance`（避免「走近才长草」的边界空窗与分块抖动），`buildDrawState` 里改的是绘制剔除 `grassCut = grassMaxDistance > 0 ? grassMaxDistance : grassDistance`，分档仍按 `grassDistance` 的 LOD0/LOD1 边界，顶点 shader 的淡出半径 `push.timeWind.w = grassFadeRadius`（0.84R→R 的 Bayer 网点 `discard`）。没有做成「动态降密度」：草本来已经是实例级低开销，截断半径是更直接的控制手段。
+- **近景 3D 树**：新增 `scene.vegetation.treeBillboardDistance`（默认 90 m，0 = 跟随 `treeDistance`）。`nearTreeR = min(treeDistance, treeBillboardDistance)`；`buildDrawState` 的近景缓冲只接收 `d² <= nearTreeR²` 的分块树（LOD0/1），且**不再从远景格挑树进近景缓冲**——远景格统一只出广告牌，`nearTreeR` 内的实例在 VS 里折叠（`d² < nearR² || d² < 2.25` → 裁剪外），与分块 3D 树按半径互补（`d ≤ nearR` 3D，`d ≥ nearR` 广告牌，不重不漏，切换点是同一个半径）。90 m 的取值与 `scene.shadows.distance` 默认值一致：超出 `nearTreeR` 的树本来就不进 CSM（`recordShadow` 只画 LOD0/1）；`treeDistance` 仍决定流送/远景覆盖范围。
+- **广告牌**：不新增顶点缓冲，共享 `billboardIndexBuffer = { 0, 1, 2, 2, 1, 3 }`（6 索引 quad），VS 新增分支 `push.timeWind.z > 1.5`（`1` 仍是近景 3D 树、`0` 草；`push.timeWind.w` 在模式 2 下是广告牌折叠半径 `nearTreeR`）：由 `gl_VertexIndex` 求角点、按 `instancePositionScale.w * 1.50` 定高、`× 0.94` 定宽，绕 Y 轴朝向相机，顶部沿用 3D 树同相位的风摆（`sway * 0.10 * wind * cornerY * treeH`），`fragUV` 左半格针叶（`instanceColor.a <= 0.5`）/右半格阔叶，`fragNormal` 朝前上方（`normalize(vec3(fwd.x, 0.72, fwd.z))`）。
+- **impostor 图集**：不引入离线资源，`VegetationPass::bakeTreeImpostorAtlas()` 在启动时用 CPU 把 LOD0 针叶/阔叶网格（与 `MeshSet` 运行时网格同源，顶点色 + 法线明暗近似与片元 `shade/up` 项一致）正交光栅化成 512×512 RGBA sRGB（左 256² 针叶、右 256² 阔叶，世界窗口 y∈[0,1.5]、x∈[-0.75,0.75]），透明像素做 6 轮颜色扩散防 mip 黑边；写入 set1 binding 4（`treeImpostorAtlas`，set1 变为 5 个 COMBINED_IMAGE_SAMPLER），`push.textureParams.y = 1` 表示可用；烘焙失败退回 1×1 白占位并走片元程序化剪影（锥形/椭圆轮廓），与四张贴图缺失的回退路径独立。
+- 4 级树 LOD 网格保留生成与上传（LOD2/LOD3 不再用于绘制，`treeLod` 自检/日志不变），远景格 `FarCellDraw` 现在固定 `lod = kTreeFarLod(2)`、每格每类一个 draw，不再按 `kTreeHorizonDistance` 切 LOD3。
+
+**代价**：远景树是固定竖立朝相机的竖片（俯视时不像 3D 树那样随地形透视收拢，但轮廓与色系接近）、只有正面单张 impostor（无视角相关变化、无逐株色偏、仅顶部小幅风摆），且不投 CSM、不进平面反射；impostor 烘焙在启动时多一次 256²×2 的 CPU 光栅化（毫秒级）。`grassMaxDistance` 明显小于 `grassDistance` 时淡出带变窄。
+
+**验证**（`Resources/Scenes/test.scene.json` + 新属性 `grassMaxDistance=42`、`treeBillboardDistance=90`，`--set r.ui.panels=false --selftest 140/200 --gpu-timing-csv`）：
+- 构建通过；`SceneSelfTest.cpp:972` 场景组件默认属性数 12 → 14；`[Validation] errors=0 warnings=0`；`[RenderGraph] pass bookkeeping selfTest PASS | executed=31 skipped=0`；日志 `[Vegetation] textures | leaf_atlas=external needle_atlas=external bark=external grass_atlas=external impostor=baked`。
+- 玩家默认相机（`engine.json` 相机 `-395.799,342.825,199.572`）：200 帧 4.31717 s（46.33 FPS；决策 248 时 4.60 s / 43.43 FPS），telemetry 257 draws / 2,344,252 triangles，`placed | grass=0 trees=5 farTrees=169809 farCells=189 farDraws=112 grassRadius=60 grassFade=42 treeRadius=180 nearTreeRadius=90 seed=2024 chunks=441`，GPU 16.74 ms（Geometry 9.45、PlanarReflection.GBuffer 3.35、Cloud 0.87、Vegetation 0.13）；旧绘制范围对照（`.tmp/scene_oldveg.scene.json`：`treeBillboardDistance=180`、`grassMaxDistance=60`）140 帧 47.18 FPS / 2,352,710 三角 / GPU 16.81 ms（Vegetation 0.12）。
+- 林区机位 `-472,290,316,0.14,-0.5796`：新 47.39 FPS / 2,421,858 三角 / GPU 16.47 ms（Geometry 8.16、Refl.GBuffer 2.85、Cloud 2.44、Vegetation 0.18），`drawmix | grassInst=649 grassTris=5192 nearLod1=14 nearTris=5158 farBillboards=77388 farTris=154776`；旧口径 47.54 FPS / 2,446,792 三角 / GPU 16.46 ms（Vegetation 0.19、`nearLod1=107 nearTris=24316`）。→ 植被优化本身帧率差异在噪声级（−1% 三角），**植被不是瓶颈**；GPU 大头是 `Geometry` 与 `PlanarReflection.GBuffer`（单块地形 LOD0 重画两次）。
+- 参考（同一 exe，玩家默认相机，仅调 `--set r.terrain.singleChunkLodRatio=X`）：40（默认）47.93 FPS / GPU 16.53 ms（Geometry 9.29 / Refl.GBuffer 3.30）；20 → 55.45 FPS / 13.03 ms（6.74 / 2.39）；16 → 55.43 FPS / 13.12 ms；14 → 57.73 FPS / 12.29 ms（6.29 / 2.11）；10 → 60.62 FPS / 11.61 ms。`.tmp/cmp_B.png` 目检三档几乎无差别。**本次不改默认 40**（决策 249 约定的质量阈值），作为调优建议交付。
+- 视觉：`.tmp/perf_a.png`、`.tmp/bb_a.png`、`.tmp/crop_bb_right.png`、`.tmp/crop_bb_mid.png`——中远景广告牌树有干有冠、色系与近景 3D 树一致、切换无跳变；草淡出自然。
+- 已知问题（与本次无关）：`tools/Validate.ps1` M1-A2 门禁旧问题同决策 249；Goldens 未重录（无空场景金标涉及植被）。
+
+**文档**：`docs/30-systems/vegetation.md`（参数表、§5/§6/§6.5/§7/§8/§9）、`docs/30-systems/scene-ecs.md`、`docs/50-validation/test-matrix.md` 用例 77、`docs/70-status/known-limits.md`、本节。
+## 决策 251：地形瓦片四叉树（`TerrainTileSystem`）+ 地形世界矩阵修复
+
+**日期**：2026-12-21  **状态**：已实施  **关联**：决策 249、`docs/30-systems/terrain.md` §7.1.1
+
+**背景**：GPU selection 的单块地形只有整块 3 档 LOD（`r.terrain.singleChunkLodRatio`，决策 249 的最近可见地形距离启发式）。默认视角（相机 288 m 山坡俯瞰）`Geometry` 9.61 ms / 2.82M 三角形，是 GPU 帧时间最大头；继续调 ratio 只能整块降采样，近处地形一起变粗，画质不可接受。
+
+**方案**：把整块地形切成规则瓦片网格，按相机距离做四叉树选层，逐瓦片绘制；不运行时缝合，靠「瓦片边界永远满分辨率（基格级顶点）、内部按 2^level 抽稀」保证任意两级相邻瓦片的公共边顶点逐个重合（无 T 形接缝、不用裙边）：
+
+- `src/Terrain/TerrainTileBuilder.{h,cpp}`（`TerrainTileScheme`）：`kTileCells = 64u` 基格；第 `level` 级瓦片边长 `64 << level` 基格（8 m 网格下 LOD0 = 512 m、LOD1 = 1024 m、LOD2 = 2048 m），`levelCount(config)` 由地形尺寸推出（8192 m → 3 级）；颜色/法线/UV 与 `TerrainMeshBuilder` 同一套公式（同一高度场、同样 ±step 中心差分法线）；磁盘缓存 `.cache/terrain_tiles/<contentHash>/`（`contentHash(config, field)`，`.cache/` 已在 `.gitignore`），每块瓦片 `built`/`cached` 计数。
+- `src/Render/TerrainTileSystem.{h,cpp}`：`prepare(FrameInfo&)` 每帧一次（幂等）：检测地形签名/高度场版本/世界矩阵变化 → `rebuild()`（同步构建全部瓦片 → 合并成单个 VBO + IBO 上传，顶点是**地形局部坐标**；test.scene.json：336 瓦片 / 1,448,272 顶点 / 8,343,552 索引 / 2,781,184 三角形 / 92.6 MB VRAM，日志 `[Terrain] tiles ready | tiles=336 verts=… indices=… tris=2781184 levels=3 tileCells=64 built=0 cached=336 failed=0 ms=1162.18 vramMB=92.6`）；相机 / `lodDistanceScale` 变化 → `updateSelection()`：从最高级根瓦片（LOD2）递归，`threshold = base * lodDistanceScale * (wasSplit ? 1.15 : 1.0)`，`base = level>=2 ? kSplitL2ToL1(1200 m) : kSplitL1ToL0(380 m)`，相机到瓦片 AABB 距离 < threshold 且 `level>0` 有子瓦片则分裂；选择变化时打日志 `[Terrain] tiles selected | selected=40 lod0Tiles=8 lod1Tiles=22 lod2Tiles=10 tris=340992 camY=342.825`；`gatherVisible(viewProjection, out)` 用 `render::SubMeshCuller` 对「主相机选择集合」做视锥剔除（主视图 / 阴影级联 / 平面反射 / 反射探针各用自己的矩阵调用）。
+- `src/Render/GeometrySystem.cpp::drawTerrainTiles`（主几何与 `PlanarReflection.GBuffer`）与 `src/Render/ShadowPass.cpp::recordCascade`（3 级 CSM）：`gatherVisible(viewProjection * terrainWorld)` 后逐瓦片 `vkCmdDrawIndexed(cmd, tile.indexCount, 1, tile.firstIndex, tile.baseVertex, 0)`；push constants 的 `modelMatrix = terrainWorld`、`normalMatrix = transpose(inverse(mat3(terrainWorld)))`，`terrainMode=1`、地形 Y 范围等字段与旧路径一致。`terrainTilesActive = terrainTiles && terrainTiles->isReady() && !settings.terrainGpuSelectionSelfTest`（`GeometrySystem.cpp:1395`）：激活时地形不再走旧的 `drawTerrainIndirect`/`GeometrySystemGpu` 地形命令；未就绪或 `--terrain-test` 自检时回退旧路径。
+- 接线：`Application.cpp:1149-1151` 创建 `terrainTileSystem` 并 `geoPass->setTerrainTiles(...)`、`shadowPass->setTerrainTiles(...)`；`GeometryPass::addToGraph` 录制前 `terrainTiles->prepare(frameInfo)`。
+- **世界矩阵修复**：test.scene.json 的 Terrain 实体 `translation = [-1450.03125, 0, 1793.692626953125]`，而瓦片顶点/包围盒是地形局部坐标。初版 `drawTerrainTiles`/`recordCascade` 用单位模型矩阵、选择用世界相机 → 瓦片画在世界原点，表现为画面大片"白雾"（天空/云透出）加错位地形。修复：`TerrainTileSystem::getTerrainWorldMatrix()` 暴露 `WorldTransformComponent::matrix`；`prepare` 内相机 `inverse(terrainWorld) * vec4(cameraPosition,1)` 转局部后再做距离选择；绘制与阴影均用该矩阵；诊断期临时加的 `TINY_TILES_OFF`/`TINY_TILES_FORCE`/`TINY_TILES_DEBUG`/`TINY_TILES_FIRST0` 环境开关与读回调试代码已在验证后全部移除。
+
+**实测（默认相机 -395.799,342.825,199.572，scene=test.scene.json，`--set r.ui.panels=false`，200 帧）**：
+- 三角形 2,819,875 → 408,636（-85%），顶点 8,102,934 → 360,033，draw calls 256 → 276；
+- GPU 合计 17.05 → 13.82 ms：`Geometry` 9.61 → 7.50，`PlanarReflection.GBuffer` 3.33 → 2.45，`Vegetation` 0.27 → 0.12，其余 pass 不变；
+- 帧率：旧单块路径（同机位、关停前的 A/B 开关）5.49/5.39 s（36.4/37.1 FPS）→ 瓦片路径 4.85–5.00 s（40.0–41.2 FPS），约 +10%；主视角 `--camera -397.394,361.41,-71.2469,0.08687,-38.7654` 140 帧 3.99 s（35.0 FPS）、`selected=46 lod0=16 lod1=20 lod2=10 tris=389632`；顶视 `--camera -397.394,800,-71.2469,1.35,0` `selected=37 lod0=4 lod1=23 lod2=10 tris=316672`、39.5 FPS；
+- 画质：默认相机与旧路径同机位裁切（640x380）对照肉眼一致：接缝无裂缝/色带断差、LOD 过渡平滑、树/石/池塘位置一致；阴影（CSM）与平面反射中的地形均正常；
+- 回归：`[RenderGraph] pass bookkeeping selfTest PASS | executed=31 skipped=0`、`[Validation] errors=0 warnings=0`、`[Scene] ECS component selfTest PASS | components=52`。
+
+**代价与限制**：只支持单地形实体与均匀缩放/旋转；瓦片全驻留显存（8192 m / 3 级 / 64 基格 = 336 瓦片 ≈ 92.6 MB）；首帧或地形/世界矩阵变化时同步重建（读缓存也约 1.16 s，主要花在合并上传）；LOD 按相机到瓦片 AABB 距离 + 15% 滞后，不是屏幕误差度量、不按视锥细化；三角形已降 85% 但 `Geometry` 仍约 7.5 ms（地形逐像素着色与带宽是下一瓶颈）。关停时偶发退出码 `-1073741819`/`-1073740791` 在本轮之前已存在于旧路径，与瓦片无关，尚未定位。
+
+## 决策 252：平面反射降分辨率 + 降频刷新（0.35× / 每 2 帧）
+
+**背景**：用户（m27998「降低平面反射的频率/分辨率吧，简化着色不希望过于减低地形渲染质量」）。
+地形瓦片（决策 251）之后 `Geometry` 已降下来，`PlanarReflection.GBuffer` 成为第二大项
+（主视角 1.4–1.7 ms，部分机位 3.3 ms），而它只是水面倒影，不需要主视图的分辨率与帧率。
+
+**做法**：
+- `src/Render/ReflectionPass.cpp`：`scaledExtent(extent, scale)` 取代固定 /2；新增 CVar
+  - `r.reflection.resolutionScale`（默认 **0.35**，范围 0.2–0.5，`src/Core/ApplicationCVars.cpp:769`）
+  - `r.reflection.interval`（默认 **2**，范围 1–4，`:771`）
+  `init()` 按倍率建反射纹理，日志 `[Reflection] planar reflection initialized | extent=672x378 scale=0.35 interval=2`；
+  `resize()` 重算目标尺寸；`addPlanarPasses()` 热更新倍率（`vkDeviceWaitIdle → resizeTextures → rebuildDescriptors()`）
+  与节流：`interval>1` 且距上次重渲不足 `interval` 帧时直接 `return`（不加 Cull/GBuffer/Lighting），
+  保持 `active=true` 让水面继续采样旧图，首个跳过帧打 `[Reflection] refresh throttled | every N frames | frame=.. lastRendered=..`。
+  关闭水面/平面反射再打开 → `hasRendered=false`，下一帧强制重渲。
+  节流仅在单帧共享目标模式生效（`g_singleFrameTargets=true`，默认）；`r.render.noSingleFrameTargets=1` 时强制 interval=1，避免双帧槽的另一张图永不更新。
+- `RenderGraph`：反射颜色目标必须保持 `persistent=true`（跳帧时前一张图仍被水面采样）。
+- `ReflectionPass::rebuildDescriptors()` 幂等（set 已存在时只重写，不重复 allocate），
+  供倍率热更新复用。
+
+**实测（`--gpu-timing-csv`，frame>=25，中位数；CSV 列 `frame,pass,gpu_ms`）**：
+- 默认 selftest 相机：Refl.GBuffer 0.935 → 0.500 ms（每渲染帧 ~1.00 ms，隔帧摊薄），Refl.Lighting 0.101 → 0.067 ms；
+  每帧 GPU 合计中位 11.288 → 9.833 ms；140 帧 3.802 s（36.82 FPS）→ 3.393 s（41.26 FPS）。
+- 高空相机 `--camera -397.394,361.41,-71.2469,0.08687,-38.7654`：Refl.GBuffer 1.693 → 1.074 ms（avg，0.35×+隔帧），
+  仅降分辨率（interval=1）1.257 ms；每帧 GPU 合计中位 12.636 → 11.861 ms（-0.78 ms）。运行间帧率噪声较大（35.9–39.7 FPS），以中位数为准。
+- 观感：`.tmp/refl_sea_new.png` 与旧图一致（海面波纹反射、岸线倒影正常），验证层 0/0，自检全 PASS。
+
+**代价与限制**：反射边缘比 0.5× 软（672x378 上采样）；倒影最多滞后 1 帧（快速转相机时）；`rebuildDescriptors()` 在热改倍率时同步等待设备空闲；保留 `r.reflection.interval=1` 可随时回到每帧刷新。
+
+## 决策 253：池塘 / 小湖水面着色升级 —— 折射湖底 + 体积吸收 + 环境图 / SSR 反射 + 岸线泡沫
+
+**背景**：用户（m28349「接下来开始优化水体渲染效果，包括池塘和湖」）。旧池塘只是「两层弱法线 +
+环境图反射 + alpha 混合」的玻璃片：浅水透出亮绿草地底床、没有倒影、没有厚度感（见 rocks-ponds.md §2 旧描述）。
+
+**做法**：
+- 新增 `Ponds.SceneCopy`（`src/Render/PondPass.cpp`，`createSceneCopyResources`）：把 `hdrScene` 等比缩到半分辨率
+  （`halfExtent`，`kHdrSceneFormat`），`Ponds` pass 用 set1 binding0 `sceneSource` 采样；CVar
+  `r.ponds.screenReflection`（默认 true，`src/Core/ApplicationCVars.cpp`）关闭或副本不可用时退回旧式混合。
+- `shaders/pond.frag`（重写，`PondPush` 96 字节：`params` / `pond` / `shallow` / `deep` / `screen` / `render`）：
+  三层 `waterNormalMap` 涟漪法线（22 m / 8.5 m / 3.1 m × 每池 `waveScale`）→ `thickness = bedDistance - waterDistance`
+  → 深度散射色 + Beer-Lambert 吸收（`kAbsorb = vec3(2.40, 1.05, 0.70) * clarity`）→ 折射湖底
+  （`refract(-V, N, 1/1.333)` 交底床平面投影回屏幕，限 ±3.5%）+ 湿湖底降饱和 + 极浅水混沙泥色 →
+  环境图（按粗糙度梯度模糊）+ SSR（32 步射线与 `inPosition` 求 `delta = rayDist - hitDist`，**过零检测**
+  `prevDelta <= 0 && delta > 0` 判命中，命中 UV 线性插值，4 点邻域平均柔化）按 `ssrWeight` 混合 →
+  紧致高光 + 宽光晕 + 闪烁 → 岸线泡沫 → 距离雾 → `alpha = smoothstep(0, 0.07, thickness)`（副本可用时）。
+- `shaders/pond.vert`：加同一 `PondPush` 块，`world = inPosition + vec3(0, push.render.y, 0)`（水位抬升可调）。
+- `PondGenerator.h/.cpp`：新增 `kWaterLift = 0.18f`（`basin.level = level + kWaterLift`，岸线 / 深度 / 网格 /
+  片元全部用抬升后水位）；`Basin` 增 `boundaryMax`（`max(boundary[])`）；`insidePond` 改用
+  `reach = max(boundaryMax, radius) + margin` 并去掉「地面高于水位就豁免」分支（该豁免会把贴岸的树 / 草 / 石
+  放长进水里）。
+- `PondPass`：管线改负向深度偏移（`depthBiasConstantFactor = -8`、`depthBiasSlopeFactor = -1`）；
+  push 增 `screen` / `render` 两个 vec4；`first draw` 日志加 `sceneCopy=on/off`。
+- `PondPass` 与 `VegetationPass` 的调试计数器 / dump（`[VegDbg]`、`g_dbgGroundCalls` 等）已清理。
+
+**排查记录（SSR 绿斑）**：俯视 / 掠射截图里湖面有规则绿色斑点，逐项排除：关 `sceneCopy` 无变化；强制
+`through = scatterColor`（不管底床）无变化；`alpha < 0.999` 品红标记只有岸线极细一圈；整面水体强制品红
+时绿斑全部消失（证明确实是水面片段画出来的）；输出字段可视化后绿斑处 `fresnel ≈ 0.41、ssrWeight ≈ 0.91`，
+湖心 `ssrWeight = 0` —— 根因是 SSR 命中窗口 `delta < thick` 在离散步长下相邻像素一边命中一边漏命，
+把对岸倒影打碎成点阵。改为过零检测 + 4 点柔化后，俯视图显示完整连续的岸树倒影，贴岸图中远岸条纹与
+绿斑消失（`.tmp/crop_aim_z.png`、`.tmp/shore_z.png`、`.tmp/final_lake.png`）。
+
+**实测**：`--selftest 70`（相机 `-650.4,259.2,1545,0.05,0`，贴岸）退出码 0：
+`[Ponds] first draw | ponds=128 vertices=43136 indices=236544 rippleStrength=1 sceneCopy=on`、
+`[RenderGraph] pass bookkeeping selfTest PASS | executed=30 skipped=0`、`[Validation] errors=0 warnings=0`；
+俯视相机 `-553,318,1660,0.42,-2.11` 同样 0/0；`[Reflection] refresh throttled | every 2 frames` 正常。
+
+**代价与限制**：多一个半分辨率全屏拷贝（`Ponds.SceneCopy`）；SSR 无 mip 链（4 点平均替代模糊）、不覆盖
+屏幕外内容；折射仅屏幕空间偏移；岸线等值线来自 CPU 高度场，与渲染地形 LOD 有步长级差异。
+
+## 决策 254：池塘水面改「混合反射」—— 平面反射跟随相机附近的池塘水位 + sRGB 水色解码 + 粗糙度驱动模糊（2026-12-22）
+
+**背景**：用户（m29892「那水面的限制这么大怎么办，有没有一个比较好的解决方案，而且我感觉这个水面的效果也不好，不像水倒像是一面镜子。」）指出决策 253 的池塘只靠环境图 + SSR：覆盖范围受屏幕限制、观感像镜子。根因三条：① SSR 只覆盖屏幕内、半分辨率无 mip 链；② `push.shallow.rgb` / `push.deep.rgb` 是显示色（sRGB）却当线性值乘进 HDR，ACES + gamma 后浅水被推到亮薄荷绿，解码后深水又暗到只剩菲涅尔反射可见（发棕像脏镜子）；③ 无平面反射，掠射角倒影只能靠环境图或碎片化 SSR。
+
+**做法**：
+- `src/Render/PondPass.h/.cpp`：`PondPass::selectMirrorLevel(const glm::vec3& cameraPos, float seaLevel)`（`reach = radius * 1.6 + 70 m`、得分 `dist - radius`、相机须高于水位 `+0.15 m`，否则保持 `seaLevel`）在 `prepareFrame` 里选出本帧镜面水位；`getBasins()` 暴露盆地；CVar `r.ponds.planarReflection`（默认 true，`src/Core/ApplicationCVars.cpp:775`，`pondPlanarReflectionEnabled()` 读取）。
+- `src/Core/ApplicationRender.cpp`：`reflectionWanted` 纳入 `settings.pondsEnabled && pondPlanarReflectionEnabled()`（`waterPlanarWanted` / `pondPlanarWanted` 分别判定）；传给 `reflectionPassPtr->prepareFrame(..., mirrorLevel)` 的 `mirrorLevel` 在池塘平面反射开启时取 `pondPassPtr->selectMirrorLevel(glm::vec3(ubo.cameraPos), settings.waterLevel)`；`FrameInfo` 新增 `planarReflectionLevel` / `planarReflectionActive`（`src/Core/FrameInfo.h:638-639`），由 `ReflectionPass::addPlanarPasses` 回填（节流帧沿用上一张反射图的水位，禁用时为 false）。
+- `src/Render/ReflectionPass.cpp:729-773`：`waterWanted` / `pondWanted` 决定是否产出反射；`addPlanarPasses` 里 `frameInfo.planarReflectionActive` / `planarReflectionLevel` 按是否渲染 / 节流 / 实际镜面水位写入。
+- `src/Render/WaterPass.cpp:272-276`：海面平面反射门控改为 `frameInfo.settings.waterPlanarReflection && reflectionPass != nullptr && std::fabs(reflectionPass->getMirrorLevel() - frameInfo.settings.waterLevel) < 0.08f` —— 镜面水位被池塘占用时海面自动退回 SSR，不会错贴。
+- `src/Render/PondPass.cpp:581-582`：`planarReady = frameInfo.planarReflectionActive && std::fabs(frameInfo.planarReflectionLevel - basin.level) < 0.08f`，写入 `push.render.z`；首帧日志追加 `mirrorLevel=.. planarActive=on/off`。
+- `shaders/pond.frag`（359 行）：新增 set0 binding 12 `reflectionMap` 与 `planarOn = push.render.z > 0.5` 分支：`reflectionUV = clamp(screenUV + N.xz * (0.0015 + roughness * 0.006), 0.001, 0.999)`，以 `1 + roughness * 16` 倍屏幕足迹梯度采 `reflectionMap`；否则维持决策 253 的 SSR 过零检测（加 `roughnessAtten = 1 - smoothstep(0.20, 0.55, roughness)` 因子）；两条路径共用暗反射提亮 `mix(reflection, envReflection, 0.34 * darkReflection)`；水色改为 `shallowLin = pow(shallow, 2.2) * 0.60`、`deepLin = pow(deep, 2.2) * 5.5`，`litDeep/litShallow` 乘 `0.55 + 0.45 * sunUp`；粗糙度由 `textureQueryLod(waterNormalMap, uvA/B/C)` 的丢失坡度能量 `lostSlope` + `smoothstep(80, 900, d) * 0.22` + `0.018 + 0.010 * ripple` 算出（`clamp(..., 0.02, 0.42)`，`roughNorm = smoothstep(0.03, 0.55, roughness)`），用于反射模糊、SSR 衰减、高光展宽（`specTight = pow(NdotH, mix(900, 28, softness))`、`specWide = pow(NdotH, mix(120, 8, softness))`）。
+
+**实测**：`--selftest 30 --camera -417,330,12,0.715,0.728`：`[Reflection] first draw | level=2 mirrorY=-326 extent=672x378`、`[Ponds] first draw | ponds=128 vertices=43136 indices=236544 rippleStrength=1 sceneCopy=on mirrorLevel=2 planarActive=on`、`[RenderGraph] pass bookkeeping selfTest PASS | executed=32 skipped=0`、`[Validation] errors=0 warnings=0`。截图 `.tmp/v5_a.png`（俯视）池塘呈深青蓝水面并映出蓝天白云；`.tmp/v5_shore.png`（岸边平视 `-417,285,12,0.08,0.727`）水面映出天空云层与远山、有波纹扰动；`r.ponds.planarReflection=false` 时回退环境图 + SSR（`.tmp/v6_np.png`）。
+
+**代价与限制**：同一时刻只有一张平面反射图（一个水位），同屏多口不同高度的池塘只有相机附近一口享受平面反射，其余走 SSR；0.08 m 容差门控防错贴；平面反射图无 mip（模糊靠梯度偏移，高粗糙度远处仍偏锐）；sRGB 解码 + 散射增益是经验值；默认相机（高空俯视）海面会占用镜面水位时池塘退回 SSR。
+
+## 决策 255：平面反射 G-Buffer 绑错描述符集 + 自建 Set 0 缺 binding 22 —— 反射里的天空是一片暖白渐变（2026-12-22）
+
+**背景**：决策 254 接入平面反射后，池塘倒影里的天空呈平滑暖白→粉色渐变（`dbgR` 调试输出反射图），与真实天空（蓝天白云）完全不符。排查：`ReflectionPass::writeReflectionSet` 只写了 0~12、15~18、20~21，**漏了全局 binding 22 `skyTexture`**（`sky_sphere.frag` 在反射 G-Buffer 通道里要采样它）；先补 binding 22 后暖白渐变仍在。继续读 `lighting.frag:754-765`、`sky_sphere.frag`、`skybox_mrt.vert` 后定位：`src/Render/ReflectionPass.cpp:845`（`addPlanarPasses` 的 `PlanarReflection.GBuffer` pass）`viewOverride.globalSet = probeSets[frame];` 写错 —— 探头用的 UBO / G-Buffer 绑定被错误塞给平面反射 G-Buffer；`probeSets` 在 `ensureProbeCaptureResources`（frame≥24）之前为 `VK_NULL_HANDLE`，`GeometrySystem.cpp:1400-1403` 直接回落到主相机 Global Set（主投影 / 主相机位置 / 主 UBO），导致反射 G-Buffer 用主相机矩阵渲染、倒影整体错位，背景像素走 `AtmoLightDiskLuminance(w=0)` 得暖色光斑。
+
+**修复**：
+- `src/Render/ReflectionPass.cpp:849`：`viewOverride.globalSet = reflectionSets[frame];`（反射 UBO 的 `uboMapped[frame]` 正是写给 `reflectionSets[frame]` 的 binding 0）。
+- `src/Render/ReflectionPass.h`：`setSharedInputs(..., const VkDescriptorImageInfo& skyInfo)` 增参，新增成员 `VkDescriptorImageInfo skyInfo{};`。
+- `src/Render/ReflectionPass.cpp`：`writeReflectionSet` 末尾追加 binding 22 `skyWrite`（`COMBINED_IMAGE_SAMPLER`，`pImageInfo=&skyInfoLocal`，probe 时 imageView 换 `probeExternalStub`）；`src/Core/Application.cpp:2012` 调用处补 `, skyInfo`。
+
+**验证**：反射图裁片由暖白渐变变为淡蓝天空 + 白云；还原 `shaders/pond.frag` 调试行后 `--selftest 30` 截图 `.tmp/v5_a.png` / `.tmp/v5_shore.png` 倒影天空与云正确。注：进程退出阶段仍有 `vulkan-1.dll` 内 `0xc0000409`（fastfail）崩溃，Windows Application Error 事件日志显示 10:07 起（本次改动前）即存在，与本次修复无关，渲染与自检日志均完整输出。
+
+## 决策 256：池塘水位受最低岸脊（溢流口）限制 —— 修掉"像运河"的扇形长楔（2026-12-22）
+
+**背景**：用户反馈部分水体形状怪异（附截图）：圆形池塘朝一个方向拉出直边长楔，宽度随离塘心距离线性增大。定位：`PondGenerator::findBasins` 的水位只按「水位 → 放射状连通面积」二分到目标等效半径，从不看洼地四周的岸脊高度；只要某一侧是低于水位的沟谷 / 缓坡，水位就顺它漫出几十米（`areaAt` 上限 `maxR * 1.44`），56 条射线把那侧边界定在远处谷壁，而 `buildMesh` 的同心环 `kRings = 6` 把边界半径线性插值到 6 个环，于是在塘心与远岸之间拉出一条细长扇形三角带。面积上限抓不住（扇区面积很小）。修复前 dump（默认 test 场景 128 盆地，`TINY_PONDS_DUMP`）：`boundaryMax / radius` 中位 1.50、最大 3.67（basin[86] radius 30.1 m / boundaryMax 110.5 m）；岸线紧致度 `4πA/P²` 10 个 < 0.5（最小 0.31）。
+
+**做法**（`src/Render/PondGenerator.cpp`）：
+- `waterLevel` 由 `const float` 改为可压低的局部变量（初始 `level + kWaterLift`）。
+- 新增 `rimHeight(s)`：沿第 s 条射线（角度 `(s + 0.5) * 2π / segmentCount`）以 1.25 m 步进到 `maxR * 1.44`，记录 `peak = max(h)`；当 `peak > bottom + 0.25 m` 且 `h < peak - 0.35 m`（翻上坑壁后回落 ≥ 0.35 m）返回 `peak`，一路不回落或采样失败返回 `1e30f`。
+- 岸线求解最多 2 次尝试（`attempt = 0, 1`）：算 `areaAt(waterLevel, 56, boundary)` → 开放 / 面积 / 超上限检查 → 求 `boundaryMax`、`eqRadius = sqrt(area/π)`、`aspect = boundaryMax / eqRadius`。`attempt == 0` 时无条件求 `spill = min_s rimHeight(s)`：若 `spill - 0.08 m < waterLevel` 则压低水位（须 ≥ `minLevel` 且 `waterLevel - bottom ≥ 0.40 m`）后 `continue` 重算；否则（封闭洼地没有更低岸脊）`aspect ≤ kHardShoreAspect (2.4)` 接受，超出丢弃。`attempt == 1` 时 `aspect ≤ kMaxShoreAspect (1.9)` 才接受。
+- 日志 `[Ponds] basin[i]` 追加 `boundaryMax=..` 便于诊断；临时 `TINY_PONDS_DUMP` dump 与 `<cstdio>/<cstdlib>` 已移除。
+
+**验证**：
+- 修复后 dump（`.tmp/ponds_dump3.txt`）：128 池不变，`boundaryMax / radius` 中位 1.40、最大 2.19（new[55] comp 0.74 自然长圆）；`aspect > 1.9` 仅 4 个、`> 2.4` 为 0；岸线紧致度最小 0.68（修复前 0.47），`< 0.6` 为 0；水深最小 0.43 m、中位 2.08 m。
+- 形态核对（ASCII + 截图）：旧 worst basin[86]（相机 `86,340,-390,1.45,0`，`.tmp/b5_pold86.png`）变紧凑肾形；原 2.97 池（`-1010,340,-70,1.45,0`，`.tmp/b6_pold18.png`）成自然大湖；原细尾池 new[104]（`-1547,440,2874,1.45,0`，`.tmp/c2_p104.png`）成椭圆池塘 + 小湾；new[55]（`-1234,380,2522,1.35,0`，`.tmp/c2_p55.png`）与 new[28]（`-1915,515,786,1.45,0`，`.tmp/c2_p28.png`）均为自然湖形。
+- 构建 `cmd /c ".tmp\build-release.bat"` 通过；`--selftest 30`：`[Ponds] placed | ponds=128 basins=128 ... vertices=43136 indices=236544`、`[RenderGraph] pass bookkeeping selfTest PASS | executed=32 skipped=0`、`[Validation] errors=0 warnings=0`。
+
+**代价与限制**：水位被压低后部分池塘明显变小 / 变浅（个别泄漏池半径 58.7 → 33.7 m）；岸线仍是 56 边形折线未平滑；陡岸处浅水散射带在俯视时可能只有 1~2 px 宽的亮绿细线。`rimHeight` 的 0.25 / 0.35 m 回落阈值是经验值，起伏噪声很大的地形上可能把水位压得偏低或误判岸脊。
+
+## 决策 257：局部气候带 `effects.climateZone`——按相机所在区域局部改写天气、天光与萤火虫（2026-12-22）
+
+**背景**：用户（m31264）说「在地图局部增加B. 雨夜/暴风雨的天气效果，在雪地添加冬日雪湖的效果，在合适的地方放夏夜萤火虫」。原有 `scene.weather` / 天空 / 光照 / 萤火虫都是整场景一套（`sceneComponents` 或 `r.*` 诊断），无法只在地图某块区域生效。
+
+**做法**：
+- 新增 `src/Render/ClimateZone.h/.cpp`：`kMaxClimateZones = 8`；`enum class ClimatePreset : int { StormNight = 1, WinterSnowLake = 2, SummerFirefly = 3 }`；`ClimateState`（weather/sun/light/exposure/ambientScale/sky/cloud/fog/godrays/bloom/grade/lens/pondsRipple/firefly 全套覆盖字段）；`climatePresetState(int)` 给出三套预设；`blendEngineSettings(EngineSettings&, const ClimateState&, float weight)` 从基线 `EngineSettings` 按权重线性混合；`applyWeather(EngineSettings&, const ClimateState&, float weight)` 叠天气（预设无降水也压掉基线降水）；`evaluateClimateZones(Scene&, const glm::vec3& cameraPos, EngineSettings&)` 选出权重最大（`weight * volumeWeight`）的已启用区域应用，返回 `ClimateBlend{weight,preset,weatherWeight,weather,fireflyCenter,fireflyRadius,fireflyCount}`。
+- 新实体组件 `ClimateZoneComponent`（`src/Scene/FeatureComponents.h/.cpp`，id `effects.climateZone`，分类「效果」）：`enabled / center / size(120,80,120) / rotation / blendRadius(22) / weight(1) / preset(1,枚举下拉) / weatherType(-1..1，-1=跟随预设) / weatherIntensity(-1..4) / fireflyCount(-1..600) / fireflyRadius(-1..120) / fireflyOffset(0,5,0)`，`placementMatrix()` = T·Ry·Rx·Rz、`localMatrix()` = placement·scale(size)；权重函数与 `PostProcessVolume` 的 `volumeWeight` 同一套（盒内 1，`blendRadius` 内线性降到 0）。
+- 「天光缩放」`EngineSettings::ambientScale`（默认 1.0，`lighting.ambientScale` 进 `engine.json`），经 `GlobalUbo.ambientLightColor.x`（偏移 64，原先无人读）下发：`shaders/lighting.frag` 里 `ambient = (kD_ambient*diffuseIBL + specularIBL) * ubo.ambientLightColor.x`、`fogColour = SampleFogColor(V) * ubo.ambientLightColor.x`；`shaders/pond.frag` 里水体散射 `litDeep/litShallow`、太阳高光、闪烁、泡沫、`envReflection`、雾色全部乘 `ambientScale`/`max(ambientScale,0.18)`，并在 `ambientScale < 1` 时按 `nightness = 1 - clamp(ambientScale,0,1)` 把散射色从白天青绿拉向冷蓝（`vec3(0.42,0.70,1.00) * (scatterLuma*1.4 + 0.0045*ambientScale*4)`），避免夜里湖面变「黑坑 + 亮绿边」。白天 `ambientScale = 1` 时数值与之前完全一致。
+- `src/Core/ApplicationRender.cpp`（`render()` 开头）：`r.climate.enabled`（bool，默认 true）时每帧 `scene->syncSceneSettings()` 后调 `evaluateClimateZones`；萤火虫改为气候带优先（`climateBlend.fireflyCount > 0` 时 `fireflies.configure(count, center, radius)`，否则退回 `r.diagnostics` 沿视线的诊断萤火虫）；降水/萤火虫实例合并进同一个 `extraInstances` 一次 `setExtraInstances`；`r.climate.debug`（bool，默认 false）打印 `[Climate] active=.. weight=.. preset=.. fireflies=.. weather=.. type=.. intensity=.. ambientScale=..`。教训：`cvar::Registry::getFloat` 对 Bool 型条目恒返回 0，Bool CVar 必须用 `getBool`。
+- `src/Scene/SceneSelfTest.cpp`：内置组件数断言 52 → 53（新增 `effects.climateZone`），系统数仍 9。
+- `Resources/Scenes/test.scene.json` 新增 3 个 `effects.climateZone` 实体（原始世界坐标，备份 `.tmp/test.scene.json.bak_climate`）：
+  - `ClimateZone_StormNight`：translation `(-2193.7, 395.0, 1713.9)`，size `(240,150,240)`，blendRadius 40，preset 1（覆盖大湖 pond 69，水位 366.2）。
+  - `ClimateZone_WinterSnowLake`：translation `(-1914.8, 440.0, 785.9)`，size `(240,150,240)`，blendRadius 40，preset 2（最高湖 pond 28，水位 408.0，紧邻海拔雪线 y≈444）。
+  - `ClimateZone_SummerFirefly`：translation `(-1233.8, 276.0, 2521.7)`，size `(200,110,200)`，blendRadius 36，preset 3，覆盖 `fireflyCount=150 / fireflyRadius=26 / fireflyOffset=(0,1.5,0)`（pond 55，水位 272.9）。
+- 预设参数（`climatePresetState`）：**StormNight** weather 雨 type 0 intensity 1.05 wind 14 wetness 1.0 lightningRate 0.42 strength 1.0 rainColor (0.60,0.70,0.92)；sunEnabled=false；lightDirection (-0.32,-0.84,0.42)、lightColor (0.42,0.54,0.92, 0.35)、exposure 1.45、ambientScale 0.16；skyIntensity 0.085 / saturation 0.55 / halo 0 / disk 0 / horizon 0.70；cloud coverage 1.0 density 2.0 ambient 0.13 speed 58 color (0.20,0.24,0.36)；fog start 18 density 0.0055 heightFalloff 0.22 anisotropy 0.45；bloom 1.5/0.24；grade sat 0.86 contrast 1.20 temp 4300 tint -0.02 WB on；lens vignette 0.42 chroma 0.010；pondsRipple 2.4。**WinterSnowLake** weather 雪 type 1 intensity 1.0 wind 2.4 wetness 0 snowColor (0.96,0.98,1.0)；sunEnabled=false；lightColor (0.92,0.95,1.0, 0.95)、exposure 1.02、ambientScale 1.05；skyIntensity 0.88 / saturation 0.30 / halo 0.25 / disk 1.6 / horizon 1.35；cloud coverage 0.82 density 1.15 ambient 0.58 speed 9 color (0.86,0.89,0.94)；fog start 60 density 0.0011；bloom 2.0/0.15；grade sat 0.88 contrast 1.05 temp 7100；lens vignette 0.16 chroma 0.003；pondsRipple 0.40。**SummerFirefly** weather off；sunEnabled=true 但作「月亮」用（sunIntensity 0.55、sunAngularRadius 2.4、sunGlow 0.55、sunFlareIntensity 0.22、sunColor (0.80,0.88,1.0)）；lightDirection (-0.36,-0.80,0.48)、lightColor (0.62,0.72,1.0, 0.30)、exposure 1.55、ambientScale 0.085；skyIntensity 0.075 / saturation 1.15 / halo 0.70 / disk 2.4 / horizon 1.10；cloud coverage 0.22 density 0.55 ambient 0.035 color (0.42,0.50,0.72)；fog start 55 density 0.0010；bloom 1.25/0.30；grade sat 1.10 contrast 1.06 temp 5200 tint 0.02；lens vignette 0.30 chroma 0.006；pondsRipple 0.8；fireflyCount 115 radius 26 offset (0,4.5,0)。
+
+**验证**：
+- 构建 `cmd /c ".tmpuild-release.bat"` 通过；`--selftest 30`：`[Scene] ECS component selfTest PASS | components=53 | systems=9`、`[RenderGraph] pass bookkeeping selfTest PASS | executed=32 skipped=0`、`[Validation] errors=0 warnings=0`。
+- 默认相机（测试场景基线，不在任何气候带内）：`[Climate] active=0 weight=0 preset=0 ... ambientScale=1`，画面与之前金橙时刻一致（`.tmp/cl_default.png`）。
+- 夏夜萤火虫（`--camera -1272,277,2550,0.08,2.21`）：`[Climate] active=1 weight=1 preset=3 fireflies=150 weather=0 ambientScale=0.085`，夜空云层 + 湖面倒映云 + 约 150 只暖黄/冷青萤火虫（`.tmp/cl_firefly3.png`）；首轮曾因水体未随环境光变暗而整湖亮青，加 `ambientScale`/`nightness` 后为深蓝月光湖面。
+- 冬日雪湖（`--camera -1850,450,830,0.32,-2.168`）：`[Climate] active=1 weight=1 preset=2 weather=1 type=1 intensity=1 ambientScale=1.05`，阴云天空、雪地、深蓝湖面、飘雪（`.tmp/cl_snow3.png`）。
+- 雨夜暴风雨（`--camera -2155,395,1724,0.6,-2.008`）：`[Climate] active=1 weight=1 preset=1 weather=1 type=0 intensity=1.05 ambientScale=0.16`，暗蓝灰雨夜地形 + 雨丝 + 深蓝湖面（`.tmp/cl_storm4.png`）。
+- 边界权重：`--camera -2085,395,1714,0.6,-2.008`（距暴风雨区中心 108.7 m，盒边 80→120 m 过渡带）→ `[Climate] active=1 weight=0.282501 preset=1 weather=1 type=0 intensity=0.296626 ambientScale=0.762699`（`.tmp/cl_edge_storm.png`）；再远到 123 m → `active=0 weight=0`。
+- A/B 关闭：`--set r.climate.enabled=0` 在同一机位无 `[Climate]` 日志，画面回到金橙时刻基线（`.tmp/cl_off_storm.png`）。
+
+**代价与限制**：同一时刻只应用权重最高的一个区域，多区域重叠不叠加；每帧调一次 `scene->syncSceneSettings()`（重置 + 应用 26 个场景组件）换取「基线始终干净」，开销小但非零；萤火虫由气候带统一配置后诊断萤火虫仅在无气候带时生效；雪地观感里的白色地形来自海拔雪线（决策 246 一带的地形材质），气候带不修改地形反照率，因此雪湖需要放在接近雪线的高度；气候带是全局氛围覆盖，不渲染额外几何，也不做体积过渡；预算 8 个区域（`kMaxClimateZones`），预设硬编码在 C++；天气降水仍是跟随相机的 billboard 粒子（既有局限）。
+
+## 决策 258：环境生灵 Fauna + 探索玩法 Gameplay（2026-12-22）
+
+**背景**：地图已有地形、植被、池塘与局部气候带，但没有任何动物，运行模式除了走路和挖 / 放方块外没有目标（用户："这个地图太空了，没啥活力，动物鸟类，鱼都没有，也没有玩法"）。
+
+**做法**：
+
+- 新增 `src/Gameplay/Fauna.{h,cpp}`、`src/Render/FaunaGenerator.{h,cpp}`、`src/Render/FaunaPass.{h,cpp}`、`shaders/fauna.{vert,frag}`：鱼 / 飞鸟 / 野兔 / 鹿四种程序化低模（顶点色、无贴图无骨骼），按相机位置围绕湖泊与地形生成实例；32 B push 含时间驱动摆尾、振翅、跳跃、行走；实例化前向 pass（写 `hdrScene` + 深度）排在 `PondPass` 之后、`ParticlePass` 之前（不写 G-Buffer、不进入反射 / SSR / 池水场景副本）。
+- 新增 `src/Gameplay/Gameplay.{h,cpp}`：从最近的 24 个湖泊岸边取点生成自然光点（用 `ParticlePass` 的 `extraInstances` 发光 billboard），角色走近 2.4 m 自动收集；进入 `effects.climateZone` 记一次探访（夏夜萤火虫带同时解锁「萤火虫」）；5 类生灵在各自观测距离内点亮图鉴；三项全部完成给出探索完成提示。
+- 运行模式新增 HUD（`EditorLayer::drawGameplayHud`）并临时隐藏除 Viewport 外的编辑器面板；`Resources/Scenes/test.scene.json` 的 `Camera` 与 `config/engine.json` 的默认机位放到夏夜萤火虫湖畔；新增 CVar `r.gameplay.enabled`（默认 true）。
+- 在 `src/Editor/EditorLayerRuntime.cpp` 的 `enterRuntimeMode` / `exitRuntimeMode` 里切换面板可见性并调用 `gameplayPtr->setRuntimeActive / resetProgress`；`ApplicationRender.cpp` 每帧 `updateAmbient` + 运行中 `updateRuntime`。
+
+**验证**：
+
+- 运行模式（`--editor --runtime-mode --scene Resources\Scenes\test.scene.json`）：出生 `-1214.22,272.912,2511.25 onGround=1`，`[Fauna] instances=36 fish=8 birds=20 rabbits=4 deer=4`（`.tmp/play_b.png`、`.tmp/play_c.png`）；走进光点后 HUD 显示「自然光点 1 / 24」与「Entered zone: 夏夜萤火虫」（`.tmp/play_orb.png`）。
+- 编辑相机视角：`.tmp/fauna_sky.png`（18 条鱼浮头 + 150 只萤火虫 + 湖面倒影）、`.tmp/fauna_pond_top.png`（俯视见鱼群），日志 `[Fauna] instances=37 fish=8 birds=20 rabbits=6 deer=3`。
+- `--selftest 30`、`DocCheck`、`RepoGuards` 通过，validation 0 errors / 0 warnings。
+
+**代价与限制**：生灵全部围绕相机附近程序化生成，离开范围即消失，无物理 / 碰撞 / 阴影；鱼只靠深度比较透出水面；探索进度不落盘（F8 退出即重置）；`r.gameplay.enabled=0` 只关玩法逻辑不关生灵。
+
+## 决策 259：用 Blender 5.1 离线生成高清生灵资产与 16 段自然动作（2026-12-22）
+
+- 背景：用户反馈地图里程序化低模动物「太粗糙」且动作不自然，要求调用本地 Blender 5.1 产出更高精度模型并做几套自然动作。
+- 方案：`tools/blender/build_fauna.py`（Blender 5.1 headless，Python 3.13 + numpy）建模：椭球 / 肢管拼体 → 体素 Remesh 融合 → 平滑 → Decimate 到目标顶点数 → 顶点色烘焙（sRGB 写盘，加载时 `pow(c, 2.2)` 转线性）→ 距离衰减权重骨骼（每物种 8~10 根，不依赖 Blender armature）→ 每物种 4 段关键帧动作（16 段，14 帧/段，snorm16 打包）→ 导出 `Resources/Fauna/fauna.bin`（`FNB1`，约 11.35 MB）。引擎侧 `src/Render/FaunaAssets.{h,cpp}` 加载，`FaunaPass` 增 set 1 binding 0 `STORAGE_BUFFER`（`VERTEX`），`shaders/fauna.vert` 逐顶点查表蒙皮并做两 clip × 两帧混合；`fauna::Instance` 48 B → 64 B（新增 `anim = (timeScale, roll, pitch, blend)`）。资产缺失时回退旧的 `FaunaGenerator` 程序化网格与摆尾 / 振翅分支。
+- 选型理由：引擎只有 CPU 蒙皮路径（`Model::applyAnimation`）且面向 glTF；动物是大量实例化小物件，必须有 GPU 实例化路径，所以把骨骼 / 权重 / 关键帧离线压成与实例化兼容的 snorm16 姿态表，用顶点着色器查表，避免在渲染线程跑 CPU 蒙皮。
+- 验证：`.tmp/hd_deer14.png`（鹿：棕色皮毛 + 鹿角 + 奔跑姿态）、`.tmp/hd_pond.png`（湖 55 机位 `[Fauna] instances=37 fish=8 birds=20 rabbits=6 deer=3`，鱼 pos=(39.03,272.43,11.38) dist 31.7 m）；`--selftest`、`RepoGuards`、`DocCheck` 通过。
+- 教训：用 `Copy-Item` 从备份还原 shader 会保留旧 `LastWriteTime`，CMake 不会重编译 `.spv`，排查时会被旧调试着色器误导；改 / 还原 shader 后必须 touch 或确认构建日志出现 `自动编译并校验 Shader: xxx`。
+
+- 修正（同日）：用户反馈模型表面出现很多三角形破洞。核查网格拓扑闭合（边界边 0）、顶点色平滑，像素采样为奶白色三角形而非背景草色；根因是 FaunaPass 管线 depthWriteEnable = VK_FALSE 且 cullMode = NONE，同一闭合表面上索引顺序靠后的背面三角形仍通过深度测试并覆盖先画的正面。改为 VK_TRUE 后鹿身连续完整（.tmp/hd_deer15.png / hd_deer15_zoom.png），鱼群（深度仍比底床近）与湖面/萤火虫显示不受影响（.tmp/hd_pond2.png）。教训：不透明或 alpha 混合的实例化前向几何必须写深度，不能只测不写。
+
+## 决策 260：枪战模组——高清持枪人形 + 半条命参数枪械 + 敌兵波次（2026-12-22）
+
+**背景**：用户（m33770）反馈「现在感觉没玩法，玩家模型太粗糙（Blender 画的）」，要求从网上下载高精度人形与枪械模型，参考本机半条命（Source SDK）项目的枪械参数做枪械效果，并能在编辑器里按 F8 直接控制高精度模型持枪射击。
+
+**做法**：
+
+- 资产：玩家 / 敌人人形 `Resources/Models/Character/Soldier.glb`（Vanguard 装甲，49 骨骼 mixamorig，Idle/Run clip，厘米单位 → 缩放 0.01）；6 把 GLB 枪械 `Resources/Models/Weapons/{thompson_m1a1,mp40,kar98k,m1garand,mosin_nagant_fire2,tokarev}_fire.glb`。枪械参数对照 `D:\HL\HalfLife_Leak\leak\hl2_src\game\server\hl2\weapon_*.cpp`（weapon_smg1 / smg2 / 357 / ar2 / sniperrifle / pistol）与 `svn-master/scripts/weapon_*.txt`，表见 `docs/30-systems/combat.md` 第 3 节（`Combat::spec`）。
+- 新增 `src/Gameplay/Combat.{h,cpp}`：`begin/end/update`、`appendParticles/appendLights`、`nearestLivingEnemy`、`viewRecoilPitchDeg/YawDeg`、`hitMarkerRemaining/hurtFlashRemaining/bannerText/messageText` 等；`Gameplay` 持有 `Combat combat` 并转发；`EditorLayerRuntime.cpp` 在 `enterRuntimeMode/exitRuntimeMode/updateRuntimeMode/applyRuntimeCameraPose` 接入枪战（F8 即可进入）；`EditorLayer.cpp::drawCombatHud()` 画准星 / 命中标记 / 弹药 / 血条 / 波次 / 得分 / 提示；`ViewportPanel.cpp` 运行模式枪战时禁用挖放方块；`ApplicationRender.cpp` 合并战斗粒子与枪口瞬时光；`ApplicationCVars.cpp` 新增 `r.combat.enabled / r.combat.demo / r.combat.weapon`。
+- 模型适配：`Model::applyAnimation` 保存 `posedSkeletonNodes` 并提供 `getPosedNodeWorldMatrix(node)`；`loadGLTF` 的 skinned 早退挪后以保留 node 表（否则 `findNodeByName` 全 -1）；`Scene::loadModelAsset` / `Scene::createModelEntity` 复用模型缓存。
+- 握持锚点：枪体以「对齐 + 归一化后的包围盒中心」作为握持锚点（`WeaponRuntime::centerLocal`），`muzzleLocal` 改为相对中心的枪口偏移；MP40 长轴为 Z 故 `modelYawDeg=0`。`Soldier.glb` 蒙皮左右镜像 → 持枪手绑 `mixamorig:LeftHand`（node 13）；`Soldier.glb` 正面朝 -Z → 角色 yaw = aimYaw + 180°。
+
+**修正（同日，用户 m35175 反馈「持枪姿势太奇怪，应该双手持枪枪口向前」）**：
+
+- 根因：`loadWeapons` 把 `align` 烘进 `centerLocal`，而 `gunRot = aimQuat*angleAxis(5°,Y)*align` 又乘一次 `align`，`R*centerLocal` 被旋转两次，枪体相对锚点偏移 2×包围盒中心 → 枪漂到身体左侧、看似横拿。改为 `centerLocal = centerModel*scale`、`muzzleLocal = (muzzleModel-centerModel)*scale`（均模型空间）、新增 `muzzleAim = align*muzzleLocal`；锚点放到胸前瞄准系：`gunCenterWorld = feet+(0,1.36,0) + aimRightV*(0.225+handRight*0.5) + aimUpV*(0.035+handUp*0.5-...) + aimFwdV*(0.190+handForward*0.5-...)`，`aimRightV = aimQuat*(1,0,0)`；`gunPos = gunCenter - mat3_cast(gunRot)*centerLocal`，`muzzleWorld = gunCenter + mat3_cast(gunRot)*muzzleLocal`。
+- 双手持枪：`Combat::solvePlayerArms(scene, player, aimQuat, gunCenterWorld, foreFwd, blend)` 两骨解析 IK（余弦定理 + `rotBetween`），右臂 RightArm/RightForeArm/RightHand(35/36/37) 握扳机（`wristR = gunCenter - fwd*clamp(foreFwd*0.45,0.02,0.14) - up*0.040`），左臂 LeftArm/LeftForeArm/LeftHand(24/25/13) 托前护木（`wristL = gunCenter + fwd*(foreFwd-0.02) - up*0.055`），`foreFwd = clamp(muzzleAim.z*0.42,0.05,0.22)`，极点 `poleR = right*0.65 - up*0.85 - fwd*0.20`、`poleL = -right*0.35 - up*0.90 + fwd*0.15`；`Model` 新增 `mutablePosedSkeletonNodes()` / `rebuildSkinnedPose()`；结果局部旋转缓存到 `aimArmLocal[4]`，敌兵在 `updateEnemies` 播放动画后套用并由 `syncEnemyWeapon` 对齐枪口。玩家实体侧身 22°（`yaw = aimYaw + 180° + 22°`）。
+- 越肩相机：`applyRuntimeCameraPose` 改为 `focus - viewForward*(3.0-1.1*aim) + rightAxis*0.46 + (0, 0.34+0.06*aim, 0)`（`rightAxis = aimQuat*(1,0,0)`）。
+- 验证：`.tmp/ik8_zoom.png`（调试期把相机绕 focus 转 150° 到正面，调试块已删）双手持枪枪口水平指前；`.tmp/ik11_zoom.png ~ ik13_zoom.png` 越肩腰射 / 瞄准视角；`.tmp/ik14_tok_z.png`（手枪）、`.tmp/ik14_mp40_z.png`（MP40）握持正常；代价 1：新增 `Model` 每次 IK 调和一次全身蒙皮（只在持枪时，性能可接受，运行 58 FPS 量级）；代价 2：臂长 0.473 m 约束枪横向偏移 ≤ 约 0.22 m。
+- 出生点避水：`PondGenerator` 暴露运行时盆地（`setRuntimeBasins / hasRuntimeBasins / isInPondWater`），`PondPass::rebuildPonds` 每帧写入；`enterRuntimeMode` 立即找干燥落点、盆地未就绪时在 `updateRuntimeMode` 用 `runtimeSpawnFixPending` 延后重定位并打 `[Runtime] spawn relocated off water (late)`；`Combat` 的敌兵刷新只落在 `!isInPondWater` 处。
+
+**验证**：`--editor --runtime-mode --set r.combat.demo=true` 截图 `.tmp/combat_demo8/9/10.png`（准星 / 命中标记 / 血雾 / 枪口焰 / 受击红框 / HUD「第 1 波 敌兵 2 击杀 2 得分 200」），6 把枪 `r.combat.weapon=0..5` 逐一 `.tmp/wpn1/2/3/5.png` 均正常显示；`DocCheck`、`RepoGuards` 通过。
+
+**代价与限制**：敌我共用一份 Soldier 模型、无 IK / 无手臂换弹动作、无音效、进度不落盘；命中判定为球体 + 地形 / 体素射线，不含植被与模型网格；枪械自带 bolt / trigger 节点动画未播放。
+
+**修正（二，同日，用户 m35488 截图反馈「太奇怪，把枪扛肩膀上了。你找找 CF 的枪战图片看看。」）**：第三人称越肩在玩家镜头里始终像「把枪扛在肩上」（枪锚在胸口、相机在身后 3 m），改为 **CF 式第一人称持枪**（`r.combat.firstPerson`，默认 1；0 回退越肩）：
+
+- `applyRuntimeCameraPose` 第一人称分支：`cameraPosition = feet + (0, 1.70, 0) + flatForward * 0.14`（相机抬到 1.70 m，肩线落到画面下沿之外，手臂不再以「大手套团」横在底部）。
+- `Combat::update` 第一人称锚点（相机瞄准系 `aimRightV*r + aimUpV*u + aimFwdV*f`）：`fpReachK = clamp((muzzleAim.z-0.10)/0.30, 0, 1)`；`fpX = mix(0.140, 0.130, fpReachK)`、`fpY = mix(-0.125, -0.170, fpReachK)`、`fpZ = mix(0.210, 0.220, fpReachK)`；`f = fpZ + triggerBack`（`triggerBack = clamp(muzzleAim.z*0.30, 0.02, 0.20)`）——`fpZ` 是「扳机手腕到相机」的距离，受右臂可及约 0.22 m 的硬约束；瞄准时 `r/u` 收拢到 0.045 / -0.100、`f` 收到 `fpZ + triggerBack*0.75`。
+- `solvePlayerArms(..., triggerBack, blend)` 增参；第一人称 `handDropR = 0.095`、`handDropL = 0.015`、`poleR = right*0.55 - up*0.95 + fwd*0.25`、`poleL = -right*0.45 - up*0.85 + fwd*0.30`；手枪（`foreFwd < 0.07`）不做左臂 IK；`foreFwd = clamp(muzzleAim.z*0.36, 0.05, mix(0.05, 0.09, fpReachK))`；身体侧转 `40° + 22°*fpReachK`。
+- 第一人称补光：`fillLightPos = cameraPos - yawQuat*(0.32,0,0) + (0,0.40,0) + yawQuat*(0,0,0.85)`，`appendLights` 第一人称 `radius 2.6 / intensity 2.2`（第三人称仍 7.5 / 6.0）。
+- `computeGunBounds` 修正：旧写法拿「整把枪的合并包围盒」乘每个子网格的节点矩阵，对多节点 / 非单位节点变换的 GLB 放大 20%~50%（Kar98k 2.45×1.21×0.26 → 真实 2.00×0.33×0.12）；改为各节点局部包围盒（`Model::getNodeBounds`）× `getNodeWorldMatrix` 后合并。
+- 调参期间临时注册过 `r.combat.tune.{x,y,z,blade,fore,tb}`，定稿后全部写死进常量并已删除。
+- 验证：`.tmp/v7_w0..5.png`（6 把枪第一人称）、`.tmp/final_thomp.png / final_garand.png / final_demo.png`、`.tmp/v7_demo.png / v7_demo2.png`（demo 开火 / 命中 / 击杀）；`R` 换弹、`1~6` 切枪、右键开镜、Tab 释放鼠标不变。
+- 代价：只有静态双手 IK 持枪姿态，无待机摆动 / 拉栓 / 换弹手臂动作；手臂只转骨骼不缩骨。
+- 自检修复（同轮发现 TinyEditor.exe --selftest 30 失败）：① Resources/Scenes/test.scene.json 里混进了旧自检写进去的 \Runtime Player\ 角色实体（scale 0.5 的 Character.glb，2026-12-22 14:34 落盘），已删除并备份到 \.tmp/test.scene.json.bak_rtplayer\；② \EditorLayerSelfTest.cpp\ 里把场景组件数写死 24（场景组件已涨到 26，同步为动态比较）、把 \chunks==0 / characters==1\ 写死（改为「往返前后计数一致」）；③ 运行模式角色自检按决策 260 更新：枪战开启时校验 Soldier.glb（4 clip：Idle/Walk/Run/TPose）与第一人称相机（脚下 +1.70 m + 视线前 0.14 m，含插值跟随），枪战关闭才校验 Character.glb 的 18 clip 与越肩相机。修复后 \TinyEngine.exe --selftest 30\ 与 \TinyEditor.exe --selftest 30\ 均 exit 0、\[Validation] errors=0 warnings=0\。
+
+**修正（三，2026-12-23，用户 m36043 反馈「按 F8 进入运行模式后鼠标依然在显示/不隐藏… 切第三人称后，手部闪烁，握持仍偏贴脸… 只有第一人称看着还行」）**：
+
+- 鼠标隐藏：`CameraController::processPCInput`（`src/Scene/CameraController.cpp:85`、`:108-111`）在右键瞄准 / 松开 / 输入禁用时写 `GLFW_CURSOR_NORMAL` 冲掉运行模式捕获；新增 `CameraController::externalCursorControl`（`CameraController.h:52`）令其不再碰光标模式，`src/Core/ApplicationRender.cpp:1424-1438` 运行模式 `allowCameraInput=false`，`EditorLayerRuntime.cpp:74/475` 每帧兜底 `GLFW_CURSOR_DISABLED`（`runtimeMouseCaptured && !demo`）。
+- 手部闪烁：`Model` 的 3 槽动态顶点缓冲环同帧被 `applyAnimation`（固定步长多次）与多次 `bind()` 反复推进覆盖；改为 `rebuildSkinnedPose()` 只记 CPU 侧悬挂姿态（`Model.cpp:947`）、本帧第一次 `bind()` 才上传下一槽（`Model.cpp:575`），同帧后续绑定复用。
+- 第三人称持枪重做：锚点改挂右肩骨 `mixamorig:RightArm` 世界位置（回退 `feet + (0,1.39,0) + aimRightV*0.16 - aimFwdV*0.10`），枪托压进肩窝 0.06 m → `gunCenterWorld = shoulderR + aimRightV*(0.030+hRight*0.5) + aimUpV*(0.020+hUp*0.5-0.075*reloadPose-0.18*switchPose) + aimFwdV*(halfLen-0.06+hFwd*0.5-0.045*reloadPose)`，`foreFwd = clamp(muzzleAim.z*0.15, 0.03, 0.10)`，侧身 38°；越肩机位 `focus - viewForward*(3.0-0.7*aim) + rightAxis*(0.46+0.16*aim) + (0, 0.34+0.08*aim, 0)`。
+- 顺带修掉两个既有缺陷（自检时暴露）：① `TerrainTileSystem::~TerrainTileSystem` 在 `~FirstApp` 已 `vulkanDevice.reset()` 之后才跑，`releaseGpu()` 的 `vkDeviceWaitIdle` 打到已销毁的 VkDevice → loader 层崩溃（exit -1073741819 / -1073740791，事件日志 faulting module `vulkan-1.dll`）；新增 `TerrainTileSystem::shutdown()`（`TerrainTileSystem.h/.cpp`），`src/Core/Application.cpp` `~FirstApp` 在 `if (virtualShadowMap)` 之前先 `terrainTileSystem->shutdown(); terrainTileSystem.reset();`。② `FirstApp::initEditor`（`src/Core/ApplicationEditor.cpp`）把编辑器初始场景硬编码成 `Scenes/main.scene.json`（12 个场景组件），导致 `--editor --scene test.scene.json` 时编辑器自检 `EditorLayer::selfTestWithScene` 断言 26 个组件失败（`count=12`）：改为 `--scene` 给了就用它，否则回退 `main.scene.json`。
+- 验证：`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` 与 `TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` 均 exit 0、`[Validation] errors=0 warnings=0`；截图 `.tmp/tps_after.png`、`.tmp/final_tps.png`、`.tmp/final_fp.png`。

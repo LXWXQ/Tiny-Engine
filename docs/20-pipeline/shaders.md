@@ -5,12 +5,12 @@ type: pipeline
 scope: shaders/, CMakeLists.txt 的 shader 编译段, tools/SpirvReflect.cpp
 read-when: 增删 shader、编译报错、改 GLSL 版本或编译选项；或处理 binding / 块布局不一致
 size: ~203 行
-updated: 2026-12-18
+updated: 2026-12-22
 ---
 
 # Shader 清单与编译管线
 
-## 1. 清单（67 个文件）
+## 1. 清单（74 个文件）
 
 | 文件 | 阶段 | 用途 |
 |---|---|---|
@@ -67,6 +67,10 @@ updated: 2026-12-18
 | `sky_visibility_slice.frag` | frag | 决策 161（P7-2 第二步）：可见度体积的轴对齐切片全屏图 |
 | `ssgi.frag` | frag | A21 屏幕空间间接光：只读 set 0 的 G-Buffer 与 SSAO，无需自带描述符集 |
 | `viewmodel.vert` / `viewmodel.frag` | vert/frag | 第一人称手持模型前向着色（顶点色 + UV + push constant） |
+| `rock.vert` / `rock.frag` | vert/frag | F6-08 岩石实例（G-Buffer）：三平面贴图采样 + whiteout 法线混合，复用 SSAO/CSM/SSGI/光照/雾 |
+| `pond.vert` / `pond.frag` | vert/frag | F6-09 池塘 / 小湖水面（决策 253/254）：三层涟漪法线 + 粗糙度、折射湖底、体积吸收、sRGB 水色解码、平面反射（set0 binding 12，仅镜面水位匹配的池，其余回退环境图 + SSR）、岸线泡沫；96 B push（params/pond/shallow/deep/screen/render），set1 采半分辨率 `sceneSource` |
+| `pond_scene_copy.frag` | frag | `Ponds.SceneCopy`：把 `hdrScene` 等比缩到半分辨率，供 `pond.frag` 采样湖底与 SSR |
+| `fauna.vert` / `fauna.frag` | vert/frag | 决策 258 环境生灵（鱼 / 鸟 / 野兔 / 鹿）：实例化程序化低模顶点色网格，按实例朝向与动画相位做摆尾、振翅、跳跃、行走；32 B push（含时间），前向不透明写 `hdrScene` + 深度（`PondPass` 后、`ParticlePass` 前） |
 
 ## 2. 编译管线
 
