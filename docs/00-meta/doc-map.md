@@ -80,7 +80,7 @@ updated: 2026-12-23
 | `ParticlePass.*` / `particle.vert` / `particle.frag` | 每帧 host-visible 粒子实例、billboard、圆形软遮罩，Water 后/TAA 前前向混合 HDR，按相机距离排序 | [particles](../30-systems/particles.md)、[scene-ecs](../30-systems/scene-ecs.md)、[pass-order](../20-pipeline/pass-order.md) | particles、scene-ecs、pass-order |
 | `CloudPass.*` / `cloud.frag` | 全屏体积云：读 G-Buffer 世界位置截断 + 64³ 3D 噪声（低频形状 + 7 倍频细节侵蚀，决策 233），4 步太阳自阴影，预乘 alpha 写 HDR；Lighting 后/反射前 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `FogVolumePass.*` / `fog_volume.frag` | 可摆放局部体积雾：逐实体雾盒（最多 8 个）slab 相交 + 盒内步进，32³ 3D 噪声/高度衰减/边缘淡出/HG 相函数，预乘 alpha 写 HDR；Cloud 后/反射前 | [fog-volume](../30-systems/fog-volume.md)、[pass-order](../20-pipeline/pass-order.md) | fog-volume、pass-order |
-| `SunFlarePass.*` / `sunflare.frag` | 镜头光晕（决策 232 照 UE `PostProcessLensFlares`）：读 `hdrScene`，亮度超过 Bloom 阈值的像素各撒一个 `KernelSize` 的圆形散景斑（16 抽样黄金角螺旋 gather、权重 (1-t)^2），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；TAA 后/Bloom 前纯加色写 HDR。日盘不在这个 Pass，在 `lighting.frag` 的天空分支（`AtmoLightDiskLuminance`） | [pass-order](../20-pipeline/pass-order.md) | pass-order |
+| `SunFlarePass.*` / `sunflare.frag` | 镜头光晕（决策 232 照 UE `PostProcessLensFlares`，含 2026-12-23 深度遮挡修正）：读 `hdrScene` + `gbDepth`（只落天空像素，前景遮挡），亮度超过 Bloom 阈值的像素各撒一个 `KernelSize` 的圆形散景斑（16 抽样黄金角螺旋 gather、权重 (1-t)^2），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；TAA 后/Bloom 前纯加色写 HDR。日盘不在这个 Pass，在 `lighting.frag` 的天空分支（`AtmoLightDiskLuminance`） | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `BloomPass.*` | Bright + 3 down + 3 up 金字塔 | [intermediate](../20-pipeline/intermediate.md) | intermediate |
 | `PresentPass.*` | 双路径（Bloom/NoBloom）、ACES、ImGui 叠加 | [pass-order](../20-pipeline/pass-order.md) | pass-order |
 | `IBLBaker.*` | irradiance / prefilter / BRDF LUT 烘焙 | [ibl](../20-pipeline/ibl.md) | ibl |
@@ -174,7 +174,7 @@ updated: 2026-12-23
 | `ssr.frag` | 半分辨率水面屏幕空间反射 | [pass-order](../20-pipeline/pass-order.md) |
 | `cloud.frag` | 全屏体积云 raymarch（64³ 噪声 + 7 倍频细节侵蚀 + 4 步太阳自阴影，决策 233） | [pass-order](../20-pipeline/pass-order.md) |
 | `fog_volume.frag` | 局部雾盒 raymarch：读 G-Buffer 位置截断、逐盒 slab、32³ 噪声、高度衰减与 HG 相函数 | [fog-volume](../30-systems/fog-volume.md)、[pass-order](../20-pipeline/pass-order.md) |
-| `sunflare.frag` | 镜头光晕：读 `hdrScene` 在 `KernelSize` 圆盘上取 16 个黄金角螺旋样本做散景（阈值 = Bloom 阈值，权重 (1-t)^2）+ `DiscMask` 收边 | [pass-order](../20-pipeline/pass-order.md) |
+| `sunflare.frag` | 镜头光晕：读 `hdrScene` + `gbDepth`（只落天空像素，前景几何遮挡）在 `KernelSize` 圆盘上取 16 个黄金角螺旋样本做散景（阈值 = Bloom 阈值，权重 (1-t)^2）+ `DiscMask` 收边 | [pass-order](../20-pipeline/pass-order.md) |
 | `vegetation.vert/.frag` | 植被实例变换、逐株连续哈希、风摆、set1 叶簇/针叶图集 alpha cutout、树皮贴图（缺失回退程序化裁形）、接触圆盘、G-Buffer 四输出 | [vegetation](../30-systems/vegetation.md)、[pass-order](../20-pipeline/pass-order.md) |
 | `vegetation_shadow.vert` / `vegetation_shadow.frag` | 树木深度-only 阴影；复用实例变换、连续哈希与风公式，只输出 `lightVP * world`，片元做叶簇/针叶 alpha cutout | [shadow](../20-pipeline/shadow.md)、[vegetation](../30-systems/vegetation.md) |
 | `particle.vert` / `particle.frag` | 粒子 billboard 与圆形软遮罩、前向透明混合 | [pass-order](../20-pipeline/pass-order.md) |

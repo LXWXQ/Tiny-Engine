@@ -24,7 +24,7 @@ updated: 2026-12-23
 | `ssr.frag` | frag | 半分辨率屏幕空间反射：读 HDR + G-Buffer 世界位置，48 步追踪后用命中置信度与平面反射/IBL 混合 |
 | `cloud.frag` | frag | 体积云：读 G-Buffer 世界位置与 64³ 3D 噪声，全屏 raymarch + 4 步太阳自阴影，预乘 alpha 写 HDR；密度 = 低频形状减 7 倍频细节侵蚀（云底权重更强，决策 233），sigma = density*0.026*stepSize |
 | `fog_volume.frag` | frag | 局部体积雾：读 G-Buffer 世界位置截断射线，逐盒 slab 相交，盒内高度衰减/边缘淡出/32³ 噪声/HG 相函数累积散射，预乘 alpha 写 HDR |
-| `sunflare.frag` | frag | 镜头光晕（决策 232 照 UE `PostProcessLensFlares` 的 gather 写法）：读 `hdrScene`，16 抽样黄金角螺旋圆形散景（阈值 = `bloom.threshold`，权重 `(1-t)^2`），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；纯加色写 `taaOutput` |
+| `sunflare.frag` | frag | 镜头光晕（决策 232 照 UE `PostProcessLensFlares` 的 gather 写法）：读 `hdrScene`（set1 binding0）与 `gbDepth`（set1 binding1，`NEAREST` 采样，`depth >= 1.0 - 1e-6` 判天空、前景几何遮挡即乘 0），16 抽样黄金角螺旋圆形散景（阈值 = `bloom.threshold`，权重 `(1-t)^2`），整张乘 `DiscMask(ScreenPos)*DiscMask(ScreenPos*0.8)` 收边；纯加色写 `taaOutput` |
 | `grid_mrt.vert` / `grid_mrt.frag` | vert/frag | 网格线写 G-Buffer（当前无实体触发） |
 | `skybox_mrt.vert` / `skybox_mrt.frag` | vert/frag | 天空盒写 G-Buffer（写 `outNormal=(0,0,0)`） |
 | `sky_sphere.frag` | frag | 决策 235 天空球（顶点复用 `skybox_mrt.vert`）：等距柱状 HDRI 天空贴图（`textureGrad` 接缝修复、绕 Y 旋转 / 饱和度 / 亮度）+ 解析日盘（UE `GetLightDiskLuminance` 的 `softEdge`，亮度钳 9.6）+ HG(g=0.8) 前向散射光晕；写 `outAlbedo`、`outPBR.a = 0.5` 标记由 `lighting.frag` 原样透传 |

@@ -20,8 +20,12 @@ layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
 
 // 亮源：resources.hdrScene[frame]（光照 + 云 + 雾 + 水面/粒子之后的 HDR 场景色）。
-// 读它而不是 G-Buffer 深度：云不写深度（TD-35），日盘被云挡住 / 光晕被山挡住都由这一张图自然给出。
+// 云不写深度，日盘被云挡住由这一张图自然给出。
 layout(set = 1, binding = 0) uniform sampler2D uSource;
+
+// 镜头光晕处在「最低层」：只有天空像素才撒散景，被前景几何体（枪械 / 手臂 / 地形 / 建筑 / 植被）挡住就乘 0。
+// 深度来自 G-Buffer（resources.gbDepth），判据与 shaders/godray.frag 的 kSkyDepth 同口径。
+layout(set = 1, binding = 1) uniform sampler2D uDepth;
 
 layout(push_constant) uniform SunPush
 {
@@ -30,6 +34,9 @@ layout(push_constant) uniform SunPush
 } push;
 
 const float kPi = 3.14159265;
+
+// 与 shaders/godray.frag 一致：1.0 = 远平面清零值 = 天空（没有任何几何体写入深度）。
+const float kSkyDepth = 1.0 - 1.0e-6;
 
 // UE PostProcessCommon.ush:89 DiscMask
 // @param screenPos -1 .. 1
@@ -82,6 +89,8 @@ void main()
         acc += src * (lit * shape * shape);
     }
 
+    // 遮挡：非天空像素（写入了 G-Buffer 深度的几何体）一律不撒散景 —— 太阳在枪身后方时金瓣不再糊到枪身上。
+    const float skyVis = step(kSkyDepth, texture(uDepth, inUV).r);
     const vec3 flare = acc * tapWeight * push.flareColor.rgb * push.flareColor.a;
-    outColor = vec4(flare * screenBorderMask, 1.0);
+    outColor = vec4(flare * screenBorderMask * skyVis, 1.0);
 }

@@ -33,6 +33,9 @@
 //     所以日盘被云挡住、光晕随之变暗都是自动的，不再需要单独查云影图。
 //   * 日盘在 lighting.frag 里，也就是在 TAA 之前：快速摇镜时 TAA 会给日盘留一点残影，
 //     UE 的日盘同样在 TAA 之前（天空在 BasePass 之前），属于一致的取舍。
+// 深度遮挡（用户反馈：金色光晕糊到枪身上）：读 G-Buffer 深度（set 1 / binding 1），
+// 判据 = depth >= 1 - 1e-6 才是天空 —— 天空层之外写入了深度的几何体（枪械、手臂、地形、建筑、植被）
+// 一律不接受散景，镜头光晕处在最低层。
 class SunFlarePass : public IRenderPass
 {
 public:
@@ -69,6 +72,8 @@ private:
 
     // hdrScene 是 HDR 场景色，双线性 + clamp：散景斑要做亚像素位移，最近邻会抖。
     VkSampler sourceSampler = VK_NULL_HANDLE;
+    // 深度采样器（NEAREST/NEAREST/NEAREST + clamp）：只读 resources.gbDepth 判「该像素是不是天空」（与 GodRayPass 同口径）
+    VkSampler depthSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     std::unique_ptr<Pipeline> pipeline;

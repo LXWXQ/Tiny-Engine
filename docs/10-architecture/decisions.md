@@ -2593,6 +2593,17 @@ rendergraph.md 说无剔除无别名、weak-points.md 说 JobSystem 无工作窃
 - 散景不做 UE 的逐源像素能量归一化（UE 按 tile 把源像素一次画完，这里改成 gather 16 抽样），`LensFlareIntensity` 能量不守恒。
 - `sun.angularRadius` 语义是**半顶角**（度），不是 UE 的全角 `LightSourceAngle`；`sun.flareGhosts` 随旧实现失效（属性仍在、配置里仍序列化，`sun.occlusion` 同样只进 `EngineSettings`）。
 
+**修正（2026-12-23，用户 m39172 反馈「金色的光的图层不对，应该被枪械挡住或者处在最低层」）**：
+- 根因：决策 232 重写的 `shaders/sunflare.frag` 只读 `hdrScene` 一张图、完全不读深度（`src/Render/SunFlarePass.cpp` 本地 set 只有 binding 0 `uSource`），散景 gather 会把太阳高光撒到任何像素上 —— 第一人称举枪挡在太阳前时，16 抽样黄金角螺旋核在前景铁瞄（Thompson 照门环、护耳）上糊出一圈金色花瓣。
+- 修复：`SunFlarePass` 本地描述符 set1 新增 binding 1 `uDepth`（`COMBINED_IMAGE_SAMPLER`，`NEAREST`/`NEAREST`/`NEAREST` clamp，读 `resources.gbDepth[frame]`，与 `GodRayPass` 同一张深度图；`SunFlarePass.h` 增 `depthSampler` 与 `updateDescriptor` 写第二份 `VkDescriptorImageInfo`）；`shaders/sunflare.frag` 新增 `layout(set = 1, binding = 1) uniform sampler2D uDepth;` 与 `const float kSkyDepth = 1.0 - 1.0e-6;`，`main()` 末尾 `const float skyVis = step(kSkyDepth, texture(uDepth, inUV).r); outColor = vec4(flare * screenBorderMask * skyVis, 1.0);`。日盘在 `lighting.frag` 只画在天空分支、枪械等前景从不写日盘，所以日落枪后时金瓣消失而日盘被枪挡住后的观感不变。
+- 验证：
+  - 复现：把 `main.scene.json` 的 Camera 临时转到太阳方向（`.tmp/setscenecam.py`，`rotation=[-0.6155, 2.3562, 0.0]`，原文件备份 `.tmp/main.scene.ORIG.bak`）→ 修复前 `.tmp/sun_f.png` 在 Thompson 照门内圈上出金色花瓣；修复后同机位 `.tmp/sun_fix1.png` 环面干净，与 `r.sun.flare=0` 图 `.tmp/sun_nf.png` 该区平均绝对差 29.1→0.31/255（纯噪声）。
+  - 天空仍有效：面向太阳不举枪（demoAim=0）`.tmp/sun_fix2.png` vs `.tmp/sun_fix2_nf.png`（`r.sun.flare=0`）在天空区仍有散景（太阳落在画面中段，翼侧光晕），差只在天空像素；剪影边缘只余约 1 px 抗锯齿混色。
+  - 日志 `[Sun] first draw | … depthMask=1`。
+  - 自检：`TinyEngine.exe --selftest 30 --empty-scene --sun-demo`（executed=21，`[Sun] first draw | … depthMask=1`）与 `TinyEngine.exe --selftest 30`、`TinyEditor.exe --selftest 30 --hidden --scene Resources\Scenes\test.scene.json`（executed=34）均 exit 0、`[Validation] errors=0 warnings=0`；`RepoGuards.ps1 -All` PASS、`DocCheck.ps1` PASS。
+  - 金标：全量 82 例首次跑 `passed=80 failed=2`（`p9-grade` over8 0.526%、`p9-view-wireframe` 0.517%，阈值 0.500%）；`git stash` 回 HEAD 同两例 PASS（0.124% / 0.398%）→ 确认差分来自本次去掉了中带（y446–760）的散景鬼影（预期行为变化），下带（y>760 地形）是仓内已知 float 级随机漂移（三方互不重叠）。按 `-Update -Only` 重录受影响 34 例 p9 金标（`p9-showcase`、`p9-lights-off`、`p9-grade`、`p9-preset-{noon,golden,overcast,night}`、`p9-view-wireframe`、`p9-effect-{bloom,ssao,ssr,taa,water,grade,heightfog,foganiso,decals,vignette,lenschroma,lensdirt,motion}-{on,off}`），全量复验 `cases=82 updated=0 passed=82 failed=0 RESULT: PASS`。
+- 遗留：`SunFlare` 仍无视差 / 不支持体积遮挡；只按中心像素深度二值遮挡，无软边（硬边 1 px 级）。
+
 
 ## 决策 233：云层补一层 7 倍频细节侵蚀（`cloud.frag` + `cloudshadow.frag`）—— 治「抬头看云是一整块光滑灰团」（2026-12-16）
 
