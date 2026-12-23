@@ -184,6 +184,12 @@ private:
     glm::vec3 muzzleLocal{ 0.0f };   // 枪口相对包围盒中心的局部偏移（模型空间、未对齐）
     glm::vec3 muzzleAim{ 0.0f, 0.0f, 0.5f };   // 对齐到瞄准空间(右/上/前)后的枪口偏移
         glm::vec3 halfAim{ 0.0f, 0.05f, 0.1f };    // 决策 260（修正四）：对齐后包围盒半尺寸（右 / 上 / 前），铁瞄定位用
+        // 决策 260（修正十一）：铁瞄——照门（缺口 / 觇孔）与准星尖端在瞄准空间里相对包围盒中心的位置，
+        // adsCorr 让「照门 → 准星」连线与视轴平行，adsLocal 是瞄准时枪体中心在相机系（poseQuat 旋转前）的位置。
+        glm::vec3 rearSightAim{ 0.0f, 0.0f, 0.0f };
+        glm::vec3 frontSightAim{ 0.0f, 0.0f, 0.4f };
+        glm::quat adsCorr{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3 adsLocal{ 0.0f, 0.0f, 0.15f };
         entt::entity entity = entt::null;
     };
 

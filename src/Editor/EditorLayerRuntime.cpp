@@ -354,6 +354,7 @@ void EditorLayer::exitRuntimeMode()
     camera.setEuler(state.runtimeSavedCameraEuler);
     // 决策 260（修正四）：还原进入运行模式前的相机 FOV（精确瞄准会临时收窄 FOV）。
     scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees);
+    scene->setCameraNearOverride(0.0f);
     scene->markTransformDirty(scene->getCameraEntity());
 }
 
@@ -434,6 +435,9 @@ void EditorLayer::applyRuntimeCameraPose()
         scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees * combat->cameraFovScale());
     else
         scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees);
+    // 决策 260（修正十一）：第一人称持枪时近裁剪面上限收到 0.03 m——枪的照门 / 机匣离眼睛只有 0.1~0.2 m，
+    // 大世界地形的自动近面（0.1~2 m）会把机械瞄具整个切掉。第三人称 / 编辑器仍用自动值。
+    scene->setCameraNearOverride((combat != nullptr && combat->firstPerson()) ? 0.03f : 0.0f);
 
     TransformComponent& camera = scene->getCameraTransform();
     camera.setTranslation(cameraPosition);
@@ -615,8 +619,13 @@ void EditorLayer::updateRuntimeMode(float dt)
         }
         const glm::vec3 cameraPos = scene->getCameraTransform().getTranslation();
         combat->setMouseCaptured(state.runtimeMouseCaptured);
+        // 决策 260（修正十一）：applyRuntimeCameraPose 把视觉后坐力叠在相机欧拉角上（viewYaw / viewPitch），
+        // 这里把同一份后坐角交给枪战：枪身与铁瞄跟着相机一起后坐——否则开枪时相机抬头、照门却留在原地，
+        // 准星与枪的准星立刻错开。
+        const float combatAimYaw = state.runtimeYaw + glm::radians(combat->viewRecoilYawDeg());
+        const float combatAimPitch = state.runtimePitch - glm::radians(combat->viewRecoilPitchDeg());
         combat->update(*scene, state.runtimeCharacter.entity(), cameraPos,
-                       state.runtimeYaw, state.runtimePitch, combatInput, dt);
+                       combatAimYaw, combatAimPitch, combatInput, dt);
         // 决策 260（修正九）：枪战里武器 / 手臂 / 敌兵每个渲染帧都按渲染帧时间改写局部变换；只在固定 tick 帧刷新
         // 世界矩阵时，渲染帧率高于 60 Hz 的机器上会时不时漏刷一帧，表现为枪 / 手「滞后一帧再追上」的抖动。
         if (state.transformRefreshPending || combat != nullptr)

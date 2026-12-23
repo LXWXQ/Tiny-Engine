@@ -104,7 +104,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── voxel.md                   方块体素：chunk / 贪心网格 / 挖放 / 玻璃
     │   ├── fog-volume.md              局部体积雾：雾盒摆放 / raymarch / 噪声 / 调参
     │   ├── water.md                   水面：径向网格 / footprint 波浪过滤 / 反射 / 泡沫 / 距离雾
-    │   └── combat.md                  枪战模组：6 把枪参数 / 握持锚点 / 敌兵波次 / HUD
+    │   └── combat.md                  枪战模组：6 把枪参数 / 握持锚点 / 铁瞄标定 / 敌兵波次 / HUD
     ├── 40-build/
     │   ├── README.md
     │   ├── dependencies.md            9 个固定版本第三方依赖 / 目录布局 / setup 脚本

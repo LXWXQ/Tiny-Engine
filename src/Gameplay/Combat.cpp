@@ -496,6 +496,89 @@ void Combat::loadWeapons(Scene& scene)
                   << " muzzleLocal=(" << w.muzzleLocal.x << "," << w.muzzleLocal.y << "," << w.muzzleLocal.z << ")"
                   << " halfAim=(" << w.halfAim.x << "," << w.halfAim.y << "," << w.halfAim.z << ")"
                   << "\n";
+        // 决策 260（修正十一）：机械瞄具定位。6 把枪的 GLB 都是外部模型，照门 / 准星相对包围盒中心的位置
+        // 各不相同（多数模型整枪相对包围盒中心偏向一侧——枪管中心并不在 x = 0 上），自动「取中线最高点」
+        // 会把觇孔环顶 / 护耳 / 枪机当成准星，导致瞄准时枪的照门或准星根本不在屏幕准星上。
+        // 改用离线扫描顶点云（瞄准空间，单位 m）实测的表：
+        //   rear  = 瞄准时对着眼睛的那一点：觇孔环孔中心（thompson / m1garand）或缺口底（其余）
+        //   front = 准星尖端（护圈内）
+        // 表里查不到时退回自动估计（沿 |x| ≤ 4 mm 中线取前后两段最高点）。
+        {
+            struct SightCalibration { const char* id; glm::vec3 rear; glm::vec3 front; };
+            static const SightCalibration kSightTable[] = {
+                { "thompson", { 0.0044f, 0.1302f, -0.1408f }, { 0.0044f, 0.1268f, 0.3952f } },
+                { "mp40",     { -0.0028f, 0.0990f, 0.0089f }, { -0.0028f, 0.0995f, 0.2947f } },
+                { "kar98k",   { 0.0106f, 0.0845f, 0.1115f }, { 0.0106f, 0.0773f, 0.5315f } },
+                { "m1garand", { 0.0120f, 0.0891f, -0.1914f }, { 0.0120f, 0.0885f, 0.5100f } },
+                { "mosin",    { 0.0188f, 0.0778f, -0.0410f }, { 0.0190f, 0.0751f, 0.5826f } },
+                { "tokarev",  { -0.0007f, 0.0643f, -0.0660f }, { -0.0006f, 0.0606f, 0.0895f } },
+            };
+            bool fromTable = false;
+            glm::vec3 rear(0.0f, w.halfAim.y, -0.2f * w.halfAim.z);
+            glm::vec3 front(0.0f, w.halfAim.y, 0.7f * w.halfAim.z);
+            for (const SightCalibration& c : kSightTable)
+            {
+                if (s.id == c.id)
+                {
+                    rear = c.rear;
+                    front = c.front;
+                    fromTable = true;
+                    break;
+                }
+            }
+            if (!fromTable)
+            {
+                const auto& subs = w.model->getSubMeshes();
+                const auto& cidx = w.model->getCpuIndices();
+                const auto& cverts = w.model->getCpuVertices();
+                const glm::mat3 R = glm::mat3_cast(align);
+                const float Hz = w.halfAim.z;
+                bool gotRear = false;
+                bool gotFront = false;
+                for (const auto& sm : subs)
+                {
+                    glm::mat4 nm(1.0f);
+                    if (sm.node != kNoModelNode)
+                        nm = w.model->getNodeWorldMatrix(sm.node);
+                    for (uint32_t k = 0; k < sm.indexCount; ++k)
+                    {
+                        const uint32_t vi = cidx[sm.firstIndex + k];
+                        if (vi >= cverts.size())
+                            continue;
+                        const glm::vec3 p = R * (glm::vec3(nm * glm::vec4(cverts[vi].position, 1.0f)) - centerModel) * scale;
+                        if (glm::abs(p.x) > 0.004f)
+                            continue;
+                        if (p.z <= 0.20f * Hz && (!gotRear || p.y > rear.y))
+                        {
+                            rear = p;
+                            gotRear = true;
+                        }
+                        if (p.z >= 0.55f * Hz && (!gotFront || p.y > front.y))
+                        {
+                            front = p;
+                            gotFront = true;
+                        }
+                    }
+                }
+                rear.x = 0.0f;
+                front.x = 0.0f;
+            }
+            w.rearSightAim = rear;
+            w.frontSightAim = front;
+            const glm::vec3 sightVec = front - rear;
+            const float adsPitch = glm::atan(sightVec.y, glm::max(sightVec.z, 1e-3f));
+            w.adsCorr = glm::angleAxis(adsPitch, kRight);
+            // 照门离眼睛的距离：手枪举得远一点（0.22 m），长枪贴脸（0.15 m）。
+            const float eyeDist = glm::mix(0.22f, 0.15f, glm::clamp((w.muzzleAim.z - 0.10f) / 0.30f, 0.0f, 1.0f));
+            w.adsLocal = glm::vec3(0.0f, 0.0f, eyeDist) - w.adsCorr * rear;
+            std::cout << "[Combat] ironsights | " << i << " " << s.id << (fromTable ? " table" : " auto")
+                      << " rear=(" << rear.x << "," << rear.y << "," << rear.z << ")"
+                      << " front=(" << front.x << "," << front.y << "," << front.z << ")"
+                      << " pitchDeg=" << glm::degrees(adsPitch)
+                      << " eye=" << eyeDist
+                      << " adsLocal=(" << w.adsLocal.x << "," << w.adsLocal.y << "," << w.adsLocal.z << ")"
+                      << "\n";
+        }
     }
 
     // 决策 260（修正六）：第一人称 viewmodel 手臂——GitHub 开源 CC0 的 wrad-arms（Half-Life / GoldSrc 风格，
@@ -693,7 +776,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     planarSpeed += (rawSpeed - planarSpeed) * std::min(1.0f, 9.0f * sdt);
     const float speed01 = glm::clamp(planarSpeed / 3.2f, 0.0f, 1.5f); // 步行 3.3 m/s → 1.0；冲刺 → 1.5
     const float grounded = std::abs(rawVy) < 1.6f ? 1.0f : 0.0f;
-    const float bobAmp = speed01 * grounded * (firstPersonFlag ? 1.0f : 0.50f) * (1.0f - 0.80f * aimBlend);
+    const float bobAmp = speed01 * grounded * (firstPersonFlag ? 1.0f : 0.50f) * (1.0f - 0.94f * aimBlend);
     bobPhase += sdt * (6.0f + 3.4f * glm::min(speed01, 1.4f));
     const float bobV = std::sin(bobPhase * 2.0f) * 0.0080f * bobAmp;  // 竖直：两倍步频（左右脚各沉一次）
     const float bobH = std::sin(bobPhase) * 0.0065f * bobAmp;         // 横向：一倍步频
@@ -704,8 +787,15 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
 
     // 呼吸摆动（越瞄准越小）。
     const float swayAtten = (firstPersonFlag ? 1.0f : 1.25f) * (1.0f - 0.72f * aimBlend);
-    const float swayR = (std::sin(poseTime * 1.15f + 0.4f) * 0.0030f + std::sin(poseTime * 2.30f + 1.9f) * 0.0010f) * swayAtten;
-    const float swayU = (std::sin(poseTime * 1.85f + 0.3f) * 0.0040f + std::sin(poseTime * 3.40f + 1.1f) * 0.0010f) * swayAtten;
+    // 决策 260（修正十二）：平移式摆动（swayR/swayU）在瞄准时几乎关掉——第一人称瞄准把照门放在眼前 0.15 m，
+    // 1 mm 的平移就是 0.15 m 处 ±13 px 的视差，铁瞄会整片漂离屏幕准星（实测稳态 ±19 px）。旋转式摆动保留，
+    // 它绕照门锚点转，只会让准星在缺口里有 2~3 px 的呼吸感。
+    const float swayPosAtten = 1.0f - 0.94f * aimBlend;
+    const float swayR = (std::sin(poseTime * 1.15f + 0.4f) * 0.0030f + std::sin(poseTime * 2.30f + 1.9f) * 0.0010f) * swayAtten * swayPosAtten;
+    const float swayU = (std::sin(poseTime * 1.85f + 0.3f) * 0.0040f + std::sin(poseTime * 3.40f + 1.1f) * 0.0010f) * swayAtten * swayPosAtten;
+    // 决策 260（修正十二）：换弹 / 切枪 / 拉栓 / 冲刺的动作层（位移 + 旋转）在瞄准时收到 10%，
+    // 否则连射（栓动枪每发拉栓 -7°/+12°）时铁瞄会被动作层打飞，看起来就是「准星和枪的准星不一致」。
+    const float actAtten = 1.0f - 0.90f * aimBlend;
     const float swayYawR = std::sin(poseTime * 1.05f + 1.7f) * 0.006f * swayAtten;
     const float swayPitchR = std::sin(poseTime * 2.00f + 0.9f) * 0.005f * swayAtten;
     const float swayRollR = std::sin(poseTime * 1.35f + 2.6f) * 0.012f * swayAtten;
@@ -731,8 +821,10 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         // 决策 260（修正四）：铁瞄时枪身必须贴着视轴——瞄准时滞后系数 ×0.25、上限收到 ±1.7°/±1.1°，
         // 否则快速转视角（或演示模式跟枪）时枪口会明显偏向准星一侧（实测 5 rad/s 时偏 2.6°）。
         const float lagK = (firstPersonFlag ? 0.026f : 0.040f) * (1.0f - 0.75f * aimBlend);
-        const float lagYawLimit = glm::mix(0.065f, 0.030f, aimBlend);
-        const float lagPitchLimit = glm::mix(0.050f, 0.020f, aimBlend);
+        // 决策 260（修正十一）：铁瞄时（aimBlend→1）转头滞后收到 ±0.23°/±0.17°——旧值 1.7°/1.1° 会让枪的照门
+        // 在快速转头时明显偏离屏幕准星（「瞄准时准星与枪的准星不一致」）。
+        const float lagYawLimit = glm::mix(0.065f, 0.004f, aimBlend);
+        const float lagPitchLimit = glm::mix(0.050f, 0.003f, aimBlend);
         const float targetLagYaw = glm::clamp(-yawRate * lagK, -lagYawLimit, lagYawLimit);
         const float targetLagPitch = glm::clamp(-pitchRate * lagK, -lagPitchLimit, lagPitchLimit);
         const float lagFollow = std::min(1.0f, 16.0f * sdt);
@@ -835,20 +927,19 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         const float hipR = fpX + hRight * 0.5f;
         const float hipU = fpY + hUp * 0.4f;
         const float hipF = fpZ + triggerBack + hFwd * 0.4f;
-        // 第一人称铁瞄（ADS）：枪体顶面（机械瞄具最高点）抬到视轴下方 4 mm、横向归零到画面正中；
-        // 前后距离按枪长给初值（0.15 + 0.22×半长：汤普森 0.24 / 莫辛 0.285 m），再由下面的可达性修正往回收。
-        const float adsR = 0.0f;
-        const float adsU = -(gunDef.halfAim.y + 0.004f);
-        const float adsF = 0.15f + gunDef.halfAim.z * 0.22f;
-        const float r = glm::mix(hipR, adsR, aimBlend);
-        const float u = glm::mix(hipU, adsU, aimBlend);
-        const float f = glm::mix(hipF, adsF, aimBlend);
-        gunCenterWorld = cameraPos + poseRight * r + poseUp * u + poseFwd * f;
+        // 决策 260（修正十一）：铁瞄对齐——旧做法按「包围盒顶面下移 4 mm」近似，既没考虑照门与准星的高度差
+        // （准星尖不在屏幕准星上），也没考虑照门 / 机匣被近裁剪面切掉。现在瞄准位由 loadWeapons 测得的
+        // 照门 / 准星位置决定：照门放在视轴上距眼 eyeDist 处，adsCorr 让「照门 → 准星尖」连线与视轴平行 →
+        // 准星尖恰好投影到屏幕中心（HUD 准星）；近裁剪面在第一人称降到 0.03 m（EditorLayerRuntime）。
+        const glm::vec3 hipPos = cameraPos + poseRight * hipR + poseUp * hipU + poseFwd * hipF;
+        const glm::vec3 adsPos = cameraPos + poseQuat * gunDef.adsLocal;
+        gunCenterWorld = glm::mix(hipPos, adsPos, aimBlend);
         // 动作层位移：呼吸 / 步伐 / 落地 / 换弹 / 切枪 / 拉栓 / 冲刺 / 后坐。
         gunCenterWorld += poseRight * (swayR + bobH);
-        gunCenterWorld += poseUp * (swayU + bobV + landDip * 0.55f - 0.070f * reloadPose - 0.170f * switchPose -
-                                    0.060f * boltPose - 0.070f * sprintBlend);
-        gunCenterWorld += poseFwd * (-0.035f * kickSlide - 0.045f * reloadPose + 0.030f * sprintBlend - 0.025f * switchPose);
+        gunCenterWorld += poseUp * (swayU + bobV + landDip * 0.55f - 0.070f * reloadPose * actAtten - 0.170f * switchPose * actAtten -
+                                    0.060f * boltPose * actAtten - 0.070f * sprintBlend * actAtten);
+        gunCenterWorld += poseFwd * (-0.035f * kickSlide * (1.0f - 0.50f * aimBlend) - 0.045f * reloadPose * actAtten +
+                                     0.030f * sprintBlend * actAtten - 0.025f * switchPose * actAtten);
     }
     else
     {
@@ -891,14 +982,17 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
                          poseUp * glm::mix(holdBlendU, aimU, aimBlend) +
                          poseFwd * glm::mix(holdBlendF, aimF, aimBlend);
         gunCenterWorld += poseRight * (swayR + bobH);
-        gunCenterWorld += poseUp * (swayU + bobV * 0.7f + landDip * 0.40f - 0.070f * reloadPose - 0.170f * switchPose -
-                                    0.050f * boltPose);
-        gunCenterWorld += poseFwd * (-0.035f * kickSlide - 0.045f * reloadPose);
+        gunCenterWorld += poseUp * (swayU + bobV * 0.7f + landDip * 0.40f - 0.070f * reloadPose * actAtten - 0.170f * switchPose * actAtten -
+                                    0.050f * boltPose * actAtten);
+        gunCenterWorld += poseFwd * (-0.035f * kickSlide - 0.045f * reloadPose * actAtten);
     }
 
     // ---- 枪身旋转：姿态基准 × 动作层旋转（全部在「瞄准空间」里叠，最后再乘模型对齐 align）----
     // glm 约定：angleAxis(+θ, kRight) 把 +Z 转向 −Y → 枪口向下；枪口上抬用负角。
     glm::quat aimRot = glm::angleAxis(glm::radians(5.0f * (1.0f - aimBlend) * (firstPersonFlag ? 1.0f : 0.5f)), kUp);
+    // 决策 260（修正十一）：第一人称瞄准时叠上铁瞄修正 adsCorr（让照门 → 准星连线与视轴平行）。
+    if (firstPersonFlag && aimBlend > 0.0f)
+        aimRot = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), gunDef.adsCorr, aimBlend) * aimRot;
     if (!firstPersonFlag)
     {
         // 低姿收枪：枪口下垂 40°、向身体内侧（左）转 22°、略向右滚。
@@ -907,20 +1001,22 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
                  glm::angleAxis(glm::radians(12.0f * (1.0f - readyBlend)), kForward) * aimRot;
     }
     // 换弹：枪口上抬 20°、向左滚 26°（弹匣井朝上偏左），略内收；切枪：枪口下垂 30°、向右滚 10°。
-    aimRot = glm::angleAxis(glm::radians(20.0f * reloadPose - 30.0f * switchPose), kRight) *
-             glm::angleAxis(glm::radians(-26.0f * reloadPose + 10.0f * switchPose), kForward) *
-             glm::angleAxis(glm::radians(10.0f * reloadPose), kUp) * aimRot;
+    // 决策 260（修正十二）：换弹 / 切枪 / 拉栓 / 冲刺的旋转整体乘 actAtten，瞄准时只留 10%。
+    aimRot = glm::angleAxis(glm::radians((20.0f * reloadPose - 30.0f * switchPose) * actAtten), kRight) *
+             glm::angleAxis(glm::radians((-26.0f * reloadPose + 10.0f * switchPose) * actAtten), kForward) *
+             glm::angleAxis(glm::radians(10.0f * reloadPose * actAtten), kUp) * aimRot;
     // 拉栓：枪口微抬 7°、向右滚 12°。
-    aimRot = glm::angleAxis(glm::radians(-7.0f * boltPose), kRight) *
-             glm::angleAxis(glm::radians(12.0f * boltPose), kForward) * aimRot;
+    aimRot = glm::angleAxis(glm::radians(-7.0f * boltPose * actAtten), kRight) *
+             glm::angleAxis(glm::radians(12.0f * boltPose * actAtten), kForward) * aimRot;
     // 冲刺收枪（第一人称）：枪口下垂 22°、向内收 18°。
-    aimRot = glm::angleAxis(glm::radians(22.0f * sprintBlend), kRight) *
-             glm::angleAxis(glm::radians(-18.0f * sprintBlend), kUp) * aimRot;
+    aimRot = glm::angleAxis(glm::radians(22.0f * sprintBlend * actAtten), kRight) *
+             glm::angleAxis(glm::radians(-18.0f * sprintBlend * actAtten), kUp) * aimRot;
     // 呼吸摆动 / 步伐 / 后坐 的旋转分量。
     aimRot = glm::angleAxis(swayYawR, kUp) * glm::angleAxis(swayPitchR, kRight) *
              glm::angleAxis(swayRollR, kForward) * aimRot;
     aimRot = glm::angleAxis(bobPitch, kRight) * glm::angleAxis(bobRoll, kForward) * aimRot;
-    aimRot = glm::angleAxis(-glm::radians(3.6f * kickSlide * (firstPersonFlag ? 1.0f : 1.25f)), kRight) * aimRot;
+    // 决策 260（修正十一）：瞄准时枪身后坐旋转减到 35%（相机后坐已经给了抬头反馈；全量会把铁瞄打飞）。
+    aimRot = glm::angleAxis(-glm::radians(3.6f * kickSlide * (firstPersonFlag ? (1.0f - 0.65f * aimBlend) : 1.25f)), kRight) * aimRot;
     glm::quat gunRot = poseQuat * aimRot * gunDef.align;
 
     // ---- 手部目标（世界）----

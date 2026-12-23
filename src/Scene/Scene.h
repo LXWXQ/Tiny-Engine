@@ -150,6 +150,9 @@ public:
     // 大世界地形：远裁剪面每帧按地形包围盒放大（没有大地形时保持 5000）。
     // 渲染管线（灯光簇 / 水面圆盘 / 角色射线）读这里，别再各自写死 5000。
     float getCameraFarPlane() const { return cameraFarPlane; }
+    // 决策 260（修正十一）：第一人称枪械 viewmodel 的近裁剪面上限覆盖（<=0 表示不覆盖，用自动值）。
+    void setCameraNearOverride(float nearPlane) { cameraNearOverride = nearPlane > 0.0f ? nearPlane : 0.0f; }
+    float getCameraNearOverride() const { return cameraNearOverride; }
     EngineSettings& getSettings() { return engineSettings; }
     RenderTelemetry& getTelemetry() { return currentTelemetry; }
     // B23: 统计面板的「对象」一列。只数实体，不数组件。
@@ -657,6 +660,7 @@ private:
     uint64_t originRebaseCount = 0;
     float cameraFovDegrees = 60.0f;
     float cameraFarPlane = 5000.0f;
+    float cameraNearOverride = 0.0f;   // 决策 260（修正十一）：近裁剪面上限（0 = 自动）
     float maxLocalCameraDistance = 0.0f;
     double maxTerrainPollMs = 0.0;
     uint64_t terrainPollCount = 0;

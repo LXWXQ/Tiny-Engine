@@ -25,7 +25,7 @@ updated: 2026-12-23
 | [fauna-gameplay](fauna-gameplay.md) | 鱼群 / 飞鸟 / 野兔 / 鹿与萤火虫怎么生成、前向 pass 放在哪、自然光点 / 气候带 / 图鉴 / 完成判定与运行模式 HUD 怎么写、怎么调参与运行？ |
 | [character](character.md) | 运行模式角色怎么加载、怎么动、骨骼动画怎么切、为什么全黑/悬空？ |
 | [water](water.md) | 水面在哪一步画、径向网格怎么跟随相机、波浪/反射/泡沫怎么算、为什么某些场景没有水？ |
-| [combat](combat.md) | 枪战模组的 6 把枪参数对照、GLB 归一化与持枪锚点、第一人称 viewmodel 手臂（`arms_wrad.glb`）与第三人称胸前持枪 IK、程序化持枪动作层、敌兵波次与伤害、运行模式输入与 HUD 怎么写、怎么调参？ |
+| [combat](combat.md) | 枪战模组的 6 把枪参数对照、GLB 归一化与持枪锚点、第一人称 viewmodel 手臂（`arms_wrad.glb`）与第三人称胸前持枪 IK、程序化持枪动作层（含瞄准时动作层衰减）、铁瞄标定表 `kSightTable`、敌兵波次与伤害、运行模式输入与 HUD 怎么写、怎么调参？ |
 | [terrain-materials](terrain-materials.md) | Set2 的 24 个 sampler 怎么排？四套材质集怎么加载/回退？八层 PBR（沙/草/岩/雪 + 泥土/森林/砾石/枯草）在 shader 里怎么混？ |
 | [asset-pack](asset-pack.md) | 资产怎么打包/挂载、包格式长什么样、哪些加载点已接入？ |
 | [particles](particles.md) | 粒子怎么模拟、上限是多少、为什么还没改成 SoA？ |

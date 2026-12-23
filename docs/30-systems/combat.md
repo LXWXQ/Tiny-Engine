@@ -148,6 +148,23 @@ updated: 2026-12-23
   - 冲刺阈值加迟滞：`sprintWanted` 在 `speed01 > 1.18` 置位、`speed01 < 1.10` 复位（步行 3.3 m/s = 1.03 明确低于退出阈值），即使速度采样有残余噪声也不会在阈值上来回跳。
 - **验证**：临时环境变量钩子 `TINY_DEMO_SPRINT`（验完已删除）让运行模式自动向前冲刺，逐帧打印 `[SprintDbg]`——修复后 `raw=8.09~8.10` 恒定、`s01=1.5`、`want=1` 全程稳定、`sprintBlend` 0.90 → 1.0 单调收敛不再抖动；`.tmp/sprint1_fp.png` 为冲刺收枪姿态（枪口下垂内收）。回归：`.tmp/p10_fp.png`（第一人称 demo 开火，击杀 +100）、`.tmp/p10_tp.png`（第三人称 demo，击杀 +100）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
+### 4.11 修正十一（铁瞄被近裁剪面剔除 + 准星与铁瞄不一致，用户 m38431）
+
+- **现象**：右键瞄准时机械瞄具被裁掉看不见；屏幕准星与枪的照门 / 准星对不上。
+- **根因一（近裁剪面）**：第一人称 ADS 把照门贴到眼前 0.15 m，原 0.1 m 近裁面会把照门 / 准星切掉。修复：运行模式第一人称近裁面降到 0.03 m（`src/Render/ApplicationRender.cpp`、`src/Editor/EditorLayerRuntime.cpp`）。
+- **根因二（瞄具定位自动估计不可靠）**：6 把枪 GLB 的照门 / 准星相对包围盒中心各不相同（多数整枪偏向一侧，枪管中心不在 x=0），旧的「沿 |x| ≤ 4 mm 中线取前后两段最高点」会把觇孔环顶 / 护耳 / 枪机当成准星。修复：`src/Gameplay/Combat.cpp:508-515` 新增 `static const SightCalibration kSightTable[]`，按 `s.id` 查表给出瞄准空间 `rear`（贴眼点：觇孔环孔中心或缺口底）与 `front`（准星尖端），查不到才退回自动估计。
+- **对准公式（`src/Gameplay/Combat.cpp:566-580`、`:992-1019`）**：`sightVec = front - rear`、`adsPitch = atan(sightVec.y, max(sightVec.z, 1e-3))`、`adsCorr = angleAxis(adsPitch, kRight)`、`eyeDist = mix(0.22, 0.15, clamp((muzzleAim.z - 0.10) / 0.30, 0, 1))`（长枪 0.15 m、手枪 0.22 m）、`adsLocal = (0,0,eyeDist) - adsCorr * rear`；第一人称 `aimRot = slerp(I, adsCorr, aimBlend) * aimRot`，`adsPos = cameraPos + poseQuat * adsLocal`；后坐旋转乘 `1 - 0.65*aimBlend`（瞄准时只留 35%）。日志：`[Combat] ironsights | i id table rear=(…) front=(…) pitchDeg=… eye=… adsLocal=(…)`。
+- **初版标定表**：thompson `(0.0044,0.1302,-0.1408)/(0.0044,0.1268,0.3952)`；mp40 `(-0.0028,0.0964,0.0089)/(-0.0028,0.1062,0.2947)`；kar98k `(0.0106,0.0845,0.1115)/(0.0106,0.0773,0.5315)`；m1garand `(0.0120,0.0891,-0.1914)/(0.0120,0.0885,0.5100)`；mosin `(0.0187,0.0716,-0.2296)/(0.0188,0.0751,0.5826)`；tokarev `(-0.0007,0.0643,-0.0660)/(-0.0006,0.0606,0.0895)`。
+- **验证**：明亮 `Resources/Scenes/main.scene.json`，`-Sets "r.combat.demoAim=1;r.combat.weapon=w"`（稳态瞄准、不开火）第 150 帧 `.tmp/s_w0..5.png` 与中心放大图；`[Combat] ironsights` 六行日志均为 `table`。
+
+### 4.12 修正十二（铁瞄对齐收尾：两处标定修正 + 瞄准时动作层 / 平移摆动衰减，用户 m38431 后续截图）
+
+- **现象**：稳态瞄准时 MP40 前准星几乎看不见、Mosin 照门不在准星上；拉栓 / 换弹 / 切枪时枪被动作层整个抬偏；走动 / 呼吸时整把枪在准星周围漂 ±15~19 px。
+- **根因一（标定表两处取错部位，离线扫描 `mosin_nagant_fire2.glb` / `mp40_fire.glb` 顶点云）**：MP40 的 `front` 取了前准星护圈拱顶 `y=0.1062`，柱尖实际在 `y≈0.0995`；Mosin 的 `rear` 取了 `z=-0.2296` 处机匣顶 `y=0.0716`，真正的后照门是 `Rear-Sight.01/.02` 节点（`z≈-0.041`），V 缺底 `y≈0.0778`。修复：`kSightTable` 改 mp40 → `{ -0.0028f, 0.0990f, 0.0089f } / { -0.0028f, 0.0995f, 0.2947f }`（照门点抬到 0.0990，使眼位（0.15 m 后）略高于缺口底、前柱尖正好落在缺口内）、mosin → `{ 0.0188f, 0.0778f, -0.0410f } / { 0.0190f, 0.0751f, 0.5826f }`。
+- **根因二（呼吸 / 步伐平移在 0.15 m 枪眼距下被放大）**：第一人称 ADS 的枪锚点就是后照门，`swayR / swayU` 的 ±1~4 mm 平移到 0.15 m 外就是 ±15~19 px 整枪漂移；`bobAmp` 的 `1 - 0.80*aimBlend` 也让移动中瞄准上下晃。修复（`src/Gameplay/Combat.cpp:779`、`:793-795`）：`swayPosAtten = 1 - 0.94*aimBlend` 乘到 `swayR / swayU`；`bobAmp` 瞄准衰减 0.80 → 0.94；旋转项 `swayYawR / swayPitchR / swayRollR` 绕后照门转（只让前准星晃 2~3 px）保留。
+- **根因三（动作层在瞄准时把枪打飞）**：`r.combat.demo=1` 持续开火时栓动枪几乎一直处在拉栓动作（+12° 滚转、-7° 俯仰、下沉 5~6 cm），换弹（+20° / -26°）与切枪（-30° / +10°）同理。修复（`src/Gameplay/Combat.cpp:798`、`:939-942`、`:985-987`、`:1005-1013`）：`actAtten = 1 - 0.90*aimBlend`，第一 / 第三人称的换弹 / 切枪 / 拉栓 / 冲刺位移与旋转全部乘 `actAtten`；第一人称 `kickSlide` 前移乘 `1 - 0.50*aimBlend`。
+- **验证**：明亮 `main.scene.json` 稳态六枪 `.tmp/u_w0.png … u_w5.png`（中心 180 px 拼图 `.tmp/u_sheet.png`，480×480 放大 `.tmp/u_z1.png` MP40、`.tmp/u_z4.png` Mosin、`.tmp/u_z5.png` Tokarev）：Thompson 圆环照门内柱尖居中、Kar98k V 缺内护圈 + 柱、M1 Garand 环孔 + 柱、Tokarev 缺口 + 柱尖、Mosin V 缺内前准星护圈拱与柱可见；MP40 改表后 `.tmp/v_w1.png` → `.tmp/v_z1.png` 前柱尖落在缺口内；`-Sets "r.combat.demo=1;r.combat.demoAim=1;r.combat.weapon=w"` 拉栓中第 150 帧 `.tmp/w_a4.png`（Mosin）/ `.tmp/w_a2.png`（Kar98k），放大拼图 `.tmp/w_z2.png`：两枪瞄具仍居中 ✓；腰射回归 `.tmp/w_d4.png`（demo 开火：枪在右下、击杀 +100）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -185,6 +202,9 @@ updated: 2026-12-23
 - 修正九（枪相对手抖动，2026-12-23）：`.tmp/p9d_fp.png`（第一人称 demo 开火，托前手仍握在护木上）、`.tmp/p9d_tp.png`（第三人称越肩 demo 爆头 +150）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
 - 修正十（冲刺滑移抖动，2026-12-23）：`TINY_DEMO_SPRINT` 钩子日志 `raw=8.10 / planar=8.04~8.10 / want=1 恒定 / sprintBlend→1`；`.tmp/sprint1_fp.png / p10_fp.png / p10_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
+- 修正十一（铁瞄近裁 + 标定表，2026-12-23）：明亮 `main.scene.json` 六枪稳态 ADS `.tmp/s_w0..5.png`；日志 `[Combat] ironsights | 0..5 … table rear=(…) front=(…) pitchDeg=… adsLocal=(…)`；双自检 exit 0（`[Validation] errors=0 warnings=0`）。
+- 修正十二（铁瞄对齐收尾，2026-12-23）：`.tmp/u_w0..5.png → u_sheet.png / u_z1.png (MP40) / u_z4.png (Mosin) / u_z5.png (Tokarev)`、`.tmp/v_w1.png → v_z1.png`（MP40 改表后）、拉栓中 `.tmp/w_a4.png / w_a2.png → w_z2.png`、腰射回归 `.tmp/w_d4.png`；`[Combat] ironsights | 1 mp40 … rear=(-0.0028,0.099,0.0089) front=(-0.0028,0.0995,0.2947)`、`| 4 mosin … rear=(0.0188,0.0778,-0.041) front=(0.019,0.0751,0.5826) pitchDeg=-0.248072 adsLocal=(-0.0188,-0.0776218,0.191336)`；双自检 exit 0（`TinyEngine.exe --selftest 30 --hidden` executed=20、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` executed=34，`[Validation] errors=0 warnings=0`）；`tools/RepoGuards.ps1` PASS（files=6、sourceFiles=437、sourceLines=131183、decisions=111）、`tools/DocCheck.ps1` PASS（documents=315）。
 
 ## 8. 限制
 

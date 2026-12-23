@@ -303,8 +303,11 @@ if (renderDoc.shouldCapture(renderer->getFrameNumber()))
 renderDoc.triggerCapture();
 		// 大世界地形：远裁剪面每帧由 Scene 依地形包围盒算出（无大地形时仍是 5000 / 0.1）。
 		const float cameraFarPlane = scene->getCameraFarPlane();
-		const float cameraNearPlane = cameraFarPlane > 5000.0f
+		float cameraNearPlane = cameraFarPlane > 5000.0f
 			? std::clamp(cameraFarPlane * 2.0e-5f, 0.1f, 2.0f) : 0.1f;
+		// 决策 260（修正十一）：与 Scene::update 同步应用近裁剪面上限（第一人称持枪 0.03 m）。
+		if (scene->getCameraNearOverride() > 0.0f)
+			cameraNearPlane = std::min(cameraNearPlane, scene->getCameraNearOverride());
 		const EngineSettings& settings = scene->getSettings();
 
 // 决策 257：局部气候带。上一帧气候带写进 EngineSettings 的混合值不能留到下一帧当基线，

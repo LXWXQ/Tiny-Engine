@@ -3313,6 +3313,16 @@ un_build.bat"` Release OK；
 - 手掌朝向：改用枪管实际方向 `gunFwdWorld = normalize(mat3_cast(gunRot) * normalize(muzzleLocal - centerLocal))` 与 `gunUpWorld = mat3_cast(gunRot) * kUp`（踩坑：用 `gunRot * kForward` 时 `align` 的偏航使托前手向外撇约 90°）。
 - 验证：`.tmp/p9d_fp.png / p9d_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
+**修正（十二，2026-12-23，用户 m38431 反馈「准星似乎在瞄准时和枪械的准星不一致」续）**：
+- 根因：① MP40 `front` 取成前准星护圈拱顶（y=0.1062，柱尖实际 0.0995）、Mosin `rear` 取成 z=-0.2296 机匣顶（真后照门 `Rear-Sight.01/.02` 在 z≈-0.041，V 缺底 y≈0.0778）；② 第一人称 ADS 锚点就是后照门，`swayR / swayU` 的毫米级平移在 0.15 m 枪眼距外放大成 ±15~19 px 整枪漂移；③ 拉栓（-7° 俯仰 / +12° 滚转 / 下沉 5~6 cm）、换弹（+20° / -26°）、切枪（-30° / +10°）在瞄准时照样全量叠加。
+- 修复（`src/Gameplay/Combat.cpp`）：`kSightTable` 改 mp40 → rear `(-0.0028,0.0990,0.0089)` / front `(-0.0028,0.0995,0.2947)`、mosin → rear `(0.0188,0.0778,-0.0410)` / front `(0.0190,0.0751,0.5826)`（`:508-515`）；`swayPosAtten = 1 - 0.94*aimBlend` 乘 `swayR / swayU`、`bobAmp` 瞄准衰减 0.80→0.94（`:779`、`:793-795`）；`actAtten = 1 - 0.90*aimBlend` 乘全部动作层位移 / 旋转（`:798`、`:939-942`、`:985-987`、`:1005-1013`），第一人称 `kickSlide` 前移乘 `1 - 0.50*aimBlend`（`:941`）。
+- 验证：稳态六枪 `.tmp/u_w0..5.png / u_sheet.png / u_z1,u_z4,u_z5.png`、MP40 改表后 `.tmp/v_w1.png / v_z1.png`、拉栓中 `.tmp/w_a4.png / w_a2.png / w_z2.png`、腰射 `.tmp/w_d4.png`；双自检 exit 0（executed=20 / 34，`[Validation] errors=0 warnings=0`）；RepoGuards PASS、DocCheck PASS。
+
+**修正（十一，2026-12-23，用户 m38431 反馈「枪械的瞄准镜被剔除了，这不合理而且准星似乎在瞄准时和枪械的准星不一致」）**：
+- 根因：① 第一人称 ADS 照门距眼 0.15 m，原 0.1 m 近裁面把照门 / 准星裁掉；② 照门 / 准星靠「中线前后段最高点」自动估计，6 把外来 GLB 枪管中心多不在 x=0，估计点取成觇孔环顶 / 护耳 / 枪机，视线方向偏掉。
+- 修复：运行模式第一人称近裁面 0.1 → 0.03 m（`src/Render/ApplicationRender.cpp`、`src/Editor/EditorLayerRuntime.cpp`）；`src/Gameplay/Combat.cpp:508-515` 新增 `kSightTable` 显式标定 6 把枪的 `rear`（贴眼点：觇孔环孔中心或缺口底）/ `front`（准星尖）瞄准空间坐标，`adsPitch = atan(sightVec.y, max(sightVec.z, 1e-3))`、`adsCorr = angleAxis(adsPitch, kRight)`、`adsLocal = (0,0,eyeDist) - adsCorr*rear`、`eyeDist = mix(0.22, 0.15, clamp((muzzleAim.z - 0.10) / 0.30, 0, 1))`，第一人称 `aimRot = slerp(I, adsCorr, aimBlend) * aimRot`，ADS 后坐旋转乘 `1 - 0.65*aimBlend`（`:992-1019`）；查表失败退回自动估计并打日志 `[Combat] ironsights | i id table|auto …`。
+- 验证：明亮 `main.scene.json` 六枪 ADS `.tmp/s_w0..5.png` 与日志六行 `table`；mp40 / mosin 两处标定由修正十二进一步修正。
+
 **修正（十，2026-12-23，用户 m38330 反馈「按下 Shift 快跑时枪械还有轻微滑移抖动」）**：
 - 根因：`Combat::update` 的 `rawSpeed` 用 tick 位置的逐渲染帧差分；冲刺 8.1 m/s 每 tick 跳 0.135 m、无 tick 的渲染帧位移为 0 → `rawSpeed` 在 0 / 8.1 之间交替，9 Hz 平滑后 `planarSpeed` 在 3.72~4.38 m/s 摆动，`speed01` 在 1.16~1.37 之间跨过冲刺阈值 1.18 → `wantSprint` / `sprintBlend` 逐帧 0/1 跳，枪身（下 0.07 m、前 0.03 m、下垂 22°、内收 18°）与 `bobAmp` 跟着抖。
 - 修复：水平速度改用插值后脚底位置 `playerRenderWorldMatrix(scene, player)[3]` 逐帧差分（每帧位移恒为 `v·dt`）；落地下沉的 `rawVy` 仍用 tick 位置（新增 `lastTickFeetPos`）；冲刺阈值加迟滞（`sprintWanted`：`speed01 > 1.18` 置位、`< 1.10` 复位）。

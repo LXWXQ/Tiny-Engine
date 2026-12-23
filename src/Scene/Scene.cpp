@@ -592,6 +592,10 @@ void Scene::update(float dt, GLFWwindow* window, float aspectRatio, bool allowCa
         // 5000 m 处的地形/水面深度分辨率才够用（默认场景仍是 0.1）。
         if (cameraFarPlane > 5000.0f)
             cameraNearPlane = std::clamp(cameraFarPlane * 2.0e-5f, 0.1f, 2.0f);
+        // 决策 260（修正十一）：第一人称持枪时由 Combat / EditorLayerRuntime 设近面上限（0.03 m），
+        // 否则大世界地形下自动近面 0.1~2.0 m 会把枪的照门 / 机匣裁掉。
+        if (cameraNearOverride > 0.0f)
+            cameraNearPlane = std::min(cameraNearPlane, cameraNearOverride);
     }
     camera.setPerspectiveProjection(glm::radians(cameraFovDegrees), aspectRatio,
                                     cameraNearPlane, cameraFarPlane);
