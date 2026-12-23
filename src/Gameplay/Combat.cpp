@@ -300,11 +300,9 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     }
 
     loadWeapons(scene);
-    if (viewArmsModel && viewArmsModel->isSkinned())
-        viewArmsEntity = scene.createModelEntity("Combat View Arms", viewArmsModel,
-                                                 glm::vec3(0.0f, -5000.0f, 0.0f),
-                                                 glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                                                 glm::vec3(viewArmsScale));
+    // 决策 260（修正八）：第一人称 viewmodel 手臂实体改为延迟创建——只有第一人称才建，切到第三人称立即销毁
+    // （否则按 V 切到第三人称后那双手会留在世界原地不跟人走，像"漂浮的手"）。见 update()。
+    viewArmsEntity = entt::null;
 
     enemyModel = scene.loadModelAsset(std::string(TINY_RESOURCE_DIR) + "Models/Character/Soldier.glb");
     enemyHandNode = -1;
@@ -527,6 +525,9 @@ bool Combat::equipWeapon(Scene& scene, int index, const glm::vec3& gunPos, const
     {
         w.entity = scene.createModelEntity(std::string("Combat Weapon ") + spec(index).id,
                                            w.model, gunPos, gunRot, glm::vec3(w.scale));
+        // 决策 260（修正八）：手持武器每渲染帧按 IK 手骨重写，不参与模拟插值（否则比手慢半拍 → 视角 / 移动时抖）。
+        if (w.entity != entt::null)
+            scene.setRenderDriven(w.entity, true);
     }
     reloadTimer = 0.0f;
     bloomDeg = 0.0f;
@@ -917,6 +918,24 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     //      保证双手始终真的握在枪上（而不是手臂绷直、手悬在枪外）。----
     glm::vec3 shoulderR(0.0f);
     glm::vec3 shoulderL(0.0f);
+    // 决策 260（修正八）：viewmodel 手臂只属于第一人称——第一人称时确保实体存在（并标记为渲染帧驱动，
+    // 否则它会和相机 / 枪错开半拍），第三人称时销毁（用户反馈：切到第三人称后那双手留在原地不跟人走）。
+    if (firstPersonFlag && viewArmsEntity == entt::null && viewArmsModel != nullptr && viewArmsModel->isSkinned())
+    {
+        viewArmsEntity = scene.createModelEntity("Combat View Arms", viewArmsModel,
+                                                 glm::vec3(0.0f, -5000.0f, 0.0f),
+                                                 glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                                                 glm::vec3(viewArmsScale));
+        if (viewArmsEntity != entt::null)
+            scene.setRenderDriven(viewArmsEntity, true);
+    }
+    else if (!firstPersonFlag && viewArmsEntity != entt::null)
+    {
+        if (registry.valid(viewArmsEntity))
+            scene.destroyEntity(viewArmsEntity);
+        viewArmsEntity = entt::null;
+    }
+
     const bool viewArmsFP = firstPersonFlag && viewArmsModel != nullptr && viewArmsEntity != entt::null;
     const bool haveRoots = !viewArmsFP && playerArmRoots(scene, player, shoulderR, shoulderL);
     if (haveRoots)
@@ -1306,10 +1325,14 @@ bool Combat::spawnEnemy(Scene& scene, const glm::vec3& playerFeet)
     e.entity = scene.createModelEntity("Raider", enemyModel, pos, rot, glm::vec3(kEnemyScale), true);
     if (e.entity == entt::null)
         return false;
+    // 决策 260（修正八）：敌兵走位与敌兵枪每渲染帧重写，不参与模拟插值。
+    scene.setRenderDriven(e.entity, true);
     if (enemyGunModel)
     {
         e.gunEntity = scene.createModelEntity("Raider Weapon", enemyGunModel,
             pos + glm::vec3(0.0f, 1.15f, 0.0f), rot, glm::vec3(enemyGunScale));
+        if (e.gunEntity != entt::null)
+            scene.setRenderDriven(e.gunEntity, true);
     }
     enemies.push_back(e);
     std::cout << "[Combat] spawn enemy | wave=" << waveIndex << " pos=(" << pos.x << "," << pos.y << "," << pos.z

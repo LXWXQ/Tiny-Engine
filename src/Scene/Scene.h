@@ -167,6 +167,9 @@ public:
     // Transform/Bounds mutations notify Scene automatically through the
     // component owner callback installed by attachDirtyTracking().
     void markTransformDirty(entt::entity entity);
+    // 决策 260（修正八）：把实体标记为「渲染帧驱动」（第一人称 viewmodel 手臂 / 手持武器 / 敌兵与敌兵枪）。
+    // 这类实体的局部变换每渲染帧由 Combat 重写，渲染直接使用最新世界矩阵，不参与模拟插值。
+    void setRenderDriven(entt::entity entity, bool renderDriven);
     void markSpatialDirty(entt::entity entity);
     void attachDirtyTracking(entt::entity entity);
 

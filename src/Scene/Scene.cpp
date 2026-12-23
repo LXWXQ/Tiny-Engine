@@ -661,6 +661,15 @@ void Scene::markTransformDirty(entt::entity entity)
     dirtyTransformEntities.insert(entity);
 }
 
+void Scene::setRenderDriven(entt::entity entity, bool renderDriven)
+{
+    if (!registry.valid(entity))
+        return;
+    WorldTransformComponent& worldTransform =
+        registry.get_or_emplace<WorldTransformComponent>(entity);
+    worldTransform.renderDriven = renderDriven;
+}
+
 void Scene::markSpatialDirty(entt::entity entity)
 {
     if (registry.valid(entity))

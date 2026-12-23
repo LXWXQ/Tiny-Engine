@@ -4,7 +4,7 @@ title: 枪战模组（Combat）
 type: system
 scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Components.h, src/Scene/SceneInternal.h, src/Scene/SceneSelfTest.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
 read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
-size: ~158 行
+size: ~171 行
 updated: 2026-12-23
 ---
 
@@ -114,6 +114,17 @@ updated: 2026-12-23
 - **验证**：`.tmp/jit_fp.png`（第一人称开火 + 爆头 +150，无回归）、`.tmp/jit_tp.png`（第三人称越肩 + 击杀 +100，角色正面朝向准星）；双自检 exit 0（`[RenderGraph] executed=31 / 34`、`[Validation] errors=0 warnings=0`）。
 - **副作用说明**：枪战期间玩家朝向恒为瞄准方向（横移时没有侧步动画）；退出枪战 / 非枪战玩法仍按移动方向转身。
 
+### 4.8 修正八（第三人称手臂不跟人走 + 移动 / 转视角时枪抖动，用户 m38003）
+
+- **现象**：① 按 `V` 切到第三人称后，角色右前方留着一双「漂浮的手臂」（不跟角色移动）；② 第一 / 第三人称下，移动、上下 / 左右转动视角时手里的枪会相对人物 / 准星抖动。
+- **根因一（viewmodel 手臂实体无条件创建）**：`Combat::begin`（`src/Gameplay/Combat.cpp`）先前无条件创建 `viewArmsEntity`（`arms_wrad.glb`），而 `solveViewModelArms` 只在 `viewArmsFP` 为真（第一人称且手臂模型存在）时按相机系摆位；切到第三人称后没有任何路径销毁它，实体就停在最后一次第一人称相机系的世界位置。
+- **根因二（渲染帧驱动实体被模拟插值滞后）**：修正七放开了「同 tick 二次刷新保留 `previousMatrix`」，于是所有由 `Combat::update` **每渲染帧**重写局部变换的实体都开始被 `interpolateTransform(previousMatrix, matrix, alpha)` 渲染——玩家手里武器（按 IK 手骨最新姿态摆放）、viewmodel 手臂、敌兵与敌兵枪。它们的模拟 `previousMatrix` 落后约 1 个固定步、`alpha` 又在 0..1 间摆动，于是相对相机 / 蒙皮手骨「慢半拍」→ 移动与转视角时抖动。
+- **修复**：
+  - ① `WorldTransformComponent`（`src/Scene/Components.h`）新增 `bool renderDriven = false;`；`shouldInterpolateTransform`（`src/Scene/RenderInterpolation.cpp`）在 `renderDriven` 时直接 `return false`（渲染直接用最新世界矩阵，不插值）；`Scene::setRenderDriven(entt::entity, bool)`（`src/Scene/Scene.h` / `src/Scene/Scene.cpp`）负责设置。
+  - ② `Combat`：`begin()` 不再创建 viewmodel 手臂；`update()` 里第一人称（`firstPersonFlag`）时按需创建 `Combat View Arms` 并标 `setRenderDriven(true)`，切到第三人称立即销毁并置空（按 `V` 在两种视角间来回切都正确）。手持武器（`equipWeapon`）、敌兵（`spawnEnemy`）与敌兵枪创建后同样标 `setRenderDriven(true)`。
+  - ③ `renderInterpolationSelfTest` 新增断言：`renderDriven=true` 的实体即使本 tick 改过也不插值（`cases=10 … render-driven=ok`）。
+- **验证**：`.tmp/vm8_fp.png`（第一人称 demo 开火 + 爆头 +150，viewmodel 双臂仍在）、`.tmp/vm8_tp.png`（`r.combat.firstPerson=0;r.combat.demo=1` 第三人称开火命中，无漂浮手臂）、`.tmp/vm8_tp_idle.png`（`r.combat.firstPerson=0` 第三人称站立：角色双手胸前持 Thompson 面向准星，无漂浮手臂）；双自检 exit 0（`executed=31 / 34`、`[Validation] errors=0 warnings=0`）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -145,6 +156,8 @@ updated: 2026-12-23
 - 修正七（移动时朝向抖动，2026-12-23）：`SceneSelfTest` 新增同 tick 二次刷新断言通过；`.tmp/jit_fp.png / jit_tp.png` 运行截图无回归；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
 
 - 修正六（viewmodel 手臂 / 第三人称胸前持枪 / 动画重采样，2026-12-23）：`.tmp/vm_hip2.png`、`.tmp/vm_ads2.png`、`.tmp/vm_w2.png`、`.tmp/vms_sheet.png`（6 把枪第一人称）、`.tmp/vms_tp.png`（第三人称回归）；`git diff --stat` 为 `src/Gameplay/Combat.cpp`、`src/Gameplay/Combat.h`、`src/Scene/Model.cpp` + 新增 `Resources/Models/Character/arms_wrad.glb`；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --hidden --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
+
+- 修正八（第三人称漂浮手臂 + 武器渲染插值抖动，2026-12-23）：`RenderInterpolation` 自测 `cases=10 … render-driven=ok`；`.tmp/vm8_fp.png / vm8_tp.png / vm8_tp_idle.png` 运行截图确认第一人称 viewmodel 仍在、第三人称无漂浮手臂且角色在胸前持枪；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
 
 ## 8. 限制
 

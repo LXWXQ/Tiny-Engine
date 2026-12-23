@@ -95,6 +95,9 @@ namespace scene
         return false;
     if (!transform.valid)
         return false;
+    // 决策 260（修正八）：渲染帧驱动的实体（viewmodel / 武器 / 敌兵）直接用最新世界矩阵，不插值。
+    if (transform.renderDriven)
+        return false;
     return transform.changedTick == renderTick;
 }
 
@@ -179,9 +182,15 @@ bool renderInterpolationSelfTest()
                "entity changed this tick must interpolate");
         expect(!shouldInterpolateTransform(movingTransform, 0.0f, 7),
                "alpha 0 must not interpolate");
+
+        // 决策 260（修正八）：渲染帧驱动的实体即使本 tick 改过也不插值。
+        WorldTransformComponent renderDrivenTransform = movingTransform;
+        renderDrivenTransform.renderDriven = true;
+        expect(!shouldInterpolateTransform(renderDrivenTransform, 0.5f, 7),
+               "render-driven entity must not interpolate");
     }
 
-    std::cout << "[Render] interpolationSelfTest PASS | cases=9 endpoints=ok slerp=ok fallback=ok tick-gate=ok\n";
+    std::cout << "[Render] interpolationSelfTest PASS | cases=10 endpoints=ok slerp=ok fallback=ok tick-gate=ok render-driven=ok\n";
         return ok;
     }
 }

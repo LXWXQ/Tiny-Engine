@@ -203,6 +203,9 @@ struct WorldTransformComponent
     // 陈旧的 previousMatrix 去插值（地形 chunk 会朝原点收缩）。
     uint64_t changedTick = 0;
     bool valid = false;
+    // 决策 260（修正八）：由渲染帧驱动（每渲染帧按相机 / 骨骼姿态重写）的实体不参与模拟插值——
+    // 第一人称 viewmodel 手臂、手中武器、敌兵与敌兵枪都属此类；否则它们会比相机 / 蒙皮手慢半拍而抖动。
+    bool renderDriven = false;
 
     // M1-C1c: the world matrix of the previous tick, rolled in
     // updateNodeRecursive() right before matrix is overwritten. The renderer

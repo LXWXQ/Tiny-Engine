@@ -3299,3 +3299,9 @@ un_build.bat"` Release OK；
 - 修复：① `CharacterControllerComponent` 新增 `bool faceMovementDirection = true`（`src/Scene/Components.h`），`SceneCharacter.cpp` 条件加 `controller->faceMovementDirection &&`；`Combat::begin` 对玩家控制器置 false、`Combat::end` 恢复 true。② `updateNodeRecursive` 改为：`if (!hadPose) previousMatrix = world; else if (changedTick != tick) previousMatrix = matrix;`——同 tick 二次刷新保留上一 tick 的 `previousMatrix`，插值从上一 tick 直接过渡到最新位姿。
 - 自测：`src/Scene/SceneSelfTest.cpp` 追加同 tick 二次刷新断言（第一步 yaw 0.30 → tick N，同 tick `setEuler(1.10)` + `refreshTransformsAndVisibility()`，要求 `previousMatrix` yaw≈0.30、`matrix` yaw≈1.10；glm 列主序取 `m[2][0] / m[2][2]`）。
 - 验证：`.tmp/jit_fp.png / jit_tp.png` 截图无回归；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
+**修正（八，2026-12-23，用户 m38003 反馈「第三人称移动时手不跟随人移动，枪也会抖动，移动 / 上下移动视角 / 左右移动视角都会导致枪抖动」）**：
+- 漂浮手臂：`Combat::begin` 先前无条件创建第一人称 viewmodel 手臂实体 `viewArmsEntity`（`arms_wrad.glb`），而 `solveViewModelArms` 只在 `viewArmsFP` 时摆位，切到第三人称后无人销毁 → 停在最后的第一人称相机系世界位置。改为 `begin()` 置 `viewArmsEntity = entt::null`，`Combat::update()` 里第一人称按需创建（`firstPersonFlag && viewArmsEntity == entt::null && viewArmsModel && isSkinned()`），非第一人称时销毁。
+- 武器 / 敌兵抖动：修正七放开「同 tick 二次刷新保留 `previousMatrix`」后，所有由 `Combat::update` 每渲染帧重写局部变换的实体（手持武器、viewmodel 手臂、敌兵、敌兵枪）都被 `interpolateTransform(previousMatrix, matrix, alpha)` 按模拟步插值，滞后约 1 个固定步且 alpha 摆动 → 相对相机 / 蒙皮手骨慢半拍而抖。新增 `WorldTransformComponent::renderDriven`（`src/Scene/Components.h`），`shouldInterpolateTransform`（`src/Scene/RenderInterpolation.cpp`）对其返回 false；`Scene::setRenderDriven(entt::entity, bool)` 在 `equipWeapon` / `spawnEnemy` / 创建 viewmodel 手臂时设置。
+- 自测：`renderInterpolationSelfTest` 增 `renderDriven` 用例（`cases=10 … render-driven=ok`）。
+- 验证：`.tmp/vm8_fp.png / vm8_tp.png / vm8_tp_idle.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
