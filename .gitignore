@@ -56,3 +56,6 @@ _*.py
 
 # generated asset thumbnail cache (B22)
 .cache/
+
+__pycache__/
+*.pyc
