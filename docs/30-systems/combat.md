@@ -5,7 +5,7 @@ type: system
 scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
 read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
 size: ~91 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 枪战模组（Combat）

@@ -124,6 +124,11 @@ const char* climatePresetLabel(int preset);
 // 把 state 按 weight(0..1) 从 settings 的当前值线性混合过去（含天气字段）。
 void blendEngineSettings(EngineSettings& settings, const ClimateState& state, float weight);
 
+// 把 settings 里「blendEngineSettings / applyWeather 会改写」的字段从 baseline 拷回。
+// 气候带逐帧混合需要干净基线，但又不能整份重读场景组件（那会把 --no-taa / --no-ssao
+// 等启动覆盖一起冲掉），所以只回滚气候带自己拥有的字段。
+void restoreClimateBaseline(EngineSettings& settings, const EngineSettings& baseline);
+
 // 只写回天气字段（降水 / 闪电 / 湿地）；在 SceneWeatherComponent 每帧重读之后调用，
 // 否则组件重读会把气候带的天气覆盖回场景基线。
 void applyWeather(EngineSettings& settings, const ClimateState& state, float weight);

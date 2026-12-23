@@ -2,10 +2,10 @@
 id: systems/climate-zone
 title: 局部气候带（Climate Zone）
 type: system
-scope: src/Render/ClimateZone.h, src/Render/ClimateZone.cpp, src/Scene/FeatureComponents.h, src/Scene/FeatureComponents.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Core/EngineConfig.cpp, src/Core/FrameInfo.h, src/Scene/SceneComponents.cpp, shaders/lighting.frag, shaders/pond.frag
+scope: src/Render/ClimateZone.h, src/Render/ClimateZone.cpp, src/Scene/FeatureComponents.h, src/Scene/FeatureComponents.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Core/Application.h, src/Core/EngineConfig.cpp, src/Core/FrameInfo.h, src/Scene/Scene.h, src/Scene/Scene.cpp, src/Scene/SceneComponents.cpp, shaders/lighting.frag, shaders/pond.frag
 read-when: 在场景里摆放局部天气 / 昼夜 / 萤火虫区域，调气候带预设或新增预设，或修改 ambientScale 对天光 / 雾 / 水面的影响
 size: ~150 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 局部气候带（Climate Zone）
@@ -55,7 +55,7 @@ updated: 2026-12-22
 
 ## 5. 萤火虫与天气的接入
 
-- `ApplicationRender::render()`：`r.climate.enabled`（bool，默认 true）时先 `scene->syncSceneSettings()` 把 26 个场景组件刷回 `EngineSettings`，再 `evaluateClimateZones(*scene, cameraPos, settings)`。
+- `ApplicationRender::render()`：`r.climate.enabled`（bool，默认 true）时先 `render::restoreClimateBaseline(scene->getSettings(), climateBaseline)` 只回滚气候带自己拥有的字段（`blendEngineSettings` + `applyWeather` 写的那些），再 `evaluateClimateZones(*scene, cameraPos, settings)`。基线快照在第一次渲染时从当前 `EngineSettings` 取（因此在 CLI / 启动覆盖之后，保留 `--no-taa` / `--no-ssao` 等），之后每当 `Scene::syncSceneSettings()` 真正执行过（`Scene::settingsSyncRevision()` 版本号变化）时重取。**不要改回每帧 `scene->syncSceneSettings()`**：那会按组件重置所有组件-owned 字段（`taaEnabled` / `ssaoEnabled` / …），冲掉启动覆盖，`--no-taa` 失效 → `BookmarkCheck` 的确定性契约失效（TAA 速度附件内容未定义，每次运行漂移，见决策 137）。
 - 萤火虫：`climateBlend.fireflyCount > 0` 时用 `fireflies.configure(count, climateBlend.fireflyCenter, climateBlend.fireflyRadius)`，否则退回 `r.diagnostics` 的沿视线 25 m 诊断萤火虫；两者都走 `lightSources.addPointLight` + 粒子实例。
 - 降水与萤火虫粒子合并进同一个 `extraInstances`，天气块 / 萤火虫块不再各自 `setExtraInstances`，避免互相覆盖。
 - 调试：`--set r.climate.debug=1`（bool）打印 `[Climate] active=.. weight=.. preset=.. fireflies=.. weather=.. type=.. intensity=.. ambientScale=..`。CVar 注册在 `src/Core/ApplicationCVars.cpp`。
@@ -75,7 +75,7 @@ updated: 2026-12-22
 ## 7. 已知限制
 
 - 同一时刻只应用权重最高的一个区域；多区域重叠不叠加、不混合。
-- 每帧调用一次 `scene->syncSceneSettings()`（约 26 个场景组件的重置 + 回写）换取「基线始终干净」；这是 O(组件数) 的 CPU 开销，不是零成本。
+- 气候带开启时每帧做一次气候字段回滚（约 50 个字段赋值，O(1)）+ 区域求值；基线快照只在首次渲染与每次 `Scene::syncSceneSettings()` 之后重建（`Application.h` 的 `climateBaseline` / `climateBaselineSyncRevision` / `climateBaselineValid`）。运行期若绕过组件系统直接改气候-owned 的 `EngineSettings` 字段，下一帧会被基线回滚掉 —— 改这些参数要走场景组件（会触发 `syncSceneSettings()`，版本号变化后自动重取基线）。
 - 雪地观感里的白色地形来自**海拔雪线**（`shaders/mrt.frag` 地形材质，约 y≈444 以上），气候带不改地形反照率，所以雪湖要摆在接近雪线的高度才有雪地。
 - 气候带只改全局氛围参数，不渲染额外几何、不隔断降雨粒子；降水仍是跟随相机的 billboard 粒子（既有天气系统的局限）。
 - 预设参数硬编码在 `climatePresetState()`；新增预设要同时改枚举下拉（`FeatureComponents.cpp`）与 preset 范围（1..3）。

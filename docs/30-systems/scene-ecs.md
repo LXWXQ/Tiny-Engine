@@ -5,7 +5,7 @@ type: system
 scope: src/Scene/Scene.h, src/Scene/Scene.cpp, src/Scene/Components.h, src/Scene/ComponentTypes.h, src/Scene/ComponentRegistry.h, src/Scene/SystemScheduler.h, src/Scene/FeatureComponents.h, src/Scene/NativeComponents.h, src/Scene/SceneComponents.h, src/Scene/SceneComponents.cpp, src/Scene/SpatialIndex.h, src/Scene/GLTFLoader.cpp, src/Scene/Model.cpp
 read-when: 修改场景结构、增删组件、注册新组件/系统、改变换传播或剔除逻辑
 size: ~390 行
-updated: 2026-12-17
+updated: 2026-12-23
 ---
 
 # 场景、ECS、Transform 层级与空间索引

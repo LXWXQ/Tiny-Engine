@@ -5,7 +5,7 @@ type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
 size: ~2760 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 关键设计决策

@@ -307,14 +307,26 @@ renderDoc.triggerCapture();
 			? std::clamp(cameraFarPlane * 2.0e-5f, 0.1f, 2.0f) : 0.1f;
 		const EngineSettings& settings = scene->getSettings();
 
-// 决策 257：局部气候带。先把组件同步回场景基线（上一帧气候带写进 EngineSettings 的
-// 混合值不能留到下一帧当基线），再按相机位置把所在区域的气候混进本帧设置。
+// 决策 257：局部气候带。上一帧气候带写进 EngineSettings 的混合值不能留到下一帧当基线，
+// 所以每帧先回滚「气候带拥有的字段」，再按相机位置把所在区域的气候混进本帧设置。
+// 2026-12-23 修正：这里以前调 scene->syncSceneSettings()，会把所有组件-owned 字段
+// （taaEnabled / ssaoEnabled / …）按组件重置回默认，把启动时 --no-taa / --no-ssao 等
+// 覆盖冲掉 → BookmarkCheck 的确定性契约失效（TAA 速度附件内容未定义，逐次漂移）。
+// 现在只回滚气候带字段；基线在第一次渲染取（含启动覆盖），并在 Scene::syncSceneSettings()
+// 真正执行过（版本号变化）时重取。
 render::ClimateBlend climateBlend;
 {
 const bool climateEnabled = tiny::cvar::Registry::instance().getBool("r.climate.enabled");
 if (climateEnabled)
 {
-scene->syncSceneSettings();
+const uint64_t syncRevision = scene->settingsSyncRevision();
+if (!climateBaselineValid || syncRevision != climateBaselineSyncRevision)
+{
+climateBaseline = scene->getSettings();
+climateBaselineSyncRevision = syncRevision;
+climateBaselineValid = true;
+}
+render::restoreClimateBaseline(scene->getSettings(), climateBaseline);
 climateBlend = render::evaluateClimateZones(*scene,
 scene->getCameraTransform().getTranslation(), scene->getSettings());
 if (tiny::cvar::Registry::instance().getBool("r.climate.debug"))

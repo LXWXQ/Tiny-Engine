@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 判断某个需求现在能不能做
 size: ~171 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 已知边界

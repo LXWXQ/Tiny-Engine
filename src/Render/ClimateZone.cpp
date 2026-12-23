@@ -247,6 +247,70 @@ void applyWeather(EngineSettings& settings, const ClimateState& w, float weight)
     settings.weatherSnowColor = w.weatherSnowColor;
 }
 
+void restoreClimateBaseline(EngineSettings& s, const EngineSettings& b)
+{
+    // 与 blendEngineSettings / applyWeather 写入的字段严格一一对应；新增气候字段时两处一起改。
+    s.directionalLightDir = b.directionalLightDir;
+    s.directionalLightColor = b.directionalLightColor;
+    s.exposure = b.exposure;
+    s.ambientScale = b.ambientScale;
+
+    s.sunEnabled = b.sunEnabled;
+    s.sunIntensity = b.sunIntensity;
+    s.sunAngularRadius = b.sunAngularRadius;
+    s.sunGlow = b.sunGlow;
+    s.sunFlareIntensity = b.sunFlareIntensity;
+    s.sunColor = b.sunColor;
+
+    s.skyIntensity = b.skyIntensity;
+    s.skySaturation = b.skySaturation;
+    s.skyHalo = b.skyHalo;
+    s.skyHaloExponent = b.skyHaloExponent;
+    s.skyDisk = b.skyDisk;
+    s.skyHorizon = b.skyHorizon;
+
+    s.cloudEnabled = b.cloudEnabled;
+    s.cloudCoverage = b.cloudCoverage;
+    s.cloudDensity = b.cloudDensity;
+    s.cloudAmbient = b.cloudAmbient;
+    s.cloudSpeed = b.cloudSpeed;
+    s.cloudColor = b.cloudColor;
+
+    s.fogEnabled = b.fogEnabled;
+    s.fogStart = b.fogStart;
+    s.fogDensity = b.fogDensity;
+    s.fogHeightFalloff = b.fogHeightFalloff;
+    s.fogAnisotropy = b.fogAnisotropy;
+
+    s.godRaysEnabled = b.godRaysEnabled;
+    s.godRaysIntensity = b.godRaysIntensity;
+
+    s.bloomThreshold = b.bloomThreshold;
+    s.bloomKnee = b.bloomKnee;
+    s.bloomIntensity = b.bloomIntensity;
+
+    s.gradeSaturation = b.gradeSaturation;
+    s.gradeContrast = b.gradeContrast;
+    s.gradeTemp = b.gradeTemp;
+    s.gradeTint = b.gradeTint;
+    s.gradeWhiteBalance = b.gradeWhiteBalance;
+
+    s.lensVignette = b.lensVignette;
+    s.lensChroma = b.lensChroma;
+
+    s.pondsRippleStrength = b.pondsRippleStrength;
+
+    s.weatherEnabled = b.weatherEnabled;
+    s.weatherType = b.weatherType;
+    s.weatherIntensity = b.weatherIntensity;
+    s.weatherWindSpeed = b.weatherWindSpeed;
+    s.weatherWetness = b.weatherWetness;
+    s.weatherLightningRate = b.weatherLightningRate;
+    s.weatherLightningStrength = b.weatherLightningStrength;
+    s.weatherRainColor = b.weatherRainColor;
+    s.weatherSnowColor = b.weatherSnowColor;
+}
+
 void blendEngineSettings(EngineSettings& settings, const ClimateState& s, float weight)
 {
     const float t = glm::clamp(weight, 0.0f, 1.0f);

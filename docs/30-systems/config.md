@@ -5,7 +5,7 @@ type: system
 scope: src/Core/EngineConfig.h, src/Core/EngineConfig.cpp, config/engine.json
 read-when: 增删可调参数、改配置格式、处理配置迁移
 size: ~180 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 运行时配置

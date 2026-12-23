@@ -5,7 +5,7 @@ type: system
 scope: src/Render/RockGenerator.{h,cpp}, src/Render/RockPass.{h,cpp}, src/Render/PondGenerator.{h,cpp}, src/Render/PondPass.{h,cpp}, shaders/rock.{vert,frag}, shaders/pond.{vert,frag}
 read-when: 改岩石/池塘的分布、外观、LOD、流送与调参，或排查石头不出现/靠近后消失、石头种类单调、池塘太少/太单调、池塘长在海上、树石长在水里
 size: ~125 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 地形岩石与池塘

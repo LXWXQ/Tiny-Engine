@@ -5,7 +5,7 @@ type: system
 scope: src/Gameplay/Fauna.h, src/Gameplay/Fauna.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Render/FaunaAssets.h, src/Render/FaunaAssets.cpp, src/Render/FaunaGenerator.h, src/Render/FaunaGenerator.cpp, src/Render/FaunaPass.h, src/Render/FaunaPass.cpp, shaders/fauna.vert, shaders/fauna.frag, tools/blender/build_fauna.py, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp
 read-when: 增加或调整鱼群、飞鸟、野兔、鹿等环境生灵，修改种类、数量、活动范围，调整自然光点 / 气候带探访 / 生灵图鉴 / 探索完成等玩法，或排查运行模式 HUD、出生点与运行界面
 size: ~85 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 生灵与探索玩法（Fauna / Gameplay）

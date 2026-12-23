@@ -5,7 +5,7 @@ type: system
 scope: src/Scene, src/Core, src/Terrain, src/Vegetation, src/Render
 read-when: 修改 ECS/场景、JobSystem、配置、ImGui 面板、程序化地形或局部雾
 size: ~85 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # 30-systems 运行时系统

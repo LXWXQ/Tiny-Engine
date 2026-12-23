@@ -5,7 +5,7 @@ type: pipeline
 scope: shaders/, CMakeLists.txt 的 shader 编译段, tools/SpirvReflect.cpp
 read-when: 增删 shader、编译报错、改 GLSL 版本或编译选项；或处理 binding / 块布局不一致
 size: ~203 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # Shader 清单与编译管线

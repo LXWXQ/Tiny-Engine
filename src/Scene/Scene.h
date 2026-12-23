@@ -116,6 +116,9 @@ public:
     void clearSceneComponents();
     // 组件 -> EngineSettings 的同步。组件值变化、加载、撤销后都必须调用。
     void syncSceneSettings();
+    // 每次 syncSceneSettings() 真正按组件重置过设置后自增。逐帧回滚「某系统每帧改写的
+    // 设置字段」时用它判断基线快照是否过期（见 FirstApp 的气候带基线）。
+    uint64_t settingsSyncRevision() const { return settingsSyncRevision_; }
 
     bool addComponent(entt::entity entity, const std::string& type);
     // Add 菜单 / 粘贴前的兼容性检查。false 时 reason 给出可显示的中文原因。
@@ -614,6 +617,8 @@ private:
     CameraController cameraController{};
 
     EngineSettings engineSettings;
+    // syncSceneSettings() 的版本号（单调递增，只增不减）。
+    uint64_t settingsSyncRevision_ = 0;
     RenderTelemetry currentTelemetry;
     RenderTelemetry displayTelemetry;
     MaterialSystem materialSystem;

@@ -103,6 +103,8 @@ void Scene::clearSceneComponents()
 void Scene::syncSceneSettings()
 {
     scene::syncSceneSettings(registry, sceneSettingsEntity, engineSettings);
+    // 外部（如气候带逐帧混合）靠版本号判断自己的基线快照是否已被这次同步刷新。
+    ++settingsSyncRevision_;
 }
 
 bool Scene::isTerrainManagedEntity(entt::entity entity) const

@@ -5,7 +5,7 @@ type: meta
 scope: docs/
 read-when: 第一次接触本项目、或要新增/移动/删除文档
 size: ~284 行
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 # 文档系统总纲
 
@@ -186,7 +186,7 @@ type: architecture
 scope: src/RHI/RenderGraph.{h,cpp}
 read-when: 修改任何 Pass 的资源声明、新增资源、调整 Pass 顺序、调试 layout/hazard 报错
 size: ~242 行
-updated: 2026-11-30
+updated: 2026-12-23
 ---
 ```
 

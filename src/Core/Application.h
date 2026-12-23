@@ -163,6 +163,12 @@ uint32_t meshletDebugInstancesRequested = 1u;
     // A25：曝光平滑器的状态（seeded=false 时下一帧直接落到目标，启动不爬坡）。
     float smoothedExposure = 1.0f;
     bool exposureSeeded = false;
+    // 决策 257 修正：气候带每帧只回滚它自己改写的 EngineSettings 字段。基线在启动后
+    // 第一次渲染时取（含 --no-taa / --no-ssao 等启动覆盖），之后每当
+    // Scene::syncSceneSettings() 真正执行过（版本号变化）再重取。
+    EngineSettings climateBaseline{};
+    uint64_t climateBaselineSyncRevision = 0;
+    bool climateBaselineValid = false;
     // `--cvar-at-frame` 每条规则是否已执行（按 entries 下标对齐）。
     std::vector<bool> cvarTimelineApplied;
     bool meshletFullIndexRequested = false;
