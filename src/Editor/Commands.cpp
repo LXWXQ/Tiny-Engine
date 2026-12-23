@@ -223,7 +223,8 @@ void SetMaterialCommand::writeState(const MaterialSnapshot& snapshot)
     {
         if (DescriptorManager* descriptors = scene->getDescriptorManager())
             descriptors->updateMaterialFactors(materialComp->materialSetIndex, snapshot.baseColor,
-                                               snapshot.metallic, snapshot.roughness);
+                                               snapshot.metallic, snapshot.roughness,
+                                               material.shaderFlags, material.specularFactor);
     }
 }
 

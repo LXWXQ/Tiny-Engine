@@ -21,6 +21,9 @@ public:
     float shaderFlags{0.0f};
     float metallicFactor{1.0f};
     float roughnessFactor{1.0f};
+    // 决策 260（修正五）：镜面反射系数（1 = 正常 PBR 镜面；0 = 哑光，直接光与 IBL 镜面全部关闭）。
+    // 人物等低精度模型关闭镜面，避免掠射角高光把粗模的面片感放大成塑料 / 金属。
+    float specularFactor{1.0f};
     float alphaCutoff{0.5f}; // 仅在 MASK 模式下生效
     AlphaMode alphaMode{AlphaMode::OPAQUE_MODE};
 

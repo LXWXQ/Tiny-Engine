@@ -3280,3 +3280,8 @@ un_build.bat"` Release OK；
 - 第三人称：锚点取扳机肩位置，就绪 / 低姿（`low = (0.085,-0.150+hUp*0.5,halfLen*0.60)`）按 `readyBlend`（瞄准或开火后 1.15 s）混合，身体侧转 38°；越肩机位 `cameraPosition = focus - viewForward*(3.0-0.7*aim) + rightAxis*(0.58+0.14*aim) + (0, 0.40+0.10*aim, 0)`。
 - 新增 CVar：`r.combat.demoAim`（demo 时强制按住右键）、`r.combat.debugPose`（打印 `[CombatPose]`）。
 - 验证：`.tmp/fp11_hip.png / fp11_ads.png / w_sheet_fp.png / combat_fp_final.png / combat_tp_final.png`；双自检 exit 0、`[Validation] errors=0 warnings=0`。
+**修正（五，2026-12-23，用户 m37194 反馈「现在增加第三人称…人物的纹理的镜面反射似乎过于强烈了，现在不要给人物开镜面反射…第三人称可以按 V 切换第三、第一人称」）**：
+- 视角切换：运行模式按 `V` 调新增的 `Combat::setFirstPerson(bool)` 翻转 `firstPersonFlag`，第一 / 第三人称由同一套逐帧分支（相机 `applyRuntimeCameraPose`、持枪锚点 `Combat::update`）立即跟随；`r.combat.firstPerson` 仍为进入运行模式时的初始视角；HUD 与进入提示加「V 切换视角」。
+- 人物哑光：`Material::specularFactor`（默认 1）经 `DescriptorManager::updateMaterialFactors(..., specularFactor)` 写入 `MaterialFactorRecord::metalRough.w`；`Combat::begin` 对 `Soldier.glb` 的 2 个材质置 0（玩家与敌兵共用，武器材质不动）。`shaders/mrt.frag` 把它写成 `outPBR.b` 哑光标志（<0.5 → 1，其余 pbr 写者原本写 0.0）；`shaders/lighting.frag` 以 `gSpecularScale = 1 - pbr.b` 统一缩放直接光 Fresnel / specular 与 IBL 的 F0 / F_ambient / specularIBL，并把哑光像素的 metallic 清零，漫反射能量不变。
+- 验证：A/B（角色区平均亮度 42.4 vs 44.0、像素差 4.64 vs 草地噪声 2.01）、`.tmp/final5_tp.png`（越肩 + 哑光人物）、`.tmp/final5_fp.png`（第一人称无回归）。
+

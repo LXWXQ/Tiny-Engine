@@ -280,11 +280,15 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
         for (const std::shared_ptr<Material>& mat : matSys.findMaterialsContaining("Soldier.glb"))
         {
             mat->baseColorFactor = glm::min(mat->baseColorFactor * 2.4f, glm::vec4(3.0f, 3.0f, 3.0f, 1.0f));
+            // 决策 260（修正五）：Soldier.glb 是低精度人物，掠射角镜面高光把面片感放大；
+            // 人物材质（玩家与敌兵共用）关闭镜面反射，只保留漫反射。武器材质不动。
+            mat->specularFactor = 0.0f;
             if (DescriptorManager* desc = scene.getDescriptorManager();
                 desc != nullptr && mat->descriptorSetIndex != kInvalidMaterialSlot)
             {
                 desc->updateMaterialFactors(mat->descriptorSetIndex, mat->baseColorFactor,
-                                            mat->metallicFactor, mat->roughnessFactor, mat->shaderFlags);
+                                            mat->metallicFactor, mat->roughnessFactor, mat->shaderFlags,
+                                            mat->specularFactor);
             }
         }
         std::cout << "[Combat] soldier materials brightened | count="

@@ -120,6 +120,8 @@ public:
     bool active() const { return activeFlag; }
     // 决策 260（第一人称）：CF 式第一人称持枪视角（枪与手臂挂在相机前方），false 时退回第三人称越肩。
     bool firstPerson() const { return firstPersonFlag; }
+    // 决策 260（修正五）：运行中按 V 在第一人称 / 第三人称越肩之间切换。
+    void setFirstPerson(bool fp) { firstPersonFlag = fp; }
 
     // 每帧：相机位置 / 瞄准角度（弧度，与 EditorLayerRuntime 同一套 yaw/pitch）、输入、dt。
     void update(Scene& scene, entt::entity player, const glm::vec3& cameraPos,

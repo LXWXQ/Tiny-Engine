@@ -185,9 +185,10 @@ public:
 	VkBuffer getMaterialFactorBuffer() const { return materialFactorBuffer; }
 
 	// E3: 写某个材质槽位的 baseColor / metallic / roughness factor。
+	// 决策 260（修正五）：metalRough.w 存镜面系数 specularFactor（1 = 正常镜面，0 = 哑光）。
 	// 越界或缓冲未建时静默返回（自检/无设备路径也会调到这里）。
 	void updateMaterialFactors(uint32_t slot, const glm::vec4& baseColor, float metallic,
-		float roughness, float shaderFlags = 0.0f);
+		float roughness, float shaderFlags = 0.0f, float specularFactor = 1.0f);
 
 	// E6: 材质贴图被替换后刷新该槽位的四个纹理数组项。
 	// 编辑器要能"换贴图并立刻看到效果"，但 writeMaterialSet 是内部细节，

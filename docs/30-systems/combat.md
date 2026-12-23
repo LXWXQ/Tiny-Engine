@@ -85,6 +85,16 @@ updated: 2026-12-23
 - **第三人称**：身体侧转 38°（瞄准 +8°）；锚点取扳机肩（解剖学右肩）位置，就绪 `ship = (0.030+hRight*0.5, 0.020+hUp*0.5, halfLen-0.06+hFwd*0.5)`、低姿 `low = (0.085, -0.150+hUp*0.5, halfLen*0.60)` 按 `readyBlend` 混合（瞄准或开火后 1.15 s 内举枪）；越肩机位 `cameraPosition = focus - viewForward*(3.0-0.7*aim) + rightAxis*(0.58+0.14*aim) + (0, 0.40+0.10*aim, 0)`。
 - **验证**：`.tmp/fp11_hip.png`、`.tmp/fp11_ads.png`、`.tmp/w_sheet_fp.png`（Tokarev / Mosin 腰射 + 铁瞄）、`.tmp/combat_fp_final.png`（demo 开火）、`.tmp/combat_tp_final.png`（越肩回归）；`TinyEngine.exe --selftest 30` 与 `TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` 均 exit 0（`[Validation] errors=0 warnings=0`）。
 
+### 4.5 修正五（2026-12-23，用户 m37194 反馈）：V 切换第一 / 第三人称 + 人物材质关闭镜面反射
+
+- **V 键切换视角**：运行模式（枪战开启）按 `V` 在 CF 式第一人称与第三人称越肩之间即时切换（`EditorLayerRuntime.cpp::updateRuntimeMode`，`!demo && !io.WantTextInput` 时生效；调新增的 `Combat::setFirstPerson(bool)` 写 `firstPersonFlag`）。切换只改这个标志：相机（`applyRuntimeCameraPose` 的 `combat->firstPerson()` 分支）与持枪锚点（`Combat::update` 的 FP / TP 分支）下一帧各自生效，没有过渡动画；`r.combat.firstPerson` 仍决定进入运行模式时的初始视角。HUD 提示与进入提示都加了「V 切换视角」。
+- **人物关闭镜面反射（低精度模型哑光）**：
+  - 数据链路：`Material` 新增 `float specularFactor{1.0f}`（`src/Core/Material.h`）→ `DescriptorManager::updateMaterialFactors(..., float shaderFlags = 0.0f, float specularFactor = 1.0f)` 写入 `MaterialFactorRecord::metalRough.w`（`src/Core/DescriptorManager.cpp:821`，原本空闲的通道）→ `allocateMaterialSet(const Material&)` 与 `Commands.cpp`（撤销 / 重做材质）都透传 `material.specularFactor`。
+  - `Combat::begin` 的 Soldier 提亮块（`src/Gameplay/Combat.cpp`）对 `matSys.findMaterialsContaining("Soldier.glb")` 的 2 个材质置 `specularFactor = 0.0f`（玩家与敌兵共用该材质；武器 GLB 材质不动）。
+  - G-Buffer：`shaders/mrt.frag` 的 `outPBR = vec4(metallic, roughness, specularFactor < 0.5 ? 1.0 : 0.0, 1.0)` —— **pbr.b 作为哑光标志**（1 = 关闭镜面；0 = 正常 PBR；其余 pbr 写者原本就写 0.0：地形 `:829`、占位 `:842`、meshlet / rock / vegetation / 天空等）。
+  - 光照：`shaders/lighting.frag` 新增文件级 `float gSpecularScale = 1.0`，`main` 里 `gSpecularScale = 1.0 - clamp(pbr.b, 0.0, 1.0)`、哑光时 `metallic = 0.0`；`CalcLightBRDF` 中 `F = fresnelSchlick(...) * gSpecularScale`、`specular = (numerator / denominator) * gSpecularScale`（F0 为 0 时 Fresnel 仍有 `(1-cos)^5` 边缘项，必须显式乘系数），IBL 侧 `F0`、`F_ambient`、`specularIBL` 同乘。结果：哑光材质只剩漫反射（直接光 + irradiance 漫射），掠射角不再有白边 / 塑料高光，kD 保留完整（金属度清零）。
+  - 验证：A/B 对比（临时 `r.combat.debugSpec` 开关，已删）——同帧同机位角色区域平均亮度 42.4（哑光）vs 44.0（开镜面）、角色区像素差均值 4.64（同期草地风摆噪声 2.01），确认生效且只作用于人物；`.tmp/final5_tp.png`（越肩 + 哑光人物）、`.tmp/final5_fp.png`（第一人称无回归）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -98,7 +108,7 @@ updated: 2026-12-23
 | `r.combat.enabled` | true | 总开关；关闭后运行模式退回探索玩法 |
 | `r.combat.demo` | false | 自动瞄准最近敌兵并持续开火（截图 / 回归） |
 | `r.combat.weapon` | 0 | 进入枪战时手持的武器编号 0~5（Thompson / MP40 / Kar98k / M1 Garand / Mosin / Tokarev） |
-| `r.combat.firstPerson` | 1 | 第一人称 CF 式持枪（默认）；`0` 回退第三人称越肩 |
+| `r.combat.firstPerson` | 1 | 进入运行模式时的初始视角：1 = 第一人称 CF 式持枪（默认）；0 = 第三人称越肩。运行中按 `V` 可随时切换 |
 | `r.combat.demoAim` | false | 配合 `demo`：强制按住右键瞄准（铁瞄截图 / 回归） |
 | `r.combat.debugPose` | false | 每 30 帧打印 `[CombatPose]`（肩 / 腕世界坐标、臂长、IK 误差、FOV） |
 
@@ -115,6 +125,7 @@ updated: 2026-12-23
 
 ## 8. 限制
 
+- 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；角色模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
 - 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；`r.combat.firstPerson=0` 时退回的第三人称越肩在正后方视角枪仍被透视缩短。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素射线，不含植被与模型网格。

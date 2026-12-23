@@ -374,6 +374,9 @@ float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
     return ggx1 * ggx2;
 }
 
+// 决策 260（修正五）：逐像素镜面系数（1 = 正常 PBR 镜面；0 = 哑光，直接光与 IBL 都不产生镜面高光）。
+float gSpecularScale = 1.0;
+
 vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
@@ -389,10 +392,10 @@ vec3 CalcLightBRDF(vec3 L, vec3 V, vec3 N, vec3 albedo, float roughness, float m
     vec3 H = normalize(V + L);
     float NDF = DistributionGGX(N, H, roughness);   
     float G   = GeometrySmith(N, V, L, roughness);      
-    vec3 F    = fresnelSchlick(max(dot(H, V), 0.0), F0);        
+    vec3 F    = fresnelSchlick(max(dot(H, V), 0.0), F0) * gSpecularScale;
     vec3 numerator    = NDF * G * F;
     float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
-    vec3 specular     = numerator / denominator;
+    vec3 specular     = (numerator / denominator) * gSpecularScale;
     vec3 kS = F;
     vec3 kD = vec3(1.0) - kS;
     kD *= 1.0 - metallic;
@@ -768,6 +771,10 @@ void main() {
     float metallic  = pbr.r;
     float roughness = pbr.g;
     roughness = max(roughness, 0.04);
+    // 决策 260（修正五）：pbr.b == 1 → 哑光材质（人物等），关闭直接光与 IBL 的全部镜面反射。
+    gSpecularScale = 1.0 - clamp(pbr.b, 0.0, 1.0);
+    if (gSpecularScale < 0.5)
+        metallic = 0.0;
 
     // A20 湿地反射：湿的是地面那层水膜，不是金属 —— 只压粗糙度、不动 metallic。
     // 粗糙度一低压，环境反射（specularIBL）就会收成一个更亮的镜面条，视觉上就是「地面积水」。
@@ -840,8 +847,7 @@ void main() {
 
     vec3 V = normalize(ubo.cameraPos.xyz - fragPosWorld);
     vec3 F0 = vec3(0.04); 
-    F0 = mix(F0, albedo, metallic);
-
+    F0 = mix(F0, albedo, metallic) * gSpecularScale;
     // A27: directional light is occluded fully, the sky/IBL ambient only to 55%:
     // a cloud edge is semi-transparent, so cutting the whole ambient leaves a hard
     // black rim under every shadow, while ignoring it makes the shadow look flat.
@@ -909,7 +915,7 @@ void main() {
     // 镜面  ：prefiltered cubemap（按粗糙度选 mip）x BRDF 积分表
     // 原来那句 envSpecular *= (1.0 - roughness) 是能量不守恒的粗糙近似，已替换。
     float NdotV = max(dot(N, V), 0.0);
-    vec3 F_ambient = fresnelSchlickRoughness(NdotV, F0, roughness);
+    vec3 F_ambient = fresnelSchlickRoughness(NdotV, F0, roughness) * gSpecularScale;
     vec3 kD_ambient = (vec3(1.0) - F_ambient) * (1.0 - metallic);
 
     vec3 irradiance = texture(irradianceMap, N).rgb;
@@ -938,7 +944,7 @@ void main() {
             prefiltered = mix(prefiltered, probeSpec, probeWeight);
         }
     }
-    vec3 specularIBL = prefiltered * (F_ambient * brdf.x + brdf.y);
+    vec3 specularIBL = prefiltered * (F_ambient * brdf.x + brdf.y) * gSpecularScale;
 
     // Fresnel approaches 1.0 at grazing angles. With a bright environment
     // that turns every silhouette into a hard white rim. Keep some grazing

@@ -905,7 +905,10 @@ void main() {
         roughness = clamp(texture(roughnessMaps[nonuniformEXT(matId)], fragUV).g * metallicRoughnessFactor.y,
                           0.04, 1.0);
     }
-    outPBR = vec4(metallic, roughness, 0.0, 1.0);
+    // 决策 260（修正五）：pbr.b 作为哑光标志（1 = 关闭镜面反射；0 = 正常 PBR）。
+    // 取 materialFactors 的 metalRough.w（镜面系数），低于 0.5 视为哑光；其余 pbr 写者（地形 / 天空等）仍写 0.0。
+    const float specularFactor = materialFactors.factors[matId * 2u + 1u].w;
+    outPBR = vec4(metallic, roughness, specularFactor < 0.5 ? 1.0 : 0.0, 1.0);
 
     // 5. 运动矢量：两个裁剪空间位置各自做透视除法再相减。
     // w 接近 0（顶点在相机背后）时给 0，避免除出天文数字污染 TAA。

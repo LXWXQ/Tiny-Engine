@@ -120,7 +120,7 @@ void EditorLayer::setEditorMode(EditorState::EditorMode mode)
         if (state.runtimeCombatActive)
         {
             state.notify(LogEntry::Level::Info,
-                "枪战模式：鼠标瞄准、左键射击、右键精确瞄准、R 换弹、1-6 / 滚轮切枪、Tab 释放鼠标、F8 回编辑");
+                "枪战模式：鼠标瞄准、左键射击、右键精确瞄准、R 换弹、1-6 / 滚轮切枪、V 切换视角、Tab 释放鼠标、F8 回编辑");
         }
         else
         {
@@ -312,7 +312,7 @@ void EditorLayer::enterRuntimeMode()
               << " mouseCaptured=" << (state.runtimeMouseCaptured ? 1 : 0) << std::endl;
     state.notify(LogEntry::Level::Info,
         combatStarted
-            ? "枪战模式：左键射击、右键瞄准、R 换弹、1-6 切枪、Tab 释放鼠标、F8 回编辑"
+            ? "枪战模式：左键射击、右键瞄准、R 换弹、1-6 切枪、V 切换视角、Tab 释放鼠标、F8 回编辑"
             : (modelAttached
                 ? "运行模式：WASD 走、Shift 跑、空格跳、中键拖动看、左键挖 / 右键放（F8 回编辑）"
                 : "运行模式：角色模型加载失败，使用空控制器（WASD 走、空格跳、F8 回编辑）"));
@@ -586,6 +586,14 @@ void EditorLayer::updateRuntimeMode(float dt)
             combatInput.firePressed = combatInput.fireHeld;
         }
         combatInput.reloadPressed = !demo && ImGui::IsKeyPressed(ImGuiKey_R, false);
+        // 决策 260（修正五）：V 在第一人称 / 第三人称越肩之间切换（演示与文本输入时屏蔽）。
+        if (!demo && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_V, false))
+        {
+            combat->setFirstPerson(!combat->firstPerson());
+            const bool fpNow = combat->firstPerson();
+            state.notifySuccess(fpNow ? "视角：第一人称持枪" : "视角：第三人称越肩");
+            std::cout << "[Combat] view | " << (fpNow ? "first-person" : "third-person") << "\n";
+        }
         // 阵亡后 R / Enter 重新开始（R 同时是换弹键，阵亡时 Combat 只走重开分支）。
         combatInput.restartPressed = ImGui::IsKeyPressed(ImGuiKey_R, false) ||
             ImGui::IsKeyPressed(ImGuiKey_Enter, false);
@@ -904,7 +912,7 @@ void EditorLayer::drawCombatHud()
         ImGui::TextDisabled(combat.mouseCaptured()
             ? "鼠标已捕获 · Tab 释放 · F8 回编辑"
             : "Tab 捕获鼠标 · 中键拖动视角 · F8 回编辑");
-        ImGui::TextDisabled("左键射击 / 右键瞄准 / R 换弹 / 1-6 或滚轮切枪");
+        ImGui::TextDisabled("左键射击 / 右键瞄准 / R 换弹 / 1-6 或滚轮切枪 / V 切换视角");
     }
     ImGui::End();
     ImGui::PopStyleVar();
