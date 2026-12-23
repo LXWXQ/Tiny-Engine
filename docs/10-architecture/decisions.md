@@ -3312,3 +3312,8 @@ un_build.bat"` Release OK；
 - 动作层旋转：手腕 / 弹匣井 / 拉栓目标改为 `gunCenterWorld + swayM * (...)`，`swayDelta = gunRot * inverse(poseQuat * gunDef.align)`、`swayM = mat3_cast(swayDelta)`——握点跟着后坐 / 步伐 / 呼吸 / 换弹 / 拉栓 / 切枪 / 冲刺旋转。
 - 手掌朝向：改用枪管实际方向 `gunFwdWorld = normalize(mat3_cast(gunRot) * normalize(muzzleLocal - centerLocal))` 与 `gunUpWorld = mat3_cast(gunRot) * kUp`（踩坑：用 `gunRot * kForward` 时 `align` 的偏航使托前手向外撇约 90°）。
 - 验证：`.tmp/p9d_fp.png / p9d_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
+**修正（十，2026-12-23，用户 m38330 反馈「按下 Shift 快跑时枪械还有轻微滑移抖动」）**：
+- 根因：`Combat::update` 的 `rawSpeed` 用 tick 位置的逐渲染帧差分；冲刺 8.1 m/s 每 tick 跳 0.135 m、无 tick 的渲染帧位移为 0 → `rawSpeed` 在 0 / 8.1 之间交替，9 Hz 平滑后 `planarSpeed` 在 3.72~4.38 m/s 摆动，`speed01` 在 1.16~1.37 之间跨过冲刺阈值 1.18 → `wantSprint` / `sprintBlend` 逐帧 0/1 跳，枪身（下 0.07 m、前 0.03 m、下垂 22°、内收 18°）与 `bobAmp` 跟着抖。
+- 修复：水平速度改用插值后脚底位置 `playerRenderWorldMatrix(scene, player)[3]` 逐帧差分（每帧位移恒为 `v·dt`）；落地下沉的 `rawVy` 仍用 tick 位置（新增 `lastTickFeetPos`）；冲刺阈值加迟滞（`sprintWanted`：`speed01 > 1.18` 置位、`< 1.10` 复位）。
+- 验证：`TINY_DEMO_SPRINT` 临时钩子逐帧日志 `raw=8.10 / s01=1.5 / want=1 恒定 / sprintBlend 0.90→1.0`；`.tmp/sprint1_fp.png / p10_fp.png / p10_tp.png`；双自检 exit 0（executed=31 / 34）。

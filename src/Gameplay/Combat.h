@@ -332,7 +332,8 @@ private:
     bool hasPrevAim = false;
     float prevAimYaw = 0.0f;
     float prevAimPitch = 0.0f;
-    glm::vec3 lastFeetPos{ 0.0f };
+    glm::vec3 lastFeetPos{ 0.0f };          // 上一渲染帧「画出来的」脚底位置（水平速度采样）
+    glm::vec3 lastTickFeetPos{ 0.0f };      // 上一渲染帧 tick 位置（落地下沉竖直速度采样）
     bool hasLastFeet = false;
     float prevFeetVy = 0.0f;
     float boltTimer = 0.0f;                // 拉栓动作剩余时间
@@ -340,6 +341,7 @@ private:
     float fireHoldTimer = 0.0f;            // 开火后保持「就绪」姿态的剩余时间
     float readyBlend = 1.0f;               // 第三人称：1 = 举枪就绪，0 = 低姿收枪
     float sprintBlend = 0.0f;              // 第一人称：冲刺收枪权重
+    bool sprintWanted = false;             // 决策 260（修正十）：冲刺阈值迟滞状态
     float fovScale = 1.0f;                 // 相机 FOV 倍率（平滑）
     bool debugPoseFlag = false;            // r.combat.debugPose
     int debugPoseCounter = 0;

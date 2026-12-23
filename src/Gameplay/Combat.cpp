@@ -249,6 +249,7 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     prevAimYaw = yawRad;
     prevAimPitch = 0.0f;
     lastFeetPos = feet;
+    lastTickFeetPos = feet;
     hasLastFeet = false;
     prevFeetVy = 0.0f;
     boltTimer = 0.0f;
@@ -256,6 +257,7 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     fireHoldTimer = 0.0f;
     readyBlend = 1.0f;
     sprintBlend = 0.0f;
+    sprintWanted = false;
     fovScale = 1.0f;
     debugPoseCounter = 0;
     armReachR = 0.44f;
@@ -665,15 +667,24 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
 
     // ---- 决策 260（修正四）：持枪动作程序化动画层 ----
     poseTime += sdt;
-    const glm::vec3 feetDelta = playerFeet - lastFeetPos;
-    const float rawVy = hasLastFeet && sdt > 1e-4f ? feetDelta.y / sdt : 0.0f;
+    // 决策 260（修正十）：水平速度改按「画出来的」脚底位置采样（与相机一致），不再用 tick 位置。
+    // tick 位置在两次固定步之间不动：冲刺 8.1 m/s 下每 tick 跳 +0.135 m、无 tick 的渲染帧位移为 0，
+    // 逐帧求差得到的速度在 0 与 8.1 m/s 之间交替；9 Hz 平滑后 planarSpeed 在 3.72~4.38 m/s 之间摆动，
+    // speed01 在 1.16~1.37 之间来回跨过冲刺阈值 1.18 → wantSprint / sprintBlend 逐帧 0/1 跳动，
+    // 枪身（下移 0.07 m、前移 0.03 m、下垂 22° / 内收 18°）与 bob 幅度跟着抖 = 「按 Shift 快跑时枪在滑移抖动」。
+    // 改用插值后的脚底位置后，每帧位移恒为 v·dt，planarSpeed 单调收敛到真实速度；竖直（落地下沉）仍用 tick 位置。
+    const glm::vec3 renderedFeet = glm::vec3(playerRenderWorldMatrix(scene, player)[3]);
+    const glm::vec3 feetDelta = renderedFeet - lastFeetPos;
+    const glm::vec3 tickDelta = playerFeet - lastTickFeetPos;
+    const float rawVy = hasLastFeet && sdt > 1e-4f ? tickDelta.y / sdt : 0.0f;
     const float rawSpeed = hasLastFeet && sdt > 1e-4f
         ? glm::length(glm::vec2(feetDelta.x, feetDelta.z)) / sdt : 0.0f;
     // 落地下沉：上一帧还在下落，这一帧竖直速度被地面截住 → 给弹簧一个向下冲量（枪与相机一起沉一下）。
     if (hasLastFeet && prevFeetVy < -2.2f && rawVy > prevFeetVy * 0.45f + 0.4f)
         landDipVel -= glm::clamp(-prevFeetVy * 0.085f, 0.22f, 0.80f);
     prevFeetVy = rawVy;
-    lastFeetPos = playerFeet;
+    lastFeetPos = renderedFeet;
+    lastTickFeetPos = playerFeet;
     hasLastFeet = true;
     landDip += landDipVel * sdt;
     landDipVel += (-landDip * 130.0f - landDipVel * 16.0f) * sdt;
@@ -730,7 +741,13 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     }
 
     // 冲刺收枪（第一人称）与第三人称「低姿 ↔ 就绪」。
-    const float wantSprint = speed01 > 1.18f ? 1.0f : 0.0f; // 超过步行速度（约 3.8 m/s）才算冲刺
+    // 决策 260（修正十）：阈值加迟滞——进入 1.18（3.78 m/s）、退出 1.10（3.52 m/s；步行 3.3 m/s = 1.03 明确低于它），
+    // 速度采样有残余噪声时也不会在阈值上来回跳。
+    if (speed01 > 1.18f)
+        sprintWanted = true;
+    else if (speed01 < 1.10f)
+        sprintWanted = false;
+    const float wantSprint = sprintWanted ? 1.0f : 0.0f; // 超过步行速度（约 3.8 m/s）才算冲刺
     sprintBlend += ((firstPersonFlag ? wantSprint * (1.0f - aimBlend) : 0.0f) - sprintBlend) * std::min(1.0f, 9.0f * sdt);
     const float readyTarget = (aimHeldFlag || fireHoldTimer > 0.0f) ? 1.0f : 0.0f;
     readyBlend += (readyTarget - readyBlend) * std::min(1.0f, (readyTarget > readyBlend ? 11.0f : 5.0f) * sdt);

@@ -138,6 +138,16 @@ updated: 2026-12-23
   - ④ 手掌朝向改用枪身实际朝向：枪管方向 `gunFwdWorld = normalize(mat3_cast(gunRot) * normalize(muzzleLocal - centerLocal))`、`gunUpWorld = mat3_cast(gunRot) * kUp`（`gunRot * kForward` 不是枪管方向——`align` 把枪管转到了 pose 空间前方，`kForward` 只是模型 Z 轴；用错会让托前手向外撇约 90°），`solvePlayerArms` / `solveViewModelArms` 的手掌方向 `normalize(gunFwdWorld ± gunUpWorld·0.2 / 0.1)` 由此得到。
 - **验证**：`.tmp/p9d_fp.png`（第一人称 demo 开火：枪 / 托前手在右下正常握持，击杀 +100）、`.tmp/p9d_tp.png`（`r.combat.firstPerson=0` 越肩：角色持枪命中爆头 +150）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
+### 4.10 修正十（冲刺时枪械轻微滑移抖动，用户 m38330）
+
+- **现象**：按住 Shift 快跑时枪相对手仍有轻微滑移 / 抖动（走路、站立、瞄准都正常）。
+- **根因（水平速度按 tick 位置采样 → 冲刺阈值来回跳）**：`Combat::update` 用 `playerFeet = playerTransform->getTranslation()` 的逐渲染帧差分算 `rawSpeed`。固定 60 Hz tick 里角色位移按 tick 跳：冲刺 8.1 m/s 每 tick 走 0.135 m，两次 tick 之间渲染帧的位移是 0 → `rawSpeed` 在 0 与 8.1 m/s 之间交替；9 Hz 平滑后 `planarSpeed` 在 3.72~4.38 m/s 之间摆动，`speed01 = planarSpeed / 3.2` 在 1.16~1.37 之间来回跨过冲刺阈值 1.18 → `wantSprint` / `sprintBlend` 逐帧在 0/1 之间跳。枪身随 `sprintBlend` 下移 0.07 m、前移 0.03 m、下垂 22°、内收 18°，步伐 bob 幅度 `bobAmp = speed01·…` 也跟着变 → 「按 Shift 快跑时枪在滑移抖动」。步行 3.3 m/s 远离阈值（speed01≈1.03）所以走路不抖；第三人称 `sprintBlend` 恒 0 所以只有第一人称出现。
+- **修复**（`src/Gameplay/Combat.cpp` / `src/Gameplay/Combat.h`）：
+  - 水平速度改按「画出来的」脚底位置采样：`renderedFeet = glm::vec3(playerRenderWorldMatrix(scene, player)[3])`（与相机 `applyRuntimeCameraPose` 同一套插值），`feetDelta = renderedFeet - lastFeetPos` → 每帧位移恒为 `v·dt`，`planarSpeed` 单调收敛到 8.1 m/s。
+  - 落地下沉的竖直判定仍用 tick 位置差分：新增 `lastTickFeetPos`，`tickDelta = playerFeet - lastTickFeetPos`、`rawVy = tickDelta.y / sdt`，`begin()` 里同步重置。
+  - 冲刺阈值加迟滞：`sprintWanted` 在 `speed01 > 1.18` 置位、`speed01 < 1.10` 复位（步行 3.3 m/s = 1.03 明确低于退出阈值），即使速度采样有残余噪声也不会在阈值上来回跳。
+- **验证**：临时环境变量钩子 `TINY_DEMO_SPRINT`（验完已删除）让运行模式自动向前冲刺，逐帧打印 `[SprintDbg]`——修复后 `raw=8.09~8.10` 恒定、`s01=1.5`、`want=1` 全程稳定、`sprintBlend` 0.90 → 1.0 单调收敛不再抖动；`.tmp/sprint1_fp.png` 为冲刺收枪姿态（枪口下垂内收）。回归：`.tmp/p10_fp.png`（第一人称 demo 开火，击杀 +100）、`.tmp/p10_tp.png`（第三人称 demo，击杀 +100）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -173,6 +183,8 @@ updated: 2026-12-23
 - 修正八（第三人称漂浮手臂 + 武器渲染插值抖动，2026-12-23）：`RenderInterpolation` 自测 `cases=10 … render-driven=ok`；`.tmp/vm8_fp.png / vm8_tp.png / vm8_tp_idle.png` 运行截图确认第一人称 viewmodel 仍在、第三人称无漂浮手臂且角色在胸前持枪；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
 
 - 修正九（枪相对手抖动，2026-12-23）：`.tmp/p9d_fp.png`（第一人称 demo 开火，托前手仍握在护木上）、`.tmp/p9d_tp.png`（第三人称越肩 demo 爆头 +150）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
+- 修正十（冲刺滑移抖动，2026-12-23）：`TINY_DEMO_SPRINT` 钩子日志 `raw=8.10 / planar=8.04~8.10 / want=1 恒定 / sprintBlend→1`；`.tmp/sprint1_fp.png / p10_fp.png / p10_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
 ## 8. 限制
 
