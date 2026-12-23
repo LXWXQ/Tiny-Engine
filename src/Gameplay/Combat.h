@@ -238,13 +238,16 @@ private:
     // 决策 260（持枪 IK）：把玩家双臂两骨 IK 到给定的两个手腕世界落点（poseQuat 定义右 / 上 / 前基准），
     // 解完写回手臂骨骼局部旋转并重建蒙皮姿态；useLeftHand=false 时左臂保持动画姿态。
     bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& poseQuat,
-                         const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand);
+                         const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand,
+                         const glm::vec3& gunFwdWorld, const glm::vec3& gunUpWorld);
     // 决策 260（修正六）：第一人称 viewmodel 手臂——实体摆到相机系，再两骨 IK 到两只手腕落点。
     bool solveViewModelArms(Scene& scene, const glm::quat& poseQuat, const glm::vec3& cameraPos,
                             const glm::vec3& wristRWorld, const glm::vec3& wristLWorld,
                             const glm::vec3& gunFwd, const glm::vec3& gunUp);
     // 决策 260（修正四）：IK 之前取两只上臂根（肩关节）的世界位置，用来做「够不着就把枪往回收」的可达性修正。
     bool playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const;
+    // 决策 260（修正九）：角色实体「这一帧实际被画出来」的世界矩阵（与渲染器同一套插值：上一 tick ↔ 当前局部变换）。
+    glm::mat4 playerRenderWorldMatrix(Scene& scene, entt::entity player) const;
     // 敌兵枪械逐帧跟随手骨，并把枪口位置记到 e.muzzleWorld 供射击使用。
     void syncEnemyWeapon(Scene& scene, Enemy& e, const glm::vec3& dirXZ);
     bool spawnEnemy(Scene& scene, const glm::vec3& playerFeet);

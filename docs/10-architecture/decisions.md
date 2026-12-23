@@ -3305,3 +3305,10 @@ un_build.bat"` Release OK；
 - 武器 / 敌兵抖动：修正七放开「同 tick 二次刷新保留 `previousMatrix`」后，所有由 `Combat::update` 每渲染帧重写局部变换的实体（手持武器、viewmodel 手臂、敌兵、敌兵枪）都被 `interpolateTransform(previousMatrix, matrix, alpha)` 按模拟步插值，滞后约 1 个固定步且 alpha 摆动 → 相对相机 / 蒙皮手骨慢半拍而抖。新增 `WorldTransformComponent::renderDriven`（`src/Scene/Components.h`），`shouldInterpolateTransform`（`src/Scene/RenderInterpolation.cpp`）对其返回 false；`Scene::setRenderDriven(entt::entity, bool)` 在 `equipWeapon` / `spawnEnemy` / 创建 viewmodel 手臂时设置。
 - 自测：`renderInterpolationSelfTest` 增 `renderDriven` 用例（`cases=10 … render-driven=ok`）。
 - 验证：`.tmp/vm8_fp.png / vm8_tp.png / vm8_tp_idle.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
+**修正（九，2026-12-23，用户 m38132 反馈「枪相对手抖，第一人称能看到枪抖动，第三人称看到枪抖动人不抖动」）**：
+- 漏刷：`EditorLayerRuntime.cpp` 运行模式原先只在 `state.transformRefreshPending` 时 `refreshTransformsAndVisibility()`；`Combat::update` 每渲染帧改写武器 / 手臂 / 敌兵局部变换，渲染帧率 > 60 Hz 时无 tick 帧世界矩阵不刷新 → 改为 `|| combat != nullptr` 每渲染帧刷新（同 tick 二次刷新保留 `previousMatrix`，见修正七）。
+- 朝向基准：第三人称枪 / 双手基准用原始 `aimYaw`，角色本体画的是插值朝向 → 新增 `Combat::playerRenderWorldMatrix(Scene&, entt::entity)`（`current` = 局部变换，`shouldInterpolateTransform(*wt, alpha, scene.simulationTick())` 为真时 `scene::interpolateTransform(wt->previousMatrix, current, alpha)`，与 `ApplicationRender.cpp` / `SceneGpuBatch.cpp` / `GeometrySystem.cpp` 同源），第三人称 `poseQuat` 由 `renderedYaw = atan2(m[2][0], m[0][0])` 反推 `aimYawRender = renderedYaw - radians(kPlayerModelYawOffsetDeg + bodyBladeDeg)`；`playerArmRoots` / `solvePlayerArms` 肩根、右肩兜底、手掌朝向基准均改用该矩阵。
+- 动作层旋转：手腕 / 弹匣井 / 拉栓目标改为 `gunCenterWorld + swayM * (...)`，`swayDelta = gunRot * inverse(poseQuat * gunDef.align)`、`swayM = mat3_cast(swayDelta)`——握点跟着后坐 / 步伐 / 呼吸 / 换弹 / 拉栓 / 切枪 / 冲刺旋转。
+- 手掌朝向：改用枪管实际方向 `gunFwdWorld = normalize(mat3_cast(gunRot) * normalize(muzzleLocal - centerLocal))` 与 `gunUpWorld = mat3_cast(gunRot) * kUp`（踩坑：用 `gunRot * kForward` 时 `align` 的偏航使托前手向外撇约 90°）。
+- 验证：`.tmp/p9d_fp.png / p9d_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。

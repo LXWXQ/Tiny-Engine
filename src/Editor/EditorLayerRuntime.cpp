@@ -617,7 +617,9 @@ void EditorLayer::updateRuntimeMode(float dt)
         combat->setMouseCaptured(state.runtimeMouseCaptured);
         combat->update(*scene, state.runtimeCharacter.entity(), cameraPos,
                        state.runtimeYaw, state.runtimePitch, combatInput, dt);
-        if (state.transformRefreshPending)
+        // 决策 260（修正九）：枪战里武器 / 手臂 / 敌兵每个渲染帧都按渲染帧时间改写局部变换；只在固定 tick 帧刷新
+        // 世界矩阵时，渲染帧率高于 60 Hz 的机器上会时不时漏刷一帧，表现为枪 / 手「滞后一帧再追上」的抖动。
+        if (state.transformRefreshPending || combat != nullptr)
             scene->refreshTransformsAndVisibility();
         applyRuntimeCameraPose();
     }

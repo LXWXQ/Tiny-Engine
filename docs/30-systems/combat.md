@@ -125,6 +125,19 @@ updated: 2026-12-23
   - ③ `renderInterpolationSelfTest` 新增断言：`renderDriven=true` 的实体即使本 tick 改过也不插值（`cases=10 … render-driven=ok`）。
 - **验证**：`.tmp/vm8_fp.png`（第一人称 demo 开火 + 爆头 +150，viewmodel 双臂仍在）、`.tmp/vm8_tp.png`（`r.combat.firstPerson=0;r.combat.demo=1` 第三人称开火命中，无漂浮手臂）、`.tmp/vm8_tp_idle.png`（`r.combat.firstPerson=0` 第三人称站立：角色双手胸前持 Thompson 面向准星，无漂浮手臂）；双自检 exit 0（`executed=31 / 34`、`[Validation] errors=0 warnings=0`）。
 
+### 4.9 修正九（枪相对手抖动，用户 m38132）
+
+- **现象**：第一人称能看到枪相对手在抖；第三人称能看到枪抖动而人不抖动。
+- **根因一（无 tick 的渲染帧漏刷世界矩阵）**：运行模式里 `EditorLayerRuntime.cpp` 原先只在 `state.transformRefreshPending` 为真（固定步推进了模拟）时调用 `scene->refreshTransformsAndVisibility()`；而 `Combat::update` 用渲染帧 dt 改写武器 / 手臂 / 敌兵局部变换并推进动画。渲染帧率高于 60 Hz 时，没有 tick 的那一帧世界矩阵不刷新，枪与手停在上一帧、有 tick 的帧再追上 → 枪 / 手抖。第三人称里角色本体按插值矩阵绘制、枪是 `renderDriven` 不插值，于是看起来「人不抖枪抖」。
+- **根因二（第三人称基准与画出来的朝向不同步）**：枪 / 双手的基准用原始 `aimYaw`，而角色本体画的是 `slerp(previousRotation, currentRotation, alpha)` 的插值朝向；转身时枪与手相对身体错开半个 tick。
+- **根因三（手腕目标不跟随枪身动作层旋转）**：双手腕部落点钉在姿态空间（`poseFwd / poseUp`），枪体却随动作层（后坐 `-3.6°·kickSlide`、步伐横滚、呼吸 / 换弹 / 拉栓 / 切枪 / 冲刺）绕握点自转：后坐 3.6° × 0.12 m 杠杆 ≈ 8 mm，枪在手心里转、手不动。
+- **修复**：
+  - ① `src/Editor/EditorLayerRuntime.cpp`：`if (state.transformRefreshPending || combat != nullptr) scene->refreshTransformsAndVisibility();`——枪战每渲染帧都刷新（`Combat::update` 改写的实体同样标 dirty；同 tick 二次刷新保留 `previousMatrix`，见 4.7）。
+  - ② `Combat::playerRenderWorldMatrix(Scene&, entt::entity)`（`src/Gameplay/Combat.cpp`）：返回玩家「这一帧被画出来的」世界矩阵——`current` = 实体局部变换，`previousMatrix` 有效且 `scene::shouldInterpolateTransform(*wt, alpha, scene.simulationTick())` 为真时 `scene::interpolateTransform(wt->previousMatrix, current, alpha)`，与 `ApplicationRender.cpp` / `SceneGpuBatch` / `GeometrySystem` 的渲染插值同源。第三人称 `poseQuat` 改用 `renderedYaw = atan2(m[2][0], m[0][0])`（插值后的朝向）反推 `aimYawRender = renderedYaw - radians(kPlayerModelYawOffsetDeg + bodyBladeDeg)`；`playerArmRoots` / `solvePlayerArms` 的肩根 `entityWorld`、右肩兜底、调试打印全部改用该矩阵。
+  - ③ `swayDelta = gunRot * inverse(poseQuat * gunDef.align)`、`swayM = mat3_cast(swayDelta)`：手腕 / 换弹弹匣井 / 拉栓目标都写成 `gunCenterWorld + swayM * (...)`，握点跟着枪身动作层一起转、手相对枪不再滑移。
+  - ④ 手掌朝向改用枪身实际朝向：枪管方向 `gunFwdWorld = normalize(mat3_cast(gunRot) * normalize(muzzleLocal - centerLocal))`、`gunUpWorld = mat3_cast(gunRot) * kUp`（`gunRot * kForward` 不是枪管方向——`align` 把枪管转到了 pose 空间前方，`kForward` 只是模型 Z 轴；用错会让托前手向外撇约 90°），`solvePlayerArms` / `solveViewModelArms` 的手掌方向 `normalize(gunFwdWorld ± gunUpWorld·0.2 / 0.1)` 由此得到。
+- **验证**：`.tmp/p9d_fp.png`（第一人称 demo 开火：枪 / 托前手在右下正常握持，击杀 +100）、`.tmp/p9d_tp.png`（`r.combat.firstPerson=0` 越肩：角色持枪命中爆头 +150）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -158,6 +171,8 @@ updated: 2026-12-23
 - 修正六（viewmodel 手臂 / 第三人称胸前持枪 / 动画重采样，2026-12-23）：`.tmp/vm_hip2.png`、`.tmp/vm_ads2.png`、`.tmp/vm_w2.png`、`.tmp/vms_sheet.png`（6 把枪第一人称）、`.tmp/vms_tp.png`（第三人称回归）；`git diff --stat` 为 `src/Gameplay/Combat.cpp`、`src/Gameplay/Combat.h`、`src/Scene/Model.cpp` + 新增 `Resources/Models/Character/arms_wrad.glb`；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --hidden --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
 
 - 修正八（第三人称漂浮手臂 + 武器渲染插值抖动，2026-12-23）：`RenderInterpolation` 自测 `cases=10 … render-driven=ok`；`.tmp/vm8_fp.png / vm8_tp.png / vm8_tp_idle.png` 运行截图确认第一人称 viewmodel 仍在、第三人称无漂浮手臂且角色在胸前持枪；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
+
+- 修正九（枪相对手抖动，2026-12-23）：`.tmp/p9d_fp.png`（第一人称 demo 开火，托前手仍握在护木上）、`.tmp/p9d_tp.png`（第三人称越肩 demo 爆头 +150）；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
 ## 8. 限制
 

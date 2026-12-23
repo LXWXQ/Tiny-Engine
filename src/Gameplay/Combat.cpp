@@ -4,6 +4,7 @@
 #include "Scene/Components.h"
 #include "Render/PondGenerator.h"
 #include "Scene/Model.h"
+#include "Scene/RenderInterpolation.h"
 #include "Scene/Trace.h"
 #include "AssetPaths.h"
 #include "Core/CVar.h"
@@ -745,7 +746,18 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
 
     // ---- 瞄准空间基准：poseQuat 在准星方向上再叠一层「转头滞后」，枪与双手整体跟着它走 ----
     const glm::quat aimQuat = glm::angleAxis(aimYaw, kUp) * glm::angleAxis(aimPitch, kRight);
-    const glm::quat poseQuat = aimQuat * glm::angleAxis(lagYaw, kUp) * glm::angleAxis(lagPitch, kRight);
+    glm::quat poseQuat = aimQuat * glm::angleAxis(lagYaw, kUp) * glm::angleAxis(lagPitch, kRight);
+    if (!firstPersonFlag)
+    {
+        // 决策 260（修正九）：第三人称里角色本体是按渲染插值画出来的（朝向落在上一 tick 与当前之间），
+        // 枪与双手的基准必须跟着「画出来的那个朝向」走：否则转身时枪 / 手会相对身体来回错开半个 tick，
+        // 每个 tick alpha 归零时跳一下，看上去就是枪相对手抖而人不动。
+        const glm::mat4 rendered = playerRenderWorldMatrix(scene, player);
+        const float renderedYaw = std::atan2(rendered[2][0], rendered[0][0]);
+        const float aimYawRender = renderedYaw - glm::radians(kPlayerModelYawOffsetDeg + bodyBladeDeg);
+        poseQuat = glm::angleAxis(aimYawRender, kUp) * glm::angleAxis(aimPitch, kRight) *
+                   glm::angleAxis(lagYaw, kUp) * glm::angleAxis(lagPitch, kRight);
+    }
     const glm::vec3 poseRight = poseQuat * glm::vec3(1.0f, 0.0f, 0.0f);
     const glm::vec3 poseUp = poseQuat * kUp;
     const glm::vec3 poseFwd = poseQuat * kForward;
@@ -836,10 +848,8 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
                 const int shoulderIdx = armAnim->model->findNodeByName(kGunArmBone);
                 if (shoulderIdx >= 0)
                 {
-                    const glm::mat4 shoulderWorld = glm::translate(glm::mat4(1.0f), playerTransform->getTranslation()) *
-                        glm::mat4_cast(playerTransform->getOrientation()) *
-                        glm::scale(glm::mat4(1.0f), playerTransform->getScale());
-                    shoulderR = posedWorldPos(*armAnim->model, shoulderWorld, static_cast<uint32_t>(shoulderIdx));
+                    shoulderR = posedWorldPos(*armAnim->model, playerRenderWorldMatrix(scene, player),
+                                              static_cast<uint32_t>(shoulderIdx));
                 }
             }
         }
@@ -897,20 +907,32 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     glm::quat gunRot = poseQuat * aimRot * gunDef.align;
 
     // ---- 手部目标（世界）----
+    // 决策 260（修正九）：握点必须跟着枪身的「动作层旋转」（呼吸 / 步伐 / 后坐 / 换弹 / 拉栓 / 切枪 / 冲刺）一起转。
+    // 旧写法把手腕目标钉在姿态空间里，枪体却在手心里自转（后坐 3.6° × 0.12 m 杠杆 ≈ 8 mm，步伐横滚 ≈ 2 mm），
+    // 视觉上就是「枪相对手抖」。swayDelta = 枪身姿态相对 poseQuat 的旋转（去掉姿态基准与模型对齐 align）。
+    const glm::quat swayDelta = gunRot * glm::inverse(poseQuat * gunDef.align);
+    const glm::mat3 swayM = glm::mat3_cast(swayDelta);
+    // 决策 260（修正九）：枪身实际朝向——枪管在模型空间里的方向（centerLocal → muzzleLocal）与枪身上方经 gunRot 旋到世界。
+    // （gunRot * kForward 不是枪管方向：模型对齐 align 把枪管转到了 pose 空间的前方，kForward 只是模型的 Z 轴。）
+    const glm::vec3 barrelModelDir = glm::normalize(gunDef.muzzleLocal - gunDef.centerLocal);
+    const glm::vec3 gunFwdWorld = glm::normalize(glm::mat3_cast(gunRot) * barrelModelDir);
+    const glm::vec3 gunUpWorld = glm::normalize(glm::mat3_cast(gunRot) * kUp);
     const float handDropR = firstPersonFlag ? 0.095f : 0.040f;
     const float handDropL = firstPersonFlag ? 0.015f : 0.055f;
-    glm::vec3 wristR = gunCenterWorld - poseFwd * triggerBack - poseUp * handDropR;
-    glm::vec3 wristL = gunCenterWorld + poseFwd * (foreFwd - 0.02f) - poseUp * handDropL;
+    glm::vec3 wristR = gunCenterWorld + swayM * (-poseFwd * triggerBack - poseUp * handDropR);
+    glm::vec3 wristL = gunCenterWorld + swayM * (poseFwd * (foreFwd - 0.02f) - poseUp * handDropL);
     // 换弹时前手离开护木去弹匣井（枪体下方偏后），装好再回护木；拉栓时扳机手去枪体右上方拉栓。
     if (reloadLeave > 0.0f)
     {
-        const glm::vec3 magTarget = gunCenterWorld - poseRight * 0.045f - poseUp * 0.135f + poseFwd * (triggerBack * 0.55f);
+        const glm::vec3 magTarget = gunCenterWorld +
+            swayM * (-poseRight * 0.045f - poseUp * 0.135f + poseFwd * (triggerBack * 0.55f));
         wristL = glm::mix(wristL, magTarget, reloadLeave);
     }
     if (boltPose > 0.0f)
     {
-        const glm::vec3 boltTarget = gunCenterWorld + poseRight * 0.055f + poseUp * 0.050f +
-                                     poseFwd * (triggerBack * 0.42f - 0.030f * boltPose);
+        const glm::vec3 boltTarget = gunCenterWorld +
+            swayM * (poseRight * 0.055f + poseUp * 0.050f +
+                     poseFwd * (triggerBack * 0.42f - 0.030f * boltPose));
         wristR = glm::mix(wristR, boltTarget, boltPose);
     }
 
@@ -958,12 +980,13 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     if (viewArmsFP)
     {
         // 第一人称：开源 viewmodel 手臂（wrad-arms）以相机系摆位并 IK 到扳机手 / 托前手；士兵骨架手臂不再参与。
-        solveViewModelArms(scene, poseQuat, cameraPos, wristR, wristL, poseQuat * kForward, poseQuat * kUp);
+        // 决策 260（修正九）：手掌朝向用枪身实际朝向（gunRot），与腕部落点一样跟随动作层旋转。
+        solveViewModelArms(scene, poseQuat, cameraPos, wristR, wristL, gunFwdWorld, gunUpWorld);
     }
     else if (const auto* anim = registry.try_get<CharacterAnimationComponent>(player);
         anim != nullptr && anim->model && anim->model->isSkinned() && playerTransform != nullptr)
     {
-        solvePlayerArms(scene, player, poseQuat, wristR, wristL, true);
+        solvePlayerArms(scene, player, poseQuat, wristR, wristL, true, gunFwdWorld, gunUpWorld);
     }
 
     // 调试输出（r.combat.debugPose=1，每 30 帧一次）。
@@ -975,9 +998,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
             dbgAnim != nullptr && dbgAnim->model != nullptr && playerTransform != nullptr)
         {
             const Model& dm = *dbgAnim->model;
-            const glm::mat4 ew = glm::translate(glm::mat4(1.0f), playerTransform->getTranslation()) *
-                glm::mat4_cast(playerTransform->getOrientation()) *
-                glm::scale(glm::mat4(1.0f), playerTransform->getScale());
+            const glm::mat4 ew = playerRenderWorldMatrix(scene, player);
             const int hr = dm.findNodeByName(kGunHandBone);
             const int hl = dm.findNodeByName(kSupportHandBone);
             if (hr >= 0)
@@ -1360,6 +1381,27 @@ void Combat::clearEnemies(Scene& scene)
     pendingSpawns = 0;
 }
 
+// 决策 260（修正九）：角色「这一帧被画出来的」世界矩阵——与 SceneGpuBatch / GeometrySystem 用同一套插值
+// （上一 tick 位姿 previousMatrix ↔ 当前局部变换）。枪锚点、肩根与手臂 IK 全部基于它，枪 / 手才会和
+// 渲染出来的角色骨架落在同一时刻；否则枪每帧相对插值后的角色错开半个 tick，看着就是「人不抖枪抖」。
+glm::mat4 Combat::playerRenderWorldMatrix(Scene& scene, entt::entity player) const
+{
+    const entt::registry& registry = scene.getRegistry();
+    const TransformComponent* pt = registry.try_get<TransformComponent>(player);
+    if (pt == nullptr)
+        return glm::mat4(1.0f);
+    const glm::mat4 current = glm::translate(glm::mat4(1.0f), pt->getTranslation()) *
+                              glm::mat4_cast(pt->getOrientation()) *
+                              glm::scale(glm::mat4(1.0f), pt->getScale());
+    const WorldTransformComponent* wt = registry.try_get<WorldTransformComponent>(player);
+    if (wt == nullptr || !wt->valid)
+        return current;
+    const float alpha = scene.renderInterpolationAlpha();
+    if (scene::shouldInterpolateTransform(*wt, alpha, scene.simulationTick()))
+        return scene::interpolateTransform(wt->previousMatrix, current, alpha);
+    return current;
+}
+
 bool Combat::playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const
 {
     entt::registry& registry = scene.getRegistry();
@@ -1372,16 +1414,15 @@ bool Combat::playerArmRoots(Scene& scene, entt::entity player, glm::vec3& should
     const int upL = model.findNodeByName(kSupportArmBone);
     if (upR < 0 || upL < 0)
         return false;
-    const glm::mat4 entityWorld = glm::translate(glm::mat4(1.0f), pt->getTranslation()) *
-                                  glm::mat4_cast(pt->getOrientation()) *
-                                  glm::scale(glm::mat4(1.0f), pt->getScale());
+    const glm::mat4 entityWorld = playerRenderWorldMatrix(scene, player);
     shoulderR = posedWorldPos(model, entityWorld, static_cast<uint32_t>(upR));
     shoulderL = posedWorldPos(model, entityWorld, static_cast<uint32_t>(upL));
     return true;
 }
 
 bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& poseQuat,
-                             const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand)
+                             const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand,
+                             const glm::vec3& gunFwdWorld, const glm::vec3& gunUpWorld)
 {
     entt::registry& registry = scene.getRegistry();
     const auto* anim = registry.try_get<CharacterAnimationComponent>(player);
@@ -1398,9 +1439,7 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
     if (upR < 0 || foR < 0 || haR < 0 || upL < 0 || foL < 0 || haL < 0)
         return false;
 
-    const glm::mat4 entityWorld = glm::translate(glm::mat4(1.0f), pt->getTranslation()) *
-                                  glm::mat4_cast(pt->getOrientation()) *
-                                  glm::scale(glm::mat4(1.0f), pt->getScale());
+    const glm::mat4 entityWorld = playerRenderWorldMatrix(scene, player);
     const glm::vec3 fwd = poseQuat * kForward;
     const glm::vec3 right = poseQuat * glm::vec3(1.0f, 0.0f, 0.0f);
     const glm::vec3 up = poseQuat * kUp;
@@ -1476,8 +1515,10 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
     float reachR = armReachR;
     float reachL = armReachL;
     // 扳机手（右手，Left* 链）手指沿枪身略向上包住握把；托前手（左手，Right* 链）手指沿护木略向下托住。
-    const glm::vec3 handDirTrigger = glm::normalize(fwd + up * 0.20f);
-    const glm::vec3 handDirSupport = glm::normalize(fwd - up * 0.10f);
+    // 决策 260（修正九）：手掌朝向也跟着枪身实际旋转（枪管方向 / 枪身上方，含呼吸 / 后坐 / 换弹倾斜），
+    // 不再用姿态空间的 fwd/up。
+    const glm::vec3 handDirTrigger = glm::normalize(gunFwdWorld + gunUpWorld * 0.20f);
+    const glm::vec3 handDirSupport = glm::normalize(gunFwdWorld - gunUpWorld * 0.10f);
     bool ok = solveArm(upR, foR, haR, wristRWorld, poleR, handDirTrigger, reachR);
     if (useLeftHand)
         ok = solveArm(upL, foL, haL, wristLWorld, poleL, handDirSupport, reachL) && ok;
