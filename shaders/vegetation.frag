@@ -82,10 +82,12 @@ void main()
         normal = normalize(mix(fragNormal, vec3(0.0, 1.0, 0.0), 0.40));
         if (push.textureParams.y > 0.5)
         {
-            const vec4 tex = texture(treeImpostorAtlas, fragUV);
+            const float h = clamp(fragLocalY, 0.0, 1.0);
+            // 裙边段（fragLocalY < 0， clamped 为 0）恒取图集最底行 = 树干基像素，向下延伸成树干柱。
+            const vec2 atlasUV = vec2(fragUV.x, mix(0.499, 0.004, h));
+            const vec4 tex = texture(treeImpostorAtlas, atlasUV);
             if (tex.a < 0.40)
                 discard;
-            const float h = clamp(fragLocalY, 0.0, 1.0);
             const float shade = mix(0.78, 1.06, smoothstep(0.0, 0.60, h));
             const float back = pow(clamp(dot(viewDir, -sunDir), 0.0, 1.0), 2.0);
             albedo = tex.rgb * shade * (0.94 + 0.24 * back);

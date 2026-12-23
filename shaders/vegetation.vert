@@ -55,6 +55,12 @@ void main()
         const vec3 base = instancePositionScale.xyz;
         const float treeH = instancePositionScale.w * 1.50;
         const float treeW = treeH * 0.94;
+        // 裙边：380 m 外地形走粗 LOD，山脊被削低，树若按全分辨率高度场落点会悬空；
+        // 广告牌向下多画 0.65 个树高（图集恒取最底一行的树干基像素），像树干一样插进地里，
+        // 平地/山坡上被地形深度遮挡，只有粗 LOD 把地面削低的山脊处才露出来补缝。
+        const float skirt = treeH * 0.65;
+        const float totalH = treeH + skirt;
+        const float localY = (cornerY * totalH - skirt) / treeH;
         const float nearR = push.timeWind.w;
         const vec2 toCam2 = base.xz - ubo.cameraPos.xz;
         const float d2 = dot(toCam2, toCam2);
@@ -74,19 +80,20 @@ void main()
         const float wind = push.timeWind.y;
         const float sway = sin(t * 1.7 + phase * 6.2831853 + base.x * 0.35 + base.z * 0.27);
         const float flutter = sin(t * 3.1 + phase * 11.0 + base.x * 0.9 + base.z * 0.7);
-        vec3 world = base + right * ((cornerX - 0.5) * treeW) + vec3(0.0, cornerY * treeH, 0.0);
-        world.x += sway * 0.10 * wind * cornerY * treeH;
-        world.z += flutter * 0.03 * wind * cornerY * treeH;
+        vec3 world = base + right * ((cornerX - 0.5) * treeW) + vec3(0.0, cornerY * totalH - skirt, 0.0);
+        world.x += sway * 0.10 * wind * max(localY, 0.0) * treeH;
+        world.z += flutter * 0.03 * wind * max(localY, 0.0) * treeH;
 
         const float cellU = instanceColor.a > 0.5 ? 0.5 : 0.0;
         fragWorldPos = world;
         fragNormal = normalize(vec3(fwd.x, 0.72, fwd.z));
-        fragUV = vec2(cellU + mix(0.004, 0.496, cornerX), mix(0.996, 0.004, cornerY));
+        // 图集只有上半幅（512 高里的 0..255 行）烘焙了内容：v 必须落在 [0.004, 0.499]，否则下半个广告牌采到空行被剔除。
+        fragUV = vec2(cellU + mix(0.004, 0.496, cornerX), mix(0.499, 0.004, cornerY));
         fragTint = instanceColor.rgb;
         fragShade = 1.0;
         fragCanopy = 1.0;
         fragShadowDisc = 0.0;
-        fragLocalY = cornerY;
+        fragLocalY = localY;
         fragPhase = phase;
         fragTreeType = instanceColor.a;
         gl_Position = ubo.projectionView * vec4(world, 1.0);

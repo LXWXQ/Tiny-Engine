@@ -3047,6 +3047,9 @@ un_build.bat"` Release OK；
 - 已知问题（与本次无关）：`tools/Validate.ps1` M1-A2 门禁旧问题同决策 249；Goldens 未重录（无空场景金标涉及植被）。
 
 **文档**：`docs/30-systems/vegetation.md`（参数表、§5/§6/§6.5/§7/§8/§9）、`docs/30-systems/scene-ecs.md`、`docs/50-validation/test-matrix.md` 用例 77、`docs/70-status/known-limits.md`、本节。
+
+**修正（2026-12-23，远景广告牌悬空且偏矮）**：用户（m39748）截图报告 `test.scene.json` 里远处树悬空。根因两处：① 广告牌 VS 把 `fragUV.y` 映射到 `[0.996, 0.004]`，而 `bakeTreeImpostorAtlas()` 把内容烘在 512×512 图集的**上半幅**（行 0..255，实际是 512×256 的 2×1 图集），卡片下半采到空行被 `tex.a < 0.40 discard` 整片裁掉 → 只剩上半幅：树高只有设计值的 `1.5w` 的一半 `0.75w`，树根悬在实例基点（全分辨率高度场）上方 `0.75w ≈ 5.4–8.4 m`；② 即使改对映射，`treeBillboardDistance`（90 m）之外地形走粗 LOD（`TerrainTileSystem` 512/1024/2048 m 瓦片），山脊被削低，按全分辨率落点的树仍有 ≤3.5 m（一级）/≤6.7 m（二级）悬空。修法：VS `v = mix(0.499, 0.004, cornerY)`、`localY = (cornerY * totalH - skirt) / treeH`，卡片向下加 `skirt = treeH * 0.65`（`totalH = treeH * 1.65`，顶部仍 `base.y + treeH`），风摆改用 `max(localY, 0) * treeH`；FS 广告牌分支 `h = clamp(fragLocalY, 0, 1)`、`atlasUV = vec2(fragUV.x, mix(0.499, 0.004, h))`，裙边段恒取图集最底行的树干基像素向下拉成树干柱，平地/山坡被地形深度遮挡、只在粗 LOD 削低处露出补缝；`VegetationPass.cpp` `commitFarCell` 的 `expand()` 包围盒同步为 `lo.y = p.y - 1.0*s`、`hi.y = p.y + 1.5*s`。验证：构建通过；`test.scene.json` 出生点/俯瞰/远眺（`.tmp/fx_view0..3.png`、`.tmp/fx_usr.png`、`.tmp/fx_u2.png`）广告牌树全高、根落地，与近景 3D 树（高 `1.05w`）同尺寸、过渡无缝；Goldens 82/82 PASS（**未重录**，含 `p7-far-geometry`、`p7-cloud-sun-occlusion`，差异未超阈值）；selftest / RepoGuards / DocCheck / EffectBudgetCheck PASS。文档：`docs/30-systems/vegetation.md` §5/§6/§6.5/§8、本节。
+
 ## 决策 251：地形瓦片四叉树（`TerrainTileSystem`）+ 地形世界矩阵修复
 
 **日期**：2026-12-21  **状态**：已实施  **关联**：决策 249、`docs/30-systems/terrain.md` §7.1.1

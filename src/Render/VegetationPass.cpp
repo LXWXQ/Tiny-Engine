@@ -1588,8 +1588,9 @@ void VegetationPass::commitFarCell(int32_t cx, int32_t cz,
         const float s = instance.positionScale.w;
         const glm::vec3 p(instance.positionScale.x, instance.positionScale.y,
                           instance.positionScale.z);
-        lo = glm::min(lo, glm::vec3(p.x - 0.65f * s, p.y - 0.5f, p.z - 0.65f * s));
-        hi = glm::max(hi, glm::vec3(p.x + 0.65f * s, p.y + 1.35f * s, p.z + 0.65f * s));
+        // 广告牌顶部 = p.y + 1.5*s（treeH），底部裙边 = p.y - 0.65*1.5*s = p.y - 0.975*s。
+        lo = glm::min(lo, glm::vec3(p.x - 0.65f * s, p.y - 1.0f * s, p.z - 0.65f * s));
+        hi = glm::max(hi, glm::vec3(p.x + 0.65f * s, p.y + 1.5f * s, p.z + 0.65f * s));
     };
 
     // 先针叶后阔叶：静态格按格 draw，每格两类各一个区间。
