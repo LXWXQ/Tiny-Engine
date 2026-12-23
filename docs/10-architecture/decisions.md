@@ -3292,3 +3292,10 @@ un_build.bat"` Release OK；
 - 第一人称枪位前推：`fpX = mix(0.120,0.115,fpReachK)`、`fpY = mix(-0.135,-0.175,fpReachK)`、`fpZ = mix(0.135,0.150,fpReachK)`（原 0.115/0.110、-0.125/-0.170、0.085/0.095）。
 - 第三人称胸前持枪：右肩骨锚点、侧身 38° 不变；三点混合 `low = (0.030,-0.195+hUp*0.5,halfLen*0.60)`、`hold = (0.020+hRight*0.5,-0.105+hUp*0.5,halfLen-0.02+hFwd*0.5)`、`aim = (0.030+hRight*0.5,0.015+hUp*0.5,halfLen-0.06+hFwd*0.5)`，`readyBlend`（瞄准或开火后 1.15 s）在 low↔hold 间混合再按 `aimBlend` 到 aim；低姿枪口下垂 40°、内转 22°、右滚 12°，枪体不再贴肩 / 耳。
 - 验证：`.tmp/vm_hip2.png / vm_ads2.png / vm_w2.png / vms_sheet.png / vms_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
+
+**修正（七，2026-12-23，用户 m37897 反馈「还是老问题，人物移动时的抖动很严重…我移动时人物会以 Z 轴转动式的抖动」）**：
+- 根因一（两套朝向写者）：固定步 `Scene::updateCharacterController`（`src/Scene/SceneCharacter.cpp:417`）移动时把实体欧拉角写成移动方向，渲染帧 `Combat::update`（`src/Gameplay/Combat.cpp:732`）又写成瞄准方向 + 侧身（TPS 38°+8°·aimBlend，FP 40°+22°·fpReachK），两者相差约 180°+；站立不移动时控制器不写欧拉角，故只在移动时抖。
+- 根因二（同 tick 二次刷新覆盖 `previousMatrix`）：`updateNodeRecursive`（`src/Scene/SceneInternal.h:277`）把 `previousMatrix = worldTransform.matrix` 无条件覆盖；固定步刷新后 `refreshTransformsAndVisibility()` 同 tick 第二次刷新使 `previousMatrix` 变成「本 tick 固定步的移动朝向位姿」，渲染端 `interpolateTransform`（`src/Scene/RenderInterpolation.cpp:47`，`slerp(previousRotation, currentRotation, alpha)`）在 (移动朝向, 瞄准朝向) 之间来回摆，位移插值同时被抹掉。
+- 修复：① `CharacterControllerComponent` 新增 `bool faceMovementDirection = true`（`src/Scene/Components.h`），`SceneCharacter.cpp` 条件加 `controller->faceMovementDirection &&`；`Combat::begin` 对玩家控制器置 false、`Combat::end` 恢复 true。② `updateNodeRecursive` 改为：`if (!hadPose) previousMatrix = world; else if (changedTick != tick) previousMatrix = matrix;`——同 tick 二次刷新保留上一 tick 的 `previousMatrix`，插值从上一 tick 直接过渡到最新位姿。
+- 自测：`src/Scene/SceneSelfTest.cpp` 追加同 tick 二次刷新断言（第一步 yaw 0.30 → tick N，同 tick `setEuler(1.10)` + `refreshTransformsAndVisibility()`，要求 `previousMatrix` yaw≈0.30、`matrix` yaw≈1.10；glm 列主序取 `m[2][0] / m[2][2]`）。
+- 验证：`.tmp/jit_fp.png / jit_tp.png` 截图无回归；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。

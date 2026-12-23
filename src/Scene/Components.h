@@ -368,6 +368,9 @@ struct CharacterControllerComponent
     float verticalVelocity = 0.0f;
     bool grounded = false;
     entt::entity groundEntity = entt::null;
+    // 决策 260（修正六·续）：为 false 时 updateCharacterController 不再按移动方向改写实体 yaw
+    // （枪战运行模式下朝向由 Combat 统一写成瞄准方向 + 侧身）。
+    bool faceMovementDirection = true;
 };
 
 struct CharacterMoveResult

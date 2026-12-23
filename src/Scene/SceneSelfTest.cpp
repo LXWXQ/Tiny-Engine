@@ -351,6 +351,37 @@ bool Scene::selfTest()
             scene.getRegistry().destroy(staticEntity);
         }
 
+        // 决策 260（修正六·续）：同一模拟 tick 内的二次刷新（固定步之后脚本改写朝向）必须保留
+        // 本 tick 之前的 previousMatrix —— 否则渲染插值会在"移动朝向 / 瞄准朝向"两个位姿之间来回
+        // slerp，移动时角色就绕竖轴抖动。
+        {
+            const entt::entity scripted = scene.getRegistry().create();
+            TransformComponent& scriptedTransform =
+                scene.getRegistry().emplace<TransformComponent>(scripted);
+            scene.attachDirtyTracking(scripted);
+            scriptedTransform.setTranslation(glm::vec3(3.0f, 0.0f, 2.0f));
+            scriptedTransform.setEuler(glm::vec3(0.0f, 0.30f, 0.0f));
+            scene.stepSimulation(1.0f / 60.0f);                        // tick N：固定步刷新（控制器写移动朝向）
+            scriptedTransform.setEuler(glm::vec3(0.0f, 1.10f, 0.0f));   // 同 tick：脚本改写朝向（Combat::update）
+            scene.refreshTransformsAndVisibility();                    // 同 tick 二次刷新
+
+            const auto& scriptedWorld =
+                scene.getRegistry().get<WorldTransformComponent>(scripted);
+            // glm 列主序：前向 +Z = 第 3 列（m[2]），yaw 取自该列在 XZ 平面上的分量。
+            const float previousYaw = std::atan2(scriptedWorld.previousMatrix[2][0],
+                                                 scriptedWorld.previousMatrix[2][2]);
+            const float currentYaw = std::atan2(scriptedWorld.matrix[2][0],
+                                                scriptedWorld.matrix[2][2]);
+            if (scriptedWorld.changedTick != scene.simulationTick() ||
+                std::fabs(previousYaw - 0.30f) > 1.0e-3f ||
+                std::fabs(currentYaw - 1.10f) > 1.0e-3f)
+            {
+                std::cerr << "[Scene] selfTest FAIL: same-tick refresh clobbered previous pose\n";
+                ok = false;
+            }
+            scene.getRegistry().destroy(scripted);
+        }
+
         const auto defaultSpin = scene.defaultComponentRecord("effects.spin");
         if (!defaultSpin || defaultSpin->type != "effects.spin" ||
             defaultSpin->properties.size() != 3)

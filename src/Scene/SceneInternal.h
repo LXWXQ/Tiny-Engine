@@ -275,7 +275,14 @@ namespace
             // it with the new one. 首次生效时没有"上一帧"可插值（否则新实体
             // 会从原点飞过来），直接把 previous 设成新矩阵。
             const bool hadPose = worldTransform.valid;
-            worldTransform.previousMatrix = hadPose ? worldTransform.matrix : world;
+            // 决策 260（修正六·续）：同一模拟 tick 内的二次刷新（固定步之后由脚本改写局部变换，例如枪战
+            // 朝向 / 敌兵走位后立即 refreshTransformsAndVisibility）不能把 previousMatrix 覆盖成"本 tick
+            // 的中间位姿"——那会让渲染插值在两个朝向之间来回 slerp（移动时角色绕竖轴抖动），也会抹掉
+            // 位移插值。同 tick 二次刷新时保留上一 tick 的位姿，插值从上一 tick 直接过渡到最新位姿。
+            if (!hadPose)
+                worldTransform.previousMatrix = world;
+            else if (worldTransform.changedTick != tick)
+                worldTransform.previousMatrix = worldTransform.matrix;
             worldTransform.changedTick = tick;
             worldTransform.matrix = world;
             worldTransform.normalMatrix = glm::transpose(glm::inverse(glm::mat3(world)));

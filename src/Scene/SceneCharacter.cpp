@@ -410,7 +410,11 @@ bool Scene::updateCharacterController(entt::entity entity,
     transform->setTranslation(position);
 
     const float horizontalSpeed = stepped.horizontalSpeed;
-    if (glm::dot(stepped.moveDirection, stepped.moveDirection) > 1.0e-8f &&
+    // 决策 260（修正六·续）：枪战运行模式把 faceMovementDirection 关掉，朝向完全交给 Combat::update
+    // （瞄准方向 + 侧身）。否则固定步先写"移动方向"、渲染前再写"瞄准方向"，渲染插值在相差约
+    // 180°+ 的两个朝向之间来回 slerp，移动时人物就绕竖轴摆动抖动。
+    if (controller->faceMovementDirection &&
+        glm::dot(stepped.moveDirection, stepped.moveDirection) > 1.0e-8f &&
         horizontalSpeed > 0.05f)
     {
         // 角色只绕 Y 轴转向；前向为 +Z，和 glTF 角色默认朝向一致（截图会复核）。

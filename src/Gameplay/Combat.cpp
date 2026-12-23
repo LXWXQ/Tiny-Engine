@@ -214,6 +214,10 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     const auto startClock = std::chrono::steady_clock::now();
 
     playerEntity = player;
+    // 决策 260（修正六·续）：枪战期间玩家朝向由 Combat 统一写入（瞄准方向 + 侧身），
+    // 角色控制器不再按移动方向改写 yaw，避免一帧内两套朝向导致渲染插值左右摆动。
+    if (auto* controller = scene.getRegistry().try_get<CharacterControllerComponent>(player); controller != nullptr)
+        controller->faceMovementDirection = false;
     gameOverFlag = false;
     playerHp = kPlayerMaxHp;
     killCount = 0;
@@ -417,6 +421,12 @@ void Combat::end(Scene& scene)
     activeFlag = false;
     gameOverFlag = false;
     fillLightActive = false;
+    // 决策 260（修正六·续）：退出枪战恢复角色控制器的"朝向跟随移动方向"。
+    if (playerEntity != entt::null && scene.getRegistry().valid(playerEntity))
+    {
+        if (auto* controller = scene.getRegistry().try_get<CharacterControllerComponent>(playerEntity); controller != nullptr)
+            controller->faceMovementDirection = true;
+    }
     playerEntity = entt::null;
     pendingWeapon = -1;
 }

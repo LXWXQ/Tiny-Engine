@@ -2,9 +2,9 @@
 id: systems/combat
 title: 枪战模组（Combat）
 type: system
-scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
+scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Components.h, src/Scene/SceneInternal.h, src/Scene/SceneSelfTest.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
 read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
-size: ~145 行
+size: ~158 行
 updated: 2026-12-23
 ---
 
@@ -104,6 +104,16 @@ updated: 2026-12-23
 - **第三人称胸前持枪（取消「扛在肩上」）**：锚点仍是右肩骨世界位置（侧身 38° 不变），但姿态从单点「就绪 / 低姿」改为三点混合：就绪 `hold = (0.020 + hRight*0.5, -0.105 + hUp*0.5, halfLen - 0.02 + hFwd*0.5)`（枪托抵在右肩前下方、枪体横在胸口中部偏右）、瞄准 `aim = (0.030 + hRight*0.5, 0.015 + hUp*0.5, halfLen - 0.06 + hFwd*0.5)`（贴腮高度）、低姿 `low = (0.030, -0.195 + hUp*0.5, halfLen*0.60)`；`readyBlend`（瞄准或开火后 1.15 s 内上升 11/s、否则回落 5/s）在 `low ↔ hold` 间混合，再按 `aimBlend` 混到 `aim`；低姿时枪口下垂 40°、内转 22°、右滚 12°（`holdU` 比旧版低约 12 cm，不再贴肩 / 耳高度）。
 - **验证**：`.tmp/vm_hip2.png`（Thompson 腰射：枪身右下指向准星、左前臂自下缘入画托枪）、`.tmp/vm_ads2.png`（铁瞄居中 + 枪口焰 + 爆头 +150）、`.tmp/vm_w2.png`（Kar98k 长枪自右下伸向中心、左手托护木）、`.tmp/vms_sheet.png`（MP40 / M1 Garand / Mosin-Nagant / Tokarev 四联）、`.tmp/vms_tp.png`（`r.combat.firstPerson=0;r.combat.demo=1` 第三人称胸前持枪 + 开火无回归）；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` 与 `TinyEditor.exe --scene Resources/Scenes/test.scene.json --hidden --selftest 30` 均 exit 0（`[Validation] errors=0 warnings=0`）。
 
+### 4.7 修正七（移动时人物绕竖轴旋转抖动，用户 m37897）
+
+- **现象**：第三人称下角色一边移动一边面向准星时，人物朝向绕竖轴来回摆动（截图看不出来，只在连续移动时可见）；站立不动时不抖。
+- **根因一（两套朝向写者）**：固定步 `Scene::updateCharacterController`（`src/Scene/SceneCharacter.cpp:417`）在移动时把实体欧拉角写成移动方向，同一渲染帧稍后 `Combat::update`（`src/Gameplay/Combat.cpp:732`）又把欧拉角写成瞄准方向 + 侧身（第三人称 38°+8°·aimBlend，第一人称 40°+22°·fpReachK），两者相差约 180°+；站立时移动方向为零、控制器不写欧拉角，所以不抖。
+- **根因二（同 tick 二次刷新覆盖 `previousMatrix`）**：`updateNodeRecursive`（`src/Scene/SceneInternal.h:277`）每次刷新都把 `previousMatrix` 覆盖成「上次刷新」的矩阵；固定步刷新后再由 `refreshTransformsAndVisibility()` 做同 tick 第二次刷新时，`previousMatrix` 变成「本 tick 固定步的移动朝向位姿」，渲染端 `RenderInterpolation`（`src/Scene/RenderInterpolation.cpp:47`）在 (移动朝向, 瞄准朝向) 之间 `slerp` → 每帧绕竖轴摆动；同时位移插值也被抹掉（相机焦点跟着按固定步跳）。
+- **修复**：① `CharacterControllerComponent` 新增 `bool faceMovementDirection = true`（`src/Scene/Components.h`），`SceneCharacter.cpp` 仅在它为 true 时按移动方向写欧拉角；`Combat::begin` 对玩家置 false、`Combat::end` 恢复 true——枪战期间朝向完全由 `Combat::update` 决定。② `updateNodeRecursive` 改为：首次生效 `previousMatrix = world`；`changedTick != tick`（新 tick 首次刷新）才 `previousMatrix = matrix`；同 tick 二次刷新保留上一 tick 的 `previousMatrix`，插值从上一 tick 直接过渡到最新位姿（位移 + 朝向都平滑）。
+- **自测**：`src/Scene/SceneSelfTest.cpp` 追加「同 tick 二次刷新」断言：`stepSimulation`（yaw 0.30）后同 tick `setEuler(1.10)` + `refreshTransformsAndVisibility()`，要求 `changedTick == simulationTick` 且 `previousMatrix` yaw ≈ 0.30、`matrix` yaw ≈ 1.10。
+- **验证**：`.tmp/jit_fp.png`（第一人称开火 + 爆头 +150，无回归）、`.tmp/jit_tp.png`（第三人称越肩 + 击杀 +100，角色正面朝向准星）；双自检 exit 0（`[RenderGraph] executed=31 / 34`、`[Validation] errors=0 warnings=0`）。
+- **副作用说明**：枪战期间玩家朝向恒为瞄准方向（横移时没有侧步动画）；退出枪战 / 非枪战玩法仍按移动方向转身。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -132,10 +142,13 @@ updated: 2026-12-23
 
 - 修正四（持枪动作 / 铁瞄，2026-12-23）：`.tmp/fp11_hip.png`（Thompson 腰射：枪在右下、双手入画无「爪子」）、`.tmp/fp11_ads.png`（铁瞄：前准星柱正对十字、无遮挡）、`.tmp/w_sheet_fp.png`（Tokarev 手枪双手右下 / 铁瞄居中、Mosin 长枪同）、`.tmp/combat_fp_final.png`（demo 开火：枪口焰在准星下方）、`.tmp/combat_tp_final.png`（`r.combat.firstPerson=0` 越肩瞄准）；`r.combat.debugPose=1` 日志 `[CombatPose] fp=1 aim=1 ... errR=1.25e-5 errL=3.92e-5`；`TinyEngine.exe --selftest 30` exit 0（executed=20）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` exit 0（executed=34）。
 
+- 修正七（移动时朝向抖动，2026-12-23）：`SceneSelfTest` 新增同 tick 二次刷新断言通过；`.tmp/jit_fp.png / jit_tp.png` 运行截图无回归；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
+
 - 修正六（viewmodel 手臂 / 第三人称胸前持枪 / 动画重采样，2026-12-23）：`.tmp/vm_hip2.png`、`.tmp/vm_ads2.png`、`.tmp/vm_w2.png`、`.tmp/vms_sheet.png`（6 把枪第一人称）、`.tmp/vms_tp.png`（第三人称回归）；`git diff --stat` 为 `src/Gameplay/Combat.cpp`、`src/Gameplay/Combat.h`、`src/Scene/Model.cpp` + 新增 `Resources/Models/Character/arms_wrad.glb`；`TinyEngine.exe --scene Resources/Scenes/test.scene.json --selftest 30` exit 0（executed=31）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --hidden --selftest 30` exit 0（executed=34）、`[Validation] errors=0 warnings=0`。
 
 ## 8. 限制
 
+- 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
 - 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；角色模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射。
 - 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Soldier.glb` 不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
