@@ -398,8 +398,8 @@ updated: 2026-12-23
 ## 枪战模组（决策 260）
 
 - 敌兵与玩家共用同一份 `Resources/Models/Character/Soldier.glb`（只有缩放 / 朝向 / 补光差异），敌人不会互相碰撞，也会穿过植被与岩石（只避开池塘水面）。
-- 持枪有双手两骨 IK（右臂 35/36/37 握扳机、左臂 24/25/13 托护木，`Combat::solvePlayerArms` 写回 `Model::mutablePosedSkeletonNodes()` 后 `rebuildSkinnedPose()`），默认第一人称 CF 式持枪（`r.combat.firstPerson=1`，相机抬到 1.70 m、枪锚在相机右前下方、手枪不 IK 左臂），`=0` 回退第三人称越肩；但只有静态持枪姿态：没有待机 / 瞄准呼吸摆动、没有换弹 / 拉栓 / 切枪的手臂动作（这些仍只有枪体动画：换弹 -52° 俯仰 + 14° 偏航、切枪下沉）。
+- 持枪有双手两骨 IK（骨骼左右镜像：扳机手 = 解剖学右手 = `mixamorig:LeftArm/LeftForeArm/LeftHand` 11/12/13，托前手 = `mixamorig:RightArm/RightForeArm/RightHand` 35/36/37；`Combat::solvePlayerArms` 写回 `Model::mutablePosedSkeletonNodes()` 后 `rebuildSkinnedPose()`），默认第一人称 CF 式持枪（`r.combat.firstPerson=1`，右键铁瞄、`adsFovScale` 收放视野），`=0` 回退第三人称越肩。持枪动作是**程序化动画层**（步伐摆动、落地下沉、呼吸、转头滞后、后坐、栓动拉栓、换弹托手位、切枪、冲刺收枪），没有关键帧美术动画：换弹不会真抽插弹匣、拉栓手指不开合、无待机检视动作。
 - 弹道是即时射线（球体头 / 胸 / 腿 + `Scene::traceRay` 的 Terrain | Voxel），不含植被、岩石、树木与模型网格；无穿透、无弹丸飞行时间、无抛壳碰撞、无音效。
-- 6 把枪的伤害 / 射速 / 散布 / 后坐力 / 弹匣是按 HL2 对应武器类的相对定位手工搬来的近似值（见 `docs/30-systems/combat.md` 第 3 节），并非逐项等于 Source SDK 数值；除 `handRight/handUp/handForward` 外没有每把枪单独的持枪姿态表。
-- 枪械模型以「包围盒中心」作为握持锚点（`WeaponRuntime::centerLocal`，模型空间未对齐；`muzzleAim = align * muzzleLocal` 为对齐后枪口偏移），这是对任意 GLB 的通用近似：非对称枪械（如无托 / 带脚架）握点不一定正好在扳机处，需要手调每把枪的 `handRight/handUp/handForward`；`Soldier.glb` 臂长 0.473 m 限制了枪的横向偏移（>0.22 m 左手够不到）。
+- 6 把枪的伤害 / 射速 / 散布 / 后坐力 / 弹匣是按 HL2 对应武器类的相对定位手工搬来的近似值（见 `docs/30-systems/combat.md` 第 3 节），并非逐项等于 Source SDK 数值；除 `handRight/handUp/handForward/adsFovScale/boltCycle` 外没有每把枪单独的持枪姿态表。
+- 枪械模型以「包围盒中心」作为握持锚点（`WeaponRuntime::centerLocal`，模型空间未对齐；`muzzleAim = align * muzzleLocal` 为对齐后枪口偏移），这是对任意 GLB 的通用近似：非对称枪械（如无托 / 带脚架）握点不一定正好在扳机处，需要手调每把枪的 `handRight/handUp/handForward`；`Soldier.glb` 臂长 0.473 m 限制了枪的横向偏移（>0.22 m 左手够不到），每次解 IK 前用肩关节蒙皮后世界位置对两只手腕做可达性回收（超长则把枪与手腕一起后拉 `min(excess,0.12)`）。
 - 生命 / 击杀 / 得分 / 波次只在本次运行模式会话内有效，F8 退出再进入即重置；`r.combat.enabled=0` 时退回探索玩法（光点 / 图鉴 HUD）。

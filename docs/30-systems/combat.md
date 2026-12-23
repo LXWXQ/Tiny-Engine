@@ -66,6 +66,25 @@ updated: 2026-12-23
 - **越肩机位**（`EditorLayerRuntime.cpp:407-410`）：`cameraPosition = focus - viewForward*(3.0 - 0.7*aim) + rightAxis*(0.46 + 0.16*aim) + (0, 0.34 + 0.08*aim, 0)`（常态 3.0 m、瞄准 2.3 m）。
 - **验证**：`.tmp/tps_after.png`（右键瞄准实测：角色在画面左侧、右肩前伸枪口指向准星、无手部闪烁）、`.tmp/final_tps.png`、`.tmp/final_fp.png`（第一人称无回归）、`.tmp/flicker_w*.png`（修正三落盘后连拍 3 帧核查手臂无跳变）。
 
+### 4.4 修正四（2026-12-23，用户 m36855 反馈「动作不够自然，瞄准时的动作也不对」）：动作层 + 铁瞄 + 骨骼左右纠正
+
+- **程序化持枪动作层**（`src/Gameplay/Combat.cpp::update` 姿态段，不依赖额外美术资源）：
+  - 步伐摆动：`bobPhase` 频率 `6+3.4*min(speed01,1.4)`（`speed01 = planarSpeed/3.2`），横向 `sin(φ)*0.0065`、竖直 `sin(2φ)*0.008*bobAmp`、横滚 `sin(φ)*0.018`、俯仰 `sin(2φ+0.7)*0.010`；`bobAmp = speed01*grounded*(FP?1:0.5)*(1-0.8*aimBlend)`。
+  - 落地下沉：脚底竖直速度被地面截住时 `landDipVel -= clamp(-prevFeetVy*0.085, 0.22, 0.80)`，弹簧 `k=130 c=16` 回正；`camDipMetres = cameraBob*(FP?0.85:0.50)` 由 `applyRuntimeCameraPose` 加到相机 y。
+  - 呼吸摆动：`swayAtten=(FP?1:1.25)*(1-0.72*aimBlend)`，`swayR/swayU/swayYaw/swayPitch/swayRoll` 随 `poseTime` 正弦叠加。
+  - 转头滞后：视角角速度驱动的一阶滞后，`lagK=(FP?0.026:0.040)*(1-0.75*aimBlend)`，上限 `mix(±0.065,±0.030,aimBlend)`（yaw）/ `mix(±0.050,±0.020,aimBlend)`（pitch）rad —— 快速转视角时枪与准星有短暂迟滞（瞄准时收敛）。
+  - 后坐 / 拉栓：`kSpecs` 每行新增 `adsFovScale`（Thompson 0.80 / MP40 0.82 / Kar98k 0.60 / Garand 0.62 / Mosin 0.50 / Tokarev 0.88）与 `boltCycle`（Kar98k、Mosin）；开火 `kickSlide` 让枪口上抬 `-3.6°*kickSlide*(FP?1:1.25)`、枪体后移 0.035 m；`fireHoldTimer=1.15` 保持第三人称就绪姿态；栓动枪 `boltTimer/boltDuration`（`max(0.30, min(cycleSeconds*0.82, 0.95))`）期间枪身微抬 7°、右滚 12°、扳机手移到枪体右上方。
+  - 换弹：`reloadPose=sin(tπ)`（枪口上抬 20°、左滚 26°、下移 0.070 m）；`reloadLeave = smoothstep(0.06,0.20,t)*(1-smoothstep(0.64,0.84,t))` 时托前手离开护木去弹匣井 `magTarget = center - right*0.045 - up*0.135 + fwd*triggerBack*0.55`；切枪 `switchPose` 下垂 30°、右滚 10°、下移 0.170 m。
+  - 冲刺收枪：第一人称且 `speed01 > 1.18` 且未瞄准时 `sprintBlend→1`（枪口下垂 22°、内收 18°、下移 0.070 m）。
+  - 第一人称开镜时 FOV 收放：`applyRuntimeCameraPose` 写 `scene->setCameraFovDegrees(runtimeSavedCameraFovDegrees * combat->cameraFovScale())`（`cameraFovScale() = 1 - (1-adsFovScale)*aimBlend*fovBlend` 之类，见 `Combat.cpp`）。
+- **第一人称铁瞄（右键 ADS）**：枪体顶面（机械瞄具最高点）抬到视轴下方 4 mm、横向归零：`adsR=0`、`adsU = -(halfAim.y + 0.004)`、`adsF = 0.15 + halfAim.z*0.22`（`halfAim` = 对齐后包围盒经 `|R|*ext` 旋转到瞄准空间）；`.tmp/fp11_ads.png` 前准星柱落在十字准星正下方，无手部遮挡。
+- **腰射锚点收近**：`fpX = mix(0.115, 0.110, fpReachK)`、`fpZ = mix(0.085, 0.095, fpReachK)`（原 0.140 / 0.210）。依据：两肩在相机侧后方 ~0.28 m、`Soldier.glb` 臂长 0.473 m，枪体中心放到 0.23 m 时左臂才留有余量（原参数左臂 100% 拉直）。
+- **可达性回收**：每次解 IK 前取肩关节蒙皮后世界位置（`playerArmRoots` = `mixamorig:LeftArm` / `mixamorig:RightArm`），4 轮 `excess = max(|wR-SR|-armReachR, |wL-SL|-armReachL)`，超长则把枪体中心与两手腕一起沿 `poseFwd` 回拉 `min(excess, 0.12)`；`armReach = 0.92*(l1+l2)` 由 IK 首次解算回写。`r.combat.debugPose=1` 打印的 `errR/errL` 实测 ~1e-5 m（双手确实握在枪上）。
+- **骨骼左右纠正**：`Soldier.glb` 的 `mixamorig:Right*` 链（35/36/37）在解剖学**左**侧、`Left*` 链（11/12/13）在解剖学**右**侧 → 扳机手（右手）用 `kGun* = Left*`，托前手（左手）用 `kSupport* = Right*`；敌兵复用同一份缓存（`aimArmNodes / aimArmLocal`）。
+- **手骨朝向**：`Model.h` 新增 `restSkeletonNodes()`；`solveArm(..., handDirWorld)` 把手骨局部旋转设为 `inverse(foNew) * rotBetween(foDir, handDirWorld) * foNew * restNodes[handNode].rotation`（扳机手 `normalize(fwd + up*0.20)`、托前手 `normalize(fwd - up*0.10)`）——否则闲置 / 奔跑片段里的手骨旋转让手套「张开成爪」戳到镜头前（`.tmp/fp10_ads.png`）。
+- **第三人称**：身体侧转 38°（瞄准 +8°）；锚点取扳机肩（解剖学右肩）位置，就绪 `ship = (0.030+hRight*0.5, 0.020+hUp*0.5, halfLen-0.06+hFwd*0.5)`、低姿 `low = (0.085, -0.150+hUp*0.5, halfLen*0.60)` 按 `readyBlend` 混合（瞄准或开火后 1.15 s 内举枪）；越肩机位 `cameraPosition = focus - viewForward*(3.0-0.7*aim) + rightAxis*(0.58+0.14*aim) + (0, 0.40+0.10*aim, 0)`。
+- **验证**：`.tmp/fp11_hip.png`、`.tmp/fp11_ads.png`、`.tmp/w_sheet_fp.png`（Tokarev / Mosin 腰射 + 铁瞄）、`.tmp/combat_fp_final.png`（demo 开火）、`.tmp/combat_tp_final.png`（越肩回归）；`TinyEngine.exe --selftest 30` 与 `TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` 均 exit 0（`[Validation] errors=0 warnings=0`）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -80,6 +99,8 @@ updated: 2026-12-23
 | `r.combat.demo` | false | 自动瞄准最近敌兵并持续开火（截图 / 回归） |
 | `r.combat.weapon` | 0 | 进入枪战时手持的武器编号 0~5（Thompson / MP40 / Kar98k / M1 Garand / Mosin / Tokarev） |
 | `r.combat.firstPerson` | 1 | 第一人称 CF 式持枪（默认）；`0` 回退第三人称越肩 |
+| `r.combat.demoAim` | false | 配合 `demo`：强制按住右键瞄准（铁瞄截图 / 回归） |
+| `r.combat.debugPose` | false | 每 30 帧打印 `[CombatPose]`（肩 / 腕世界坐标、臂长、IK 误差、FOV） |
 
 ## 7. 验证
 
@@ -90,10 +111,12 @@ updated: 2026-12-23
 - 自检：\uild-ninja/Release/TinyEngine.exe --selftest 30 --hidden\ 与 \TinyEditor.exe --selftest 30 --hidden\ 均 exit 0、\[Validation] errors=0 warnings=0\（编辑器自检里场景组件数、往返计数与运行模式角色 clip 校验已按决策 260 改为动态断言；\Resources/Scenes/test.scene.json\ 里旧自检残留的 \Runtime Player\ 实体已清掉）。
 - 第一人称持枪（定稿）：`r.combat.weapon=0..5` 6 把枪截图 `.tmp/v7_w0..5.png`（汇总 `.tmp/v7_sheet.png`）与 `.tmp/final_thomp.png / final_garand.png / final_demo.png`：长枪枪身在画面右下角指向准星、左手托护木、右手套落在画面外；`r.combat.demo=1`（`.tmp/v7_demo.png / v7_demo2.png`）第一人称开火：枪口焰、命中 / 击杀日志（`[Combat] kill | wave=1 kills=1 score=150 headshot`）、「装填完成」提示均正常。
 
+- 修正四（持枪动作 / 铁瞄，2026-12-23）：`.tmp/fp11_hip.png`（Thompson 腰射：枪在右下、双手入画无「爪子」）、`.tmp/fp11_ads.png`（铁瞄：前准星柱正对十字、无遮挡）、`.tmp/w_sheet_fp.png`（Tokarev 手枪双手右下 / 铁瞄居中、Mosin 长枪同）、`.tmp/combat_fp_final.png`（demo 开火：枪口焰在准星下方）、`.tmp/combat_tp_final.png`（`r.combat.firstPerson=0` 越肩瞄准）；`r.combat.debugPose=1` 日志 `[CombatPose] fp=1 aim=1 ... errR=1.25e-5 errL=3.92e-5`；`TinyEngine.exe --selftest 30` exit 0（executed=20）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` exit 0（executed=34）。
+
 ## 8. 限制
 
-- 默认第一人称持枪只有静态双手 IK 姿态：没有待机 / 瞄准呼吸摆动、没有换弹 / 拉栓 / 切枪的手臂动作（仍只有枪体动画）；手臂只按骨骼旋转不缩骨，长枪左手在极限距离时左臂接近拉直；`r.combat.firstPerson=0` 时退回的第三人称越肩在正后方视角枪仍被透视缩短。
-- 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；有双手两骨 IK（右手握扳机、左手托护木，敌兵复用玩家缓存的手臂局部旋转），但没有持枪待机 / 瞄准微动、没有换弹与拉栓的手臂动作（换弹 / 切枪仍只有枪体动画）；越肩正后方视角下枪被透视缩短显得偏小。
+- 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
+- 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；`r.combat.firstPerson=0` 时退回的第三人称越肩在正后方视角枪仍被透视缩短。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素射线，不含植被与模型网格。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。

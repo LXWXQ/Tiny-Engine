@@ -7,11 +7,14 @@
 //     weapon_*.cpp 与 scripts/weapon_*.txt 参数驱动伤害 / 射速 / 散布 / 后坐力 /
 //     换弹 / 弹药；模型按真实全长归一化（节点变换后的包围盒最长边 → modelLength）
 //     并把枪口转到 +Z。
-//   * 持枪：枪体以包围盒中心锚定在玩家胸口前方（瞄准空间：右 / 上 / 前），枪口沿准星；
-//     玩家模型每帧在 applyAnimation 之后做双臂两骨 IK（Model::mutablePosedSkeletonNodes +
-//     rebuildSkinnedPose）：扳机手（mixamorig:Left* 链，Soldier 骨架左右镜像）握把，
-//     前手（mixamorig:Right* 链）托护木，形成双手持枪姿态；换弹枪口下压，切枪枪身下沉，
-//     开火有后坐位移。敌兵共享模型复用同一套手臂局部旋转，枪按手骨位置逐帧同步。
+//   * 持枪（决策 260 修正四）：玩家模型每帧在 applyAnimation 之后做双臂两骨 IK（Model::
+//     mutablePosedSkeletonNodes + rebuildSkinnedPose）：扳机手（mixamorig:Right* 链）握把、
+//     前手（mixamorig:Left* 链）托护木。枪体锚点在相机「瞄准空间」（右 / 上 / 前）里求解：
+//     第一人称分腰射与铁瞄两套锚点（铁瞄：枪体顶面抬到视轴、横向归零、相机 FOV 缩放），
+//     第三人称越肩分低姿与肩线就绪；手够不着时把枪沿前向往回收（reach-aware，保证两手真的
+//     握在枪上）。程序化动作层：呼吸摆动、步伐 bob、转头滞后、开火后坐（枪身后退 + 枪口上跳 +
+//     相机后坐）、落地下沉、冲刺收枪、换弹（前手离枪取弹匣 + 枪身抬起左滚）、切枪下沉、
+//     栓动步枪拉栓（右后手离开握把去拉栓）。敌兵共享模型复用同一套手臂局部旋转。
 //   * 弹道：相机中心（准星）发出的细射线；命中 = 敌人头/胸/腿球体 + 世界 traceRay
 //     （Terrain | Voxel，M1-3 统一追踪接口）；霰弹枪多弹丸；全自动/半自动区分。
 //   * 效果：枪口焰、枪口烟、曳光、命中火花、尘土、血雾、抛壳（CombatParticle 由
@@ -88,6 +91,8 @@ struct WeaponSpec
     float aimSensitivityScale = 0.65f;
     glm::vec3 flashColor{ 1.0f, 0.78f, 0.42f };
     float flashIntensity = 5.0f;
+    float adsFovScale = 0.80f;       // 决策 260（修正四）：精确瞄准时相机 FOV 倍率（1 = 不缩放）
+    bool boltCycle = false;          // 栓动步枪：每次开火后触发拉栓动作（扳机手离开握把去拉栓）
 };
 
 // 一帧的玩家输入（由 EditorLayerRuntime 从 ImGui 采集）。
@@ -132,6 +137,10 @@ public:
     bool reloading() const { return reloadTimer > 0.0f; }
     bool switching() const { return switchTimer > 0.0f; }
     bool aiming() const { return aimHeldFlag; }
+    // 决策 260（修正四）：平滑后的瞄准权重（0 = 腰射 / 低姿，1 = 精确瞄准）、相机 FOV 倍率、相机下沉（米）。
+    float aimAmount() const { return aimBlend; }
+    float cameraFovScale() const { return fovScale; }
+    float cameraDipMetres() const { return camDipMetres; }
     bool mouseCaptured() const { return mouseCaptureFlag; }
     void setMouseCaptured(bool captured) { mouseCaptureFlag = captured; }
     float currentSpreadDeg() const;
@@ -172,6 +181,7 @@ private:
         glm::vec3 centerLocal{ 0.0f };   // 决策 260：归一化后（模型空间、未对齐）的包围盒中心偏移
     glm::vec3 muzzleLocal{ 0.0f };   // 枪口相对包围盒中心的局部偏移（模型空间、未对齐）
     glm::vec3 muzzleAim{ 0.0f, 0.0f, 0.5f };   // 对齐到瞄准空间(右/上/前)后的枪口偏移
+        glm::vec3 halfAim{ 0.0f, 0.05f, 0.1f };    // 决策 260（修正四）：对齐后包围盒半尺寸（右 / 上 / 前），铁瞄定位用
         entt::entity entity = entt::null;
     };
 
@@ -223,9 +233,12 @@ private:
                  const glm::vec3& muzzleWorld, const glm::vec3& tracerColor, bool fromEnemy);
     void nextWave(Scene& scene, const glm::vec3& playerFeet);
     void updateEnemies(Scene& scene, entt::entity player, const glm::vec3& playerFeet, float dt);
-    // 决策 260（持枪 IK）：把玩家双臂两骨 IK 到枪的握把 / 护木上，并重建蒙皮姿态。
-    bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& aimQuat,
-                         const glm::vec3& gunCenterWorld, float foreFwd, float triggerBack, float blend);
+    // 决策 260（持枪 IK）：把玩家双臂两骨 IK 到给定的两个手腕世界落点（poseQuat 定义右 / 上 / 前基准），
+    // 解完写回手臂骨骼局部旋转并重建蒙皮姿态；useLeftHand=false 时左臂保持动画姿态。
+    bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& poseQuat,
+                         const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand);
+    // 决策 260（修正四）：IK 之前取两只上臂根（肩关节）的世界位置，用来做「够不着就把枪往回收」的可达性修正。
+    bool playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const;
     // 敌兵枪械逐帧跟随手骨，并把枪口位置记到 e.muzzleWorld 供射击使用。
     void syncEnemyWeapon(Scene& scene, Enemy& e, const glm::vec3& dirXZ);
     bool spawnEnemy(Scene& scene, const glm::vec3& playerFeet);
@@ -289,6 +302,32 @@ private:
     float viewRecoilYaw = 0.0f;
     float kickSlide = 0.0f;
     float aimBlend = 0.0f;
+    // ---- 决策 260（修正四）：持枪动作程序化动画状态 ----
+    float poseTime = 0.0f;                 // 累计时间（呼吸 / 摆动相位）
+    float bobPhase = 0.0f;                 // 步伐相位
+    float planarSpeed = 0.0f;              // 平滑后的水平移动速度（m/s）
+    float cameraBob = 0.0f;                // 当前帧步伐竖直 bob（米，枪与相机共用）
+    float landDip = 0.0f;                  // 落地下沉弹簧位移（米，负 = 向下）
+    float landDipVel = 0.0f;
+    float camDipMetres = 0.0f;             // 提交给相机的下沉 / bob 量
+    float lagYaw = 0.0f;                   // 枪身相对准星的转动滞后角（弧度）
+    float lagPitch = 0.0f;
+    bool hasPrevAim = false;
+    float prevAimYaw = 0.0f;
+    float prevAimPitch = 0.0f;
+    glm::vec3 lastFeetPos{ 0.0f };
+    bool hasLastFeet = false;
+    float prevFeetVy = 0.0f;
+    float boltTimer = 0.0f;                // 拉栓动作剩余时间
+    float boltDuration = 0.0f;
+    float fireHoldTimer = 0.0f;            // 开火后保持「就绪」姿态的剩余时间
+    float readyBlend = 1.0f;               // 第三人称：1 = 举枪就绪，0 = 低姿收枪
+    float sprintBlend = 0.0f;              // 第一人称：冲刺收枪权重
+    float fovScale = 1.0f;                 // 相机 FOV 倍率（平滑）
+    bool debugPoseFlag = false;            // r.combat.debugPose
+    int debugPoseCounter = 0;
+    float armReachR = 0.44f;               // 0.92 ×（右上臂 + 右前臂）实时骨长，可达性修正用
+    float armReachL = 0.44f;
     bool enemyAdvancing = false;
     float hitMarkerTimer = 0.0f;
     bool hitMarkerKillFlag = false;

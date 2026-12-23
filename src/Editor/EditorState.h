@@ -264,6 +264,8 @@ struct EditorState
     scene::EntityHandle runtimeCharacter;
     glm::vec3 runtimeSavedCameraPosition{ 0.0f };
     glm::vec3 runtimeSavedCameraEuler{ 0.0f };
+    // 决策 260（修正四）：进入运行模式前的相机 FOV（精确瞄准时缩放，退出时还原）。
+    float runtimeSavedCameraFovDegrees = 60.0f;
     float runtimeYaw = 0.0f;     // 弧度，与相机 euler 一致
     float runtimePitch = 0.0f;   // 弧度（正值朝下，与 CameraController 一致）
 

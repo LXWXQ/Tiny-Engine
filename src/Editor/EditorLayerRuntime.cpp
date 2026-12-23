@@ -93,6 +93,12 @@ bool combatDemoByCvar()
     return tiny::cvar::Registry::instance().getBool("r.combat.demo");
 }
 
+// 决策 260（修正四）：仅截图 / 回归用——强制按住右键精确瞄准（r.combat.demoAim=1）。
+bool combatDemoAimByCvar()
+{
+    return tiny::cvar::Registry::instance().getIntOr("r.combat.demoAim", 0) != 0;
+}
+
 // 与 Combat 的散布角同一口径的屏幕像素半径（按 60° 垂直 FOV 近似）。
 float spreadRadiusPixels(float spreadDeg, float viewportHeight)
 {
@@ -189,6 +195,7 @@ void EditorLayer::enterRuntimeMode()
     TransformComponent& camera = scene->getCameraTransform();
     state.runtimeSavedCameraPosition = camera.getTranslation();
     state.runtimeSavedCameraEuler = camera.getEuler();
+    state.runtimeSavedCameraFovDegrees = scene->getCameraFovDegrees();
     // 相机 euler 用的是弧度；runtimeYaw/runtimePitch 必须原样保存。
     state.runtimeYaw = camera.getEuler().y;
     state.runtimePitch = glm::clamp(camera.getEuler().x,
@@ -345,6 +352,8 @@ void EditorLayer::exitRuntimeMode()
     TransformComponent& camera = scene->getCameraTransform();
     camera.setTranslation(state.runtimeSavedCameraPosition);
     camera.setEuler(state.runtimeSavedCameraEuler);
+    // 决策 260（修正四）：还原进入运行模式前的相机 FOV（精确瞄准会临时收窄 FOV）。
+    scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees);
     scene->markTransformDirty(scene->getCameraEntity());
 }
 
@@ -396,24 +405,35 @@ void EditorLayer::applyRuntimeCameraPose()
     {
         // 决策 260（第一人称）：相机在角色眼睛位置并略向前挪出脸部（角色本体在相机后方，不会被看到），
         // 枪与双臂由 Combat 在相机坐标系里摆放。
+        // 决策 260（修正四）：眼高 1.70 → 1.66（肩膀在 1.37 m，降低 4 cm 换手臂更大的水平可及范围）；
+        // 再叠加上落地下沉与步伐 bob（Combat 按当前动作算好的米数）。
         const glm::vec3 flatForward{ std::sin(viewYaw), 0.0f, std::cos(viewYaw) };
-        cameraPosition = feetPosition + glm::vec3(0.0f, 1.70f, 0.0f) + flatForward * 0.14f;
+        cameraPosition = feetPosition + glm::vec3(0.0f, 1.66f, 0.0f) + flatForward * 0.14f;
+        cameraPosition.y += combat->cameraDipMetres();
     }
     else if (combat != nullptr)
     {
-        const float aim = combat->aiming() ? 1.0f : 0.0f;
+        // 决策 260（修正四）：用平滑后的瞄准权重（而不是 0/1 跳变）驱动越肩机位的拉近 / 右让 / 抬高。
+        const float aim = combat->aimAmount();
         const glm::vec3 rightAxis{ std::cos(viewYaw), 0.0f, -std::sin(viewYaw) };
-        // 决策 260（持枪 IK 配套）：机位挪到右肩正后方（约 0.34 m），让枪身处于画面中线附近、不被躯干挡住。
         // 决策 260（修正三）：第三人称越肩机位——常态距角色 3.0 m；瞄准时拉近到 2.3 m 并再向右让 0.16 m、抬高 0.08 m，
         // 枪身从右肩前伸出、不被躯干完全挡住。
+        // 决策 260（修正四）：机位再向右、抬高一点——枪挂在解剖学右肩，机位偏右才能在越肩视角里看到枪身与准星的关系。
         cameraPosition = focus - viewForward * (3.0f - 0.7f * aim) +
-            rightAxis * (0.46f + 0.16f * aim) + glm::vec3(0.0f, 0.34f + 0.08f * aim, 0.0f);
+            rightAxis * (0.58f + 0.14f * aim) + glm::vec3(0.0f, 0.40f + 0.10f * aim, 0.0f);
+        cameraPosition.y += combat->cameraDipMetres();
     }
     else
     {
         cameraPosition = focus - viewForward * 4.0f;
     }
     cameraPosition.y = std::max(cameraPosition.y, feetPosition.y + 0.6f);
+
+    // 决策 260（修正四）：精确瞄准时收窄 FOV（铁瞄放大）；退出枪战 / 离开运行模式时恢复进入前的 FOV。
+    if (combat != nullptr)
+        scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees * combat->cameraFovScale());
+    else
+        scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees);
 
     TransformComponent& camera = scene->getCameraTransform();
     camera.setTranslation(cameraPosition);
@@ -555,7 +575,8 @@ void EditorLayer::updateRuntimeMode(float dt)
     if (combat != nullptr)
     {
         gameplay::CombatInput combatInput;
-        combatInput.aimHeld = !demo && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        // 决策 260（修正四）：r.combat.demoAim=1 强制瞄准（仅截图 / 回归用）。
+        combatInput.aimHeld = combatDemoAimByCvar() || (!demo && ImGui::IsMouseDown(ImGuiMouseButton_Right));
         combatInput.fireHeld = demo ? false : ImGui::IsMouseDown(ImGuiMouseButton_Left);
         combatInput.firePressed = !demo && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         if (demo)
@@ -761,7 +782,9 @@ void EditorLayer::drawCombatHud()
         const float gap = 5.0f + spreadRadiusPixels(combat.currentSpreadDeg(), h);
         const float length = 9.0f;
         const float thickness = 2.0f;
-        const int alpha = combat.reloading() ? 90 : 230;
+        // 决策 260（修正四）：越接近精确瞄准（机械瞄具接管画面）十字准星越淡。
+        const int alpha = static_cast<int>((combat.reloading() ? 90.0f : 230.0f) *
+            (1.0f - 0.72f * combat.aimAmount()));
         const ImU32 ink = IM_COL32(245, 245, 245, alpha);
         const ImU32 outline = IM_COL32(0, 0, 0, alpha / 2);
         const ImVec2 lines[4][2] = {

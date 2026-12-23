@@ -791,6 +791,10 @@ registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁�
         "决策 260：进入枪战模式时手持的武器编号（0 Thompson / 1 MP40 / 2 Kar98k / 3 M1 Garand / 4 Mosin / 5 Tokarev）");
     registry.registerInt("r.combat.firstPerson", 1, 0, 1,
         "枪战视角：1 = 第一人称（CF 式持枪，默认） / 0 = 第三人称越肩");
+    registry.registerInt("r.combat.demoAim", 0, 0, 1,
+        "决策 260（修正四）：仅截图 / 回归用——强制按住右键精确瞄准（1 = 一直瞄准）");
+    registry.registerInt("r.combat.debugPose", 0, 0, 1,
+        "决策 260（修正四）：每 30 帧打印一次持枪姿态调试信息（瞄准权重 / 枪体锚点 / 肩到手腕距离 / 手腕实际到位误差）");
 }
 
 void FirstApp::applyEngineCVars()

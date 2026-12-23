@@ -292,6 +292,9 @@ public:
     // 决策 260（持枪 IK）：CPU 蒙皮后的姿态改写入口。Combat 在 applyAnimation 之后写改手臂骨骼的局部旋转，
     // 再调 rebuildSkinnedPose() 重建关节矩阵与蒙皮顶点。
     std::vector<SkeletonNode>& mutablePosedSkeletonNodes() { return posedSkeletonNodes; }
+    // 决策 260（修正四）：绑定（T-pose）局部变换只读引用——手骨 IK 后把手掌恢复成「沿前臂伸直」的静止姿态
+    // （动画片段里的手骨旋转是给自然摆臂用的，握枪时会指向奇怪方向）。
+    const std::vector<SkeletonNode>& restSkeletonNodes() const { return bindSkeletonNodes; }
     void rebuildSkinnedPose();
     // 节点局部包围盒；该节点没有几何时返回 false。
     bool getNodeBounds(uint32_t node, glm::vec3& outMin, glm::vec3& outMax) const;
