@@ -3342,6 +3342,15 @@ un_build.bat"` Release OK；
 - 修复：水平速度改用插值后脚底位置 `playerRenderWorldMatrix(scene, player)[3]` 逐帧差分（每帧位移恒为 `v·dt`）；落地下沉的 `rawVy` 仍用 tick 位置（新增 `lastTickFeetPos`）；冲刺阈值加迟滞（`sprintWanted`：`speed01 > 1.18` 置位、`< 1.10` 复位）。
 - 验证：`TINY_DEMO_SPRINT` 临时钩子逐帧日志 `raw=8.10 / s01=1.5 / want=1 恒定 / sprintBlend 0.90→1.0`；`.tmp/sprint1_fp.png / p10_fp.png / p10_tp.png`；双自检 exit 0（executed=31 / 34）。
 
+**修正（十三，2026-12-24，用户 m40810 反馈「这个鼠标的操控枪械的手感不好，很难受，不知道为什么」）**：
+- 根因一（没有用原始鼠标输入）：运行模式只把光标设为 `GLFW_CURSOR_DISABLED`（`src/Editor/EditorLayerRuntime.cpp:67-110`），视角位移走 GLFW Win32 的 WM_MOUSEMOVE 路径（`3rdParty/glfw/src/win32_window.c:858-897`，用真实光标坐标差累进虚拟光标）——受 Windows「指针速度」与「提高指针精确度」指针加速影响（非线性）、按整像素量化，且真实光标每帧只在 `_glfwPollEventsWin32` 被拉回窗口中心一次，快速甩枪 / 低帧率下贴到屏幕边缘的位移被钳掉；ImGui 后端没有额外回中逻辑（`3rdParty/imgui/backends/imgui_impl_glfw.cpp:920-962`）。
+- 根因二（整帧丢弃大位移）：`updateRuntimeMode` 旧逻辑 `|io.MouseDelta.x| > 220 px → 0`（y 同，注释为无头截图 / 远程桌面光标回中假位移）；高 DPI 下一次快速甩枪每帧就有几百计数（800 DPI、1 m/s ≈ 525 计数/帧，1600 DPI 上千），整帧被吞掉 → 快速转视角「甩不过去 / 一卡一卡」。
+- 根因三（灵敏度不可调且偏快 + 开镜未按视野缩放）：硬编码 `0.0022 rad/px`（≈ 0.126°/计数，800 DPI 下 9 cm 转 360°）且无 CVar；`Combat::aimSensitivityScale()` 只乘武器倍率 0.6~0.7，莫辛 `adsFovScale=0.50`（2× 变焦）开镜后屏幕灵敏度反而是腰射的 `0.6/0.5 = 1.2` 倍。
+- 修复：① `captureRuntimeMouse` / `ensureRuntimeMouseCaptured`（`src/Editor/EditorLayerRuntime.cpp:67-110`）改走 GLFW 原始鼠标输入（新增 CVar `r.combat.rawMouse`，默认 true）：按 GLFW 顺序**先** `glfwSetInputMode(GLFW_RAW_MOUSE_MOTION, TRUE)` **再** `GLFW_CURSOR_DISABLED`（`_glfwSetCursorModeWin32` 只在 `window->rawMouseMotion` 已为 TRUE 时注册 WM_INPUT），释放反向，每帧兜底同时纠正 raw 状态；② 视角积分（`src/Editor/EditorLayerRuntime.cpp:527-557`）删掉 220 px 阈值，新增 `EditorState::runtimeMouseLookLatched`（`src/Editor/EditorState.h:277-280`，进入 / 退出运行模式与 Tab 释放、失焦、演示模式复位），只在「刚捕获 / 窗口刚重新获得焦点（`glfwGetWindowAttrib(window, GLFW_FOCUSED)`）」的第一帧建立基线不转视角；③ 新增 CVar `r.combat.sensitivity`（float，默认 0.06 度/计数，范围 0.005~1.0；`src/Core/ApplicationCVars.cpp:798-801`），`sensitivity = radians(degreesPerCount) * combat->aimSensitivityScale()`；④ `Combat::aimSensitivityScale()`（`src/Gameplay/Combat.cpp:634-645`）乘视野缩放 `zoomScale = firstPersonFlag ? (1 - (1 - adsFovScale)*aimBlend) : (1 - 0.10*aimBlend)`，返回值 `1 - (1 - aimSensitivityScale * zoomScale) * aimBlend` → 六把枪瞄准时屏幕灵敏度统一为腰射的 0.52~0.62 倍（第三人称 0.59~0.63）。
+- 未改：腰射「转头滞后」（`lagYawLimit = mix(0.065, 0.004, aimBlend)`，第一人称腰射 ±3.7°、16 Hz 弹簧，`src/Gameplay/Combat.cpp:821-833`）为有意的手感设计，保持原样。
+- 验证：构建通过；`TinyEngine.exe --selftest 30 --hidden` exit 0、`--trace-test` PASS（cases=5）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --selftest 30 --hidden` exit 0，均 `[Validation] errors=0 warnings=0`；`.tmp/m13_a.png`（`r.combat.demo=1;r.combat.sensitivity=0.08`，第 150 帧）、`.tmp/m13_b.png`（`r.combat.demoAim=1;r.combat.rawMouse=0`，第 90 帧）均 `screenshot written`、stderr 0 字节、无未知 CVar / GLFW 报错、`[Runtime] combat=1 model=1 mouseCaptured=1`。手感本身需真机鼠标体验；无头截图窗口不聚焦，latch 只建基线不转视角，画面不受影响。
+- 代价：raw 输入下灵敏度单位是「度 / 鼠标计数」，换 DPI 需自行调 `r.combat.sensitivity`；运行环境不支持 raw 输入时可 `--set r.combat.rawMouse=0` 回退 WM_MOUSEMOVE 像素路径（仍保留无丢帧与视野缩放修正）。
+
 ## 决策 261：散石（岩石）接入碰撞与射线——渲染上看得见的石头都有碰撞（2026-12-24）
 
 ### 背景

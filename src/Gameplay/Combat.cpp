@@ -633,7 +633,14 @@ float Combat::currentSpreadDeg() const
 
 float Combat::aimSensitivityScale() const
 {
-    return 1.0f - (1.0f - spec(currentWeapon).aimSensitivityScale) * aimBlend;
+    // 决策 260（修正十三）：瞄准灵敏度随视野缩放一起收——瞄准时相机 FOV 收窄到 adsFovScale（第一人称）/
+    // 0.90（第三人称）倍，屏幕上同样一段准星位移对应的角度也按同比例变小；不乘这个倍率的话，视野越窄的枪
+    // 在屏幕上越「飘」（莫辛 adsFovScale=0.50 时屏幕灵敏度反而是腰射的 0.6/0.5 = 1.2 倍）。再乘武器倍率
+    // 0.6~0.7，让六把枪瞄准时屏幕灵敏度统一落在腰射的 0.52~0.62 倍（第三人称 0.59~0.63）。
+    const WeaponSpec& ws = spec(currentWeapon);
+    const float zoomScale = firstPersonFlag ? (1.0f - (1.0f - ws.adsFovScale) * aimBlend)
+                                            : (1.0f - 0.10f * aimBlend);
+    return 1.0f - (1.0f - ws.aimSensitivityScale * zoomScale) * aimBlend;
 }
 
 float Combat::reloadFraction() const

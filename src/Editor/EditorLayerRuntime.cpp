@@ -64,20 +64,42 @@ GLFWwindow* runtimeGlfwWindow()
     return raw != nullptr ? reinterpret_cast<ImGuiGlfwWindowShim*>(raw)->window : nullptr;
 }
 
+// 决策 260（修正十三）：原始鼠标输入开关（r.combat.rawMouse，默认开）。
+// 走 WM_INPUT 的相对计数后，位移不再受 Windows「指针速度」与「提高指针精确度」指针加速影响，
+// 也不会被屏幕边缘 / 每帧回中截断——这是 FPS 鼠标手感的根基（GLFW 3.4 在 Win32 上恒支持）。
+bool combatRawMouseByCvar()
+{
+    return tiny::cvar::Registry::instance().getBool("r.combat.rawMouse");
+}
+
+// 决策 260（修正十三）：按「捕获 + raw」开关光标模式。GLFW 规定进入 GLFW_CURSOR_DISABLED 时
+// 若 window->rawMouseMotion 已为 TRUE 才会注册 WM_INPUT（3rdParty/glfw/src/win32_window.c 的
+// _glfwSetCursorModeWin32），所以 RAW 必须先于 CURSOR 设置；释放时先关 raw 再放开光标。
 void captureRuntimeMouse(bool captured)
 {
     GLFWwindow* window = runtimeGlfwWindow();
-    if (window != nullptr)
-        glfwSetInputMode(window, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    if (window == nullptr)
+        return;
+    const bool rawSupported = glfwRawMouseMotionSupported() == GLFW_TRUE;
+    const bool raw = captured && rawSupported && combatRawMouseByCvar();
+    if (rawSupported && glfwGetInputMode(window, GLFW_RAW_MOUSE_MOTION) != (raw ? GLFW_TRUE : GLFW_FALSE))
+        glfwSetInputMode(window, GLFW_RAW_MOUSE_MOTION, raw ? GLFW_TRUE : GLFW_FALSE);
+    glfwSetInputMode(window, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
 }
 
 // 决策 260（修正三）：运行模式鼠标捕获的每帧兜底。枪战运行期间光标必须是 GLFW_CURSOR_DISABLED；
 // 一旦被别的代码（ImGui 后端、窗口焦点切换、相机控制器）改回 NORMAL，立刻纠正回来。
+// 决策 260（修正十三）：同时兜底 raw mouse motion（演示模式 / 窗口失焦恢复后可能被 GLFW 改掉）。
 void ensureRuntimeMouseCaptured(bool captured)
 {
     GLFWwindow* window = runtimeGlfwWindow();
     if (window == nullptr)
         return;
+    const bool rawSupported = glfwRawMouseMotionSupported() == GLFW_TRUE;
+    const bool raw = captured && rawSupported && combatRawMouseByCvar();
+    const int wantRaw = raw ? GLFW_TRUE : GLFW_FALSE;
+    if (rawSupported && glfwGetInputMode(window, GLFW_RAW_MOUSE_MOTION) != wantRaw)
+        glfwSetInputMode(window, GLFW_RAW_MOUSE_MOTION, wantRaw);
     const int want = captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL;
     if (glfwGetInputMode(window, GLFW_CURSOR) != want)
         glfwSetInputMode(window, GLFW_CURSOR, want);
@@ -292,6 +314,7 @@ void EditorLayer::enterRuntimeMode()
             {
                 state.runtimeCombatActive = true;
                 state.runtimeMouseCaptured = true;
+                state.runtimeMouseLookLatched = false;
                 captureRuntimeMouse(true);
             }
             else
@@ -342,6 +365,7 @@ void EditorLayer::exitRuntimeMode()
     if (state.runtimeMouseCaptured)
         captureRuntimeMouse(false);
     state.runtimeMouseCaptured = false;
+    state.runtimeMouseLookLatched = false;
     scene->getCameraController().externalCursorControl = false;
     state.runtimeCombatActive = false;
 
@@ -498,16 +522,38 @@ void EditorLayer::updateRuntimeMode(float dt)
         }
         // 决策 260（修正三）：兜底保证运行模式下光标始终被隐藏（右键瞄准 / 松开、Tab 切换后都成立）。
         ensureRuntimeMouseCaptured(state.runtimeMouseCaptured && !demo);
+        if (!state.runtimeMouseCaptured || demo)
+            state.runtimeMouseLookLatched = false;
         if (state.runtimeMouseCaptured && !demo)
         {
             // 鼠标捕获：直接按位移转视角；灵敏度随精确瞄准收窄。
-            // 无头截图 / 远程桌面下光标被收回到中心时会产生几百像素的假位移，超过阈值的跳变直接丢弃。
-            const float mouseDx = std::fabs(io.MouseDelta.x) > 220.0f ? 0.0f : io.MouseDelta.x;
-            const float mouseDy = std::fabs(io.MouseDelta.y) > 220.0f ? 0.0f : io.MouseDelta.y;
-            const float sensitivity = 0.0022f * combat->aimSensitivityScale();
-            state.runtimeYaw += mouseDx * sensitivity;
-            state.runtimePitch = glm::clamp(state.runtimePitch + mouseDy * sensitivity,
-                -glm::radians(85.0f), glm::radians(85.0f));
+            // 决策 260（修正十三）：鼠标瞄准手感修复——
+            //   ① captureRuntimeMouse / ensureRuntimeMouseCaptured 打开 raw mouse motion（WM_INPUT 相对计数，
+            //      不再受 Windows「指针速度」「提高指针精确度」指针加速影响）；
+            //   ② 只有「刚捕获 / 窗口刚重新获得焦点」的那一帧位移不可信（光标归位或 ImGui 后端补发旧坐标），
+            //      丢弃并建立基线；其余帧不再做旧版的 |Δ|>220px 整帧丢弃——高 DPI（1600/3200）或低帧率下
+            //      一次快速甩枪每帧就有几百计数（800 DPI、1 m/s 即约 525 计数/帧），旧逻辑整帧吞掉，
+            //      表现就是快速转视角「甩不过去 / 一卡一卡」；
+            //   ③ 灵敏度改为 CVar r.combat.sensitivity（度/计数，默认 0.06，旧版硬编码 0.0022 rad/px ≈ 0.126°/px
+            //      在 800 DPI 下只要 9 cm 就转 360°，偏飘且不可调）。
+            GLFWwindow* lookWindow = runtimeGlfwWindow();
+            const bool lookFocused = lookWindow == nullptr || glfwGetWindowAttrib(lookWindow, GLFW_FOCUSED) != 0;
+            if (!lookFocused)
+            {
+                state.runtimeMouseLookLatched = false;
+            }
+            else if (!state.runtimeMouseLookLatched)
+            {
+                state.runtimeMouseLookLatched = true;   // 本帧只建立基线，不转视角
+            }
+            else
+            {
+                const float degreesPerCount = tiny::cvar::Registry::instance().getFloat("r.combat.sensitivity");
+                const float sensitivity = glm::radians(degreesPerCount) * combat->aimSensitivityScale();
+                state.runtimeYaw += io.MouseDelta.x * sensitivity;
+                state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * sensitivity,
+                    -glm::radians(85.0f), glm::radians(85.0f));
+            }
         }
         else if (!state.runtimeMouseCaptured && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f))
         {

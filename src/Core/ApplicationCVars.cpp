@@ -795,6 +795,10 @@ registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁�
         "决策 260（修正四）：仅截图 / 回归用——强制按住右键精确瞄准（1 = 一直瞄准）");
     registry.registerInt("r.combat.debugPose", 0, 0, 1,
         "决策 260（修正四）：每 30 帧打印一次持枪姿态调试信息（瞄准权重 / 枪体锚点 / 肩到手腕距离 / 手腕实际到位误差）");
+    registry.registerFloat("r.combat.sensitivity", 0.06, 0.005, 1.0,
+        "决策 260（修正十三）：鼠标视角灵敏度（度/鼠标计数；raw 输入下 1 计数 = 鼠标移动 1/DPI 英寸）。默认 0.06 ≈ 800 DPI 下 19 cm 转 360°");
+    registry.registerBool("r.combat.rawMouse", true,
+        "决策 260（修正十三）：运行模式鼠标视角用 GLFW 原始鼠标输入（WM_INPUT 相对计数，绕过 Windows 指针加速 / 指针速度、不被屏幕边缘截断）；0 = 回退 WM_MOUSEMOVE 像素位移");
 }
 
 void FirstApp::applyEngineCVars()

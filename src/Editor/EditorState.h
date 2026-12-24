@@ -275,6 +275,9 @@ struct EditorState
     // 出生点的「不在水里」修正延后到 updateRuntimeMode 第一帧执行，执行后清除。
     bool runtimeSpawnFixPending = false;
     bool runtimeMouseCaptured = false;
+    // 决策 260（修正十三）：鼠标视角是否已建立基线——捕获 / 窗口焦点刚恢复的第一帧位移不可信
+    // （光标归位、ImGui 后端补发旧坐标），只建立基线不转视角；失焦、释放、演示模式时清回 false。
+    bool runtimeMouseLookLatched = false;
 
     // 本帧对应的 frame-in-flight 槽位。视口纹理按槽位各一张，
     // ViewportPanel 需要用它挑出正确的那张。

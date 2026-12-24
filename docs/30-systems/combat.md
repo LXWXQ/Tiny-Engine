@@ -4,7 +4,7 @@ title: 枪战模组（Combat）
 type: system
 scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Components.h, src/Scene/SceneInternal.h, src/Scene/SceneSelfTest.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
 read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
-size: ~171 行
+size: ~237 行
 updated: 2026-12-24
 ---
 
@@ -165,6 +165,21 @@ updated: 2026-12-24
 - **根因三（动作层在瞄准时把枪打飞）**：`r.combat.demo=1` 持续开火时栓动枪几乎一直处在拉栓动作（+12° 滚转、-7° 俯仰、下沉 5~6 cm），换弹（+20° / -26°）与切枪（-30° / +10°）同理。修复（`src/Gameplay/Combat.cpp:798`、`:939-942`、`:985-987`、`:1005-1013`）：`actAtten = 1 - 0.90*aimBlend`，第一 / 第三人称的换弹 / 切枪 / 拉栓 / 冲刺位移与旋转全部乘 `actAtten`；第一人称 `kickSlide` 前移乘 `1 - 0.50*aimBlend`。
 - **验证**：明亮 `main.scene.json` 稳态六枪 `.tmp/u_w0.png … u_w5.png`（中心 180 px 拼图 `.tmp/u_sheet.png`，480×480 放大 `.tmp/u_z1.png` MP40、`.tmp/u_z4.png` Mosin、`.tmp/u_z5.png` Tokarev）：Thompson 圆环照门内柱尖居中、Kar98k V 缺内护圈 + 柱、M1 Garand 环孔 + 柱、Tokarev 缺口 + 柱尖、Mosin V 缺内前准星护圈拱与柱可见；MP40 改表后 `.tmp/v_w1.png` → `.tmp/v_z1.png` 前柱尖落在缺口内；`-Sets "r.combat.demo=1;r.combat.demoAim=1;r.combat.weapon=w"` 拉栓中第 150 帧 `.tmp/w_a4.png`（Mosin）/ `.tmp/w_a2.png`（Kar98k），放大拼图 `.tmp/w_z2.png`：两枪瞄具仍居中 ✓；腰射回归 `.tmp/w_d4.png`（demo 开火：枪在右下、击杀 +100）。
 
+### 4.13 修正十三（鼠标操控枪械手感，用户 m40810）
+
+- **现象**：运行模式下「鼠标的操控枪械的手感不好，很难受」，说不出具体是哪一步。
+- **根因一（未开原始鼠标输入）**：`captureRuntimeMouse`（`src/Editor/EditorLayerRuntime.cpp:67-110`）只设 `GLFW_CURSOR_DISABLED`，位移走 GLFW Win32 的 WM_MOUSEMOVE 路径（`3rdParty/glfw/src/win32_window.c:858-897`，用真实光标坐标差累进虚拟光标）：受 Windows「指针速度」与「提高指针精确度」指针加速影响（非线性：快甩加速、慢移发涩）、按整像素量化；真实光标只在 `_glfwPollEventsWin32` 每帧拉回窗口中心一次，快速甩枪 / 低帧率下贴到屏幕边缘的位移被钳掉。ImGui 的 GLFW 后端本身没有额外回中逻辑（`3rdParty/imgui/backends/imgui_impl_glfw.cpp:920-962`）。
+- **根因二（整帧丢弃大位移）**：旧视角积分 `|io.MouseDelta.x| > 220 px → 0`（y 同）；但高 DPI 下一次快速甩枪每帧就有几百计数（800 DPI、1 m/s 已约 525 计数/帧，1600 DPI 上千），甩枪那一整帧被丢掉，表现为「甩不过去 / 一卡一卡」。
+- **根因三（灵敏度不可调 + 开镜不按视野缩放）**：硬编码 `0.0022 rad/px` ≈ 0.126°/计数（800 DPI 下 9 cm 转 360°），偏飘且无 CVar；`Combat::aimSensitivityScale()`（`src/Gameplay/Combat.cpp:634-645`）只乘武器倍率 0.6~0.7，未乘视野缩放——莫辛 `adsFovScale=0.50`（2× 变焦）开镜后屏幕灵敏度反而是腰射的 `0.6/0.5 = 1.2` 倍。
+- **修复**：
+  - **原始鼠标输入**：`src/Editor/EditorLayerRuntime.cpp:67-110` 新增 `combatRawMouseByCvar()`（`r.combat.rawMouse`，默认 true）；`captureRuntimeMouse` / `ensureRuntimeMouseCaptured` 按 GLFW 顺序要求**先** `glfwSetInputMode(GLFW_RAW_MOUSE_MOTION, TRUE)` **再** `GLFW_CURSOR_DISABLED`（`_glfwSetCursorModeWin32` 只在 `window->rawMouseMotion` 已为 TRUE 时注册 WM_INPUT），释放时反向；每帧兜底同时纠正 raw 状态。
+  - **只在基线帧丢弃位移**：视角积分（`src/Editor/EditorLayerRuntime.cpp:527-557`）删掉 220 px 阈值；新增 `EditorState::runtimeMouseLookLatched`（`src/Editor/EditorState.h:277-280`，进入 / 退出运行模式 `EditorLayerRuntime.cpp:317`、`:368` 复位），只在「刚捕获 / 窗口刚重新获得焦点（`glfwGetWindowAttrib(window, GLFW_FOCUSED)`）」的第一帧建立基线不转视角；失焦、Tab 释放、演示模式同样复位。
+  - **灵敏度 CVar**：`r.combat.sensitivity`（float，默认 0.06 度/计数，范围 0.005~1.0；`src/Core/ApplicationCVars.cpp:798-801`），`sensitivity = glm::radians(degreesPerCount) * combat->aimSensitivityScale()`。
+  - **瞄准灵敏度随视野缩放**：`Combat::aimSensitivityScale()`（`src/Gameplay/Combat.cpp:634-645`）`zoomScale = firstPersonFlag ? (1 - (1 - ws.adsFovScale) * aimBlend) : (1 - 0.10 * aimBlend)`，返回 `1 - (1 - ws.aimSensitivityScale * zoomScale) * aimBlend` → 六把枪瞄准时屏幕灵敏度统一为腰射的 0.52~0.62 倍（第三人称 0.59~0.63），不再「倍镜越高越飘」。
+- **未改**：腰射「转头滞后」（`lagYawLimit = mix(0.065, 0.004, aimBlend)`，第一人称腰射 ±3.7°、16 Hz 一阶弹簧，`src/Gameplay/Combat.cpp:821-833`）是有意的枪身拖尾手感，保留原样。
+- **验证**：`cmd /c ".tmp\build-release.bat"` 通过；`TinyEngine.exe --selftest 30 --hidden` exit 0、`TinyEngine.exe --trace-test` PASS（cases=5）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --selftest 30 --hidden` exit 0，均 `[Validation] errors=0 warnings=0`；`.tmp/m13_a.png`（`-Sets "r.combat.demo=1;r.combat.sensitivity=0.08"` 第 150 帧）、`.tmp/m13_b.png`（`-Sets "r.combat.demoAim=1;r.combat.rawMouse=0"` 第 90 帧）均 `screenshot written`、stderr 0 字节、无未知 CVar / GLFW 报错、`[Runtime] combat=1 model=1 mouseCaptured=1`。手感本身需真机鼠标体验；无头截图窗口不聚焦，latch 只建基线不转视角，画面不受影响。
+- **代价**：raw 输入下灵敏度单位是「度 / 鼠标计数」，换 DPI 需自行调 `r.combat.sensitivity`；若运行环境不支持 raw 输入（部分远程桌面 / 虚拟机），`--set r.combat.rawMouse=0` 回退 WM_MOUSEMOVE 像素路径（仍保留无丢帧与视野缩放修正）。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -181,6 +196,8 @@ updated: 2026-12-24
 | `r.combat.firstPerson` | 1 | 进入运行模式时的初始视角：1 = 第一人称 CF 式持枪（默认）；0 = 第三人称越肩。运行中按 `V` 可随时切换 |
 | `r.combat.demoAim` | false | 配合 `demo`：强制按住右键瞄准（铁瞄截图 / 回归） |
 | `r.combat.debugPose` | false | 每 30 帧打印 `[CombatPose]`（肩 / 腕世界坐标、臂长、IK 误差、FOV） |
+| `r.combat.sensitivity` | 0.06 | 鼠标视角灵敏度（度 / 鼠标计数；raw 输入下 1 计数 = 鼠标移动 1/DPI 英寸，默认 ≈ 800 DPI 下 19 cm 转 360°）。瞄准时再乘 `aimSensitivityScale × 视野缩放` |
+| `r.combat.rawMouse` | true | 运行模式鼠标视角用 GLFW 原始鼠标输入（WM_INPUT 相对计数，绕过 Windows 指针加速 / 指针速度、不被屏幕边缘截断）；`0` 回退 WM_MOUSEMOVE 像素位移 |
 
 ## 7. 验证
 
@@ -204,6 +221,7 @@ updated: 2026-12-24
 - 修正十（冲刺滑移抖动，2026-12-23）：`TINY_DEMO_SPRINT` 钩子日志 `raw=8.10 / planar=8.04~8.10 / want=1 恒定 / sprintBlend→1`；`.tmp/sprint1_fp.png / p10_fp.png / p10_tp.png`；双自检 exit 0（executed=31 / 34、`[Validation] errors=0 warnings=0`）。
 
 - 修正十一（铁瞄近裁 + 标定表，2026-12-23）：明亮 `main.scene.json` 六枪稳态 ADS `.tmp/s_w0..5.png`；日志 `[Combat] ironsights | 0..5 … table rear=(…) front=(…) pitchDeg=… adsLocal=(…)`；双自检 exit 0（`[Validation] errors=0 warnings=0`）。
+- 修正十三（鼠标操控枪械手感，2026-12-24）：`.tmp/m13_a.png`（demo 开火，`r.combat.sensitivity=0.08`）、`.tmp/m13_b.png`（demoAim 稳态瞄准，`r.combat.rawMouse=0`）；日志 `[Runtime] combat=1 model=1 mouseCaptured=1`、stderr 0 字节；`--selftest 30`（引擎 + 编辑器）与 `--trace-test` 全 PASS。
 - 修正十二（铁瞄对齐收尾，2026-12-23）：`.tmp/u_w0..5.png → u_sheet.png / u_z1.png (MP40) / u_z4.png (Mosin) / u_z5.png (Tokarev)`、`.tmp/v_w1.png → v_z1.png`（MP40 改表后）、拉栓中 `.tmp/w_a4.png / w_a2.png → w_z2.png`、腰射回归 `.tmp/w_d4.png`；`[Combat] ironsights | 1 mp40 … rear=(-0.0028,0.099,0.0089) front=(-0.0028,0.0995,0.2947)`、`| 4 mosin … rear=(0.0188,0.0778,-0.041) front=(0.019,0.0751,0.5826) pitchDeg=-0.248072 adsLocal=(-0.0188,-0.0776218,0.191336)`；双自检 exit 0（`TinyEngine.exe --selftest 30 --hidden` executed=20、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` executed=34，`[Validation] errors=0 warnings=0`）；`tools/RepoGuards.ps1` PASS（files=6、sourceFiles=437、sourceLines=131183、decisions=111）、`tools/DocCheck.ps1` PASS（documents=315）。
 
 ## 8. 限制
