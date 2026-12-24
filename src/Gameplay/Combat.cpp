@@ -163,8 +163,12 @@ glm::quat rotBetween(const glm::vec3& from, const glm::vec3& to)
 struct GunHoldPoint
 {
     glm::vec3 butt{ 0.0f };
-    glm::vec3 grip{ 0.0f };
-    glm::vec3 fore{ 0.0f };
+    glm::vec3 grip{ 0.0f };          // 锚点 / 换弹拉栓动作用的握把参考点
+    glm::vec3 fore{ 0.0f };          // 旧护木下表面点（保留给滑动下限参考）
+    glm::vec3 triggerContact{ 0.0f }; // 修正十九·三：扳机手「虎口—掌面」接触点（枪体右侧面）
+    glm::vec3 supportContact{ 0.0f }; // 修正十九·三：支撑手掌面接触点
+    float supportCurl = 1.0f;        // 修正十九·三：支撑手手指弯曲剂量（细护木 1.0~1.3、粗护木 0.55）
+    bool supportPalmRight = false;   // 修正十九·三：手枪双手握持——支撑手掌心朝 +X（贴握把左侧）
     bool hasStock = true;
 };
 
@@ -172,18 +176,26 @@ GunHoldPoint gunHoldPoint(int weaponIndex)
 {
     switch (weaponIndex)
     {
-    case 0: // Thompson M1A1（0.81 m）：托底 z=-0.40 中心 (0.004,-0.037)；握把 z=-0.045 右面 x=+0.027；护木底 z=+0.28 y=+0.052
-        return { glm::vec3(0.004f, -0.037f, -0.398f), glm::vec3(0.027f, -0.015f, -0.045f), glm::vec3(0.004f, 0.052f, 0.280f), true };
-    case 1: // MP40（0.63 m）：托底 z=-0.30 中心 (-0.002,0.044)；握把 z=-0.115 右面 x=+0.015；护木底 z=+0.16 y=+0.060
-        return { glm::vec3(-0.002f, 0.044f, -0.309f), glm::vec3(0.015f, -0.010f, -0.115f), glm::vec3(-0.006f, 0.060f, 0.160f), true };
-    case 2: // Kar98k（1.11 m）：托底 z=-0.54 中心 (0.011,-0.032)；托颈细段 z=-0.42 x=+0.028 y∈[-0.021,0.006]；前托 z=+0.34 底 y=+0.045
-        return { glm::vec3(0.011f, -0.032f, -0.549f), glm::vec3(0.028f, -0.008f, -0.420f), glm::vec3(0.011f, 0.045f, 0.340f), true };
-    case 3: // M1 Garand（1.10 m）：托底 z=-0.50 中心 (0.012,-0.026)；握颈 z=-0.045 右面 x=+0.034；前托 z=+0.33 底 y=+0.032
-        return { glm::vec3(0.012f, -0.022f, -0.543f), glm::vec3(0.034f, 0.030f, -0.045f), glm::vec3(0.012f, 0.032f, 0.330f), true };
-    case 4: // Mosin-Nagant（1.23 m）：托底 z=-0.60 中心 (0.019,-0.037)；握颈 z=-0.27 右面 x=+0.037；前托 z=+0.40 底 y=+0.038
-        return { glm::vec3(0.019f, -0.037f, -0.606f), glm::vec3(0.037f, 0.000f, -0.270f), glm::vec3(0.019f, 0.038f, 0.400f), true };
-    default: // Tokarev TT-33（0.20 m 手枪）
-        return { glm::vec3(0.0f), glm::vec3(0.013f, -0.005f, -0.060f), glm::vec3(-0.004f, -0.020f, -0.060f), false };
+    // 修正十九·三：triggerContact / supportContact 由离线手部骨架模型（gt2.py：Hero hand_l / hand_r 实测骨长 + 实测枪体切片）
+    // 求解——食指 DIP 落在实测扳机点、四指绕握把 / 护木，再由实机截图校核。
+    case 0: // Thompson M1A1（0.81 m）
+        return { glm::vec3(0.004f, -0.037f, -0.398f), glm::vec3(0.027f, -0.015f, -0.045f), glm::vec3(0.004f, 0.052f, 0.280f),
+                 glm::vec3(0.030f, 0.025f, -0.041f), glm::vec3(0.0045f, 0.064f, 0.190f), 0.55f, false, true };
+    case 1: // MP40（0.63 m）
+        return { glm::vec3(-0.002f, 0.044f, -0.309f), glm::vec3(0.015f, -0.010f, -0.115f), glm::vec3(-0.006f, 0.060f, 0.160f),
+                 glm::vec3(0.017f, 0.017f, -0.139f), glm::vec3(-0.003f, 0.065f, 0.190f), 1.30f, false, true };
+    case 2: // Kar98k（1.11 m）
+        return { glm::vec3(0.011f, -0.032f, -0.549f), glm::vec3(0.028f, -0.008f, -0.420f), glm::vec3(0.011f, 0.045f, 0.340f),
+                 glm::vec3(0.033f, -0.003f, -0.279f), glm::vec3(0.010f, 0.046f, 0.300f), 1.20f, false, true };
+    case 3: // M1 Garand（1.10 m）
+        return { glm::vec3(0.012f, -0.022f, -0.543f), glm::vec3(0.034f, 0.030f, -0.045f), glm::vec3(0.012f, 0.032f, 0.330f),
+                 glm::vec3(0.035f, -0.003f, -0.269f), glm::vec3(0.012f, 0.033f, 0.300f), 1.05f, false, true };
+    case 4: // Mosin-Nagant（1.23 m）
+        return { glm::vec3(0.019f, -0.037f, -0.606f), glm::vec3(0.037f, 0.000f, -0.270f), glm::vec3(0.019f, 0.038f, 0.400f),
+                 glm::vec3(0.040f, -0.005f, -0.314f), glm::vec3(0.019f, 0.035f, 0.300f), 1.15f, false, true };
+    default: // Tokarev TT-33（0.20 m 手枪，双手握持）
+        return { glm::vec3(0.0f), glm::vec3(0.013f, -0.005f, -0.060f), glm::vec3(-0.004f, -0.020f, -0.060f),
+                 glm::vec3(0.017f, 0.005f, -0.084f), glm::vec3(-0.014f, -0.020f, -0.085f), 0.45f, true, false };
     }
 }
 } // namespace
@@ -1231,22 +1243,23 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         // 手骨朝向按枪身实际朝向构造。Hero hand_l（扳机手，解剖学右手）：局部 +X = 掌心法线、+Y 指向指尖、+Z 拇指侧；
         // hand_r（支撑手，解剖学左手）是 −X 镜像（掌心法线 = −X、拇指侧 = +Z，右手系下 R = [−P, F, −(P×F)]）。
         const glm::mat3 gunM = glm::mat3_cast(gunAimRot); // 瞄准空间 → 世界
-        // 扳机手：掌心朝 −gunRight（贴握把右侧）、指根顺枪管向前略抬 12°（拇指 → +gunUp 略后）。
+        // 修正十九·三：扳机手——掌心朝 −gunRight（贴握把右侧），指根顺枪管向前（不再上抬 12°：上抬会让指节排整体下移），
+        // palmR 改用「虎口 / 食指根」掌面点 (0.0304, 0.090, 0.025)，接触点由实测扳机点反推（holdPoint.triggerContact）。
         const glm::vec3 pT = glm::normalize(-gunRightWorld);
-        const glm::vec3 fT0 = glm::normalize(gunFwdWorld + gunUpWorld * 0.12f);
-        const glm::vec3 fT = glm::normalize(fT0 - pT * glm::dot(fT0, pT));
+        const glm::vec3 fT = glm::normalize(gunFwdWorld - pT * glm::dot(gunFwdWorld, pT));
         handRotR = glm::quat_cast(glm::mat3(pT, fT, glm::cross(pT, fT)));
-        const glm::vec3 palmR(0.0304f, 0.055f, -0.005f);
-        const glm::vec3 contactR = gunCenterWorld + gunM * holdPoint.grip;
+        const glm::vec3 palmR(0.0304f, 0.090f, 0.025f);
+        const glm::vec3 contactR = gunCenterWorld + gunM * holdPoint.triggerContact;
         wristR = contactR - handRotR * palmR;
         // 支撑手：掌心朝 +gunUp（从下方托护木 / 前托）、指根顺枪管略偏右（左手拇指 → −gunRight 略上）。
-        const glm::vec3 pS0 = gunUpWorld;
-        const glm::vec3 fS0 = glm::normalize(gunFwdWorld + gunRightWorld * 0.08f);
+        // 修正十九·三：手枪（supportPalmRight）支撑手掌心朝 +gunRight 贴握把左侧、指根顺枪管，四指从前方绕到右侧。
+        const glm::vec3 pS0 = holdPoint.supportPalmRight ? gunRightWorld : gunUpWorld;
+        const glm::vec3 fS0 = holdPoint.supportPalmRight ? gunFwdWorld : glm::normalize(gunFwdWorld + gunRightWorld * 0.08f);
         const glm::vec3 pS = glm::normalize(pS0 - fS0 * glm::dot(pS0, fS0));
         const glm::vec3 fS = glm::normalize(fS0 - pS * glm::dot(fS0, pS));
         handRotL = glm::quat_cast(glm::mat3(-pS, fS, -glm::cross(pS, fS)));
         const glm::vec3 palmL(-0.0304f, 0.055f, -0.005f);
-        const glm::vec3 contactL0 = gunCenterWorld + gunM * holdPoint.fore;
+        const glm::vec3 contactL0 = gunCenterWorld + gunM * holdPoint.supportContact;
         wristL = contactL0 - handRotL * palmL;
         // 支撑手够不到护木时沿枪轴往枪托方向滑动（不低于握把前 5 cm），滑到手臂自然可及的位置。
         glm::vec3 reachRootR(0.0f);
@@ -1265,7 +1278,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
                 if (disc > 0.0f)
                     slide = -b - std::sqrt(disc);
             }
-            const float slideMin = std::min((holdPoint.grip.z + 0.050f) - holdPoint.fore.z, 0.0f);
+            const float slideMin = std::min((holdPoint.triggerContact.z + 0.050f) - holdPoint.supportContact.z, 0.0f);
             slide = std::max(slide, slideMin);
             if (std::abs(slide) > 1e-4f)
                 wristL += slideDir * slide;
@@ -1348,12 +1361,14 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         targetR.oriented = orientedHands;
         targetR.curl = orientedHands ? (1.0f - 0.65f * boltPose) : 0.0f;
         targetR.trigger = true;
+        targetR.dose = 1.0f;
         HandTarget targetL;
         targetL.wrist = wristL;
         targetL.rot = handRotL;
         targetL.oriented = orientedHands;
         targetL.curl = orientedHands ? (1.0f - 0.55f * reloadLeave) : 0.0f;
         targetL.trigger = false;
+        targetL.dose = holdPoint.supportCurl;
         solvePlayerArms(scene, player, poseQuat, targetR, targetL, true, gunFwdWorld, gunUpWorld);
     }
     // 决策 260（修正十四）：姿态层改过腿骨 / 脊柱，而上面没走手臂 IK（没重建蒙皮）时自己重建一次。
@@ -2107,10 +2122,15 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
                 return;
             for (int f = 0; f < 5; ++f)
             {
+                // 修正十九·三：扳机手（Hero hand_l）食指 50% 扣在扳机上、拇指 55%、其余 100%；
+                // 支撑手（Hero hand_r）按 target.dose 给每把枪的握持剂量（细护木多弯、粗护木少弯），拇指 55%。
                 float dose = 1.0f;
-                // 扳机手（right，Hero hand_l）：食指搭扳机只弯 42%；拇指 55%（对掌拢住握把）。
-                if (f == 0 && target.trigger) dose = 0.42f;
-                if (f == 4) dose = 0.55f;
+                if (f == 4)
+                    dose = 0.55f;
+                else if (target.trigger)
+                    dose = (f == 0) ? 0.50f : 1.0f;
+                else
+                    dose = target.dose;
                 for (int j = 0; j < 3; ++j)
                 {
                     const std::string boneName = std::string(kFingerNames[f][j]) + suffix;

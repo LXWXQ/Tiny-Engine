@@ -248,6 +248,7 @@ private:
         glm::vec3 wrist{ 0.0f };
         glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
         float curl = 0.0f;
+        float dose = 1.0f;   // 修正十九·三：支撑手手指弯曲剂量（按枪体护木粗细）
         bool trigger = false;
         bool oriented = false;
     };

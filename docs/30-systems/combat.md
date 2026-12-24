@@ -256,6 +256,26 @@ updated: 2026-12-24
 - **头部视线**（`applyPlayerUpperAimPose`）：`trackK = mix(0.72, 1.0, aimBlend)`；脊柱总量 `clamp(pitchDeg × 0.45, −18°, +30°) × trackK`（`spine_01 22% / spine_02 36% / spine_03 42%`）；`remaining = pitchDeg × trackK − spineTotal` 给颈（`×0.45`，夹 ±35°）与头（`×0.55`，抬头 ≤25° / 低头 ≤30°）；偏航目标 = 当前头部朝向与「模型正前方沿瞄准水平方向」的差值 `yawComp`（`atan2` 归一化后夹 ±55°），颈 45% / 头 55%，绕模型竖直轴 `localYaw = inverse(parentRot) × R_y × parentRot` 叠加。三段合计低头 95° / 抬头 78°，覆盖 ±85° 俯仰钳制。
 - **调试**：`[CombatPose]` 行新增 `rl= bl= sw=` 字段（`r.combat.debugPose=1`，每 30 帧，永久保留）。
 
+### 4.20 修正十九·二（手部握持接触点反解 + 握紧剂量，2026-12-24，用户 m43593 反馈「这个手没有握着枪，应该是右手扣在枪的板机处，左手握紧枪的前把才对……」）
+
+- **根因**：4.19 的手腕落点把「掌心点」直接对到「握把 / 前托的**底面**」点（`contact = grip / fore`），于是手掌心压在枪的下面、四指（中 / 无名 / 小指）在握把下方垂着、拇指悬在扳机护圈上——侧面看就是「手托着枪底」而不是「握住」。接触点应取在**扳机 / 握把右面 / 护木顶面**上，再由掌心偏移反推手腕；另外手指只有一组固定基础角（扳机手 42%~60%、支撑手全握），对 MP40 这类细握把卷过头、对长枪护木卷不够。
+- **离线工具**：`.tmp/handframe.py`（Hero 手指静止几何：`hand_l` 指尖 +Y、掌心 +X、拇指 +Z；指根离掌心上移约 0.062 m，三节长 0.045 / 0.032 / 0.022 m）、`.tmp/gt2.py`（把 `.tmp/gun_xs.txt` 的 6 枪顶点切片表与手骨静止几何做 FK，求「接触点 → 掌心点」偏移与卷曲剂量）、`.tmp/grip_tune.py`（多枪并排出图 / 网格 / 放大裁切调参）。
+- **扳机手**：`const glm::vec3 fT = glm::normalize(gunFwdWorld - pT * glm::dot(gunFwdWorld, pT));`（去掉旧的「顺枪管抬 12°」）、`pT = -gunRightWorld`、`palmR = (0.0304, 0.090, 0.025)`；`contactR = gunCenterWorld + gunM * holdPoint.triggerContact`、`targetR.wrist = contactR - handRotR * palmR`；食指 `dose = 0.50`（搭在扳机护圈里的扳机上）、中指 / 无名指 / 小指 `dose = 1.0`（全卷包住握把右面 → 绕过前缘）、拇指 `dose = 0.55`（扣住握把左侧）。
+- **支撑手**：`pS0 = holdPoint.supportPalmRight ? gunRightWorld : gunUpWorld`、`fS0 = holdPoint.supportPalmRight ? gunFwdWorld : normalize(gunFwdWorld + gunRightWorld * 0.08f)`、`contactL0 = gunCenterWorld + gunM * holdPoint.supportContact`、`palmL = (-0.0304, 0.055, -0.005)`；四指屈曲按枪型标定 `supportCurl`（`HandTarget` 新增字段 `dose`，`targetL.dose = holdPoint.supportCurl`）：Thompson 0.55（宽护木轻握）、M1 Garand 1.05、Mosin 1.15、Kar98k 1.20、MP40 1.30（细握把要卷更多）、Tokarev 0.45（掌心朝右贴握把左侧、指尖从前缘卷回来，`supportPalmRight = true`）。
+- **`applyCurl`**：`if (f == 4) dose = 0.55f; else if (target.trigger) dose = (f == 0) ? 0.50f : 1.0f; else dose = target.dose;`，`deg = kFingerDeg[f][j] * dose * amount`（`amount` 仍 clamp 0..1，`dose` 可 >1 以补偿基础角偏小）。
+- **`GunHoldPoint`**（`src/Gameplay/Combat.cpp:159+`）新增 `triggerContact / supportContact / supportCurl / supportPalmRight`；表值（瞄准空间：枪口 +Z、+Y 上、+X 枪右侧，原点 = 包围盒中心）：
+
+| 枪 | `triggerContact` | `supportContact` | `supportCurl` | `supportPalmRight` |
+|---|---|---|---|---|
+| 0 Thompson | (0.030, 0.025, -0.041) | (0.0045, 0.064, 0.190) | 0.55 | false |
+| 1 MP40 | (0.017, 0.017, -0.139) | (-0.003, 0.065, 0.190) | 1.30 | false |
+| 2 Kar98k | (0.033, -0.003, -0.279) | (0.010, 0.046, 0.300) | 1.20 | false |
+| 3 M1 Garand | (0.035, -0.003, -0.269) | (0.012, 0.033, 0.300) | 1.05 | false |
+| 4 Mosin | (0.040, -0.005, -0.314) | (0.019, 0.035, 0.300) | 1.15 | false |
+| 5 Tokarev | (0.017, 0.005, -0.084) | (-0.014, -0.020, -0.085) | 0.45 | true |
+
+- **未改动**：口袋点 / 枪体锚点 / 低姿旋转 / 侧身角（4.19 保持不变）；支撑手可达性滑动（下限改为 `min((triggerContact.z + 0.050) - supportContact.z, 0)`）；换弹 / 拉栓 / 切枪的 `curl` 衰减；第一人称 viewmodel。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -330,4 +350,7 @@ updated: 2026-12-24
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。
 - Hero 臂长 0.495 m，长枪（Kar98k / M1 / Mosin）低姿时支撑手够不到前护木，只能落在机匣 / 中段（离线估算差 4~22 cm）；肘部极点是固定向量，没有手臂自碰撞。
 
+- 修正十九·二（手部握持接触点反解，2026-12-24）：自由视角正面实拍 `.tmp/g4_mp40_front.png` + 放大 `.tmp/g4_mp40_zoom.png`（MP40：扳机手四指包住握把右面、食指搭在扳机上，支撑手四指从前方卷住握把、拇指在左侧）；`.tmp/g5_sheet.png`（Thompson / Kar98k / M1 / Mosin / Tokarev 正面拼图，依序左上→下）、`.tmp/g5_zoom.png` / `.tmp/g5_tok.png`（Kar98k 枪托颈被扳机手包住、Tokarev 双手聚拢持握）、`.tmp/g6_sheet.png`（MP40 / Tokarev 左右侧视）、`.tmp/g8_low_k98_z.png`（Kar98k 低姿双手仍在握把 / 前托上）、`.tmp/g7_sheet.png`（第一人称 4 枪无回归）；`TinyEngine.exe --selftest 30` / `--trace-test` / `--replay-test` / `--tick-test` 与 `TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` 全部 PASS、`[Validation] errors=0 warnings=0`。
+
 - 修正十九（4.19）的第三人称手部 IK 与手指握持仍是程序化层：手指只有一个整体握紧参数 `curl`（扳机手食指搭扳机 42%、拇指 55%、支撑手全握），不能逐指造型；`GunHoldPoint` 与口袋点 / 低姿旋转是离线网格搜索后写死的 6 枪数值，新增武器必须补表；手枪握持时支撑手从下方托住握把前缘；头部视线靠转颈 / 头（无眼球骨），偏航补偿上限 ±55°，极端低头 + 侧身时脸仍可能落后准星几度。
+- 修正十九·二后每只手仍只有一个握紧剂量（`dose` / `supportCurl`），不是逐指关键帧；扳机手食指只是搭在扳机位置，不随开火扣动；拇指与支撑手掌心的接触由离线 FK 近似，MP40（细握把）与 Tokarev（小握把）从极端角度仍可见指尖轻微穿进枪身或离面悬空。
