@@ -276,6 +276,14 @@ updated: 2026-12-24
 
 - **未改动**：口袋点 / 枪体锚点 / 低姿旋转 / 侧身角（4.19 保持不变）；支撑手可达性滑动（下限改为 `min((triggerContact.z + 0.050) - supportContact.z, 0)`）；换弹 / 拉栓 / 切枪的 `curl` 衰减；第一人称 viewmodel。
 
+### 4.21 修正十九·三 / ·四（扳机手食指对扳机 + 支撑手「四指成环包护木」，2026-12-24，用户 m44102 反馈「我感觉你的握枪姿势还是不够自然，你看看我在网上找到的握枪的图，学习一下然后优化一下」）
+
+- **根因**：4.20 的扳机手仍上抬 12°、掌心朝 −gunRight，食指够不到实测扳机点；支撑手用「掌心朝上托护木 + 单一剂量卷指」，四指只搭在护木右上侧、不形成环抱，斜视像悬空。
+- **扳机手（·三）**：`pT = normalize(-gunRightWorld)`、`fT = normalize(gunFwdWorld - pT * dot(gunFwdWorld, pT))`（去掉 12° 上抬）、`palmR = (0.0304, 0.090, 0.025)`；`triggerContact` 由离线手部骨架模型（`gt2.py`：食指 DIP 落在实测扳机点）重解：Thompson (0.030, 0.025, -0.041)、MP40 (0.017, 0.017, -0.139)、Kar98k (0.033, -0.003, -0.279)、M1 Garand (0.035, -0.003, -0.269)、Mosin (0.040, -0.005, -0.314)、Tokarev (0.017, 0.005, -0.084)。
+- **支撑手（·四）**：「指环包住护木管轴」模型——`pS = gunUpWorld`、`fS = normalize(cross(pS, gunFwdWorld))`、`grip = mat3(-pS, fS, -cross(pS, fS)) * mat3_cast(rotBetween(normalize(supportAxis), kForward))`、`wristL = gunCenterWorld + gunM * supportCenter - grip * supportCage`；`GunHoldPoint` 改字段 `supportCenter / supportCage / supportAxis / supportDose / supportThumb`（`supportPalmRight = true` 的 Tokarev 仍走掌心贴握把左侧旧路径，`targetL.dose = 0.45`）。
+- **逐指剂量与拇指**：`HandTarget` 新增 `glm::vec4 fingerDose` 与 `glm::vec3 thumbDir`；`applyCurl(target, suffix, thumbRestDir)` 中支撑手长枪 `dose = fingerDose[f]`、拇指用 `thumbFix = rotBetween(thumbRestDir, thumbDir)` 修正 `thumb_01` 再保留默认弯曲；hand_r / hand_l 拇指 rest 方向 `(∓0.0364, 0.0590, 0.0285)`。
+- **验证**：构建通过；实拍 `.tmp/r4_z2.png / r4_z3.png / r4_z5.png / r4_z7.png / r4_z8.png / r4_side300.png`、`r4_l_sheet.png`（五枪低姿）、`r5_sheet.png`（第一人称无回归）；`--selftest 30 / --trace-test / --replay-test / --tick-test` 与编辑器自检全部 PASS。详见决策 260 修正十九·三 / ·四。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -352,5 +360,8 @@ updated: 2026-12-24
 
 - 修正十九·二（手部握持接触点反解，2026-12-24）：自由视角正面实拍 `.tmp/g4_mp40_front.png` + 放大 `.tmp/g4_mp40_zoom.png`（MP40：扳机手四指包住握把右面、食指搭在扳机上，支撑手四指从前方卷住握把、拇指在左侧）；`.tmp/g5_sheet.png`（Thompson / Kar98k / M1 / Mosin / Tokarev 正面拼图，依序左上→下）、`.tmp/g5_zoom.png` / `.tmp/g5_tok.png`（Kar98k 枪托颈被扳机手包住、Tokarev 双手聚拢持握）、`.tmp/g6_sheet.png`（MP40 / Tokarev 左右侧视）、`.tmp/g8_low_k98_z.png`（Kar98k 低姿双手仍在握把 / 前托上）、`.tmp/g7_sheet.png`（第一人称 4 枪无回归）；`TinyEngine.exe --selftest 30` / `--trace-test` / `--replay-test` / `--tick-test` 与 `TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` 全部 PASS、`[Validation] errors=0 warnings=0`。
 
+- 修正十九·三 / ·四（扳机手食指对扳机 + 支撑手环抱护木，2026-12-24）：`.tmp/r4_z2.png / r4_z3.png / r4_z5.png`（MP40 瞄准 / 低姿四指成环）、`.tmp/r4_l_sheet.png`（Thompson / Kar98k / M1 / Mosin / Tokarev 低姿对照）、`.tmp/r4_z7.png`（Kar98k 特写）、`.tmp/r4_side300.png / r4_z8.png`（MP40 枪左侧拇指贴管）、`.tmp/r5_sheet.png`（第一人称 4 枪无回归）；`TinyEngine.exe --selftest 30 / --trace-test / --replay-test / --tick-test` 与 `TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` 全部 PASS、`[Validation] errors=0 warnings=0`。
+
 - 修正十九（4.19）的第三人称手部 IK 与手指握持仍是程序化层：手指只有一个整体握紧参数 `curl`（扳机手食指搭扳机 42%、拇指 55%、支撑手全握），不能逐指造型；`GunHoldPoint` 与口袋点 / 低姿旋转是离线网格搜索后写死的 6 枪数值，新增武器必须补表；手枪握持时支撑手从下方托住握把前缘；头部视线靠转颈 / 头（无眼球骨），偏航补偿上限 ±55°，极端低头 + 侧身时脸仍可能落后准星几度。
 - 修正十九·二后每只手仍只有一个握紧剂量（`dose` / `supportCurl`），不是逐指关键帧；扳机手食指只是搭在扳机位置，不随开火扣动；拇指与支撑手掌心的接触由离线 FK 近似，MP40（细握把）与 Tokarev（小握把）从极端角度仍可见指尖轻微穿进枪身或离面悬空。
+- 修正十九·三 / ·四后支撑手改为逐指剂量 `fingerDose` + 拇指方向 `thumbDir`（长枪），但仍是整体弯曲剂量而不是逐指关键帧；护木按圆管近似拟合，方托（Kar98k / M1 / Mosin）四指回卷略偏直；Tokarev 支撑手仍走旧路径（`supportPalmRight`），极端角度可见「断指」状穿插（既有问题，未修）。

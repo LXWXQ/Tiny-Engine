@@ -166,8 +166,11 @@ struct GunHoldPoint
     glm::vec3 grip{ 0.0f };          // 锚点 / 换弹拉栓动作用的握把参考点
     glm::vec3 fore{ 0.0f };          // 旧护木下表面点（保留给滑动下限参考）
     glm::vec3 triggerContact{ 0.0f }; // 修正十九·三：扳机手「虎口—掌面」接触点（枪体右侧面）
-    glm::vec3 supportContact{ 0.0f }; // 修正十九·三：支撑手掌面接触点
-    float supportCurl = 1.0f;        // 修正十九·三：支撑手手指弯曲剂量（细护木 1.0~1.3、粗护木 0.55）
+    glm::vec3 supportCenter{ 0.0f };  // 修正十九·四：支撑手护木「管轴」中心（枪空间）
+    glm::vec3 supportCage{ 0.0f };    // 修正十九·四：hand_r 局部四指指环中点（腕点 = 管轴点 − R×这里）
+    glm::vec3 supportAxis{ -0.0155f, 0.2490f, 0.9684f }; // 修正十九·四：hand_r 局部握持轴方向（对齐 gunFwd）
+    glm::vec4 supportDose{ 0.65f, 0.72f, 0.69f, 0.57f }; // 修正十九·四：逐指剂量（食/中/无名/小指）
+    glm::vec3 supportThumb{ -0.02f, 0.70f, 0.71f };      // 修正十九·四：hand_r 局部拇指目标方向
     bool supportPalmRight = false;   // 修正十九·三：手枪双手握持——支撑手掌心朝 +X（贴握把左侧）
     bool hasStock = true;
 };
@@ -176,26 +179,33 @@ GunHoldPoint gunHoldPoint(int weaponIndex)
 {
     switch (weaponIndex)
     {
-    // 修正十九·三：triggerContact / supportContact 由离线手部骨架模型（gt2.py：Hero hand_l / hand_r 实测骨长 + 实测枪体切片）
-    // 求解——食指 DIP 落在实测扳机点、四指绕握把 / 护木，再由实机截图校核。
+    // 修正十九·三：triggerContact 由离线手部骨架模型（gt2.py：Hero hand_l 实测骨长 + 实测枪体切片）求解——食指 DIP 落在实测扳机点。
+    // 修正十九·四：支撑手改「指环包护木管轴」模型（wrap8.py）：supportCenter = 实测护木截面质心，supportCage / supportAxis /
+    // supportDose / supportThumb = 离线手部骨架 FK 求得（四指成环紧贴护木、指尖回到掌侧、拇指沿护木左侧指向右前）。
     case 0: // Thompson M1A1（0.81 m）
         return { glm::vec3(0.004f, -0.037f, -0.398f), glm::vec3(0.027f, -0.015f, -0.045f), glm::vec3(0.004f, 0.052f, 0.280f),
-                 glm::vec3(0.030f, 0.025f, -0.041f), glm::vec3(0.0045f, 0.064f, 0.190f), 0.55f, false, true };
+                 glm::vec3(0.030f, 0.025f, -0.041f), glm::vec3(0.0044f, 0.0865f, 0.190f), glm::vec3(-0.0457f, 0.0992f, 0.003f),
+                 glm::vec3(-0.0155f, 0.2490f, 0.9684f), glm::vec4(0.65f, 0.72f, 0.69f, 0.57f), glm::vec3(-0.02f, 0.70f, 0.71f), false, true };
     case 1: // MP40（0.63 m）
         return { glm::vec3(-0.002f, 0.044f, -0.309f), glm::vec3(0.015f, -0.010f, -0.115f), glm::vec3(-0.006f, 0.060f, 0.160f),
-                 glm::vec3(0.017f, 0.017f, -0.139f), glm::vec3(-0.003f, 0.065f, 0.190f), 1.30f, false, true };
+                 glm::vec3(0.017f, 0.017f, -0.139f), glm::vec3(-0.0027f, 0.0750f, 0.190f), glm::vec3(-0.0304f, 0.0997f, 0.003f),
+                 glm::vec3(-0.0157f, 0.2490f, 0.9684f), glm::vec4(1.09f, 1.12f, 1.06f, 0.94f), glm::vec3(-0.02f, 0.70f, 0.71f), false, true };
     case 2: // Kar98k（1.11 m）
         return { glm::vec3(0.011f, -0.032f, -0.549f), glm::vec3(0.028f, -0.008f, -0.420f), glm::vec3(0.011f, 0.045f, 0.340f),
-                 glm::vec3(0.033f, -0.003f, -0.279f), glm::vec3(0.010f, 0.046f, 0.300f), 1.20f, false, true };
+                 glm::vec3(0.033f, -0.003f, -0.279f), glm::vec3(0.0147f, 0.0612f, 0.300f), glm::vec3(-0.0383f, 0.0995f, 0.003f),
+                 glm::vec3(-0.0156f, 0.2490f, 0.9684f), glm::vec4(0.81f, 0.87f, 0.83f, 0.70f), glm::vec3(-0.02f, 0.70f, 0.71f), false, true };
     case 3: // M1 Garand（1.10 m）
         return { glm::vec3(0.012f, -0.022f, -0.543f), glm::vec3(0.034f, 0.030f, -0.045f), glm::vec3(0.012f, 0.032f, 0.330f),
-                 glm::vec3(0.035f, -0.003f, -0.269f), glm::vec3(0.012f, 0.033f, 0.300f), 1.05f, false, true };
+                 glm::vec3(0.035f, -0.003f, -0.269f), glm::vec3(0.0120f, 0.0538f, 0.300f), glm::vec3(-0.0414f, 0.0994f, 0.003f),
+                 glm::vec3(-0.0152f, 0.2490f, 0.9684f), glm::vec4(0.74f, 0.80f, 0.76f, 0.64f), glm::vec3(-0.02f, 0.70f, 0.71f), false, true };
     case 4: // Mosin-Nagant（1.23 m）
         return { glm::vec3(0.019f, -0.037f, -0.606f), glm::vec3(0.037f, 0.000f, -0.270f), glm::vec3(0.019f, 0.038f, 0.400f),
-                 glm::vec3(0.040f, -0.005f, -0.314f), glm::vec3(0.019f, 0.035f, 0.300f), 1.15f, false, true };
-    default: // Tokarev TT-33（0.20 m 手枪，双手握持）
+                 glm::vec3(0.040f, -0.005f, -0.314f), glm::vec3(0.0188f, 0.0530f, 0.300f), glm::vec3(-0.0372f, 0.0995f, 0.003f),
+                 glm::vec3(-0.0156f, 0.2490f, 0.9684f), glm::vec4(0.84f, 0.90f, 0.86f, 0.73f), glm::vec3(-0.02f, 0.70f, 0.71f), false, true };
+    default: // Tokarev TT-33（0.20 m 手枪，双手握持——沿用旧路径：支撑手掌心贴握把左侧）
         return { glm::vec3(0.0f), glm::vec3(0.013f, -0.005f, -0.060f), glm::vec3(-0.004f, -0.020f, -0.060f),
-                 glm::vec3(0.017f, 0.005f, -0.084f), glm::vec3(-0.014f, -0.020f, -0.085f), 0.45f, true, false };
+                 glm::vec3(0.017f, 0.005f, -0.084f), glm::vec3(-0.014f, -0.020f, -0.085f), glm::vec3(0.0f),
+                 glm::vec3(-0.0155f, 0.2490f, 0.9684f), glm::vec4(1.0f), glm::vec3(0.0f), true, false };
     }
 }
 } // namespace
@@ -1251,16 +1261,29 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         const glm::vec3 palmR(0.0304f, 0.090f, 0.025f);
         const glm::vec3 contactR = gunCenterWorld + gunM * holdPoint.triggerContact;
         wristR = contactR - handRotR * palmR;
-        // 支撑手：掌心朝 +gunUp（从下方托护木 / 前托）、指根顺枪管略偏右（左手拇指 → −gunRight 略上）。
-        // 修正十九·三：手枪（supportPalmRight）支撑手掌心朝 +gunRight 贴握把左侧、指根顺枪管，四指从前方绕到右侧。
-        const glm::vec3 pS0 = holdPoint.supportPalmRight ? gunRightWorld : gunUpWorld;
-        const glm::vec3 fS0 = holdPoint.supportPalmRight ? gunFwdWorld : glm::normalize(gunFwdWorld + gunRightWorld * 0.08f);
-        const glm::vec3 pS = glm::normalize(pS0 - fS0 * glm::dot(pS0, fS0));
-        const glm::vec3 fS = glm::normalize(fS0 - pS * glm::dot(fS0, pS));
-        handRotL = glm::quat_cast(glm::mat3(-pS, fS, -glm::cross(pS, fS)));
+        // 修正十九·四：支撑手（Hero hand_r）「指环包住护木管轴」——离线手部骨架模型（wrap8.py）对每把枪求出四指逐指剂量、
+        // hand_r 局部握持轴 supportAxis 与指环中点 supportCage：R = R0(掌心朝 +gunUp、指根朝 +gunRight) × align(supportAxis → gunFwd)，
+        // 手腕 = 管轴点 − R × supportCage，四指成环紧包护木、拇指沿护木左侧指向右前。
+        // 手枪（supportPalmRight）沿用旧路径：掌心朝 +gunRight 贴握把左侧、指根顺枪管，四指从前方绕到右侧。
         const glm::vec3 palmL(-0.0304f, 0.055f, -0.005f);
-        const glm::vec3 contactL0 = gunCenterWorld + gunM * holdPoint.supportContact;
-        wristL = contactL0 - handRotL * palmL;
+        if (holdPoint.supportPalmRight)
+        {
+            const glm::vec3 pS = gunRightWorld;
+            const glm::vec3 fS = glm::normalize(gunFwdWorld - pS * glm::dot(gunFwdWorld, pS));
+            handRotL = glm::quat_cast(glm::mat3(-pS, fS, -glm::cross(pS, fS)));
+            const glm::vec3 contactL0 = gunCenterWorld + gunM * holdPoint.supportCenter;
+            wristL = contactL0 - handRotL * palmL;
+        }
+        else
+        {
+            const glm::vec3 pS = gunUpWorld;
+            const glm::vec3 fS = glm::normalize(glm::cross(pS, gunFwdWorld));
+            const glm::mat3 r0(-pS, fS, -glm::cross(pS, fS));
+            const glm::mat3 grip = r0 * glm::mat3_cast(rotBetween(glm::normalize(holdPoint.supportAxis), kForward));
+            handRotL = glm::quat_cast(grip);
+            const glm::vec3 tubeWorld = gunCenterWorld + gunM * holdPoint.supportCenter;
+            wristL = tubeWorld - grip * holdPoint.supportCage;
+        }
         // 支撑手够不到护木时沿枪轴往枪托方向滑动（不低于握把前 5 cm），滑到手臂自然可及的位置。
         glm::vec3 reachRootR(0.0f);
         glm::vec3 reachRootL(0.0f);
@@ -1278,7 +1301,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
                 if (disc > 0.0f)
                     slide = -b - std::sqrt(disc);
             }
-            const float slideMin = std::min((holdPoint.triggerContact.z + 0.050f) - holdPoint.supportContact.z, 0.0f);
+            const float slideMin = std::min((holdPoint.triggerContact.z + 0.050f) - holdPoint.supportCenter.z, 0.0f);
             slide = std::max(slide, slideMin);
             if (std::abs(slide) > 1e-4f)
                 wristL += slideDir * slide;
@@ -1368,7 +1391,9 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         targetL.oriented = orientedHands;
         targetL.curl = orientedHands ? (1.0f - 0.55f * reloadLeave) : 0.0f;
         targetL.trigger = false;
-        targetL.dose = holdPoint.supportCurl;
+        targetL.dose = holdPoint.supportPalmRight ? 0.45f : 1.0f;
+        targetL.fingerDose = holdPoint.supportPalmRight ? glm::vec4(0.0f) : holdPoint.supportDose;
+        targetL.thumbDir = holdPoint.supportPalmRight ? glm::vec3(0.0f) : holdPoint.supportThumb;
         solvePlayerArms(scene, player, poseQuat, targetR, targetL, true, gunFwdWorld, gunUpWorld);
     }
     // 决策 260（修正十四）：姿态层改过腿骨 / 脊柱，而上面没走手臂 IK（没重建蒙皮）时自己重建一次。
@@ -2113,22 +2138,28 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
         static const float kFingerDeg[5][3] = {
             { 52.0f, 68.0f, 36.0f }, { 56.0f, 74.0f, 40.0f }, { 58.0f, 76.0f, 40.0f },
             { 60.0f, 76.0f, 38.0f }, { 14.0f, 15.0f, 11.0f } };
-        auto applyCurl = [&](const HandTarget& target, const char* suffix)
+        auto applyCurl = [&](const HandTarget& target, const char* suffix, const glm::vec3& thumbRestDir)
         {
             if (!target.oriented)
                 return;
             const float amount = glm::clamp(target.curl, 0.0f, 1.0f);
             if (amount < 0.01f)
                 return;
+            // 修正十九·四：拇指目标方向（hand 局部）——把 rest 拇指方向（thumb_01 → thumb_03）转到 target.thumbDir。
+            const bool aimThumb = glm::dot(target.thumbDir, target.thumbDir) > 1e-6f;
+            const glm::quat thumbFix = aimThumb ? rotBetween(thumbRestDir, target.thumbDir) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            const bool perFinger = glm::dot(target.fingerDose, target.fingerDose) > 1e-6f;
             for (int f = 0; f < 5; ++f)
             {
-                // 修正十九·三：扳机手（Hero hand_l）食指 50% 扣在扳机上、拇指 55%、其余 100%；
-                // 支撑手（Hero hand_r）按 target.dose 给每把枪的握持剂量（细护木多弯、粗护木少弯），拇指 55%。
+                // 修正十九·三/四：扳机手（Hero hand_l）食指 50% 扣在扳机上、拇指 55%、其余 100%；
+                // 支撑手（Hero hand_r）长枪按 target.fingerDose 逐指剂量（wrap8.py 拟合），手枪按 target.dose 统一剂量。
                 float dose = 1.0f;
                 if (f == 4)
                     dose = 0.55f;
                 else if (target.trigger)
                     dose = (f == 0) ? 0.50f : 1.0f;
+                else if (perFinger)
+                    dose = target.fingerDose[f];
                 else
                     dose = target.dose;
                 for (int j = 0; j < 3; ++j)
@@ -2137,13 +2168,23 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
                     const int idx = model.findNodeByName(boneName);
                     if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size() || static_cast<std::size_t>(idx) >= restNodes.size())
                         continue;
+                    if (f == 4 && aimThumb)
+                    {
+                        // 离线 hand2.py：thumb_01 的 rest 局部旋转直接预乘方向修正（不再叠 rx），thumb_02/03 保留默认弯曲。
+                        if (j == 0)
+                            nodes[idx].rotation = glm::normalize(thumbFix * restNodes[idx].rotation);
+                        else
+                            nodes[idx].rotation = glm::normalize(restNodes[idx].rotation * glm::angleAxis(glm::radians(kFingerDeg[f][j] * amount), glm::vec3(1.0f, 0.0f, 0.0f)));
+                        continue;
+                    }
                     const float deg = kFingerDeg[f][j] * dose * amount;
                     nodes[idx].rotation = glm::normalize(restNodes[idx].rotation * glm::angleAxis(glm::radians(deg), glm::vec3(1.0f, 0.0f, 0.0f)));
                 }
             }
         };
-        applyCurl(targetRight, "_l");
-        applyCurl(targetLeft, "_r");
+        // Hero rest 骨架实测：hand_r 局部拇指 rest 方向 (−0.0364, 0.0590, 0.0285)；hand_l 为 +X 镜像。
+        applyCurl(targetRight, "_l", glm::vec3(0.0364f, 0.0590f, 0.0285f));
+        applyCurl(targetLeft, "_r", glm::vec3(-0.0364f, 0.0590f, 0.0285f));
     }
     model.rebuildSkinnedPose();
 

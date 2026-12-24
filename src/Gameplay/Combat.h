@@ -249,6 +249,8 @@ private:
         glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
         float curl = 0.0f;
         float dose = 1.0f;   // 修正十九·三：支撑手手指弯曲剂量（按枪体护木粗细）
+        glm::vec4 fingerDose{ 0.0f };  // 修正十九·四：逐指剂量（食/中/无名/小指）；零向量 = 用 dose
+        glm::vec3 thumbDir{ 0.0f };    // 修正十九·四：拇指目标指向（hand 局部坐标）；零向量 = 沿用默认弯曲
         bool trigger = false;
         bool oriented = false;
     };
