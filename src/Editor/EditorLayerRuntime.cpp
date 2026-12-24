@@ -301,7 +301,8 @@ void EditorLayer::enterRuntimeMode()
         gameplayPtr->setRuntimeActive(true);
     }
 
-    // 决策 260：枪战模组 —— 玩家改用高精度人形 Soldier.glb 并持枪射击；
+    // 决策 260（修正十五）：枪战模组 —— 玩家改用资源更细腻、动作更丰富的 Quaternius Superhero_Male（Hero.glb，CC0，
+    // UAL1/UAL2 共 67 个 clip：待机 / 行走 / 冲刺 / 起跳 / 滞空 / 落地 / 持枪 / 受击 / 死亡…）；Soldier.glb 留给小怪敌兵。
     // 模型或枪械加载失败时退回原来的探索模式（Character.glb + 体素挖放）。
     bool combatStarted = false;
     bool modelAttached = false;
@@ -309,7 +310,7 @@ void EditorLayer::enterRuntimeMode()
     {
         modelAttached = scene->attachCharacterModel(
             state.runtimeCharacter.entity(),
-            std::string(TINY_RESOURCE_DIR) + "Models/Character/Soldier.glb",
+            std::string(TINY_RESOURCE_DIR) + "Models/Character/Hero.glb",
             1.0f);
         if (modelAttached)
         {

@@ -3360,6 +3360,15 @@ un_build.bat"` Release OK；
 - 验证：构建通过；`TinyEngine.exe --selftest 30` exit 0、`--trace-test` PASS（cases=5）、`--replay-test` PASS（`characterSimulation … frame-rates=60/144 combined=0x7a58ed6c25d022ae`、`replaySelfTest … match=ok`）、`--tick-test` PASS（`jump-latch=ok`）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0，均 `[Validation] errors=0 warnings=0`；实测（临时 `[Combat] jumpDiag` 日志）：起跳 tick 12 `feetY 1.47994 → 2.11327`（+0.633 m，顶点 tick 26），着地 tick 39，滞空 27 tick = 0.45 s，着地前 `vy ≈ -6.0`，`landPose` 峰值 0.455 @ tick 45（`camDipMetres` 峰 −0.009）；第三人称 `r.combat.demoJump=1; r.combat.firstPerson=0` 截图 `.tmp/j2_26.png`（tick 18 上升抬膝）、`.tmp/j2_29.png`（tick 21）、`.tmp/j2_36.png`（tick 28 顶点）、`.tmp/j2_44.png`（tick 36 下落伸腿绷脚）、`.tmp/j2_47.png`（tick 39 着地）、`.tmp/j2_53.png`（tick 45 落地压膝峰值；拼图 `.tmp/jump_sheet2.png / jump_sheet3.png`）；最终无诊断构建 sanity `.tmp/jf_45.png / jf_45_z.png`（frame 53 → tick 45 下蹲姿态正确）。
 - 代价：落地后原地静止时着地那一 tick 会因水平位移抖动闪 1 tick 的 `Walk` 再回 `Idle`（接受，不处理）；跳跃没有输入缓冲（空中按 Space 不排队）；腾空 / 落地是骨旋转叠加，不是手 K clip。
 
+**修正（十五，2026-12-24，用户 m41427 反馈「这个角色模型还是太单调了，能不能给我再找找动作跟丰富，更细腻的模型作为主角，至于 Soldier.glb 就作为小怪敌人吧」）**：
+- 资产：主角换成 `Resources/Models/Character/Hero.glb`（Quaternius `Superhero_Male_FullBody.gltf` CC0 写实肌肉男性身体 + Universal Animation Library 1 / 2 的 65 关节 UE 骨架动作；离线合并（身体 glTF + UAL1/2 去重后共 67 个 clip）为 21.3 MB 单文件 Hero.glb；米单位、正面朝 +Z；运行时用 `Idle_Loop / Walk_Loop / Sprint_Loop / Jump_Start / Jump_Loop / Jump_Land`）；`Soldier.glb` 仅作敌兵。
+- 不硬编码骨名：`Combat::PlayerRig` 由 `Combat::begin` 读玩家模型节点名（`pelvis`+`thigh_l` → hero，否则 soldier）填充持枪手 / 托前手 / 髋 / 腿 / 脊柱 / 头骨名、腿长、`yawOffsetDeg`（hero 0、soldier 180）、`hasJumpClips / useAirPose`；删除 `kPlayerModelYawOffsetDeg`（敌兵保留 `kEnemyModelYawOffsetDeg = 180`）。
+- clip 名随模型走：`Combat::begin` 改写玩家 `CharacterAnimationComponent` 的 6 个 clip 名与 `runSpeedThreshold = 4.0`（`src/Scene/Components.h` 新增字段，`SceneInternal.h::updateCharacterAnimation` 改读它，默认仍 5.0）；`hasJumpClips` 为真时停用 `applyPlayerAirPose` 程序化腾空层（真实 `Jump_Start/Jump_Loop/Jump_Land` 接管）。
+- 敌兵手臂通用重定向：`solvePlayerArms` 缓存玩家当帧 6 根手臂骨在姿态空间的世界朝向 `aimArmPose[6]`；`updateEnemies` 对每个敌兵按 `wantWorld = normalize(R_y(180°) * aimArmPose[k])`、`local = inverse(parentWorld) * wantWorld` 写入 `enemyArmNodes[0..5]` 并 `rebuildSkinnedPose()`（敌兵实体 yaw 比瞄准多 180°，与模型正面 -Z 抵消；两套骨架姿态空间朝向一致，因此同一组朝向在 Soldier 上等价于「同款持枪姿势」）。
+- 自检适配：`EditorLayerSelfTest.cpp` 的运行角色自检改为按组件配置的 clip 名查模型（不再假设 `Idle/Walk/Run`），并断言 `currentClip/currentClipName == idleClip`。
+- 验证：构建通过；`--selftest 30` exit 0、`--trace-test`、`--replay-test`、`--tick-test`、`TinyEditor --scene test.scene.json --editor --selftest 30` 全 exit 0；截图 `hero_tp.png`（待机 Idle_Loop）、`hero_tp2.png`（第三人称 ADS，IK err≈1e-6）、`hero_fp.png`（第一人称铁瞄回归）、`hero_jump_sheet.png`（真实 Jump_Loop 滞空 / Jump_Land 落地深蹲）、`hero_dusk.png`（`test.scene.json` 实机：Hero 玩家 + 远处 Soldier 敌兵）；对照实验确认 `main.scene.json` 中敌兵本体不可见是地形遮挡的既有现象（旧版 `jf_45.png` 同样只露枪），非重定向回归。
+- 代价：Hero.glb 21 MB（比 Soldier.glb 大 10 倍）；只有一套男性体型；保留 61 个未用 clip 占内存；敌我两套骨架不能互换动画（敌兵仍只有 Idle/Run/TPose/Walk）。
+
 ## 决策 261：散石（岩石）接入碰撞与射线——渲染上看得见的石头都有碰撞（2026-12-24）
 
 ### 背景

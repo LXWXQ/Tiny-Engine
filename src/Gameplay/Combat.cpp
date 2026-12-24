@@ -28,8 +28,8 @@ constexpr float kEnemyAdvanceSpeed = 2.6f;
 constexpr float kEnemyScale = 1.0f;
 constexpr float kEngageRange = 16.0f;
 // 模型朝向修正：Soldier.glb 的正面朝 -Z（yaw=0 时面朝镜头），而运行时约定 aimYaw 的前向是 +Z
-// （forward = (sin yaw, 0, cos yaw)），所以模型要额外转 180° 才背对镜头、面朝准星；敌兵共用同一份骨架。
-constexpr float kPlayerModelYawOffsetDeg = 180.0f;
+// （forward = (sin yaw, 0, cos yaw)），所以敌兵模型要额外转 180° 才背对镜头、面朝准星。
+// 决策 260（修正十五）：玩家换用正面朝 +Z 的 Hero.glb（Quaternius UBC），朝向偏移改由 Combat::playerRig.yawOffsetDeg 决定。
 constexpr float kEnemyModelYawOffsetDeg = 180.0f;
 constexpr float kHeadshotMultiplier = 2.5f;
 // Soldier.glb（Vanguard 装甲）的蒙皮左右镜像：名为 mixamorig:LeftHand 的骨骼在角色解剖学右侧，
@@ -278,7 +278,7 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     aimHeldFlag = false;
     enemyAdvancing = false;
     enemyAnimTime = 0.0f;
-    aimArmLocalValid = false;
+    aimArmPoseValid = false;
     rng.seed(20261222u);
     effects.clear();
     lights.clear();
@@ -326,6 +326,82 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     enemyGunAlign = weapons[0].align;
     enemyGunMuzzleLocal = weapons[0].muzzleLocal;
     enemyGunCenterLocal = weapons[0].centerLocal;
+
+    // 决策 260（修正十五）：敌兵共享模型的手臂六骨（上臂 / 前臂 / 手 × 2），供姿态空间重定向写回。
+    enemyArmNodes[0] = enemyModel ? enemyModel->findNodeByName(kGunArmBone) : -1;
+    enemyArmNodes[1] = enemyModel ? enemyModel->findNodeByName(kGunForeArmBone) : -1;
+    enemyArmNodes[2] = enemyModel ? enemyModel->findNodeByName(kGunHandBone) : -1;
+    enemyArmNodes[3] = enemyModel ? enemyModel->findNodeByName(kSupportArmBone) : -1;
+    enemyArmNodes[4] = enemyModel ? enemyModel->findNodeByName(kSupportForeArmBone) : -1;
+    enemyArmNodes[5] = enemyModel ? enemyModel->findNodeByName(kSupportHandBone) : -1;
+
+    // 决策 260（修正十五）：主角模型适配——按玩家实际挂的骨架填 PlayerRig，并把动画状态机切到主角模型的 clip 命名。
+    // Hero.glb（Quaternius UBC Superhero_Male + UAL1/UAL2）：pelvis/thigh_l 命名、单位米、正面朝 +Z；
+    // 其余（Soldier.glb）保持原 mixamorig 命名、厘米、180° 朝向偏移。
+    playerRig = PlayerRig{};
+    aimArmPoseValid = false;
+    renderClip = -1;
+    renderClipName.clear();
+    renderAnimTime = 0.0f;
+    if (const auto* playerAnim = scene.getRegistry().try_get<CharacterAnimationComponent>(player);
+        playerAnim != nullptr && playerAnim->model != nullptr)
+    {
+        Model& pm = *playerAnim->model;
+        if (pm.findNodeByName("pelvis") >= 0 && pm.findNodeByName("thigh_l") >= 0)
+        {
+            PlayerRig rig;
+            rig.hero = true;
+            rig.yawOffsetDeg = 0.0f;   // Hero.glb 正面朝 +Z，与 aimYaw 前向一致
+            rig.gunArm = "upperarm_r";
+            rig.gunForeArm = "lowerarm_r";
+            rig.gunHand = "hand_r";
+            rig.supportArm = "upperarm_l";
+            rig.supportForeArm = "lowerarm_l";
+            rig.supportHand = "hand_l";
+            rig.hips = "pelvis";
+            rig.thighLead = "thigh_l";
+            rig.thighRear = "thigh_r";
+            rig.calfLead = "calf_l";
+            rig.calfRear = "calf_r";
+            rig.footLead = "foot_l";
+            rig.footRear = "foot_r";
+            rig.spine0 = "spine_01";
+            rig.spine1 = "spine_02";
+            rig.spine2 = "spine_03";
+            rig.head = "Head";
+            rig.thighLen = 0.4288f;    // Hero.glb 单位米：thigh_* → calf_*
+            rig.shinLen = 0.4588f;     // calf_* → foot_*
+            rig.hasJumpClips = pm.findAnimation("Jump_Start") >= 0 && pm.findAnimation("Jump_Loop") >= 0;
+            rig.useAirPose = !rig.hasJumpClips;
+            playerRig = rig;
+            if (auto* ca = scene.getRegistry().try_get<CharacterAnimationComponent>(player); ca != nullptr)
+            {
+                // 主角动画集（UAL1/UAL2）：待机 / 行走 / 冲刺 / 起跳 / 滞空 / 落地。
+                ca->idleClip = "Idle_Loop";
+                ca->walkClip = "Walk_Loop";
+                ca->runClip = "Sprint_Loop";
+                ca->jumpClip = "Jump_Start";
+                ca->jumpIdleClip = "Jump_Loop";
+                ca->jumpLandClip = "Jump_Land";
+                // 冲刺 4.8 m/s 低于默认 5.0 的 runClip 阈值 → 降到 4.0，冲刺才播 Sprint_Loop（步行 3.3 仍走 Walk_Loop）。
+                ca->runSpeedThreshold = 4.0f;
+                ca->currentClip = -1;
+                ca->currentClipName.clear();
+                ca->time = 0.0f;
+                ca->landTimer = 0.0f;
+                if (const int idle = pm.findAnimation(ca->idleClip); idle >= 0)
+                {
+                    ca->currentClip = idle;
+                    ca->currentClipName = ca->idleClip;
+                    pm.applyAnimation(idle, 0.0f);
+                }
+            }
+        }
+        std::cout << "[Combat] player rig | model=" << (playerRig.hero ? "hero" : "soldier")
+                  << " gunArm=" << playerRig.gunArm << " yawOffset=" << playerRig.yawOffsetDeg
+                  << " jumpClips=" << (playerRig.hasJumpClips ? 1 : 0)
+                  << " clips=" << pm.getAnimations().size() << "\n";
+    }
 
     const glm::quat aimQuat = glm::angleAxis(yawRad, kUp);
     // 决策 260：枪体以包围盒中心为握持锚点（GLB 模型原点各不相同，有的偏移近 1 m）。
@@ -803,7 +879,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     // 决策 260（修正十四）：第三人称腾空 / 落地姿态层——放在 landDip 弹簧与 grounded 之后（它要用两者），
     // 手臂 IK 之前（IK 会用改写后的脊柱世界旋转去解肩关节位置）；IK 之后若没重建蒙皮会再补一次。
     bool airPoseApplied = false;
-    if (!firstPersonFlag && playerPosedModel != nullptr)
+    if (!firstPersonFlag && playerPosedModel != nullptr && playerRig.useAirPose)
         airPoseApplied = applyPlayerAirPose(*playerPosedModel,
             playerController != nullptr ? playerController->grounded : (grounded > 0.5f),
             playerController != nullptr ? playerController->verticalVelocity : rawVy,
@@ -883,7 +959,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const float fpReachK = glm::clamp((fpWLen - 0.10f) / 0.30f, 0.0f, 1.0f); // 手枪 0 → 长枪 1
     const float bodyBladeDeg = firstPersonFlag ? (40.0f + 22.0f * fpReachK) : (38.0f + 8.0f * aimBlend);
     if (TransformComponent* pt = registry.try_get<TransformComponent>(player))
-        pt->setEuler(glm::vec3(0.0f, aimYaw + glm::radians(kPlayerModelYawOffsetDeg + bodyBladeDeg), 0.0f));
+        pt->setEuler(glm::vec3(0.0f, aimYaw + glm::radians(playerRig.yawOffsetDeg + bodyBladeDeg), 0.0f));
 
     // ---- 瞄准空间基准：poseQuat 在准星方向上再叠一层「转头滞后」，枪与双手整体跟着它走 ----
     const glm::quat aimQuat = glm::angleAxis(aimYaw, kUp) * glm::angleAxis(aimPitch, kRight);
@@ -895,7 +971,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         // 每个 tick alpha 归零时跳一下，看上去就是枪相对手抖而人不动。
         const glm::mat4 rendered = playerRenderWorldMatrix(scene, player);
         const float renderedYaw = std::atan2(rendered[2][0], rendered[0][0]);
-        const float aimYawRender = renderedYaw - glm::radians(kPlayerModelYawOffsetDeg + bodyBladeDeg);
+        const float aimYawRender = renderedYaw - glm::radians(playerRig.yawOffsetDeg + bodyBladeDeg);
         poseQuat = glm::angleAxis(aimYawRender, kUp) * glm::angleAxis(aimPitch, kRight) *
                    glm::angleAxis(lagYaw, kUp) * glm::angleAxis(lagPitch, kRight);
     }
@@ -985,7 +1061,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
                 armAnim != nullptr && armAnim->model != nullptr && armAnim->model->isSkinned() &&
                 playerTransform != nullptr)
             {
-                const int shoulderIdx = armAnim->model->findNodeByName(kGunArmBone);
+                const int shoulderIdx = armAnim->model->findNodeByName(playerRig.gunArm);
                 if (shoulderIdx >= 0)
                 {
                     shoulderR = posedWorldPos(*armAnim->model, playerRenderWorldMatrix(scene, player),
@@ -1147,8 +1223,8 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         {
             const Model& dm = *dbgAnim->model;
             const glm::mat4 ew = playerRenderWorldMatrix(scene, player);
-            const int hr = dm.findNodeByName(kGunHandBone);
-            const int hl = dm.findNodeByName(kSupportHandBone);
+            const int hr = dm.findNodeByName(playerRig.gunHand);
+            const int hl = dm.findNodeByName(playerRig.supportHand);
             if (hr >= 0)
                 handR = posedWorldPos(dm, ew, static_cast<uint32_t>(hr));
             if (hl >= 0)
@@ -1560,8 +1636,8 @@ bool Combat::playerArmRoots(Scene& scene, entt::entity player, glm::vec3& should
     if (anim == nullptr || anim->model == nullptr || !anim->model->isSkinned() || pt == nullptr)
         return false;
     const Model& model = *anim->model;
-    const int upR = model.findNodeByName(kGunArmBone);
-    const int upL = model.findNodeByName(kSupportArmBone);
+    const int upR = model.findNodeByName(playerRig.gunArm);
+    const int upL = model.findNodeByName(playerRig.supportArm);
     if (upR < 0 || upL < 0)
         return false;
     const glm::mat4 entityWorld = playerRenderWorldMatrix(scene, player);
@@ -1618,31 +1694,31 @@ bool Combat::applyPlayerAirPose(Model& model, bool grounded, float verticalVeloc
     // 决策 260（修正十四）：幅度比首版（髋 -22° / 膝 33°）加大到前导腿髋 ~-54°、膝 ~+72°，反面读起来才有「收腿」。
     const float hipDeg = -(48.0f * rise + 8.0f * fall + 34.0f * land);
     const float kneeDeg = 68.0f * rise + 14.0f * fall + 70.0f * land;
-    addBone("mixamorig:LeftUpLeg", hipDeg * 1.12f - 6.0f * fall);
-    addBone("mixamorig:RightUpLeg", hipDeg * 0.55f + 16.0f * rise + 6.0f * fall);
-    addBone("mixamorig:LeftLeg", kneeDeg * 1.05f);
-    addBone("mixamorig:RightLeg", kneeDeg * 0.70f + 8.0f * rise + 2.0f * fall);
+    addBone(playerRig.thighLead, hipDeg * 1.12f - 6.0f * fall);
+    addBone(playerRig.thighRear, hipDeg * 0.55f + 16.0f * rise + 6.0f * fall);
+    addBone(playerRig.calfLead, kneeDeg * 1.05f);
+    addBone(playerRig.calfRear, kneeDeg * 0.70f + 8.0f * rise + 2.0f * fall);
     // 脚：上升勾脚背（前导脚微勾、后蹬脚绷直），下落绷脚尖准备触地。
-    addBone("mixamorig:LeftFoot", -10.0f * rise + 18.0f * fall + 4.0f * land);
-    addBone("mixamorig:RightFoot", -4.0f * rise + 22.0f * fall + 4.0f * land);
+    addBone(playerRig.footLead, -10.0f * rise + 18.0f * fall + 4.0f * land);
+    addBone(playerRig.footRear, -4.0f * rise + 22.0f * fall + 4.0f * land);
 
     // 躯干：腾空略前倾，落地前倾更多；头略抬保持平视。
     const float spineDeg = 4.0f * rise + 3.0f * fall + 8.0f * land;
-    addBone("mixamorig:Spine", spineDeg);
-    addBone("mixamorig:Spine1", spineDeg * 0.8f);
-    addBone("mixamorig:Spine2", spineDeg * 0.6f);
-    addBone("mixamorig:Head", -(spineDeg * 0.9f));
+    addBone(playerRig.spine0, spineDeg);
+    addBone(playerRig.spine1, spineDeg * 0.8f);
+    addBone(playerRig.spine2, spineDeg * 0.6f);
+    addBone(playerRig.head, -(spineDeg * 0.9f));
 
     // 落地压膝时压低骨盆：按叠加上去的髋 / 膝屈曲量算大腿 + 小腿的竖直缩短量（Soldier.glb 单位 cm），
     // 脚底仍停在地面而不是随屈膝一起离地。Hips 的父节点 "Character" 局部 +Z 才是世界向上（根节点带
     // −90° X 旋转与 0.01 缩放），所以改 Hips.translation.z。
     if (land > 0.01f)
     {
-        const int hipsIdx = model.findNodeByName("mixamorig:Hips");
+        const int hipsIdx = model.findNodeByName(playerRig.hips);
         if (hipsIdx >= 0 && static_cast<std::size_t>(hipsIdx) < nodes.size())
         {
-            const float kThighCm = 43.35f;   // LeftUpLeg → LeftLeg
-            const float kShinCm = 44.29f;    // LeftLeg → LeftFoot
+            const float kThighCm = playerRig.thighLen;   // 大腿骨长（Soldier 厘米 / Hero 米）
+            const float kShinCm = playerRig.shinLen;     // 小腿骨长
             const float hRad = glm::radians(-hipDeg);
             const float kRad = glm::radians(kneeDeg);
             const float vertical = kThighCm * std::cos(hRad) + kShinCm * std::cos(hRad - kRad);
@@ -1663,12 +1739,12 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
     if (anim == nullptr || anim->model == nullptr || !anim->model->isSkinned() || pt == nullptr)
         return false;
     Model& model = *anim->model;
-    const int upR = model.findNodeByName(kGunArmBone);
-    const int foR = model.findNodeByName(kGunForeArmBone);
-    const int haR = model.findNodeByName(kGunHandBone);
-    const int upL = model.findNodeByName(kSupportArmBone);
-    const int foL = model.findNodeByName(kSupportForeArmBone);
-    const int haL = model.findNodeByName(kSupportHandBone);
+    const int upR = model.findNodeByName(playerRig.gunArm);
+    const int foR = model.findNodeByName(playerRig.gunForeArm);
+    const int haR = model.findNodeByName(playerRig.gunHand);
+    const int upL = model.findNodeByName(playerRig.supportArm);
+    const int foL = model.findNodeByName(playerRig.supportForeArm);
+    const int haL = model.findNodeByName(playerRig.supportHand);
     if (upR < 0 || foR < 0 || haR < 0 || upL < 0 || foL < 0 || haL < 0)
         return false;
 
@@ -1684,7 +1760,8 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
 
     std::vector<SkeletonNode>& nodes = model.mutablePosedSkeletonNodes();
     auto solveArm = [&](int upperIdx, int foreIdx, int handIdx, const glm::vec3& wristTarget,
-                        const glm::vec3& poleDir, const glm::vec3& handDirWorld, float& outReach) -> bool
+                        const glm::vec3& poleDir, const glm::vec3& handDirWorld, float& outReach,
+                        glm::quat& outUpPose, glm::quat& outFoPose, glm::quat& outHaPose) -> bool
     {
         const uint32_t upNode = static_cast<uint32_t>(upperIdx);
         const uint32_t foNode = static_cast<uint32_t>(foreIdx);
@@ -1741,6 +1818,11 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
             }
             nodes[haNode].rotation = handLocal;
         }
+        // 决策 260（修正十五）：记录三根骨骼在「姿态空间」（poseQuat 逆）里的世界朝向，供不同骨架的敌兵重定向。
+        const glm::quat invPose = glm::inverse(poseQuat);
+        outUpPose = glm::normalize(invPose * upNew);
+        outFoPose = glm::normalize(invPose * foNew);
+        outHaPose = glm::normalize(invPose * posedWorldRot(model, entityWorld, haNode));
         return true;
     };
 
@@ -1752,25 +1834,32 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
     // 不再用姿态空间的 fwd/up。
     const glm::vec3 handDirTrigger = glm::normalize(gunFwdWorld + gunUpWorld * 0.20f);
     const glm::vec3 handDirSupport = glm::normalize(gunFwdWorld - gunUpWorld * 0.10f);
-    bool ok = solveArm(upR, foR, haR, wristRWorld, poleR, handDirTrigger, reachR);
+    glm::quat poseUpR(1.0f, 0.0f, 0.0f, 0.0f), poseFoR(1.0f, 0.0f, 0.0f, 0.0f), poseHaR(1.0f, 0.0f, 0.0f, 0.0f);
+    glm::quat poseUpL(1.0f, 0.0f, 0.0f, 0.0f), poseFoL(1.0f, 0.0f, 0.0f, 0.0f), poseHaL(1.0f, 0.0f, 0.0f, 0.0f);
+    const bool okR = solveArm(upR, foR, haR, wristRWorld, poleR, handDirTrigger, reachR, poseUpR, poseFoR, poseHaR);
+    bool ok = okR;
     if (useLeftHand)
-        ok = solveArm(upL, foL, haL, wristLWorld, poleL, handDirSupport, reachL) && ok;
+    {
+        const bool okL = solveArm(upL, foL, haL, wristLWorld, poleL, handDirSupport, reachL, poseUpL, poseFoL, poseHaL);
+        ok = okR && okL;
+    }
     armReachR = reachR;
     armReachL = reachL;
     if (!ok)
         return false;
     model.rebuildSkinnedPose();
 
-    // 缓存四根手臂骨骼的局部旋转：敌兵用同一副骨架，直接套过去也会摆出同样的双手托枪姿态。
-    aimArmNodes[0] = upR;
-    aimArmLocal[0] = nodes[upR].rotation;
-    aimArmNodes[1] = foR;
-    aimArmLocal[1] = nodes[foR].rotation;
-    aimArmNodes[2] = upL;
-    aimArmLocal[2] = nodes[upL].rotation;
-    aimArmNodes[3] = foL;
-    aimArmLocal[3] = nodes[foL].rotation;
-    aimArmLocalValid = true;
+    // 决策 260（修正十五）：缓存两臂三骨（上臂 / 前臂 / 手）在姿态空间里的世界朝向——敌兵按自己的骨架还原成局部旋转。
+    if (useLeftHand)
+    {
+        aimArmPose[0] = poseUpR;
+        aimArmPose[1] = poseFoR;
+        aimArmPose[2] = poseHaR;
+        aimArmPose[3] = poseUpL;
+        aimArmPose[4] = poseFoL;
+        aimArmPose[5] = poseHaL;
+        aimArmPoseValid = true;
+    }
     return true;
 }
 
@@ -1958,18 +2047,28 @@ void Combat::updateEnemies(Scene& scene, entt::entity player, const glm::vec3& p
             enemyAnimTime = std::fmod(enemyAnimTime, duration);
         if (clip >= 0)
             enemyModel->applyAnimation(clip, enemyAnimTime);
-        // 决策 260（持枪 IK）：敌兵共享模型复用玩家 IK 得到的手臂局部旋转 → 同样是双手托枪。
-        if (aimArmLocalValid)
+        // 决策 260（修正十五）：敌兵共用玩家 IK 解出的手臂姿态，但两边骨架不同（主角 Hero.glb / 敌兵 Soldier.glb）：
+        // 玩家侧缓存的是三骨在「姿态空间」（相对准星方向）里的世界朝向；敌兵模型正面对着 −Z，而它实体 yaw 比
+        // 瞄准方向多 180°（kEnemyModelYawOffsetDeg），两者相消 → 模型空间里的目标朝向 = R_y(180°) × 姿态空间朝向。
+        // 逐骨换算回局部旋转（相对父骨当前姿态世界旋转）：上臂 → 前臂 → 手。
+        if (aimArmPoseValid)
         {
             std::vector<SkeletonNode>& enemyNodes = enemyModel->mutablePosedSkeletonNodes();
+            const glm::quat facingBasis = glm::angleAxis(glm::radians(kEnemyModelYawOffsetDeg), kUp);
             bool changed = false;
-            for (int k = 0; k < 4; ++k)
+            for (int k = 0; k < 6; ++k)
             {
-                if (aimArmNodes[k] >= 0 && static_cast<size_t>(aimArmNodes[k]) < enemyNodes.size())
-                {
-                    enemyNodes[static_cast<size_t>(aimArmNodes[k])].rotation = aimArmLocal[k];
-                    changed = true;
-                }
+                const int nodeIdx = enemyArmNodes[k];
+                if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= enemyNodes.size())
+                    continue;
+                const uint32_t node = static_cast<uint32_t>(nodeIdx);
+                const glm::quat wantWorld = glm::normalize(facingBasis * aimArmPose[k]);
+                const int parentIdx = enemyNodes[node].parent;
+                const glm::quat parentRot = parentIdx >= 0
+                    ? posedWorldRot(*enemyModel, glm::mat4(1.0f), static_cast<uint32_t>(parentIdx))
+                    : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                enemyNodes[node].rotation = glm::normalize(glm::inverse(parentRot) * wantWorld);
+                changed = true;
             }
             if (changed)
                 enemyModel->rebuildSkinnedPose();

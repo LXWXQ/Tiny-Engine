@@ -252,6 +252,40 @@ private:
                             const glm::vec3& gunFwd, const glm::vec3& gunUp);
     // 决策 260（修正四）：IK 之前取两只上臂根（肩关节）的世界位置，用来做「够不着就把枪往回收」的可达性修正。
     bool playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const;
+    // 决策 260（修正十五）：主角模型适配表。主角换成资源更细腻、动画更丰富的 Quaternius Universal Base Characters
+    // （Superhero_Male + Universal Animation Library 1/2，CC0；UE 命名骨架 pelvis/thigh_l/…、单位米、正面朝 +Z），
+    // 敌兵仍是 Soldier.glb（mixamorig 命名、单位厘米、正面朝 −Z）。begin() 按玩家实际挂的骨架自动填这张表，
+    // 玩家相关逻辑（朝向偏移、手臂 IK 骨名、跳跃姿态骨名、敌兵手臂重定向）全部读它。
+    struct PlayerRig
+    {
+        bool hero = false;
+        float yawOffsetDeg = 180.0f;
+        const char* gunArm = "mixamorig:LeftArm";
+        const char* gunForeArm = "mixamorig:LeftForeArm";
+        const char* gunHand = "mixamorig:LeftHand";
+        const char* supportArm = "mixamorig:RightArm";
+        const char* supportForeArm = "mixamorig:RightForeArm";
+        const char* supportHand = "mixamorig:RightHand";
+        const char* hips = "mixamorig:Hips";
+        const char* thighLead = "mixamorig:LeftUpLeg";
+        const char* thighRear = "mixamorig:RightUpLeg";
+        const char* calfLead = "mixamorig:LeftLeg";
+        const char* calfRear = "mixamorig:RightLeg";
+        const char* footLead = "mixamorig:LeftFoot";
+        const char* footRear = "mixamorig:RightFoot";
+        const char* spine0 = "mixamorig:Spine";
+        const char* spine1 = "mixamorig:Spine1";
+        const char* spine2 = "mixamorig:Spine2";
+        const char* head = "mixamorig:Head";
+        float thighLen = 43.35f;   // 模型单位：Soldier.glb 厘米，Hero.glb 米
+        float shinLen = 44.29f;
+        // 主角模型自带 Jump_Start / Jump_Loop / Jump_Land 三段真实跳跃 clip 时为 true，不再叠程序化腾空姿态层。
+        bool hasJumpClips = false;
+        // 是否启用 applyPlayerAirPose 程序化跳跃姿态层（Soldier.glb 无跳跃 clip → true；Hero.glb 有 → false）。
+        bool useAirPose = true;
+    };
+    PlayerRig playerRig;
+
     // 决策 260（修正十四）：第三人称跳跃程序化姿态层——Soldier.glb 没有跳跃 clip，腾空 / 落地时在 applyAnimation
     // 之后往腿骨 / 脊柱的局部旋转上叠一层姿态（上升收腿、下落伸腿绷脚、落地压膝前倾并压低骨盆）。
     bool applyPlayerAirPose(Model& model, bool grounded, float verticalVelocity, float sdt);
@@ -295,12 +329,15 @@ private:
     int enemyIdleClip = -1;
     int enemyRunClip = -1;
     float enemyAnimTime = 0.0f;
-    // 决策 260（持枪 IK）：玩家最近一次 IK 后得到的手臂局部旋转，复用给敌兵共享模型
-    // （局部旋转相对肩骨，与角色朝向无关，所以敌兵也能摆出同样的双手托枪姿态）。
-    int aimArmNodes[4] = { -1, -1, -1, -1 };
-    glm::quat aimArmLocal[4] = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f },
-                                 { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
-    bool aimArmLocalValid = false;
+    // 决策 260（修正十五）：玩家最近一次手臂 IK 解出的三根骨骼（上臂 / 前臂 / 手）在「姿态空间」
+    // （把 poseQuat 转过的朝向还原掉、相对准星方向）里的世界旋转，顺序 [扳机手 (0..2), 托前手 (3..5)]。
+    // 不再缓存局部旋转：敌兵 Soldier.glb 和主角 Hero.glb 骨架命名 / 局部坐标 / 静止朝向都不同，
+    // updateEnemies 里按「敌人自己的朝向 + 180° 模型朝向补偿」把同一组姿态空间朝向还原成敌兵骨架的局部旋转。
+    glm::quat aimArmPose[6] = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f },
+                                { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
+    bool aimArmPoseValid = false;
+    // 敌兵共享模型（Soldier.glb）手臂六骨节点：上臂 / 前臂 / 手 × 2，begin() 里按 mixamorig 名查找。
+    int enemyArmNodes[6] = { -1, -1, -1, -1, -1, -1 };
     // 决策 260（修正六）：玩家骨骼动画按渲染帧重采样的时钟（固定 60 Hz 姿态在 45~50 FPS 下会让四肢抖）。
     int renderClip = -1;
     std::string renderClipName;

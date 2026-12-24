@@ -21,7 +21,7 @@ updated: 2026-12-24
 - **CPU 蒙皮**：不改 `Vertex` 布局，也不新增 skinning shader；每帧把顶点变换后写入 host-visible 动态缓冲。一个角色约几千顶点，Debug 下可接受。
 - **无动画混合**：状态切换是硬切（`currentClip` 变化时把 `time` 归零），没有 cross-fade、分层、遮罩或动画事件。
 - **无 root motion / IK / 动画编辑器**：位移由控制器决定，动画只改骨骼姿势；不能从动画里提取位移。
-- **模型来源固定**：`Resources/Models/Character/Character.glb`，Quaternius Platformer Game Pack，CC0；细节与 SHA256 见同目录 `README.md`。
+- **模型来源**：探索模式用 `Resources/Models/Character/Character.glb`（Quaternius Platformer Game Pack，CC0，18 clip）；枪战模式玩家用 `Hero.glb`（Quaternius Superhero_Male + UAL1/UAL2，CC0，67 clip，决策 260 修正十五），敌兵用 `Soldier.glb`；细节与 SHA256 见同目录 `README.md`。clip 名由 `CharacterAnimationComponent` 的 6 个字符串字段配置（默认 Idle/Walk/Run/Jump/Jump_Idle/Jump_Land，枪战开始时会按模型改写）。
 
 ## 2. 资产与导入
 
@@ -136,12 +136,12 @@ VoxelWorldComponent / TerrainStreamingComponent` 的实体。
 | `landTimer > 0` | Jump_Land | 否，播完停在末帧 |
 | 离地且 `verticalVelocity > 0.2` | Jump | 否 |
 | 离地且下落 | Jump_Idle | 是 |
-| 着地且水平速度 > 5 | Run | 是 |
+| 着地且水平速度 > `runSpeedThreshold`（默认 5.0；Hero 4.0） | Run | 是 |
 | 着地且水平速度 > 0.2 | Walk | 是 |
 | 其他 | Idle | 是 |
 
 - 落地沿 `justLanded`（上一帧未着地、这一帧着地、下落速度 < -1）触发，`landTimer = 0.45s`；
-- clip 名找不到时不再直接返回（决策 260 修正十四）：离地按水平速度回退 Run / Walk / Idle、着地回退 Walk / Idle 并循环（`clipLoops = true`）；`Soldier.glb` 没有 Jump / Jump_Idle / Jump_Land clip，腾空 / 落地造型由枪战模组的 `Combat::applyPlayerAirPose` 程序化叠加（见 [combat](combat.md) §4.14）；
+- clip 名找不到时不再直接返回（决策 260 修正十四）：离地按水平速度回退 Run / Walk / Idle、着地回退 Walk / Idle 并循环（`clipLoops = true`）；`Soldier.glb` 没有 Jump / Jump_Idle / Jump_Land clip，腾空 / 落地造型由枪战模组的 `Combat::applyPlayerAirPose`（Hero.glb 有 Jump_Start / Jump_Loop / Jump_Land，改播真实 clip，该程序化层停用） 程序化叠加（见 [combat](combat.md) §4.14）；
 - `time` 按 `playbackSpeed` 前进；循环 clip 取模，一次性 clip 夹到 duration；
 - 模型每帧 apply 一次，CPU 顶点在下一帧绘制前已就绪。
 

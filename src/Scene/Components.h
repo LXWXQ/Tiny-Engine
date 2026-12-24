@@ -396,6 +396,8 @@ struct CharacterAnimationComponent
     int currentClip = -1;
     float time = 0.0f;
     float playbackSpeed = 1.0f;
+    // 决策 260（修正十五）：水平速度超过该阈值改播 runClip（默认 5.0；主角 Hero.glb 的冲刺 4.8 m/s 需要降到 4.0）。
+    float runSpeedThreshold = 5.0f;
     bool loop = true;
     float landTimer = 0.0f;
     std::string currentClipName;

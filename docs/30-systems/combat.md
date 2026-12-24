@@ -12,12 +12,12 @@ updated: 2026-12-24
 
 ## 1. 这篇解决什么
 
-运行模式（F8）从「散步 + 挖放方块」升级为**第一人称枪战**（CF 式持枪，`r.combat.firstPerson=1` 默认；`=0` 回退第三人称越肩）：玩家换成下载的高精度人形 `Resources/Models/Character/Soldier.glb`，右手挂一把高精度 GLB 枪械（`Resources/Models/Weapons/` 6 把），准星对着屏幕中心，左键射击、右键瞄准、R 换弹、1~6 切枪、Tab 释放鼠标；四周成波刷新同样模型的敌兵，玩家有血量、击杀计分、命中标记与受击红框（决策 260）。枪械手感参数取自本机 Source SDK 源码（`D:\HL\HalfLife_Leak\leak\hl2_src\game\server\hl2\weapon_*.cpp` 与 `cstrike` 武器脚本）。
+运行模式（F8）从「散步 + 挖放方块」升级为**第一人称枪战**（CF 式持枪，`r.combat.firstPerson=1` 默认；`=0` 回退第三人称越肩）：玩家换成写实高精度人形 `Resources/Models/Character/Hero.glb`（Quaternius Superhero_Male 身体 + Universal Animation Library 1/2 动作，CC0，67 个动画 clip；决策 260 修正十五起；`Soldier.glb` 留给敌兵），右手挂一把高精度 GLB 枪械（`Resources/Models/Weapons/` 6 把），准星对着屏幕中心，左键射击、右键瞄准、R 换弹、1~6 切枪、Tab 释放鼠标；四周成波刷新同样模型的敌兵，玩家有血量、击杀计分、命中标记与受击红框（决策 260）。枪械手感参数取自本机 Source SDK 源码（`D:\HL\HalfLife_Leak\leak\hl2_src\game\server\hl2\weapon_*.cpp` 与 `cstrike` 武器脚本）。
 
 ## 2. 入口与每帧流程
 
 - `gameplay::Gameplay` 持有 `Combat combat`（`src/Gameplay/Gameplay.h`），提供 `Combat& combat()` / `const Combat& combat() const` 与 `combatEnabled()` 之类的转发。
-- `EditorLayerRuntime.cpp::enterRuntimeMode()`：加载 `Soldier.glb`（`scene::attachCharacterModel(..., 0.01f)`，模型单位是厘米）→ `gameplayPtr->combat().begin(*scene, player, feet, yaw)`；`exitRuntimeMode()` 先 `combat().end(*scene)` 再销毁角色。
+- `EditorLayerRuntime.cpp::enterRuntimeMode()`：加载 `Hero.glb`（`scene::attachCharacterModel(entity, "Models/Character/Hero.glb", 1.0f)`，米单位；`Combat::begin` 按骨架节点名识别为 hero 并改写玩家的 clip 名）→ `gameplayPtr->combat().begin(*scene, player, feet, yaw)`；`exitRuntimeMode()` 先 `combat().end(*scene)` 再销毁角色。
 - `EditorLayerRuntime.cpp::updateRuntimeMode(dt)`：采集 `gameplay::CombatInput{fireHeld, firePressed, reloadPressed, restartPressed, aimHeld, switchTo}` → `combat.update(scene, player, cameraPos, aimYaw, aimPitch, input, dt)`；`r.combat.demo=1` 时自动瞄准 `nearestLivingEnemy()` 并持续 `fireHeld`（仅截图 / 回归）。
 - `EditorLayerRuntime.cpp::applyRuntimeCameraPose()`：枪战时相机改为越肩 `cameraPosition = focus - viewForward * (3.7 - 1.4*aim) + rightAxis * (0.62 - 0.2*aim) + (0,0.10,0)`，并把 `combat.viewRecoilPitchDeg()/viewRecoilYawDeg()` 叠到 `viewPitch/viewYaw`。
 - `EditorLayer.cpp`（运行模式绘制）：`drawCombatHud()` 画准星、命中标记、弹药、武器栏、血条、波次 / 击杀 / 得分、横幅与提示、受击红框；`r.combat.enabled=0` 时退回 `drawGameplayHud()` 探索 HUD。
@@ -55,7 +55,7 @@ updated: 2026-12-24
 - **双手持枪（两骨解析 IK，`Combat::solvePlayerArms`）**：右臂 `mixamorig:RightArm → RightForeArm → RightHand` 握扳机（`wristR = gunCenterWorld - fwd*triggerBack - up*0.040`，`triggerBack = clamp(foreFwd*0.45, 0.02, 0.14)`），左臂 `LeftArm → LeftForeArm → LeftHand` 托前护木（`wristL = gunCenterWorld + fwd*(foreFwd-0.02) - up*0.055`）；肘部极点 `poleR = right*0.65 - up*0.85 - fwd*0.20`、`poleL = -right*0.35 - up*0.90 + fwd*0.15`（`right = aimQuat*(1,0,0)`）；余弦定理求肘位 + `rotBetween` 最短旋转，把结果转成局部旋转写回 `Model::mutablePosedSkeletonNodes()` 再 `Model::rebuildSkinnedPose()`（并缓存 `aimArmLocal[4]`，敌兵在播放动画后套用同一组手臂局部旋转 + `syncEnemyWeapon` 把枪对齐到手上枪口）。可达性约束：上臂 0.2315 m + 前臂 0.2415 m = 0.473 m、肩高 y≈1.37、肩距 ±0.20 m，所以枪不能太偏右（否则左手够不到、IK 被拉直）。玩家实体额外侧身 22°（`yaw = aimYaw + kPlayerModelYawOffsetDeg(180) + 22°`）。
 - **越肩相机**（`applyRuntimeCameraPose`）：`cameraPosition = focus - viewForward*(3.0 - 1.1*aim) + rightAxis*0.46 + (0, 0.34 + 0.06*aim, 0)`（`rightAxis = aimQuat*(1,0,0)`），腰射 3.0 m、右键瞄准 1.9 m。正后方视角下枪沿视线方向被透视缩短显得小（正常；调试时用相机绕 focus 转 150° 到正面核对过双手持枪姿态自然）。
 - **手骨骼**：`Soldier.glb` 骨骼命名左右镜像（名为 `LeftHand` 的 node 13 在解剖学右侧），IK 按解剖学左右使用 `mixamorig:RightArm/RightForeArm/RightHand`（35/36/37）与 `LeftArm/LeftForeArm/LeftHand`（24/25/13），修正了早先绑 `LeftHand` 造成的手位偏差。`Model::applyAnimation` 保存 `posedSkeletonNodes`，`Model::mutablePosedSkeletonNodes()` 允许外部改局部旋转后 `rebuildSkinnedPose()`。`handPos` 仍可用于 `syncEnemyWeapon`：`handPos = playerWorld * model->getPosedNodeWorldMatrix(handNode)`。
-- **模型朝向**：`Soldier.glb` 正面朝 -Z，而 `aimYaw` 前向是 +Z，所以角色实体 `yaw = aimYaw + 180°`（`kPlayerModelYawOffsetDeg = kEnemyModelYawOffsetDeg = 180`）。
+- **模型朝向**：`Soldier.glb` 正面朝 -Z，而 `aimYaw` 前向是 +Z，所以敌兵实体 `yaw = aimYaw + 180°`（`kEnemyModelYawOffsetDeg = 180`）；`Hero.glb` 正面朝 +Z，玩家实体 `yaw = aimYaw + playerRig.yawOffsetDeg`（hero 为 0）。两者由 `Combat::begin` 读骨架节点名（`pelvis` + `thigh_l` 为 hero，`mixamorig:*` 为 soldier）判定，写入 `Combat::PlayerRig`。
 - **亮度**：`Soldier.glb` 贴图偏暗，`loadModelAsset` 返回后把材质 `baseColorFactor` 乘 2.4（只针对该模型），并加了一盏跟随玩家的补光（`fillLightActive`）；近战 / 敌兵共用同一份 `Model`。
 
 ### 4.3 修正三（2026-12-23，用户 m36043 反馈）：鼠标捕获 / 手部闪烁 / 第三人称重做
@@ -202,6 +202,21 @@ updated: 2026-12-24
 - **验证**：构建通过；`TinyEngine.exe --selftest 30` exit 0、`--trace-test` PASS（cases=5）、`--replay-test` PASS（`characterSimulation … frame-rates=60/144 combined=0x7a58ed6c25d022ae`、`replaySelfTest … match=ok`）、`--tick-test` PASS（`jump-latch=ok`）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0，均 `[Validation] errors=0 warnings=0`；实测轨迹（临时 `[Combat] jumpDiag` 日志，已删）：起跳 tick 12 `feetY 1.47994 → 2.11327`（+0.633 m，顶点 tick 26），着地 tick 39，滞空 27 tick = 0.45 s，着地前 `vy ≈ -6.0`，`landPose` 峰值 0.455 @ tick 45（`camDipMetres` 峰 −0.009）；第三人称 `-Sets "r.combat.demoJump=1;r.combat.firstPerson=0"` 截图 `.tmp/j2_26.png`（tick 18 上升抬膝）、`.tmp/j2_29.png`（tick 21）、`.tmp/j2_36.png`（tick 28 顶点）、`.tmp/j2_44.png`（tick 36 下落伸腿绷脚）、`.tmp/j2_47.png`（tick 39 着地）、`.tmp/j2_53.png`（tick 45 落地压膝峰值；拼图 `.tmp/jump_sheet2.png`、`.tmp/jump_sheet3.png`）；最终无诊断构建 `.tmp/jf_45.png / jf_45_z.png`（frame 53 → tick 45 下蹲姿态正确）。
 - **代价**：落地后原地静止时着地那一 tick 会因水平位移抖动闪 1 tick 的 `Walk` 再回 `Idle`（接受）；跳跃无输入缓冲（空中按 Space 不排队）；腾空 / 落地是骨旋转叠加，不是手工 K 的动作 clip。
 
+### 4.15 修正十五（主角换成 Hero.glb，2026-12-24，用户 m41427「这个角色模型还是太单调了，能不能给我再找找动作跟丰富，更细腻的模型作为主角，至于 Soldier.glb 就作为小怪敌人吧」）
+
+- **资产选择**：
+  - 身体：Quaternius `Superhero_Male_FullBody.gltf`（CC0，14,318 三角、8,483 顶点，7 张 2K 贴图：BaseColor / Normal / Roughness + 眼 / 发；休息姿态 1.81 m，正面朝 +Z，T-pose 沿 X，`_l` 在 +X）。
+  - 动作：Quaternius Universal Animation Library 1（`UAL1_Standard.glb`）+ Universal Animation Library 2（`UAL2_Standard.glb`），同一套 65 关节 UE 命名骨架（root / pelvis / spine_01..03 / neck_01 / Head / clavicle / upperarm / lowerarm / hand / fingers / thigh / calf / foot / ball），各 43 个 clip（共 86，按名去重后 67 个），CC0。
+  - 离线合并成 `Resources/Models/Character/Hero.glb`（21.3 MB，67 个 clip、65 关节、3 网格、3 材质、7 张 2K 贴图，`Resources/Models/Character/README.md` 记录了来源 / SHA256）：把身体 glTF 的 skin 关节按骨名映射并入 UAL 骨架（骨名一致的直接复用，身体特有的少量辅助骨并入），再把 UAL1/2 的 67 个动画原样写入（不重定向，关节一一对应）；根节点 `Armature` 缩放 1（米），`Hips` 高约 0.98 m，脚底 y ≈ 0。
+  - 运行时使用的 clip：`Idle_Loop`（待机）、`Walk_Loop`（走）、`Sprint_Loop`（冲刺）、`Jump_Start` → `Jump_Loop` → `Jump_Land`（起跳 / 滞空 / 落地，长 0.667 / 1.0 / 0.667 s）；其余 61 个（近战 / 攀爬 / 表情 / 舞蹈 / 手枪等）留在资产里供后续扩展。
+- **不硬编码骨架名**：`src/Gameplay/Combat.h` 新增 `struct PlayerRig { bool hero; float yawOffsetDeg; const char* gunArm/gunForeArm/gunHand; supportArm/…; hips; thighLead/thighRear; calfLead/calfRear; footLead/footRear; spine0/1/2; head; float thighLen/shinLen; bool hasJumpClips; bool useAirPose; }` 与成员 `PlayerRig playerRig`；`Combat::begin` 读玩家 `CharacterAnimationComponent.model` 的节点：含 `pelvis` + `thigh_l` 判为 hero（`yawOffsetDeg=0`、`upperarm_r/lowerarm_r/hand_r` 扳机手、`upperarm_l/lowerarm_l/hand_l` 托前手、`thigh_l/r`、`calf_l/r`、`foot_l/r`、`spine_01/02/03`、`Head`、腿长取 rest 姿态实测 0.4288 / 0.4588 m），否则 soldier（`mixamorig:*`、`yawOffsetDeg=180`、`thighLen 43.35 / shinLen 44.29` cm）。原 `kPlayerModelYawOffsetDeg` 删除，只留 `kEnemyModelYawOffsetDeg = 180`。
+- **玩家 clip 名随模型走**：`Combat::begin` 给玩家的 `CharacterAnimationComponent` 写 `idleClip="Idle_Loop" / walkClip="Walk_Loop" / runClip="Sprint_Loop" / jumpClip="Jump_Start" / jumpIdleClip="Jump_Loop" / jumpLandClip="Jump_Land"`、`runSpeedThreshold`（Hero 4.0，冲刺 4.8 m/s 才播 Sprint；`src/Scene/Components.h:399-400` 新增字段，`src/Scene/SceneInternal.h:542` 由硬编码 `> 5.0f` 改为 `> animation->runSpeedThreshold`）；`hasJumpClips` 为真时 `useAirPose=false`，程序化腾空 / 落地姿态层停用，交给真实 clip。
+- **敌兵手臂重定向通用化**：`Combat` 把玩家当帧解出的 6 根手臂骨世界朝向缓存在 `aimArmPose[6]`（姿态空间，`solveArm` 输出），`updateEnemies` 里给每个敌兵按 `wantWorld = normalize(R_y(180°) * aimArmPose[k])`（敌兵实体 yaw 比瞄准方向多 180°，与模型正面朝 -Z 抵消）求 `local = inverse(parentWorld) * wantWorld` 写进 `enemyArmNodes[0..5]`，再 `rebuildSkinnedPose()`；敌兵不再需要自己的手臂 IK 求解。
+- **第三人称相机**：`r.combat.firstPerson=0` 时对 `playerRig.yawOffsetDeg` 求渲染朝向（`aimYawRender = renderedYaw - radians(yawOffsetDeg + bodyBladeDeg)`），`bodyBladeDeg`（腰射 38° / 开镜 46°）、后坐、枪口、IK 全部不变。
+- **自检适配**：`src/Editor/EditorLayerSelfTest.cpp:2387-2406` 不再假设 clip 叫 `Idle/Walk/Run`，改为按 `CharacterAnimationComponent` 上配置的 `idleClip/walkClip/runClip/…` 去模型里 `findAnimation`，并断言 `currentClip == idleClip && currentClipName == idleClip`（验证「配置 ↔ 资产」一致），PASS 日志打印实际 clip 名。
+- **验证**：构建通过；`TinyEngine.exe --selftest 30` exit 0（`[Validation] errors=0 warnings=0`）、`--trace-test` PASS（cases=5）、`--replay-test` PASS、`--tick-test` PASS（jump-latch=ok）、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --editor --selftest 30` exit 0；运行截图：`.tmp/hero_tp.png`（第三人称待机，`[Runtime] clip=Idle_Loop`）、`.tmp/hero_tp2.png`（第三人称 ADS，铁瞄贴脸，`[CombatPose]` errR/errL ≈ 1e-6）、`.tmp/hero_fp.png`（第一人称铁瞄回归）、`.tmp/hero_jump_sheet.png`（`r.combat.demoJump=1`：起跳 / 滞空 `Jump_Loop` 收腿 / 落地 `Jump_Land` 深蹲）、`.tmp/hero_dusk.png`（`test.scene.json` 黄昏，玩家 Hero 第三人称 + 远处敌兵 Soldier）。
+- **代价**：Hero.glb 21 MB（比 Soldier.glb 2.2 MB 大 10 倍），首帧加载 / 蒙皮略慢；只有一套男性体型，没有女性 / 换装；GLB 里保留 61 个未用 clip 增加内存占用；敌兵仍是 Soldier.glb（49 骨、4 clip），两套骨架不能互换动画。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -248,14 +263,16 @@ updated: 2026-12-24
 - 修正十四（第三人称跳跃姿态与物理手感，2026-12-24）：`.tmp/j2_26/29/36/44/47/53.png`（`r.combat.demoJump=1;r.combat.firstPerson=0` 上升抬膝 / 顶点 / 下落绷脚 / 落地压膝，拼图 `.tmp/jump_sheet2.png / jump_sheet3.png`）、最终无诊断构建 `.tmp/jf_45.png → jf_45_z.png`；`--selftest 30`、`--trace-test`、`--replay-test`、`--tick-test` 与 `TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` 全部 exit 0、`[Validation] errors=0 warnings=0`。
 - 修正十二（铁瞄对齐收尾，2026-12-23）：`.tmp/u_w0..5.png → u_sheet.png / u_z1.png (MP40) / u_z4.png (Mosin) / u_z5.png (Tokarev)`、`.tmp/v_w1.png → v_z1.png`（MP40 改表后）、拉栓中 `.tmp/w_a4.png / w_a2.png → w_z2.png`、腰射回归 `.tmp/w_d4.png`；`[Combat] ironsights | 1 mp40 … rear=(-0.0028,0.099,0.0089) front=(-0.0028,0.0995,0.2947)`、`| 4 mosin … rear=(0.0188,0.0778,-0.041) front=(0.019,0.0751,0.5826) pitchDeg=-0.248072 adsLocal=(-0.0188,-0.0776218,0.191336)`；双自检 exit 0（`TinyEngine.exe --selftest 30 --hidden` executed=20、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` executed=34，`[Validation] errors=0 warnings=0`）；`tools/RepoGuards.ps1` PASS（files=6、sourceFiles=437、sourceLines=131183、decisions=111）、`tools/DocCheck.ps1` PASS（documents=315）。
 
+- 修正十五（主角换成 Hero.glb，2026-12-24）：`.tmp/hero_tp.png`（待机 `clip=Idle_Loop`）、`.tmp/hero_tp2.png`（第三人称 ADS，errR/errL≈1e-6）、`.tmp/hero_fp.png`（第一人称铁瞄回归）、`.tmp/hero_jump_sheet.png`（`r.combat.demoJump=1`：`Jump_Loop` 收腿滞空 / `Jump_Land` 落地深蹲）、`.tmp/hero_dusk.png`（`test.scene.json` 黄昏实机）；`--selftest 30`、`--trace-test`、`--replay-test`、`--tick-test`、`TinyEditor --scene test.scene.json --editor --selftest 30` 全 exit 0。
+
 ## 8. 限制
 
 - 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
-- 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；角色模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射。
-- 玩家模型 `Soldier.glb` 没有 `Jump / Jump_Idle / Jump_Land` clip：腾空与落地的腿骨 / 脊柱造型由 `Combat::applyPlayerAirPose` 程序化叠加，没有完整摆臂与重心转移；跳跃无输入缓冲（空中按 Space 不排队）。
-- 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Soldier.glb` 不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
+- 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；敌兵模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射；玩家 `Hero.glb`（7 张贴图，含法线 / 粗糙度）走 PBR。
+- 玩家模型 `Hero.glb` 有真实跳跃 clip（`Jump_Start` 起跳 / `Jump_Loop` 滞空 / `Jump_Land` 落地），腾空 / 落地造型由 clip 播放，`Combat::applyPlayerAirPose` 程序化层自动停用（`playerRig.useAirPose=false`）；`Soldier.glb` 没有跳跃 clip，若玩家换成 soldier 骨架仍退回程序化层。跳跃无输入缓冲（空中按 Space 不排队）。
+- 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Hero.glb`（以及敌兵 `Soldier.glb`）不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
-- 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
+- 玩家用 `Hero.glb`（65 关节 UAL 骨架，67 个 clip，米单位），敌兵共用 `Soldier.glb`（49 骨骼 mixamorig，厘米单位 ×0.01）；敌方手臂按玩家当帧解出的 6 根手臂骨世界朝向（`aimArmPose`）重定向（`R_y(180°)` 抵消朝向差），每帧在 `updateEnemies` 里写回骨骼并重建蒙皮（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（hero 上臂 0.28 m + 前臂 0.25 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素 / 散石（岩石世界 AABB，`TraceSurface::Rock`，决策 261）射线，不含植被与模型网格。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。

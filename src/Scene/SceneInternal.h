@@ -539,7 +539,7 @@ void updateCharacterAnimation(entt::registry& registry, entt::entity entity,
             clipName = animation->jumpIdleClip;
         }
     }
-    else if (horizontalSpeed > 5.0f)
+    else if (horizontalSpeed > animation->runSpeedThreshold)
     {
         clipName = animation->runClip;
     }
@@ -559,7 +559,7 @@ void updateCharacterAnimation(entt::registry& registry, entt::entity entity,
         // 回退到移动 / 待机 clip 继续播放——原来直接 return，角色腾空那一瞬间姿态就「定格」在起跳前的跑姿上，
         // 落地后才接着动。腾空 / 落地的腿骨造型由 Combat::applyPlayerAirPose 程序化补。
         if (!controller.grounded)
-            clipName = horizontalSpeed > 5.0f ? animation->runClip
+            clipName = horizontalSpeed > animation->runSpeedThreshold ? animation->runClip
                      : (horizontalSpeed > 0.2f ? animation->walkClip : animation->idleClip);
         else
             clipName = horizontalSpeed > 0.2f ? animation->walkClip : animation->idleClip;

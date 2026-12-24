@@ -2386,21 +2386,24 @@ bool EditorLayer::selfTestWithScene()
             ? animation->model->getAnimations().size() : 0u;
         // Quaternius 的 clip 名带 "CharacterArmature|" 前缀；加载时必须剥掉，
         // 否则 findAnimation("Idle"/"Walk"/...) 全部落空，角色停在绑定姿态。
-        // 决策 260：枪战开启时运行模式挂的是高精度 Soldier.glb（4 个 clip：Idle / Run / TPose / Walk），
-        // 枪战关闭才退回 Quaternius Character.glb（18 个 clip，另有 Jump / Jump_Idle / Jump_Land）。
+        // 决策 260：枪战开启时运行模式挂高精度玩家模型（修正十五换为 Hero.glb：67 个 clip，
+        // 玩家 clip 名为 UAL 命名 Idle_Loop / Walk_Loop / Sprint_Loop / Jump_Start / Jump_Loop /
+        // Jump_Land，由 Combat::begin 写进 CharacterAnimationComponent），枪战关闭退回
+        // Quaternius Character.glb（18 个 clip，Idle / Walk / Run / Jump / Jump_Idle / Jump_Land）。
+        // 因此这里不再假设固定名字，而是按组件上配置的 clip 名去模型里查，验证「配置 ↔ 资产」一致。
         const bool combatRuntime = gameplayPtr != nullptr && state.runtimeCombatActive;
         const int idleClip = (animation && animation->model)
-            ? animation->model->findAnimation("Idle") : -1;
+            ? animation->model->findAnimation(animation->idleClip) : -1;
         const bool clipsFound = animation && animation->model &&
             idleClip >= 0 &&
-            animation->model->findAnimation("Walk") >= 0 &&
-            animation->model->findAnimation("Run") >= 0 &&
+            animation->model->findAnimation(animation->walkClip) >= 0 &&
+            animation->model->findAnimation(animation->runClip) >= 0 &&
             (combatRuntime ||
-                (animation->model->findAnimation("Jump") >= 0 &&
-                 animation->model->findAnimation("Jump_Idle") >= 0 &&
-                 animation->model->findAnimation("Jump_Land") >= 0));
+                (animation->model->findAnimation(animation->jumpClip) >= 0 &&
+                 animation->model->findAnimation(animation->jumpIdleClip) >= 0 &&
+                 animation->model->findAnimation(animation->jumpLandClip) >= 0));
         const bool idleActive = animation && clipsFound &&
-            animation->currentClip == idleClip && animation->currentClipName == "Idle";
+            animation->currentClip == idleClip && animation->currentClipName == animation->idleClip;
         const bool animationCountOk = combatRuntime ? (animations >= 4u) : (animations == 18u);
 
         TransformComponent* feet = registry->try_get<TransformComponent>(state.runtimeCharacter.entity());
@@ -2484,7 +2487,9 @@ bool EditorLayer::selfTestWithScene()
         }
         std::cout << "[Editor] runtime character selfTest PASS | camera follows interpolated feet, exit restores pose"
                   << " | skinned=" << (skinned ? 1 : 0) << " animations=" << animations
-                  << " clips=Idle/Walk/Run/Jump/Jump_Idle/Jump_Land active=Idle"
+                  << " clips=" << animation->idleClip << "/" << animation->walkClip << "/" << animation->runClip
+                  << "/" << animation->jumpClip << "/" << animation->jumpIdleClip << "/" << animation->jumpLandClip
+                  << " active=" << animation->currentClipName
                   << std::endl;
     }
 
