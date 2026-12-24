@@ -360,9 +360,6 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     }
 
     loadWeapons(scene);
-    // 决策 260（修正八）：第一人称 viewmodel 手臂实体改为延迟创建——只有第一人称才建，切到第三人称立即销毁
-    // （否则按 V 切到第三人称后那双手会留在世界原地不跟人走，像"漂浮的手"）。见 update()。
-    viewArmsEntity = entt::null;
 
     enemyModel = scene.loadModelAsset(std::string(TINY_RESOURCE_DIR) + "Models/Character/Soldier.glb");
     enemyHandNode = -1;
@@ -544,10 +541,6 @@ void Combat::end(Scene& scene)
         weapons[i].clip = 0;
         weapons[i].reserve = 0;
     }
-    if (viewArmsEntity != entt::null && scene.getRegistry().valid(viewArmsEntity))
-        scene.destroyEntity(viewArmsEntity);
-    viewArmsEntity = entt::null;
-    viewArmsModel.reset();
     enemyModel.reset();
     enemyGunModel.reset();
     enemyHandNode = -1;
@@ -717,18 +710,6 @@ void Combat::loadWeapons(Scene& scene)
         }
     }
 
-    // 决策 260（修正六）：第一人称 viewmodel 手臂——GitHub 开源 CC0 的 wrad-arms（Half-Life / GoldSrc 风格，
-    // 50 关节全 IK 绑定、无动画，靠两骨 IK 摆出双手托枪），顶替士兵骨架手臂在第一人称里的画面。
-    viewArmsModel = scene.loadModelAsset(std::string(TINY_RESOURCE_DIR) + "Models/Character/arms_wrad.glb");
-    if (viewArmsModel && viewArmsModel->isSkinned())
-        std::cout << "[Combat] viewmodel arms loaded | nodes=" << viewArmsModel->getNodes().size()
-                  << " scale=" << viewArmsScale << "\n";
-    else
-    {
-        viewArmsModel.reset();
-        std::cerr << "[Combat] viewmodel arms missing | fallback to soldier arms\n";
-    }
-    viewArmsEntity = entt::null;
 }
 
 bool Combat::equipWeapon(Scene& scene, int index, const glm::vec3& gunPos, const glm::quat& gunRot)
@@ -1080,10 +1061,6 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const float hFwd = poseSpec.handForward + 0.07f * aimBlend;
     // 扳机手（后手）在枪体中心后方多远：约 0.30×半长（Thompson 0.12 / Garand 0.165 / Mosin 0.185 / 手枪 0.03）。
     const float triggerBack = glm::clamp(weapons[currentWeapon].muzzleAim.z * 0.30f, 0.02f, 0.20f);
-    // 前手（护木）在枪体中心前方多远：随枪长变化，手枪几乎与扳机手并拢（第一人称受臂长限制再收短一点）。
-    const float foreFwd = firstPersonFlag
-        ? glm::clamp(fpWLen * 0.36f, 0.05f, glm::mix(0.05f, 0.09f, fpReachK))
-        : glm::clamp(weapons[currentWeapon].muzzleAim.z * 0.15f, 0.03f, 0.10f);
     const WeaponRuntime& gunDef = weapons[currentWeapon];
 
     // ---- 枪身旋转：姿态基准 × 动作层旋转（全部在「瞄准空间」里叠，最后再乘模型对齐 align）----
@@ -1210,11 +1187,6 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     }
 
     // ---- 手部目标（世界）----
-    // 决策 260（修正九）：握点必须跟着枪身的「动作层旋转」（呼吸 / 步伐 / 后坐 / 换弹 / 拉栓 / 切枪 / 冲刺）一起转。
-    // 旧写法把手腕目标钉在姿态空间里，枪体却在手心里自转（后坐 3.6° × 0.12 m 杠杆 ≈ 8 mm，步伐横滚 ≈ 2 mm），
-    // 视觉上就是「枪相对手抖」。swayDelta = 枪身姿态相对 poseQuat 的旋转（去掉姿态基准与模型对齐 align）。
-    const glm::quat swayDelta = gunRot * glm::inverse(poseQuat * gunDef.align);
-    const glm::mat3 swayM = glm::mat3_cast(swayDelta);
     // 决策 260（修正九）：枪身实际朝向——枪管在模型空间里的方向（centerLocal → muzzleLocal）与枪身上方经 gunRot 旋到世界。
     // （gunRot * kForward 不是枪管方向：模型对齐 align 把枪管转到了 pose 空间的前方，kForward 只是模型的 Z 轴。）
     // 决策 260（修正十六）：muzzleLocal 本身就是「相对包围盒中心的枪口偏移」（loadWeapons: (muzzleModel - centerModel) * scale），
@@ -1223,127 +1195,90 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const glm::vec3 barrelModelDir = glm::normalize(gunDef.muzzleLocal);
     const glm::vec3 gunFwdWorld = glm::normalize(glm::mat3_cast(gunRot) * barrelModelDir);
     const glm::vec3 gunUpWorld = glm::normalize(glm::mat3_cast(gunRot) * kUp);
-    const float handDropR = firstPersonFlag ? 0.095f : 0.040f;
-    const float handDropL = firstPersonFlag ? 0.015f : 0.055f;
     const glm::vec3 gunRightWorld = glm::normalize(glm::cross(gunUpWorld, gunFwdWorld));
     glm::vec3 wristR(0.0f);
     glm::vec3 wristL(0.0f);
     glm::quat handRotR(1.0f, 0.0f, 0.0f, 0.0f);
     glm::quat handRotL(1.0f, 0.0f, 0.0f, 0.0f);
-    bool orientedHands = false;
-    if (firstPersonFlag)
+    // 决策 260（修正十九）：第三人称手部目标——掌心按实测枪体表面贴靠点取位，手腕 = 贴掌点 − R_hand × 局部掌面偏移；
+    // 手骨朝向按枪身实际朝向构造。Hero hand_l（扳机手，解剖学右手）：局部 +X = 掌心法线、+Y 指向指尖、+Z 拇指侧；
+    // hand_r（支撑手，解剖学左手）是 −X 镜像（掌心法线 = −X、拇指侧 = +Z，右手系下 R = [−P, F, −(P×F)]）。
+    const glm::mat3 gunM = glm::mat3_cast(gunAimRot); // 瞄准空间 → 世界
+    // 修正十九·三：扳机手——掌心朝 −gunRight（贴握把右侧），指根顺枪管向前（不再上抬 12°：上抬会让指节排整体下移），
+    // palmR 改用「虎口 / 食指根」掌面点 (0.0304, 0.090, 0.025)，接触点由实测扳机点反推（holdPoint.triggerContact）。
+    const glm::vec3 pT = glm::normalize(-gunRightWorld);
+    const glm::vec3 fT = glm::normalize(gunFwdWorld - pT * glm::dot(gunFwdWorld, pT));
+    handRotR = glm::quat_cast(glm::mat3(pT, fT, glm::cross(pT, fT)));
+    const glm::vec3 palmR(0.0304f, 0.090f, 0.025f);
+    const glm::vec3 contactR = gunCenterWorld + gunM * holdPoint.triggerContact;
+    wristR = contactR - handRotR * palmR;
+    // 修正十九·四：支撑手（Hero hand_r）「指环包住护木管轴」——离线手部骨架模型（wrap8.py）对每把枪求出四指逐指剂量、
+    // hand_r 局部握持轴 supportAxis 与指环中点 supportCage：R = R0(掌心朝 +gunUp、指根朝 +gunRight) × align(supportAxis → gunFwd)，
+    // 手腕 = 管轴点 − R × supportCage，四指成环紧包护木、拇指沿护木左侧指向右前。
+    // 手枪（supportPalmRight）沿用旧路径：掌心朝 +gunRight 贴握把左侧、指根顺枪管，四指从前方绕到右侧。
+    const glm::vec3 palmL(-0.0304f, 0.055f, -0.005f);
+    if (holdPoint.supportPalmRight)
     {
-        wristR = gunCenterWorld + swayM * (-poseFwd * triggerBack - poseUp * handDropR);
-        wristL = gunCenterWorld + swayM * (poseFwd * (foreFwd - 0.02f) - poseUp * handDropL);
-        if (reloadLeave > 0.0f)
-        {
-            const glm::vec3 magTarget = gunCenterWorld + swayM * (-poseRight * 0.045f - poseUp * 0.135f + poseFwd * (triggerBack * 0.55f));
-            wristL = glm::mix(wristL, magTarget, reloadLeave);
-        }
-        if (boltPose > 0.0f)
-        {
-            const glm::vec3 boltTarget = gunCenterWorld + swayM * (poseRight * 0.055f + poseUp * 0.050f +
-                                                                   poseFwd * (triggerBack * 0.42f - 0.030f * boltPose));
-            wristR = glm::mix(wristR, boltTarget, boltPose);
-        }
+        const glm::vec3 pS = gunRightWorld;
+        const glm::vec3 fS = glm::normalize(gunFwdWorld - pS * glm::dot(gunFwdWorld, pS));
+        handRotL = glm::quat_cast(glm::mat3(-pS, fS, -glm::cross(pS, fS)));
+        const glm::vec3 contactL0 = gunCenterWorld + gunM * holdPoint.supportCenter;
+        wristL = contactL0 - handRotL * palmL;
     }
     else
     {
-        // 决策 260（修正十九）：第三人称手部目标——掌心按实测枪体表面贴靠点取位，手腕 = 贴掌点 − R_hand × 局部掌面偏移；
-        // 手骨朝向按枪身实际朝向构造。Hero hand_l（扳机手，解剖学右手）：局部 +X = 掌心法线、+Y 指向指尖、+Z 拇指侧；
-        // hand_r（支撑手，解剖学左手）是 −X 镜像（掌心法线 = −X、拇指侧 = +Z，右手系下 R = [−P, F, −(P×F)]）。
-        const glm::mat3 gunM = glm::mat3_cast(gunAimRot); // 瞄准空间 → 世界
-        // 修正十九·三：扳机手——掌心朝 −gunRight（贴握把右侧），指根顺枪管向前（不再上抬 12°：上抬会让指节排整体下移），
-        // palmR 改用「虎口 / 食指根」掌面点 (0.0304, 0.090, 0.025)，接触点由实测扳机点反推（holdPoint.triggerContact）。
-        const glm::vec3 pT = glm::normalize(-gunRightWorld);
-        const glm::vec3 fT = glm::normalize(gunFwdWorld - pT * glm::dot(gunFwdWorld, pT));
-        handRotR = glm::quat_cast(glm::mat3(pT, fT, glm::cross(pT, fT)));
-        const glm::vec3 palmR(0.0304f, 0.090f, 0.025f);
-        const glm::vec3 contactR = gunCenterWorld + gunM * holdPoint.triggerContact;
-        wristR = contactR - handRotR * palmR;
-        // 修正十九·四：支撑手（Hero hand_r）「指环包住护木管轴」——离线手部骨架模型（wrap8.py）对每把枪求出四指逐指剂量、
-        // hand_r 局部握持轴 supportAxis 与指环中点 supportCage：R = R0(掌心朝 +gunUp、指根朝 +gunRight) × align(supportAxis → gunFwd)，
-        // 手腕 = 管轴点 − R × supportCage，四指成环紧包护木、拇指沿护木左侧指向右前。
-        // 手枪（supportPalmRight）沿用旧路径：掌心朝 +gunRight 贴握把左侧、指根顺枪管，四指从前方绕到右侧。
-        const glm::vec3 palmL(-0.0304f, 0.055f, -0.005f);
-        if (holdPoint.supportPalmRight)
+        const glm::vec3 pS = gunUpWorld;
+        const glm::vec3 fS = glm::normalize(glm::cross(pS, gunFwdWorld));
+        const glm::mat3 r0(-pS, fS, -glm::cross(pS, fS));
+        const glm::mat3 grip = r0 * glm::mat3_cast(rotBetween(glm::normalize(holdPoint.supportAxis), kForward));
+        handRotL = glm::quat_cast(grip);
+        const glm::vec3 tubeWorld = gunCenterWorld + gunM * holdPoint.supportCenter;
+        wristL = tubeWorld - grip * holdPoint.supportCage;
+    }
+    // 支撑手够不到护木时沿枪轴往枪托方向滑动（不低于握把前 5 cm），滑到手臂自然可及的位置。
+    glm::vec3 reachRootR(0.0f);
+    glm::vec3 reachRootL(0.0f);
+    if (playerArmRoots(scene, player, reachRootR, reachRootL))
+    {
+        const glm::vec3 slideDir = gunM * kForward;
+        const glm::vec3 d0 = wristL - reachRootL;
+        const float reachL = armReachL * 0.97f;
+        const float d0sq = glm::dot(d0, d0);
+        float slide = 0.0f;
+        if (d0sq > reachL * reachL)
         {
-            const glm::vec3 pS = gunRightWorld;
-            const glm::vec3 fS = glm::normalize(gunFwdWorld - pS * glm::dot(gunFwdWorld, pS));
-            handRotL = glm::quat_cast(glm::mat3(-pS, fS, -glm::cross(pS, fS)));
-            const glm::vec3 contactL0 = gunCenterWorld + gunM * holdPoint.supportCenter;
-            wristL = contactL0 - handRotL * palmL;
+            const float b = glm::dot(d0, slideDir);
+            const float disc = b * b - (d0sq - reachL * reachL);
+            if (disc > 0.0f)
+                slide = -b - std::sqrt(disc);
         }
-        else
-        {
-            const glm::vec3 pS = gunUpWorld;
-            const glm::vec3 fS = glm::normalize(glm::cross(pS, gunFwdWorld));
-            const glm::mat3 r0(-pS, fS, -glm::cross(pS, fS));
-            const glm::mat3 grip = r0 * glm::mat3_cast(rotBetween(glm::normalize(holdPoint.supportAxis), kForward));
-            handRotL = glm::quat_cast(grip);
-            const glm::vec3 tubeWorld = gunCenterWorld + gunM * holdPoint.supportCenter;
-            wristL = tubeWorld - grip * holdPoint.supportCage;
-        }
-        // 支撑手够不到护木时沿枪轴往枪托方向滑动（不低于握把前 5 cm），滑到手臂自然可及的位置。
-        glm::vec3 reachRootR(0.0f);
-        glm::vec3 reachRootL(0.0f);
-        if (playerArmRoots(scene, player, reachRootR, reachRootL))
-        {
-            const glm::vec3 slideDir = gunM * kForward;
-            const glm::vec3 d0 = wristL - reachRootL;
-            const float reachL = armReachL * 0.97f;
-            const float d0sq = glm::dot(d0, d0);
-            float slide = 0.0f;
-            if (d0sq > reachL * reachL)
-            {
-                const float b = glm::dot(d0, slideDir);
-                const float disc = b * b - (d0sq - reachL * reachL);
-                if (disc > 0.0f)
-                    slide = -b - std::sqrt(disc);
-            }
-            const float slideMin = std::min((holdPoint.triggerContact.z + 0.050f) - holdPoint.supportCenter.z, 0.0f);
-            slide = std::max(slide, slideMin);
-            if (std::abs(slide) > 1e-4f)
-                wristL += slideDir * slide;
-        }
-        // 换弹：前手离开护木去弹匣井（握把下方偏前）；拉栓：扳机手去机匣右上方拉栓。
-        if (reloadLeave > 0.0f)
-        {
-            const glm::vec3 magContact = gunCenterWorld + gunM * glm::vec3(holdPoint.grip.x - 0.008f, holdPoint.grip.y - 0.075f, holdPoint.grip.z + 0.055f);
-            wristL = glm::mix(wristL, magContact - handRotL * palmL, reloadLeave);
-        }
-        if (boltPose > 0.0f)
-        {
-            const glm::vec3 boltContact = gunCenterWorld + gunM * glm::vec3(holdPoint.grip.x + 0.004f, holdPoint.grip.y + 0.080f, holdPoint.grip.z + 0.090f);
-            wristR = glm::mix(wristR, boltContact - handRotR * palmR, boltPose);
-        }
-        orientedHands = true;
+        const float slideMin = std::min((holdPoint.triggerContact.z + 0.050f) - holdPoint.supportCenter.z, 0.0f);
+        slide = std::max(slide, slideMin);
+        if (std::abs(slide) > 1e-4f)
+            wristL += slideDir * slide;
+    }
+    // 换弹：前手离开护木去弹匣井（握把下方偏前）；拉栓：扳机手去机匣右上方拉栓。
+    // 决策 260（修正二十）：第一人称铁瞄时枪体贴着眼（照门距眼 0.15~0.22 m），手若离开握位去弹匣井 / 机匣就会横在镜头前糊住视野
+    //（实测 MP40 换弹 / 莫辛拉栓时整条前臂盖满屏幕）。与动作层位移的 actAtten 同源：铁瞄时手部动作量收到 8%。
+    const float handActK = firstPersonFlag ? (1.0f - 0.92f * aimBlend) : 1.0f;
+    const float reloadHand = reloadLeave * handActK;
+    const float boltHand = boltPose * handActK;
+    if (reloadHand > 0.0f)
+    {
+        const glm::vec3 magContact = gunCenterWorld + gunM * glm::vec3(holdPoint.grip.x - 0.008f, holdPoint.grip.y - 0.075f, holdPoint.grip.z + 0.055f);
+        wristL = glm::mix(wristL, magContact - handRotL * palmL, reloadHand);
+    }
+    if (boltHand > 0.0f)
+    {
+        const glm::vec3 boltContact = gunCenterWorld + gunM * glm::vec3(holdPoint.grip.x + 0.004f, holdPoint.grip.y + 0.080f, holdPoint.grip.z + 0.090f);
+        wristR = glm::mix(wristR, boltContact - handRotR * palmR, boltHand);
     }
 
     // ---- 可达性修正：手臂长度是硬约束，手腕目标够不着时把枪体（连同双手目标）沿「前」轴往身体方向收，
     //      保证双手始终真的握在枪上（而不是手臂绷直、手悬在枪外）。----
     glm::vec3 shoulderR(0.0f);
     glm::vec3 shoulderL(0.0f);
-    // 决策 260（修正八）：viewmodel 手臂只属于第一人称——第一人称时确保实体存在（并标记为渲染帧驱动，
-    // 否则它会和相机 / 枪错开半拍），第三人称时销毁（用户反馈：切到第三人称后那双手留在原地不跟人走）。
-    if (firstPersonFlag && viewArmsEntity == entt::null && viewArmsModel != nullptr && viewArmsModel->isSkinned())
-    {
-        viewArmsEntity = scene.createModelEntity("Combat View Arms", viewArmsModel,
-                                                 glm::vec3(0.0f, -5000.0f, 0.0f),
-                                                 glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                                                 glm::vec3(viewArmsScale));
-        if (viewArmsEntity != entt::null)
-            scene.setRenderDriven(viewArmsEntity, true);
-    }
-    else if (!firstPersonFlag && viewArmsEntity != entt::null)
-    {
-        if (registry.valid(viewArmsEntity))
-            scene.destroyEntity(viewArmsEntity);
-        viewArmsEntity = entt::null;
-    }
-
-    const bool viewArmsFP = firstPersonFlag && viewArmsModel != nullptr && viewArmsEntity != entt::null;
-    const bool haveRoots = !viewArmsFP && playerArmRoots(scene, player, shoulderR, shoulderL);
+    const bool haveRoots = playerArmRoots(scene, player, shoulderR, shoulderL);
     if (haveRoots)
     {
         // 决策 260（修正十六）：扳机手够不着时把整把枪沿枪轴往身体方向收（手仍握在枪上）。
@@ -1369,27 +1304,21 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     }
 
     // ---- 解双臂 IK 并写回蒙皮姿态 ----
-    if (viewArmsFP)
-    {
-        // 第一人称：开源 viewmodel 手臂（wrad-arms）以相机系摆位并 IK 到扳机手 / 托前手；士兵骨架手臂不再参与。
-        // 决策 260（修正九）：手掌朝向用枪身实际朝向（gunRot），与腕部落点一样跟随动作层旋转。
-        solveViewModelArms(scene, poseQuat, cameraPos, wristR, wristL, gunFwdWorld, gunUpWorld);
-    }
-    else if (const auto* anim = registry.try_get<CharacterAnimationComponent>(player);
+    if (const auto* anim = registry.try_get<CharacterAnimationComponent>(player);
         anim != nullptr && anim->model && anim->model->isSkinned() && playerTransform != nullptr)
     {
         HandTarget targetR;
         targetR.wrist = wristR;
         targetR.rot = handRotR;
-        targetR.oriented = orientedHands;
-        targetR.curl = orientedHands ? (1.0f - 0.65f * boltPose) : 0.0f;
+        targetR.oriented = true;
+        targetR.curl = 1.0f - 0.65f * boltPose;
         targetR.trigger = true;
         targetR.dose = 1.0f;
         HandTarget targetL;
         targetL.wrist = wristL;
         targetL.rot = handRotL;
-        targetL.oriented = orientedHands;
-        targetL.curl = orientedHands ? (1.0f - 0.55f * reloadLeave) : 0.0f;
+        targetL.oriented = true;
+        targetL.curl = 1.0f - 0.55f * reloadLeave;
         targetL.trigger = false;
         targetL.dose = holdPoint.supportPalmRight ? 0.45f : 1.0f;
         targetL.fingerDose = holdPoint.supportPalmRight ? glm::vec4(0.0f) : holdPoint.supportDose;
@@ -1397,7 +1326,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         solvePlayerArms(scene, player, poseQuat, targetR, targetL, true, gunFwdWorld, gunUpWorld);
     }
     // 决策 260（修正十四）：姿态层改过腿骨 / 脊柱，而上面没走手臂 IK（没重建蒙皮）时自己重建一次。
-    if ((airPoseApplied || upperAimPoseApplied) && !viewArmsFP && playerPosedModel != nullptr)
+    if ((airPoseApplied || upperAimPoseApplied) && playerPosedModel != nullptr)
         playerPosedModel->rebuildSkinnedPose();
 
     // 调试输出（r.combat.debugPose=1，每 30 帧一次）。
@@ -2201,147 +2130,6 @@ bool Combat::solvePlayerArms(Scene& scene, entt::entity player, const glm::quat&
     }
     return true;
 }
-
-// 决策 260（修正六）：第一人称 viewmodel 手臂（开源 CC0：wwwriks/wrad-arms，Half-Life / GoldSrc 风格）。
-// 模型空间 x/y/z 分别是「右 / 上 / 前」，骨骼是 50 关节的全 IK 绑定（无动画）：bicep -> forearm -> wrist，
-// 手掌方向由 wrist -> socket 给出。手臂实体每帧摆到相机系（稍微侧身，左肩在前、右肩在后），
-// 再用与士兵骨架相同的两骨解析 IK 把两只手腕拉到枪的扳机握把 / 护木落点。
-bool Combat::solveViewModelArms(Scene& scene, const glm::quat& poseQuat, const glm::vec3& cameraPos,
-                                const glm::vec3& wristRWorld, const glm::vec3& wristLWorld,
-                                const glm::vec3& gunFwd, const glm::vec3& gunUp)
-{
-    entt::registry& registry = scene.getRegistry();
-    if (!viewArmsModel || !viewArmsModel->isSkinned() || viewArmsEntity == entt::null ||
-        !registry.valid(viewArmsEntity))
-        return false;
-    TransformComponent* tf = registry.try_get<TransformComponent>(viewArmsEntity);
-    Model& model = *viewArmsModel;
-    if (tf == nullptr)
-        return false;
-    if (model.mutablePosedSkeletonNodes().size() != model.restSkeletonNodes().size())
-        return false;
-    const int bicepR = model.findNodeByName("bicep.r");
-    const int bicepL = model.findNodeByName("bicep.l");
-    const int foreR = model.findNodeByName("forearm.r");
-    const int foreL = model.findNodeByName("forearm.l");
-    const int wristR = model.findNodeByName("wrist.r");
-    const int wristL = model.findNodeByName("wrist.l");
-    const int socketR = model.findNodeByName("socket.r");
-    const int socketL = model.findNodeByName("socket.l");
-    if (bicepR < 0 || bicepL < 0 || foreR < 0 || foreL < 0 || wristR < 0 || wristL < 0 ||
-        socketR < 0 || socketL < 0)
-        return false;
-
-    // 先用上一帧的骨骼局部旋转刷新世界矩阵（绑定姿态下即静止姿势），下面读肩 / 肘 / 腕位置才是最新的。
-    model.rebuildSkinnedPose();
-
-    // 相机系摆位：两臂侧身 28°（左肩前送、右肩后收），右肩根落在相机右下方（典型 FPS viewmodel 构图）。
-    const glm::quat yawQ = glm::angleAxis(glm::radians(28.0f), kUp);
-    const glm::vec3 rightShoulderTarget(0.205f, -0.215f, -0.030f);
-    const glm::vec3 bicepLocal = posedWorldPos(model, glm::mat4(1.0f), static_cast<uint32_t>(bicepR));
-    const glm::vec3 originView = rightShoulderTarget - yawQ * (bicepLocal * viewArmsScale);
-    tf->setTranslation(cameraPos + poseQuat * originView);
-    tf->setOrientation(poseQuat * yawQ);
-    tf->setScale(glm::vec3(viewArmsScale));
-    const glm::mat4 entityWorld = glm::translate(glm::mat4(1.0f), tf->getTranslation()) *
-                                  glm::mat4_cast(tf->getOrientation()) *
-                                  glm::scale(glm::mat4(1.0f), tf->getScale());
-
-    const glm::vec3 viewRight = poseQuat * glm::vec3(1.0f, 0.0f, 0.0f);
-    const glm::vec3 viewUp = poseQuat * kUp;
-    const glm::vec3 viewFwd = poseQuat * kForward;
-    const glm::vec3 poleR = viewRight * 0.55f - viewUp * 0.90f - viewFwd * 0.30f;
-    const glm::vec3 poleL = -viewRight * 0.55f - viewUp * 0.90f - viewFwd * 0.30f;
-
-    std::vector<SkeletonNode>& nodes = model.mutablePosedSkeletonNodes();
-    const std::vector<SkeletonNode>& restNodes = model.restSkeletonNodes();
-    // 绑定姿态下某节点在模型空间的位置 / 旋转（逐级累乘，忽略缩放）。
-    auto restWorld = [&](int idx, glm::vec3& outPos, glm::quat& outRot)
-    {
-        outPos = glm::vec3(0.0f);
-        outRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-        int chain[24];
-        int n = 0;
-        for (int i = idx; i >= 0 && i < static_cast<int>(restNodes.size()) && n < 24; i = restNodes[i].parent)
-            chain[n++] = i;
-        for (int k = n - 1; k >= 0; --k)
-        {
-            const SkeletonNode& sn = restNodes[chain[k]];
-            outPos += outRot * sn.translation;
-            outRot = glm::normalize(outRot * sn.rotation);
-        }
-    };
-
-    auto solveArm = [&](int upIdx, int foIdx, int haIdx, int sockIdx, const glm::vec3& target,
-                        const glm::vec3& poleDir, const glm::vec3& handDirWorld) -> bool
-    {
-        const uint32_t upNode = static_cast<uint32_t>(upIdx);
-        const uint32_t foNode = static_cast<uint32_t>(foIdx);
-        const uint32_t haNode = static_cast<uint32_t>(haIdx);
-        const glm::vec3 S = posedWorldPos(model, entityWorld, upNode);
-        const glm::vec3 E = posedWorldPos(model, entityWorld, foNode);
-        const glm::vec3 W = posedWorldPos(model, entityWorld, haNode);
-        const float l1 = glm::length(E - S);
-        const float l2 = glm::length(W - E);
-        const glm::vec3 toTarget = target - S;
-        float dist = glm::length(toTarget);
-        if (l1 < 1e-4f || l2 < 1e-4f || dist < 1e-4f)
-            return false;
-        const glm::vec3 u = toTarget / dist;
-        dist = glm::clamp(dist, std::abs(l1 - l2) + 1e-3f, l1 + l2 - 1e-3f);
-        glm::vec3 pole = poleDir - u * glm::dot(poleDir, u);
-        if (glm::length(pole) < 1e-4f)
-            pole = glm::cross(u, viewUp);
-        pole = glm::normalize(pole);
-        const float cosA = glm::clamp((l1 * l1 + dist * dist - l2 * l2) / (2.0f * l1 * dist), -1.0f, 1.0f);
-        const float sinA = std::sqrt(std::max(0.0f, 1.0f - cosA * cosA));
-        const glm::vec3 elbowNew = S + u * (l1 * cosA) + pole * (l1 * sinA);
-        const glm::vec3 wristNew = S + u * dist;
-
-        const int parentIdx = nodes[upNode].parent;
-        const glm::quat parentRot = parentIdx >= 0
-            ? posedWorldRot(model, entityWorld, static_cast<uint32_t>(parentIdx))
-            : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-        const glm::quat upOld = posedWorldRot(model, entityWorld, upNode);
-        const glm::quat foOld = posedWorldRot(model, entityWorld, foNode);
-        const glm::quat upNew = glm::normalize(rotBetween(E - S, elbowNew - S) * upOld);
-        const glm::quat foNew = glm::normalize(rotBetween(W - E, wristNew - elbowNew) * foOld);
-        nodes[upNode].rotation = glm::normalize(glm::inverse(parentRot) * upNew);
-        nodes[foNode].rotation = glm::normalize(glm::inverse(upNew) * foNew);
-
-        // 手掌朝向：绑定姿态下「手腕 → socket」的方向换算到手腕局部空间，摆好后把它旋到握持方向。
-        if (haNode < restNodes.size())
-        {
-            glm::vec3 wPos(0.0f);
-            glm::vec3 sPos(0.0f);
-            glm::quat wRot(1.0f, 0.0f, 0.0f, 0.0f);
-            glm::quat sRot(1.0f, 0.0f, 0.0f, 0.0f);
-            restWorld(haIdx, wPos, wRot);
-            restWorld(sockIdx, sPos, sRot);
-            const glm::vec3 handAxisModel = sPos - wPos;
-            if (glm::length(handAxisModel) > 1e-5f && glm::length(handDirWorld) > 1e-4f)
-            {
-                const glm::vec3 axisLocal = glm::inverse(wRot) * glm::normalize(handAxisModel);
-                glm::quat handWorld = glm::normalize(foNew * nodes[haNode].rotation);
-                const glm::vec3 axisWorld = handWorld * axisLocal;
-                const glm::quat delta = rotBetween(axisWorld, glm::normalize(handDirWorld));
-                handWorld = glm::normalize(delta * handWorld);
-                nodes[haNode].rotation = glm::normalize(glm::inverse(foNew) * handWorld);
-            }
-        }
-        return true;
-    };
-
-    const glm::vec3 handDirTrigger = glm::normalize(gunFwd + gunUp * 0.15f);
-    const glm::vec3 handDirSupport = glm::normalize(gunFwd - gunUp * 0.10f);
-    bool ok = solveArm(bicepR, foreR, wristR, socketR, wristRWorld, poleR, handDirTrigger);
-    ok = solveArm(bicepL, foreL, wristL, socketL, wristLWorld, poleL, handDirSupport) && ok;
-    if (!ok)
-        return false;
-    model.rebuildSkinnedPose();
-    return true;
-}
-
 
 void Combat::syncEnemyWeapon(Scene& scene, Enemy& e, const glm::vec3& dirXZ)
 {

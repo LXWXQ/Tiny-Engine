@@ -259,10 +259,6 @@ private:
     bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& poseQuat,
                          const HandTarget& targetRight, const HandTarget& targetLeft, bool useLeftHand,
                          const glm::vec3& gunFwdWorld, const glm::vec3& gunUpWorld);
-    // 决策 260（修正六）：第一人称 viewmodel 手臂——实体摆到相机系，再两骨 IK 到两只手腕落点。
-    bool solveViewModelArms(Scene& scene, const glm::quat& poseQuat, const glm::vec3& cameraPos,
-                            const glm::vec3& wristRWorld, const glm::vec3& wristLWorld,
-                            const glm::vec3& gunFwd, const glm::vec3& gunUp);
     // 决策 260（修正四）：IK 之前取两只上臂根（肩关节）的世界位置，用来做「够不着就把枪往回收」的可达性修正。
     bool playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const;
     // 决策 260（修正十五）：主角模型适配表。主角换成资源更细腻、动画更丰富的 Quaternius Universal Base Characters
@@ -359,11 +355,6 @@ private:
     int renderClip = -1;
     std::string renderClipName;
     float renderAnimTime = 0.0f;
-    // 决策 260（修正六）：第一人称 viewmodel 手臂（开源 wrad-arms，CC0）。
-    std::shared_ptr<Model> viewArmsModel;
-    entt::entity viewArmsEntity = entt::null;
-    float viewArmsScale = 0.095f;
-
     std::vector<Enemy> enemies;
     int pendingSpawns = 0;
     float spawnTimer = 0.0f;

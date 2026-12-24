@@ -284,6 +284,16 @@ updated: 2026-12-24
 - **逐指剂量与拇指**：`HandTarget` 新增 `glm::vec4 fingerDose` 与 `glm::vec3 thumbDir`；`applyCurl(target, suffix, thumbRestDir)` 中支撑手长枪 `dose = fingerDose[f]`、拇指用 `thumbFix = rotBetween(thumbRestDir, thumbDir)` 修正 `thumb_01` 再保留默认弯曲；hand_r / hand_l 拇指 rest 方向 `(∓0.0364, 0.0590, 0.0285)`。
 - **验证**：构建通过；实拍 `.tmp/r4_z2.png / r4_z3.png / r4_z5.png / r4_z7.png / r4_z8.png / r4_side300.png`、`r4_l_sheet.png`（五枪低姿）、`r5_sheet.png`（第一人称无回归）；`--selftest 30 / --trace-test / --replay-test / --tick-test` 与编辑器自检全部 PASS。详见决策 260 修正十九·三 / ·四。
 
+### 4.22 修正二十（第一人称去掉独立 viewmodel 白手，改用 Hero.glb 自己的手，2026-12-24，用户 m44681 / m44682 反馈「我看第一人称还是有这个手，这个手不是我的模型的，我们模型现在的握持姿势已经很棒了，把这个白手的模型给我干掉，用我们角色模型自己手」）
+
+- **根因**：第一人称自 4.6 起使用独立 viewmodel 手臂 `arms_wrad.glb`（`Combat::solveViewModelArms`，HL1 风格「白手」），与 `Hero.glb` 不同模；4.19~4.21 改进的是 Hero 自己的手握持（第三人称），第一人称仍是白手。
+- **改动**（`src/Gameplay/Combat.cpp`、`src/Gameplay/Combat.h`）：
+  - 删除 `Combat::solveViewModelArms`（原 ~120 行）与 `viewArmsModel / viewArmsEntity / viewArmsScale`；`Combat::begin` 不再加载 `arms_wrad.glb`，`update` 不再按需创建 / 销毁 `Combat View Arms` 实体；删除 wrad 专用量 `foreFwd / handDropR / handDropL / swayDelta / swayM`。
+  - 第一 / 第三人称共用同一套握持手目标（扳机手 `pT = −gunRightWorld`、`fT`、`palmR = (0.0304, 0.090, 0.025)`、`triggerContact`；支撑手 `pS = gunUpWorld`、`fS = cross(pS, gunFwdWorld)`、`grip = mat3(−pS, fS, −cross(pS, fS)) · rotBetween(supportAxis, +Z)`、`supportCenter / supportCage`）并统一调用 `solvePlayerArms(scene, player, poseQuat, targetR, targetL, true, gunFwdWorld, gunUpWorld)`（`Combat.cpp:1326`），`haveRoots` 不再有 `!viewArmsFP` 条件（`:1281`）；`targetR.curl = 1 − 0.65·boltPose`、`targetL.curl = 1 − 0.55·reloadLeave`。
+  - `firstPersonFlag` 在 IK 里只决定肘极点 `poleR = right*0.55 − up*0.95 + fwd*0.25` / `poleL = −right*0.45 − up*0.85 + fwd*0.30`（`Combat.cpp:1956`）与支撑手可达性（第一人称沿护木轴滑动，不把枪往身体拉）；重建蒙皮条件 `(airPoseApplied || upperAimPoseApplied) && playerPosedModel != nullptr`。
+  - **铁瞄手部动作衰减**：`handActK = firstPersonFlag ? (1 − 0.92·aimBlend) : 1`，`reloadHand = reloadLeave·handActK`、`boltHand = boltPose·handActK`（`Combat.cpp:1263-1274`）——第一人称 ADS 时枪体贴眼（照门距眼 0.15~0.22 m），换弹 / 拉栓若照常把前手移到弹匣井、扳机手移到机匣，整只手与前臂会横在镜头前铺满屏幕（实测 MP40 换弹、Kar98k / Mosin 拉栓）。
+- **验证**：`rtshot5.ps1`：`.tmp/p3_fp{0..5}_ads.png`（帧 150，`demo=1;demoAim=1;firstPerson=1`，拼图 `.tmp/p3_sheet.png`）、`.tmp/p3_fp{0..5}_hip.png`（帧 120，`demoAim=0`，拼图 `.tmp/p3_hip_sheet.png`）：白手消失、Hero 自己的手握住枪，6 枪 ADS 铁瞄准线干净；第三人称回归 `.tmp/p6_tp{0..5}.png`（`firstPerson=0`，帧 150，拼图 `.tmp/p6_tp_sheet.png`）与修改前一致；`--selftest 30 / --trace-test / --replay-test / --tick-test`、编辑器 `--selftest 30` 全 PASS。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -343,16 +353,18 @@ updated: 2026-12-24
 
 - 修正十九（第三人称持枪不穿模 + 手部握持 + 头部视线跟随，2026-12-24）：自由视角实拍 `.tmp/fc19_th_low_f.png`（Thompson 低姿正面，双手包住握把 / 前握把、枪托贴右肩）、`.tmp/fc19_th_low_f_hand.png`（手部特写）、`.tmp/fc19_th_low_side.png`、`.tmp/fc19_mos_low_s.png`、`.tmp/fc19_m1_low_s.png`、`.tmp/fc19_mp40_low_s.png`（低姿侧面）、`.tmp/fc19_th_aim_f.png` / `.tmp/fc19_k98_aim_f.png` / `.tmp/fc19_tok_aim_f.png`（瞄准）、`.tmp/fc19_tok_low_f.png`（手枪低姿）、`.tmp/fc19_mos_aim_s.png` / `.tmp/fc19_m1_aim_s.png` / `.tmp/fc19_mp40_aim_s.png`（长枪抵肩）；回归 `.tmp/fc19_th_low_tp.png`（第一人称）、`.tmp/fc19_fp_ads.png`（第一人称铁瞄）、`.tmp/fc19_jump.png`（腾空）、`.tmp/fc19_tp_th_low.png` / `.tmp/fc19_tp_th_aim.png` / `.tmp/fc19_tp_mp40_aim.png` / `.tmp/fc19_tp_mos_aim.png`（越肩）。日志（`r.combat.debugPose=1`，`test.scene.json`，帧 140）：低姿 `ready=0 aim=0 reachR=0.427/0.455 reachL=0.346~0.352/0.455 errR≈1e-5 errL≈1e-5`、瞄准 `aim=1 ready=1 reachR=0.416 reachL=0.364`、跳跃 `reachR=0.434 reachL=0.377`。
 
+- 修正二十（第一人称改用 Hero 自己的手，2026-12-24）：`.tmp/p3_sheet.png`（6 枪 ADS，`.tmp/p3_fp{0..5}_ads.png`，帧 150）与 `.tmp/p3_hip_sheet.png`（6 枪腰射，`.tmp/p3_fp{0..5}_hip.png`，帧 120）白手消失、Hero 双手握枪；第三人称回归 `.tmp/p6_tp_sheet.png`（`.tmp/p6_tp{0..5}.png`）；`--selftest 30`、`--trace-test`（cases=5）、`--replay-test`（`match=ok`）、`--tick-test`（`cases=9`）、编辑器 `--selftest 30` 全部 PASS。
+
 ## 8. 限制
 
 - 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
 - 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；敌兵模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射；玩家 `Hero.glb`（7 张贴图，含法线 / 粗糙度）走 PBR。
 - 玩家模型 `Hero.glb` 有真实跳跃 clip（`Jump_Start` 起跳 / `Jump_Loop` 滞空 / `Jump_Land` 落地），腾空 / 落地造型由 clip 播放，`Combat::applyPlayerAirPose` 程序化层自动停用（`playerRig.useAirPose=false`）；`Soldier.glb` 没有跳跃 clip，若玩家换成 soldier 骨架仍退回程序化层。跳跃无输入缓冲（空中按 Space 不排队）。
-- 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Hero.glb`（以及敌兵 `Soldier.glb`）不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
+- 第一人称已改用玩家 `Hero.glb` 自己的双臂（4.22）：与第三人称共用握持手目标与 `solvePlayerArms` 两骨 IK，只显示双臂与枪（相机在眼位，看不到角色躯干 / 腿）；`Resources/Models/Character/arms_wrad.glb` 资产仍在仓库但已无代码引用（闲置）；第一人称腰射时长枪（Kar98k / M1 / Mosin）枪身偏远、扳机手在画面下缘外（相机系腕目标 z < 0），第一人称 ADS 时换弹 / 拉栓的手部动作收到 8%（`handActK`）以免遮住铁瞄。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
 - 玩家用 `Hero.glb`（65 关节 UAL 骨架，67 个 clip，米单位），敌兵共用 `Soldier.glb`（49 骨骼 mixamorig，厘米单位 ×0.01）；敌方手臂按玩家当帧解出的 6 根手臂骨世界朝向（`aimArmPose`）重定向（`R_y(180°)` 抵消朝向差），每帧在 `updateEnemies` 里写回骨骼并重建蒙皮（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（hero 上臂 0.28 m + 前臂 0.25 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素 / 散石（岩石世界 AABB，`TraceSurface::Rock`，决策 261）射线，不含植被与模型网格。
-- 第三人称上半身随视线（4.17）只做脊柱三段 + 颈 + 头的俯仰与偏航回正（脊柱低头 ≤30°、抬头 ≤−18°，颈夹 ±35°、头抬头 ≤25° / 低头 ≤30°），没有侧倾 / 横移倾身，也没有手 K 的 aim offset；极端俯仰（±85°）时头略落后于相机 2~5°；第一人称（`r.combat.firstPerson=1`）只显示 viewmodel 手臂，不跑这一层。
+- 第三人称上半身随视线（4.17）只做脊柱三段 + 颈 + 头的俯仰与偏航回正（脊柱低头 ≤30°、抬头 ≤−18°，颈夹 ±35°、头抬头 ≤25° / 低头 ≤30°），没有侧倾 / 横移倾身，也没有手 K 的 aim offset；极端俯仰（±85°）时头略落后于相机 2~5°；第一人称（`r.combat.firstPerson=1`）同样执行上半身姿态层（手部由 IK 定位），但相机在眼位，看不到躯干。
 - 自由视角（4.18）是定距轨道环绕，没有碰撞检测（相机可穿进地形 / 模型内部，只做了 Y 下限 `feetPosition.y+0.15`），焦点固定在胸口 1.05 m；自由视角下强制第三人称，第一人称 viewmodel 与铁瞄不显示；`C` 键开关在测试环境中未能做自动化按键验证。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。
