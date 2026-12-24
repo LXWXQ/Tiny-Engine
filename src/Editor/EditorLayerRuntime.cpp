@@ -127,6 +127,12 @@ bool combatDemoJumpByCvar()
     return tiny::cvar::Registry::instance().getBool("r.combat.demoJump");
 }
 
+// 决策 260（修正十八）：仅截图 / 回归用——强制自由视角（角色观察相机，r.combat.freeCamera=1）。
+bool combatFreeCameraByCvar()
+{
+    return tiny::cvar::Registry::instance().getBool("r.combat.freeCamera");
+}
+
 // 与 Combat 的散布角同一口径的屏幕像素半径（按 60° 垂直 FOV 近似）。
 float spreadRadiusPixels(float spreadDeg, float viewportHeight)
 {
@@ -228,6 +234,12 @@ void EditorLayer::enterRuntimeMode()
     state.runtimeYaw = camera.getEuler().y;
     state.runtimePitch = glm::clamp(camera.getEuler().x,
         -glm::radians(85.0f), glm::radians(85.0f));
+    // 决策 260（修正十八）：自由视角状态复位（每次进入运行模式都从普通机位开始；r.combat.freeCamera 可强制开启）。
+    state.runtimeFreeCamera = false;
+    state.runtimeFreeYawOffset = 0.0f;
+    state.runtimeFreePitchOffset = 0.0f;
+    state.runtimeFreeDistance = 3.0f;
+    state.runtimeFreeRestoreFirstPerson = false;
 
     // 出生点优先取「相机视线打到地面的位置」。
     const float cosPitch = std::cos(state.runtimePitch);
@@ -343,9 +355,9 @@ void EditorLayer::enterRuntimeMode()
               << " mouseCaptured=" << (state.runtimeMouseCaptured ? 1 : 0) << std::endl;
     state.notify(LogEntry::Level::Info,
         combatStarted
-            ? "枪战模式：左键射击、右键瞄准、R 换弹、1-6 切枪、V 切换视角、Tab 释放鼠标、F8 回编辑"
+            ? "枪战模式：左键射击、右键瞄准、R 换弹、1-6 切枪、V 切换视角、C 自由视角、Tab 释放鼠标、F8 回编辑"
             : (modelAttached
-                ? "运行模式：WASD 走、Shift 跑、空格跳、中键拖动看、左键挖 / 右键放（F8 回编辑）"
+                ? "运行模式：WASD 走、Shift 跑、空格跳、中键拖动看、C 自由视角、左键挖 / 右键放（F8 回编辑）"
                 : "运行模式：角色模型加载失败，使用空控制器（WASD 走、空格跳、F8 回编辑）"));
 }
 
@@ -375,6 +387,11 @@ void EditorLayer::exitRuntimeMode()
     state.runtimeMouseCaptured = false;
     state.runtimeMouseLookLatched = false;
     state.runtimeCameraFeetYInit = false;
+    state.runtimeFreeCamera = false;
+    state.runtimeFreeYawOffset = 0.0f;
+    state.runtimeFreePitchOffset = 0.0f;
+    state.runtimeFreeDistance = 3.0f;
+    state.runtimeFreeRestoreFirstPerson = false;
     scene->getCameraController().externalCursorControl = false;
     state.runtimeCombatActive = false;
 
@@ -390,6 +407,35 @@ void EditorLayer::exitRuntimeMode()
     scene->setCameraNearOverride(0.0f);
     scene->markTransformDirty(scene->getCameraEntity());
 }
+
+namespace
+{
+// 决策 260（修正十八）：正常第三人称越肩机位（从 applyRuntimeCameraPose 抽出）。自由视角下 scene 相机只是观察机位，
+// 但 Combat 仍需要「玩家相机」（开火起点 / 枪口火光位置），这里给回正常越肩机位，保证开火判定与平时一致。
+glm::vec3 thirdPersonRigPosition(const EditorState& state, const gameplay::Combat& combat,
+                                 const glm::vec3& feetPosition)
+{
+    glm::vec3 cameraFeet = feetPosition;
+    if (state.runtimeCameraFeetYInit)
+        cameraFeet.y = state.runtimeCameraFeetY;
+    const glm::vec3 focus = cameraFeet + glm::vec3(0.0f, 1.25f, 0.0f);
+    const float viewYaw = state.runtimeYaw + glm::radians(combat.viewRecoilYawDeg());
+    const float viewPitch = state.runtimePitch - glm::radians(combat.viewRecoilPitchDeg());
+    const float cosPitch = std::cos(viewPitch);
+    const glm::vec3 viewForward{
+        std::sin(viewYaw) * cosPitch,
+        -std::sin(viewPitch),
+        std::cos(viewYaw) * cosPitch
+    };
+    const float aim = combat.aimAmount();
+    const glm::vec3 rightAxis{ std::cos(viewYaw), 0.0f, -std::sin(viewYaw) };
+    glm::vec3 position = focus - viewForward * (3.0f - 0.7f * aim) +
+        rightAxis * (0.58f + 0.14f * aim) + glm::vec3(0.0f, 0.40f + 0.10f * aim, 0.0f);
+    position.y += combat.cameraDipMetres();
+    position.y = std::max(position.y, cameraFeet.y + 0.6f);
+    return position;
+}
+} // namespace
 
 void EditorLayer::applyRuntimeCameraPose()
 {
@@ -439,8 +485,36 @@ void EditorLayer::applyRuntimeCameraPose()
         std::cos(viewYaw) * cosPitch
     };
 
+    // 决策 260（修正十八）：自由视角（角色观察相机）优先于所有运行机位——绕玩家胸口做轨道环绕：
+    // 环绕角 = 玩家瞄准朝向 + 偏移（0 = 正后方，180° = 正前方面对面）；焦点用未阻尼的脚底高度（跳跃时角色真的离地）。
+    const bool freeCameraCvar = combat != nullptr && combatFreeCameraByCvar();
+    const bool freeCamera = state.runtimeFreeCamera || freeCameraCvar;
     glm::vec3 cameraPosition;
-    if (combat != nullptr && combat->firstPerson())
+    if (freeCamera)
+    {
+        float yawOffset = state.runtimeFreeYawOffset;
+        float pitchOffset = state.runtimeFreePitchOffset;
+        float distance = state.runtimeFreeDistance;
+        if (freeCameraCvar)
+        {
+            const auto& cvarRegistry = tiny::cvar::Registry::instance();
+            yawOffset = glm::radians(cvarRegistry.getFloat("r.combat.freeCameraYaw"));
+            pitchOffset = glm::radians(cvarRegistry.getFloat("r.combat.freeCameraPitch"));
+            distance = cvarRegistry.getFloat("r.combat.freeCameraDistance");
+        }
+        const float freeYaw = state.runtimeYaw + yawOffset;
+        const float freePitch = glm::clamp(state.runtimePitch + pitchOffset,
+            -glm::radians(85.0f), glm::radians(85.0f));
+        const float freeCos = std::cos(freePitch);
+        const glm::vec3 orbitForward{
+            std::sin(freeYaw) * freeCos, -std::sin(freePitch), std::cos(freeYaw) * freeCos };
+        const glm::vec3 orbitFocus = feetPosition + glm::vec3(0.0f, 1.05f, 0.0f);
+        cameraPosition = orbitFocus - orbitForward * glm::clamp(distance, 0.5f, 14.0f);
+        cameraPosition.y = std::max(cameraPosition.y, feetPosition.y + 0.15f);
+        viewYaw = freeYaw;
+        viewPitch = freePitch;
+    }
+    else if (combat != nullptr && combat->firstPerson())
     {
         // 决策 260（第一人称）：相机在角色眼睛位置并略向前挪出脸部（角色本体在相机后方，不会被看到），
         // 枪与双臂由 Combat 在相机坐标系里摆放。
@@ -452,31 +526,31 @@ void EditorLayer::applyRuntimeCameraPose()
     }
     else if (combat != nullptr)
     {
-        // 决策 260（修正四）：用平滑后的瞄准权重（而不是 0/1 跳变）驱动越肩机位的拉近 / 右让 / 抬高。
-        const float aim = combat->aimAmount();
-        const glm::vec3 rightAxis{ std::cos(viewYaw), 0.0f, -std::sin(viewYaw) };
-        // 决策 260（修正三）：第三人称越肩机位——常态距角色 3.0 m；瞄准时拉近到 2.3 m 并再向右让 0.16 m、抬高 0.08 m，
-        // 枪身从右肩前伸出、不被躯干完全挡住。
-        // 决策 260（修正四）：机位再向右、抬高一点——枪挂在解剖学右肩，机位偏右才能在越肩视角里看到枪身与准星的关系。
-        cameraPosition = focus - viewForward * (3.0f - 0.7f * aim) +
-            rightAxis * (0.58f + 0.14f * aim) + glm::vec3(0.0f, 0.40f + 0.10f * aim, 0.0f);
-        cameraPosition.y += combat->cameraDipMetres();
+        // 决策 260（修正三 / 修正四）：第三人称越肩机位——常态距角色 3.0 m；瞄准时拉近到 2.3 m 并再向右让 0.16 m、抬高 0.08 m，
+        // 枪挂在解剖学右肩、机位偏右才能在越肩视角里看到枪身与准星的关系（公式见 thirdPersonRigPosition）。
+        cameraPosition = thirdPersonRigPosition(state, *combat, feetPosition);
     }
     else
     {
         cameraPosition = focus - viewForward * 4.0f;
     }
-    cameraPosition.y = std::max(cameraPosition.y,
-        (combat != nullptr && combat->firstPerson() ? feetPosition.y : cameraFeet.y) + 0.6f);
+    if (!freeCamera)
+    {
+        cameraPosition.y = std::max(cameraPosition.y,
+            (combat != nullptr && combat->firstPerson() ? feetPosition.y : cameraFeet.y) + 0.6f);
+    }
 
     // 决策 260（修正四）：精确瞄准时收窄 FOV（铁瞄放大）；退出枪战 / 离开运行模式时恢复进入前的 FOV。
-    if (combat != nullptr)
+    // 决策 260（修正十八）：自由视角是观察相机，不随瞄准收窄 FOV（保持进入运行模式时的 FOV）。
+    if (combat != nullptr && !freeCamera)
         scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees * combat->cameraFovScale());
     else
         scene->setCameraFovDegrees(state.runtimeSavedCameraFovDegrees);
     // 决策 260（修正十一）：第一人称持枪时近裁剪面上限收到 0.03 m——枪的照门 / 机匣离眼睛只有 0.1~0.2 m，
     // 大世界地形的自动近面（0.1~2 m）会把机械瞄具整个切掉。第三人称 / 编辑器仍用自动值。
-    scene->setCameraNearOverride((combat != nullptr && combat->firstPerson()) ? 0.03f : 0.0f);
+    // 决策 260（修正十八）：自由视角可贴近到 0.5 m 拍特写，近裁剪面上限收到 0.05 m 防裁切。
+    scene->setCameraNearOverride(freeCamera ? 0.05f
+        : ((combat != nullptr && combat->firstPerson()) ? 0.03f : 0.0f));
 
     TransformComponent& camera = scene->getCameraTransform();
     camera.setTranslation(cameraPosition);
@@ -497,6 +571,15 @@ void EditorLayer::updateRuntimeMode(float dt)
     gameplay::Combat* combat = (gameplayPtr != nullptr && state.runtimeCombatActive)
         ? &gameplayPtr->combat() : nullptr;
     const bool demo = combat != nullptr && combatDemoByCvar();
+    // 决策 260（修正十八）：自由视角（角色观察相机）——C 键开关或 r.combat.freeCamera=1 强制。
+    const bool freeCameraCvar = combat != nullptr && combatFreeCameraByCvar();
+    bool freeCam = state.runtimeFreeCamera || freeCameraCvar;
+    // 决策 260（修正十八）：r.combat.freeCamera=1 强制自由视角时同样先把第一人称切回第三人称（否则只渲染 viewmodel 手臂）。
+    if (freeCameraCvar && combat->firstPerson())
+    {
+        state.runtimeFreeRestoreFirstPerson = true;
+        combat->setFirstPerson(false);
+    }
     // 决策 260（修正十四）：r.combat.demoJump=1 —— 演示 / 回归用跳跃脚本：固定 1/60 s 步进（与帧率解耦，
     // --screenshot-frame N 就对应第 N 个 tick），每 36 tick 在 tick 12 自动起跳一次（腾空约 28 tick、着地 8 tick 后再跳），
     // 用来在无人值守截图里拍第三人称腾空 / 落地相位。
@@ -524,14 +607,59 @@ void EditorLayer::updateRuntimeMode(float dt)
         }
     }
 
+    // 决策 260（修正十八）：自由视角开关（C）——进入时清环绕偏移（正后方 3 m 平视）；从第一人称进入先临时切到
+    // 第三人称（否则相机在眼睛处只看得见 viewmodel 手臂），退出自由视角时恢复原来的第一人称。
+    auto toggleFreeCamera = [&]()
+    {
+        state.runtimeFreeCamera = !state.runtimeFreeCamera;
+        freeCam = state.runtimeFreeCamera || freeCameraCvar;
+        if (state.runtimeFreeCamera)
+        {
+            state.runtimeFreeYawOffset = 0.0f;
+            state.runtimeFreePitchOffset = 0.0f;
+            state.runtimeFreeDistance = 3.0f;
+            if (combat != nullptr && combat->firstPerson())
+            {
+                state.runtimeFreeRestoreFirstPerson = true;
+                combat->setFirstPerson(false);
+            }
+            state.notifySuccess("自由视角：鼠标环绕角色 · 滚轮缩放 · C 退出");
+        }
+        else
+        {
+            if (combat != nullptr && state.runtimeFreeRestoreFirstPerson)
+            {
+                state.runtimeFreeRestoreFirstPerson = false;
+                combat->setFirstPerson(true);
+            }
+            state.notifySuccess("退出自由视角");
+        }
+        std::cout << "[Combat] freeCamera | " << (state.runtimeFreeCamera ? "on" : "off") << "\n";
+    };
+
     // ---- 视角 ----
     if (combat == nullptr)
     {
+        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_C, false))
+            toggleFreeCamera();
+        if (freeCam && !freeCameraCvar && !io.WantTextInput && std::abs(io.MouseWheel) > 0.01f)
+            state.runtimeFreeDistance = glm::clamp(
+                state.runtimeFreeDistance * std::exp(-io.MouseWheel * 0.12f), 0.5f, 14.0f);
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f))
         {
-            state.runtimeYaw += io.MouseDelta.x * 0.01f;
-            state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
-                -glm::radians(85.0f), glm::radians(85.0f));
+            if (freeCam)
+            {
+                state.runtimeFreeYawOffset += io.MouseDelta.x * 0.01f;
+                state.runtimeFreePitchOffset = glm::clamp(
+                    state.runtimeFreePitchOffset + io.MouseDelta.y * 0.01f,
+                    -glm::radians(85.0f), glm::radians(85.0f));
+            }
+            else
+            {
+                state.runtimeYaw += io.MouseDelta.x * 0.01f;
+                state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
+                    -glm::radians(85.0f), glm::radians(85.0f));
+            }
         }
     }
     else
@@ -541,6 +669,12 @@ void EditorLayer::updateRuntimeMode(float dt)
             state.runtimeMouseCaptured = !state.runtimeMouseCaptured;
             captureRuntimeMouse(state.runtimeMouseCaptured);
         }
+        if (!demo && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_C, false))
+            toggleFreeCamera();
+        // 自由视角：滚轮 = 缩放（不再切枪）。
+        if (freeCam && !freeCameraCvar && !io.WantTextInput && std::abs(io.MouseWheel) > 0.01f)
+            state.runtimeFreeDistance = glm::clamp(
+                state.runtimeFreeDistance * std::exp(-io.MouseWheel * 0.12f), 0.5f, 14.0f);
         // 决策 260（修正三）：兜底保证运行模式下光标始终被隐藏（右键瞄准 / 松开、Tab 切换后都成立）。
         ensureRuntimeMouseCaptured(state.runtimeMouseCaptured && !demo);
         if (!state.runtimeMouseCaptured || demo)
@@ -570,17 +704,39 @@ void EditorLayer::updateRuntimeMode(float dt)
             else
             {
                 const float degreesPerCount = tiny::cvar::Registry::instance().getFloat("r.combat.sensitivity");
-                const float sensitivity = glm::radians(degreesPerCount) * combat->aimSensitivityScale();
-                state.runtimeYaw += io.MouseDelta.x * sensitivity;
-                state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * sensitivity,
-                    -glm::radians(85.0f), glm::radians(85.0f));
+                if (freeCam)
+                {
+                    // 决策 260（修正十八）：自由视角——鼠标环绕角色（不改玩家瞄准朝向），灵敏度同视角灵敏度、不随开镜缩放。
+                    const float orbitSensitivity = glm::radians(degreesPerCount);
+                    state.runtimeFreeYawOffset += io.MouseDelta.x * orbitSensitivity;
+                    state.runtimeFreePitchOffset = glm::clamp(
+                        state.runtimeFreePitchOffset + io.MouseDelta.y * orbitSensitivity,
+                        -glm::radians(85.0f), glm::radians(85.0f));
+                }
+                else
+                {
+                    const float sensitivity = glm::radians(degreesPerCount) * combat->aimSensitivityScale();
+                    state.runtimeYaw += io.MouseDelta.x * sensitivity;
+                    state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * sensitivity,
+                        -glm::radians(85.0f), glm::radians(85.0f));
+                }
             }
         }
         else if (!state.runtimeMouseCaptured && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f))
         {
-            state.runtimeYaw += io.MouseDelta.x * 0.01f;
-            state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
-                -glm::radians(85.0f), glm::radians(85.0f));
+            if (freeCam)
+            {
+                state.runtimeFreeYawOffset += io.MouseDelta.x * 0.01f;
+                state.runtimeFreePitchOffset = glm::clamp(
+                    state.runtimeFreePitchOffset + io.MouseDelta.y * 0.01f,
+                    -glm::radians(85.0f), glm::radians(85.0f));
+            }
+            else
+            {
+                state.runtimeYaw += io.MouseDelta.x * 0.01f;
+                state.runtimePitch = glm::clamp(state.runtimePitch + io.MouseDelta.y * 0.01f,
+                    -glm::radians(85.0f), glm::radians(85.0f));
+            }
         }
 
         if (demo)
@@ -692,7 +848,7 @@ void EditorLayer::updateRuntimeMode(float dt)
         }
         combatInput.reloadPressed = !demo && ImGui::IsKeyPressed(ImGuiKey_R, false);
         // 决策 260（修正五）：V 在第一人称 / 第三人称越肩之间切换（演示与文本输入时屏蔽）。
-        if (!demo && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_V, false))
+        if (!demo && !io.WantTextInput && !freeCam && ImGui::IsKeyPressed(ImGuiKey_V, false))
         {
             combat->setFirstPerson(!combat->firstPerson());
             const bool fpNow = combat->firstPerson();
@@ -712,13 +868,21 @@ void EditorLayer::updateRuntimeMode(float dt)
                 if (ImGui::IsKeyPressed(weaponKeys[i], false))
                     combatInput.switchTo = i;
             }
-            if (io.MouseWheel > 0.5f)
-                combatInput.switchTo = (combat->weaponIndex() + 1) % gameplay::Combat::kWeaponCount;
-            else if (io.MouseWheel < -0.5f)
-                combatInput.switchTo = (combat->weaponIndex() + gameplay::Combat::kWeaponCount - 1) %
-                    gameplay::Combat::kWeaponCount;
+            if (!freeCam)
+            {
+                if (io.MouseWheel > 0.5f)
+                    combatInput.switchTo = (combat->weaponIndex() + 1) % gameplay::Combat::kWeaponCount;
+                else if (io.MouseWheel < -0.5f)
+                    combatInput.switchTo = (combat->weaponIndex() + gameplay::Combat::kWeaponCount - 1) %
+                        gameplay::Combat::kWeaponCount;
+            }
         }
-        const glm::vec3 cameraPos = scene->getCameraTransform().getTranslation();
+        // 决策 260（修正十八）：自由视角下 scene 相机是观察机位，不能拿它当玩家相机（否则子弹从观察机位射出）；
+        // 给 Combat 传「正常第三人称越肩机位」，开火 / 枪口火光 / 命中判定与平时一致。
+        const glm::vec3 cameraPos = freeCam
+            ? thirdPersonRigPosition(state, *combat,
+                registry->get<TransformComponent>(state.runtimeCharacter.entity()).getTranslation())
+            : scene->getCameraTransform().getTranslation();
         combat->setMouseCaptured(state.runtimeMouseCaptured);
         // 决策 260（修正十一）：applyRuntimeCameraPose 把视觉后坐力叠在相机欧拉角上（viewYaw / viewPitch），
         // 这里把同一份后坐角交给枪战：枪身与铁瞄跟着相机一起后坐——否则开枪时相机抬头、照门却留在原地，
@@ -848,7 +1012,9 @@ void EditorLayer::drawGameplayHud()
         }
         if (gameplayPtr->completed())
             ImGui::TextUnformatted("探索完成。");
-        ImGui::TextDisabled("WASD 行走 / Shift 奔跑 / 空格 跳 / F8 回编辑");
+        ImGui::TextDisabled(state.runtimeFreeCamera
+            ? "自由视角 · 中键拖动环绕角色 · 滚轮缩放 · C 退出"
+            : "WASD 行走 / Shift 奔跑 / 空格 跳 / C 自由视角 / F8 回编辑");
     }
     ImGui::End();
     ImGui::PopStyleVar();
@@ -871,6 +1037,8 @@ void EditorLayer::drawCombatHud()
 
     const float cx = x + w * 0.5f;
     const float cy = y + h * 0.5f;
+    // 决策 260（修正十八）：自由视角是观察相机——隐藏屏幕中心的准星 / 换弹条（角色正好在画面中心），信息面板给出操作提示。
+    const bool freeCam = state.runtimeFreeCamera || combatFreeCameraByCvar();
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     ImFont* font = ImGui::GetFont();
     const ImU32 white = IM_COL32(245, 245, 245, 235);
@@ -896,7 +1064,7 @@ void EditorLayer::drawCombatHud()
         draw->AddRectFilled(ImVec2(x + w - thickness, y), ImVec2(x + w, y + h), edge);
     }
 
-    if (!combat.gameOver())
+    if (!combat.gameOver() && !freeCam)
     {
         // 准星：开孔大小跟随当前散布（像素半径按 60° 垂直 FOV 近似）。
         const float gap = 5.0f + spreadRadiusPixels(combat.currentSpreadDeg(), h);
@@ -1024,7 +1192,15 @@ void EditorLayer::drawCombatHud()
         ImGui::TextDisabled(combat.mouseCaptured()
             ? "鼠标已捕获 · Tab 释放 · F8 回编辑"
             : "Tab 捕获鼠标 · 中键拖动视角 · F8 回编辑");
-        ImGui::TextDisabled("左键射击 / 右键瞄准 / R 换弹 / 1-6 或滚轮切枪 / V 切换视角");
+        if (freeCam)
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.74f, 0.36f, 1.0f), "自由视角 · 鼠标环绕角色 · 滚轮缩放 · C 退出");
+            ImGui::TextDisabled("WASD 移动 / Space 跳 / Shift 冲刺 / 右键瞄准 / 左键开火 / R 换弹 / 1-6 换枪");
+        }
+        else
+        {
+            ImGui::TextDisabled("左键射击 / 右键瞄准 / R 换弹 / 1-6 或滚轮切枪 / V 切换视角 / C 自由视角");
+        }
     }
     ImGui::End();
     ImGui::PopStyleVar();

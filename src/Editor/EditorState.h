@@ -282,6 +282,15 @@ struct EditorState
     // 起跳 / 落地时人物在画面里真的升起再落下，而不是整幅画面随脚底瞬间上下弹。
     float runtimeCameraFeetY = 0.0f;
     bool runtimeCameraFeetYInit = false;
+    // 决策 260（修正十八）：自由视角（角色观察相机）——运行时按 C 开关：相机绕玩家做轨道环绕
+    // （鼠标移动 / 中键拖动改环绕角，滚轮缩放），玩家仍可用 WASD / 空格 / Shift / 右键 / 左键 / R / 1-6 驱动，
+    // 用来从任意角度观察待机 / 行走 / 冲刺 / 跳跃 / 瞄准 / 开火 / 换弹 / 切枪等动作。
+    // 环绕角与俯仰是相对玩家瞄准朝向（runtimeYaw / runtimePitch）的偏移：0 / 0 = 正后方平视，yaw = 180° = 正前方面对面。
+    bool runtimeFreeCamera = false;
+    float runtimeFreeYawOffset = 0.0f;     // 弧度：0 = 正后方（顺着玩家视线看），pi = 正前方（面对面）
+    float runtimeFreePitchOffset = 0.0f;   // 弧度：正值 = 相机抬高向下看
+    float runtimeFreeDistance = 3.0f;      // 米：相机到角色胸口焦点的距离
+    bool runtimeFreeRestoreFirstPerson = false;  // 从第一人称进入自由视角时先临时切到第三人称，退出时恢复
 
     // 本帧对应的 frame-in-flight 槽位。视口纹理按槽位各一张，
     // ViewportPanel 需要用它挑出正确的那张。

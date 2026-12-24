@@ -233,6 +233,16 @@ updated: 2026-12-24
   - 肩部自动跟随：`playerArmRoots` 读的是改写后的骨架世界位置，胸椎一倾，枪的肩部锚点与肘部极点一起动，IK 仍然把枪口对准准星；重建蒙皮条件改为 `(airPoseApplied || upperAimPoseApplied) && !viewArmsFP`。
 - **效果**：`aimBlend=0`（待机 / 低姿）跟随镜头俯仰 68%、`aimBlend=1`（ADS）跟随 95%；`aimPitch = -54°` 待机时脊柱后仰约 −11°、颈 −11°、头 −12°；`+66°` 时脊柱前倾 22°，头随之下俯，后脑勺 / 头顶朝上可见。
 
+### 4.18 修正十八（自由视角 / 角色观察相机，2026-12-24，用户 m42664 反馈「给我添加一个自由视角，让我可以全方位好好观察这个玩家角色的各个动作，以此来做进一步的优化。」）
+
+- **开关**：运行模式按 `C` 开 / 关（`src/Editor/EditorLayerRuntime.cpp` `updateRuntimeMode` → `toggleFreeCamera`），日志 `[Combat] freeCamera | on/off`，HUD 信息面板显示橙色「自由视角 · 鼠标环绕角色 · 滚轮缩放 · C 退出」并隐藏准星 / 换弹条；也可用 CVar 强制开启。
+- **相机**（`applyRuntimeCameraPose` 自由视角分支）：绕玩家胸口 `orbitFocus = feetPosition + (0, 1.05, 0)` 轨道环绕，`freeYaw = runtimeYaw + runtimeFreeYawOffset`（0 = 正后方、π = 正对面）、`freePitch = clamp(runtimePitch + runtimeFreePitchOffset, ±85°)`，`cameraPosition = orbitFocus - orbitForward × distance`，Y 下限 `feetPosition.y + 0.15`；焦点取未阻尼的脚底高度（跳跃时角色真离地）；FOV 用 `runtimeSavedCameraFovDegrees` 不收窄，近裁 0.05 m。
+- **控制**：鼠标捕获时移动鼠标改环绕偏移（灵敏度 `r.combat.sensitivity`，不乘瞄准缩放）；未捕获时按住中键拖拽改偏移；滚轮缩放 `distance *= exp(-wheel × 0.12)`，夹在 0.5~14 m；自由视角下滚轮不切枪、`V` 禁用，但 WASD 移动 / Space 跳 / 右键瞄准 / 左键开火 / R 换弹 / 1-6 换枪照常（瞄准与朝向仍按玩家自身 `runtimeYaw / aimPitch`）。
+- **与战斗解耦**：抽出 `thirdPersonRigPosition(state, combat, feetPosition)`（原第三人称越肩机位公式），自由视角下 Combat 仍收到这个越肩机位作为 `cameraPos`（子弹射线从玩家相机而不是观察机位发出）。
+- **视角切换**：从第一人称开启自由视角会暂切第三人称并记 `runtimeFreeRestoreFirstPerson`，关闭时恢复；进入 / 退出运行模式复位自由视角字段；`enterRuntimeMode` 提示加「C 自由视角」；`r.combat.freeCamera=1` 强制开启时同样自动切第三人称。
+- **验证**：见 §7 修正十八。
+
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -252,6 +262,10 @@ updated: 2026-12-24
 | `r.combat.sensitivity` | 0.06 | 鼠标视角灵敏度（度 / 鼠标计数；raw 输入下 1 计数 = 鼠标移动 1/DPI 英寸，默认 ≈ 800 DPI 下 19 cm 转 360°）。瞄准时再乘 `aimSensitivityScale × 视野缩放` |
 | `r.combat.rawMouse` | true | 运行模式鼠标视角用 GLFW 原始鼠标输入（WM_INPUT 相对计数，绕过 Windows 指针加速 / 指针速度、不被屏幕边缘截断）；`0` 回退 WM_MOUSEMOVE 像素位移 |
 | `r.combat.demoJump` | false | 仅截图 / 回归用：固定 1/60 s 步进，每 36 tick 在 tick 12 自动起跳一次（日志 `[Combat] demoJump | tick=N`），用来拍第三人称腾空 / 落地相位 |
+| `r.combat.freeCamera` | false | 自由视角（角色观察相机）强制开关：`1` 时运行模式一进入就开启轨道环绕视角（会先切第三人称），`C` 键仍可切换 |
+| `r.combat.freeCameraYaw` | 0 | 自由视角水平环绕角（度，±360）：0 = 角色正后方，180 = 正前方（面对面），90 = 右侧 |
+| `r.combat.freeCameraPitch` | 0 | 自由视角俯仰角（度，±85）：正面为正 = 从上往下看，负 = 从下往上看 |
+| `r.combat.freeCameraDistance` | 3.0 | 自由视角环绕距离（米，0.5~14）；运行中滚轮缩放只改临时距离 |
 
 ## 7. 验证
 
@@ -284,6 +298,8 @@ updated: 2026-12-24
 
 - 修正十七（第三人称上半身随视线，2026-12-24）：A/B 截图 `.tmp/u3_base_before.png`（修前头朝右前）vs `.tmp/u4_base.png`（修后后脑勺朝镜头、脸朝准星），拼图 `.tmp/sbs4_head.png`；抬头 54° 临时场景 `.tmp/test_up.scene.json`：`.tmp/pitch_up.png`（修前）vs `.tmp/u3_up.png`（修后），拼图 `.tmp/sbs3_up.png`；低头 66° `.tmp/test_dn.scene.json`：`.tmp/sbs3_dn.png`；ADS `.tmp/u4_aim.png`、自动开火 `.tmp/u4_fire.png`、跳跃 `.tmp/u4_jump.png`、第一人称回归 `.tmp/u4_fp.png`。`TinyEngine.exe --selftest 30` exit 0（errors=0 warnings=0）、`--trace-test` PASS（cases=5）、`--replay-test` PASS（combined=0x7a58ed6c25d022ae / hash=0xf3977db79b8518cb）、`--tick-test` PASS（jump-latch=ok）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0（executed=34、errors=0 warnings=0）。
 
+- 自由视角 / 修正十八（角色观察相机，2026-12-24）：`.tmp/fc_y0.png`（背后 yaw=0 距离 3.0）、`.tmp/fc_y180.png`（正面 yaw=180 距离 2.4）、`.tmp/fc_y90.png`（侧面 yaw=90 距离 2.6），拼图 `.tmp/fc_sheet1.png`；`.tmp/fc_adm_front.png`（`demoAim=1` 正面 3/4 瞄准）、`.tmp/fc_fire.png`（`demo=1` 开火）、`.tmp/fc_jump.png`（`demoJump=1` 侧视腾空），拼图 `.tmp/fc_sheet2.png`；`.tmp/fc_hud_crop.png` 确认自由视角提示与准星隐藏；回归 `.tmp/fc_reg_tp.png`（普通第三人称越肩）、`.tmp/fc_reg_fp.png`（第一人称）拼图 `.tmp/fc_reg_sheet.png`。`C` 键交互路径在无头环境无法用按键注入验证（WScript SendKeys / `keybd_event` 均未让 ImGui 收到），只验证了 `r.combat.freeCamera=1` 强制路径与代码同构性。
+
 ## 8. 限制
 
 - 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
@@ -294,6 +310,7 @@ updated: 2026-12-24
 - 玩家用 `Hero.glb`（65 关节 UAL 骨架，67 个 clip，米单位），敌兵共用 `Soldier.glb`（49 骨骼 mixamorig，厘米单位 ×0.01）；敌方手臂按玩家当帧解出的 6 根手臂骨世界朝向（`aimArmPose`）重定向（`R_y(180°)` 抵消朝向差），每帧在 `updateEnemies` 里写回骨骼并重建蒙皮（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（hero 上臂 0.28 m + 前臂 0.25 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素 / 散石（岩石世界 AABB，`TraceSurface::Rock`，决策 261）射线，不含植被与模型网格。
 - 第三人称上半身随视线（4.17）只做脊柱三段 + 颈 + 头的俯仰与偏航回正（脊柱低头 ≤36°、抬头 ≤−22°，颈 / 头分别夹紧），没有侧倾 / 横移倾身，也没有手 K 的 aim offset；极端俯仰（±85°）时头略落后于相机 2~5°；第一人称（`r.combat.firstPerson=1`）只显示 viewmodel 手臂，不跑这一层。
+- 自由视角（4.18）是定距轨道环绕，没有碰撞检测（相机可穿进地形 / 模型内部，只做了 Y 下限 `feetPosition.y+0.15`），焦点固定在胸口 1.05 m；自由视角下强制第三人称，第一人称 viewmodel 与铁瞄不显示；`C` 键开关在测试环境中未能做自动化按键验证。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。
 - Hero 臂长 0.495 m，长枪（Kar98k / M1 / Mosin）低姿时支撑手够不到前护木，只能落在机匣 / 中段（离线估算差 4~22 cm）；肘部极点是固定向量，没有手臂自碰撞。

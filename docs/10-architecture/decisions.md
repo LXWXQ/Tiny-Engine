@@ -3386,6 +3386,18 @@ un_build.bat"` Release OK；
 - 验证：构建通过；`TinyEngine.exe --selftest 30` exit 0（errors=0 warnings=0）、`--trace-test` PASS（cases=5）、`--replay-test` PASS（combined=0x7a58ed6c25d022ae / hash=0xf3977db79b8518cb）、`--tick-test` PASS（jump-latch=ok）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0（executed=34、errors=0 warnings=0）。截图 A/B（同一帧 140、同参数）：`.tmp/u3_base_before.png`（修前：头随胸口朝右前 38°）vs `.tmp/u4_base.png`（修后：后脑勺几乎正对镜头，脸朝准星），拼图 `.tmp/sbs4_head.png`；抬头 54° 临时场景 `.tmp/pitch_up.png`（修前只有手臂上举）vs `.tmp/u3_up.png`（修后颈背上仰、头后仰朝视线），拼图 `.tmp/sbs3_up.png`；低头 66° 拼图 `.tmp/sbs3_dn.png`（修后躯干前倾、头顶朝下）；ADS `.tmp/u4_aim.png`、自动开火 `.tmp/u4_fire.png`、跳跃 `.tmp/u4_jump.png`（Hero `Jump_Loop` clip + 本姿态层叠加）、第一人称回归 `.tmp/u4_fp.png` 均正常。
 - 代价：脊柱平均后仰上限 −22°、前倾上限 36°，颈 / 头有各自夹紧（合计约 −80°~+83°），极端俯仰（±85°）时头略落后于相机 2~5°；只有俯仰与偏航回正，没有侧倾 / 横移倾身；姿态是局部旋转叠加，不是手 K 的 aim offset 动画。
 
+**修正（十八，2026-12-24，用户 m42664 反馈「给我添加一个自由视角，让我可以全方位好好观察这个玩家角色的各个动作，以此来做进一步的优化。」）**：
+- 背景：运行模式只有第一人称与第三人称越肩两种固定机位，且相机被绑在角色朝向（`aimYaw / aimPitch`）上——想看角色的正面 / 侧面 / 腾空 / 换弹动作只能转头让角色朝向跟着转，越肩距离也固定 3 m 左右，无法「绕着人看」。
+- 实现（自由视角 / 角色观察相机）：`src/Editor/EditorState.h` 新增运行态字段 `runtimeFreeCamera / runtimeFreeYawOffset / runtimeFreePitchOffset / runtimeFreeDistance / runtimeFreeRestoreFirstPerson`；`src/Editor/EditorLayerRuntime.cpp` 在 `updateRuntimeMode()` 监听 `C`（`!demo && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_C, false)`）调用 `toggleFreeCamera`，`applyRuntimeCameraPose()` 最前面加自由视角分支：
+  - 轨道：焦点 `orbitFocus = feetPosition + (0, 1.05, 0)`（用未阻尼的脚底高度，跳跃时角色真离地），`freeYaw = runtimeYaw + runtimeFreeYawOffset`（0 = 正后方，π = 正前方面对面）、`freePitch = clamp(runtimePitch + runtimeFreePitchOffset, ±85°)`，`cameraPosition = orbitFocus - orbitForward * distance`，相机 Y 下限 `feetPosition.y + 0.15`；FOV 用 `runtimeSavedCameraFovDegrees`（自由视角不收窄），近裁提到 0.05 m（`Scene.cpp` 自动近裁 override）。
+  - 输入：鼠标已捕获时 `MouseDelta` 改的是偏移（灵敏度 `radians(r.combat.sensitivity)`，不乘瞄准缩放）；未捕获时按住中键拖拽改偏移；滚轮 `distance *= exp(-wheel * 0.12)`，夹在 0.5~14 m；自由视角下滚轮不再切枪、`V` 键禁用、玩家朝向与瞄准不变（WASD 仍按 `runtimeYaw` 移动、右键瞄准 / 左键开火 / R 换弹 / 1-6 换枪照常）。
+  - 与枪战逻辑解耦：战斗仍收到正常的越肩机位——抽出匿名命名空间函数 `thirdPersonRigPosition(state, combat, feetPosition)`（原第三人称机位公式原样搬入），`updateRuntimeMode` 的 `cameraPos` 在自由视角下传它给 Combat（避免子弹从观察机位射出、越肩锚点随视角漂移）；HUD 在自由视角下隐藏准星与换弹条并在信息面板显示橙色提示「自由视角 · 鼠标环绕角色 · 滚轮缩放 · C 退出」。
+  - 视角切换：从第一人称开启自由视角会暂切第三人称（`combat->setFirstPerson(false)`）并记录 `runtimeFreeRestoreFirstPerson`，关闭时恢复；进入 / 退出运行模式复位全部自由视角字段；`enterRuntimeMode` 提示文案加「C 自由视角」。
+  - 可配置：`src/Core/ApplicationCVars.cpp` 新增 `r.combat.freeCamera`（默认 false，强制开启且 yaw/pitch/距离取下面三个 CVar）、`r.combat.freeCameraYaw`（0，±360 度）、`r.combat.freeCameraPitch`（0，±85 度）、`r.combat.freeCameraDistance`（3.0，0.5~14 m）；CVar 强制开启时若 `firstPerson` 为真也自动切第三人称（无需手动关第一人称），日志打印 `[Combat] freeCamera | on/off`。
+- 验证：构建通过；截图（`test.scene.json`，帧 140/150）：`.tmp/fc_y0.png`（背后 yaw=0 距离 3.0）、`.tmp/fc_y180.png`（正面 yaw=180 距离 2.4）、`.tmp/fc_y90.png`（侧面 yaw=90 距离 2.6），拼图 `.tmp/fc_sheet1.png`；`.tmp/fc_adm_front.png`（`demoAim=1` 正面 3/4 瞄准）、`.tmp/fc_fire.png`（`demo=1` 开火枪口焰 / 烟）、`.tmp/fc_jump.png`（`demoJump=1` 侧视腾空），拼图 `.tmp/fc_sheet2.png`；`.tmp/fc_hud_crop.png` 确认 HUD 提示与准星隐藏；回归 `.tmp/fc_reg_tp.png`（普通第三人称越肩 + 准星）、`.tmp/fc_reg_fp.png`（第一人称 viewmodel + 准星）拼图 `.tmp/fc_reg_sheet.png` 无变化。
+- 代价：`C` 键交互路径无法在无头环境用按键注入验证（WScript SendKeys 与 `keybd_event` 均未让 ImGui 看到按键），只验证了 CVar `r.combat.freeCamera=1` 强制路径与代码同构性；自由视角是定距轨道环绕，没有碰撞检测（相机可穿进地形 / 模型内部，只做了 Y 下限）；焦点固定在胸口 1.05 m，不随模型高度自适应；自由视角下第一人称 viewmodel / 铁瞄不会显示（强制第三人称）。
+
+
 ## 决策 261：散石（岩石）接入碰撞与射线——渲染上看得见的石头都有碰撞（2026-12-24）
 
 ### 背景

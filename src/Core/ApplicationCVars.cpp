@@ -801,6 +801,14 @@ registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁�
         "决策 260（修正十三）：运行模式鼠标视角用 GLFW 原始鼠标输入（WM_INPUT 相对计数，绕过 Windows 指针加速 / 指针速度、不被屏幕边缘截断）；0 = 回退 WM_MOUSEMOVE 像素位移");
     registry.registerBool("r.combat.demoJump", false,
         "决策 260（修正十四）：仅截图 / 回归用——跳跃脚本：固定 1/60 s 步进（--screenshot-frame N 即第 N 个 tick），每 36 tick 在 tick 12 自动起跳一次（腾空约 28 tick），用来拍第三人称腾空 / 落地相位");
+    registry.registerBool("r.combat.freeCamera", false,
+        "决策 260（修正十八）：仅截图 / 回归用——强制进入自由视角（角色观察相机）；环绕角 / 俯仰 / 距离取下面三个 CVar。运行时按 C 也可开关");
+    registry.registerFloat("r.combat.freeCameraYaw", 0.0f, -360.0f, 360.0f,
+        "决策 260（修正十八）：自由视角环绕角偏移（度，相对玩家朝向）。0 = 角色正后方，180 = 角色正前方（面对面），90 = 侧面");
+    registry.registerFloat("r.combat.freeCameraPitch", 0.0f, -85.0f, 85.0f,
+        "决策 260（修正十八）：自由视角俯仰偏移（度，正值 = 相机抬高向下看）");
+    registry.registerFloat("r.combat.freeCameraDistance", 3.0f, 0.5f, 14.0f,
+        "决策 260（修正十八）：自由视角相机到角色胸口焦点的距离（米）");
 }
 
 void FirstApp::applyEngineCVars()
