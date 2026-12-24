@@ -799,6 +799,8 @@ registry.registerBool("r.render.noSsao", false, "旧 --no-ssao（决策 152 迁�
         "决策 260（修正十三）：鼠标视角灵敏度（度/鼠标计数；raw 输入下 1 计数 = 鼠标移动 1/DPI 英寸）。默认 0.06 ≈ 800 DPI 下 19 cm 转 360°");
     registry.registerBool("r.combat.rawMouse", true,
         "决策 260（修正十三）：运行模式鼠标视角用 GLFW 原始鼠标输入（WM_INPUT 相对计数，绕过 Windows 指针加速 / 指针速度、不被屏幕边缘截断）；0 = 回退 WM_MOUSEMOVE 像素位移");
+    registry.registerBool("r.combat.demoJump", false,
+        "决策 260（修正十四）：仅截图 / 回归用——跳跃脚本：固定 1/60 s 步进（--screenshot-frame N 即第 N 个 tick），每 36 tick 在 tick 12 自动起跳一次（腾空约 28 tick），用来拍第三人称腾空 / 落地相位");
 }
 
 void FirstApp::applyEngineCVars()

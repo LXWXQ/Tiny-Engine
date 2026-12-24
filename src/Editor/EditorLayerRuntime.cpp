@@ -121,6 +121,12 @@ bool combatDemoAimByCvar()
     return tiny::cvar::Registry::instance().getIntOr("r.combat.demoAim", 0) != 0;
 }
 
+// 决策 260（修正十四）：仅截图 / 回归用——跳跃脚本（r.combat.demoJump=1，见 updateRuntimeMode）。
+bool combatDemoJumpByCvar()
+{
+    return tiny::cvar::Registry::instance().getBool("r.combat.demoJump");
+}
+
 // 与 Combat 的散布角同一口径的屏幕像素半径（按 60° 垂直 FOV 近似）。
 float spreadRadiusPixels(float spreadDeg, float viewportHeight)
 {
@@ -315,6 +321,7 @@ void EditorLayer::enterRuntimeMode()
                 state.runtimeCombatActive = true;
                 state.runtimeMouseCaptured = true;
                 state.runtimeMouseLookLatched = false;
+                state.runtimeCameraFeetYInit = false;
                 captureRuntimeMouse(true);
             }
             else
@@ -366,6 +373,7 @@ void EditorLayer::exitRuntimeMode()
         captureRuntimeMouse(false);
     state.runtimeMouseCaptured = false;
     state.runtimeMouseLookLatched = false;
+    state.runtimeCameraFeetYInit = false;
     scene->getCameraController().externalCursorControl = false;
     state.runtimeCombatActive = false;
 
@@ -406,11 +414,16 @@ void EditorLayer::applyRuntimeCameraPose()
                 feetWorld->previousMatrix, feetWorld->matrix, alpha)[3]);
         }
     }
-    const glm::vec3 focus = feetPosition + glm::vec3(0.0f, 1.25f, 0.0f);
-
     // 决策 260：枪战时在瞄准角上叠加视觉后坐力，并把相机从正后方改为越肩（瞄准时拉近贴肩）。
     const gameplay::Combat* combat = (gameplayPtr != nullptr && state.runtimeCombatActive)
         ? &gameplayPtr->combat() : nullptr;
+    // 决策 260（修正十四）：第三人称相机的竖直锚点改用「阻尼后的脚底高度」（由 updateRuntimeMode 每帧推进）：
+    // 角色起跳 0.47 s 的滞空里相机竖直方向只慢半拍跟上，人物在画面里真的离地再落下；水平方向仍刚性跟随。
+    glm::vec3 cameraFeet = feetPosition;
+    const bool thirdPersonRigidY = combat != nullptr && combat->firstPerson();
+    if (!thirdPersonRigidY && state.runtimeCameraFeetYInit)
+        cameraFeet.y = state.runtimeCameraFeetY;
+    const glm::vec3 focus = cameraFeet + glm::vec3(0.0f, 1.25f, 0.0f);
     float viewYaw = state.runtimeYaw;
     float viewPitch = state.runtimePitch;
     if (combat != nullptr)
@@ -452,7 +465,8 @@ void EditorLayer::applyRuntimeCameraPose()
     {
         cameraPosition = focus - viewForward * 4.0f;
     }
-    cameraPosition.y = std::max(cameraPosition.y, feetPosition.y + 0.6f);
+    cameraPosition.y = std::max(cameraPosition.y,
+        (combat != nullptr && combat->firstPerson() ? feetPosition.y : cameraFeet.y) + 0.6f);
 
     // 决策 260（修正四）：精确瞄准时收窄 FOV（铁瞄放大）；退出枪战 / 离开运行模式时恢复进入前的 FOV。
     if (combat != nullptr)
@@ -482,6 +496,12 @@ void EditorLayer::updateRuntimeMode(float dt)
     gameplay::Combat* combat = (gameplayPtr != nullptr && state.runtimeCombatActive)
         ? &gameplayPtr->combat() : nullptr;
     const bool demo = combat != nullptr && combatDemoByCvar();
+    // 决策 260（修正十四）：r.combat.demoJump=1 —— 演示 / 回归用跳跃脚本：固定 1/60 s 步进（与帧率解耦，
+    // --screenshot-frame N 就对应第 N 个 tick），每 36 tick 在 tick 12 自动起跳一次（腾空约 28 tick、着地 8 tick 后再跳），
+    // 用来在无人值守截图里拍第三人称腾空 / 落地相位。
+    const bool demoJump = combatDemoJumpByCvar();
+    if (demoJump)
+        dt = 1.0f / 60.0f;
 
     // 决策 260：枪战出生点延后修正（进入运行模式时池塘盆地表还没算出来，首帧渲染后才可用）。
     if (state.runtimeSpawnFixPending && combat != nullptr && pond::hasRuntimeBasins())
@@ -594,7 +614,14 @@ void EditorLayer::updateRuntimeMode(float dt)
         if (ImGui::IsKeyDown(ImGuiKey_A)) move -= right;
     }
 
-    const bool jump = !io.WantTextInput && ImGui::IsKeyDown(ImGuiKey_Space);
+    // 决策 260（修正十四）：跳跃改成「按下边沿」触发。原来读 IsKeyDown 电平：按住空格时每 tick 一落地就重新起跳
+    // （连跳），第三人称里就是一路飘着弹。SimulationClock 的 jumpLatched_ 会把这一帧的边沿锁存到下一个 tick，
+    // 高帧率下几个渲染帧才跑 1 tick 也不会丢输入；想再跳必须松开重按。
+    const bool jump = demoJump
+        ? ((simulationClock.tick() % 36u) == 11u)
+        : (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false));
+    if (demoJump && jump)
+        std::cout << "[Combat] demoJump | tick=" << (simulationClock.tick() + 1u) << "\n";
     // Win32/远程桌面下 Shift 可能只上报通用修饰键，io.KeyShift 也要认。
     const bool sprint = !io.WantTextInput &&
         (io.KeyShift || ImGui::IsKeyDown(ImGuiKey_LeftShift) ||
@@ -615,9 +642,36 @@ void EditorLayer::updateRuntimeMode(float dt)
             replayRecorder.record(current);
             scene->stepSimulation(fixedDt);
         });
-
     // 运行模式同样把插值权重交给渲染侧。
     scene->setRenderInterpolationAlpha(simulationClock.tick() > 0 ? simulationClock.alpha() : 0.0f);
+
+    // 决策 260（修正十四）：推进第三人称相机竖直阻尼（时间常数 1/20 s = 0.05 s）。第一人称 / 退出时清掉，切回第三人称重新起算。
+    // 实测（60 Hz 逐 tick 记录）：0.633 m 顶点、0.45 s 滞空的一跳里，阻尼锚点比脚底最低落后 0.14 m（上升段人物在画面里
+    // 真的往上走）、着地瞬间高出脚底 0.15 m 并在 0.1 s 内收回（相机吸收落地）——再慢（1/11 s 时落后 0.22 m、着地高出 0.29 m）
+    // 就会觉得相机在飘。
+    {
+        const bool thirdPersonView = combat == nullptr || !combat->firstPerson();
+        const TransformComponent* feetTr = thirdPersonView
+            ? registry->try_get<TransformComponent>(state.runtimeCharacter.entity()) : nullptr;
+        if (feetTr != nullptr)
+        {
+            const float feetY = feetTr->getTranslation().y;
+            if (!state.runtimeCameraFeetYInit)
+            {
+                state.runtimeCameraFeetY = feetY;
+                state.runtimeCameraFeetYInit = true;
+            }
+            else
+            {
+                state.runtimeCameraFeetY += (feetY - state.runtimeCameraFeetY) *
+                    (1.0f - std::exp(-20.0f * std::min(dt, 0.1f)));
+            }
+        }
+        else
+        {
+            state.runtimeCameraFeetYInit = false;
+        }
+    }
 
     applyRuntimeCameraPose();
 

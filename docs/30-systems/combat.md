@@ -180,6 +180,28 @@ updated: 2026-12-24
 - **验证**：`cmd /c ".tmp\build-release.bat"` 通过；`TinyEngine.exe --selftest 30 --hidden` exit 0、`TinyEngine.exe --trace-test` PASS（cases=5）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --selftest 30 --hidden` exit 0，均 `[Validation] errors=0 warnings=0`；`.tmp/m13_a.png`（`-Sets "r.combat.demo=1;r.combat.sensitivity=0.08"` 第 150 帧）、`.tmp/m13_b.png`（`-Sets "r.combat.demoAim=1;r.combat.rawMouse=0"` 第 90 帧）均 `screenshot written`、stderr 0 字节、无未知 CVar / GLFW 报错、`[Runtime] combat=1 model=1 mouseCaptured=1`。手感本身需真机鼠标体验；无头截图窗口不聚焦，latch 只建基线不转视角，画面不受影响。
 - **代价**：raw 输入下灵敏度单位是「度 / 鼠标计数」，换 DPI 需自行调 `r.combat.sensitivity`；若运行环境不支持 raw 输入（部分远程桌面 / 虚拟机），`--set r.combat.rawMouse=0` 回退 WM_MOUSEMOVE 像素路径（仍保留无丢帧与视野缩放修正）。
 
+### 4.14 修正十四（第三人称跳跃姿态与物理手感，用户 m40973）
+
+- **现象**：第三人称看人物跳跃「很奇怪，不符合现实情况，连跳会有飘在空中的感觉，不自然」。
+- **根因一（模型没有跳跃 clip）**：`Resources/Models/Character/Soldier.glb` 只有 `Idle / Run / TPose / Walk`，没有 `Jump / Jump_Idle / Jump_Land`；`updateCharacterAnimation()`（`src/Scene/SceneInternal.h:509-590`）找不到 clip 时直接 `return` 保持上一 clip，腾空瞬间姿态定格在起跳前的跑姿，落地也没有缓冲动作。
+- **根因二（跳跃参数「飘」）**：`CharacterControllerComponent` 默认 `jumpSpeed 6.0`、`gravity 18` → 跳高 1.0 m、滞空 0.67 s 且上升 / 下落对称。
+- **根因三（相机竖直锚点直接贴脚底）**：第三人称相机竖直位置直接取脚底高度，起跳 / 落地整幅画面跟着瞬移，人物相对画面反而没有「升起—落下」的位移，连跳时看起来像画面在抖而人飘着。
+- **根因四（落地没有身体反馈）**：落地只有第一人称可见的 `landDip` 弹簧，第三人称的骨盆 / 膝盖完全不动，落地是直着身体贴上去。
+- **修复**：
+  - **不对称重力**：`CharacterSettings` 新增 `fallGravityScale = 1.6f`（`src/Scene/CharacterSimulation.h:39`）；`src/Scene/CharacterSimulation.cpp:52-54` `stepCharacter()` 下落段（`vy < 0`）重力再乘它：`verticalVelocity -= settings.gravity * gravityScale * dt`（上升慢、下落快）。
+  - **跳跃默认值改「脆」**：`src/Scene/Components.h` `CharacterControllerComponent` 与 `src/Scene/SceneDescription.h` 统一 `jumpSpeed 6.0 → 5.2`、`gravity 18.0 → 20.0` → 跳高约 0.68 m、上升 0.26 s、下落 0.21 s、滞空约 0.47 s。
+  - **缺 clip 回退**：`updateCharacterAnimation()` 找不到目标 clip 时不再直接返回：离地按水平速度回退 Run / Walk / Idle，着地回退 Walk / Idle，`clipLoops = true`，人物保持循环而不是定格。
+  - **第三人称腾空 / 落地程序化姿态层**：`src/Gameplay/Combat.h` 新增 `bool applyPlayerAirPose(Model& model, bool grounded, float verticalVelocity, float sdt);` 与 `airBlend / airRise / airFall / landPose` 权重；`src/Gameplay/Combat.cpp:1570-1650` 在 `applyAnimation` 之后往骨骼局部旋转叠加（绕局部 +X 正角 = 腿后摆 / 躯干前倾，负角 = 屈髋）：
+    - 上升（`airRise = clamp(vy / 5.2, 0, 1)`）：屈髋 `-48°`（左腿 `×1.12`、右腿 `×0.55` + 右膝 `+16°` 抬膝）、屈膝 `+68°`（左 `×1.05`、右 `×0.70`）、左脚勾脚 `-10°`、右脚 `-4°`、脊柱前倾 `4°`；
+    - 下落（`airFall = clamp(-vy / 4.6, 0, 1)`）：屈髋 `-8°`、屈膝 `+14°`、双脚绷脚尖 `+18° / +22°`、脊柱 `3°`；
+    - 落地（`landPose = clamp(-landDip / 0.085, 0, 1)`）：屈髋 `-34°`、屈膝 `+70°`、脊柱前倾 `8°`（Spine1 ×0.8、Spine2 ×0.6）、头 `-0.9×` 保持平视；并按大腿 43.35 cm / 小腿 44.29 cm 的骨骼长度把 `Hips` 局部 `translation.z`（父节点 "Character" 局部 +Z = 世界向上）下压 `shortenCm = (大腿 + 小腿) - (大腿·cos θ髋 + 小腿·cos(θ髋 − θ膝))`（蹲下去不悬空）；
+    - 权重指数趋近：`airBlend` 上升 24/s、回落 16/s；`airRise / airFall / landPose` 16/s（`landPose` 34/s 跟随落地弹簧）。
+  - **落地冲击加大**：`src/Gameplay/Combat.cpp:782-790` `landDipVel -= glm::clamp(-prevFeetVy * 0.16f, 0.30f, 1.15f)`（原 `0.085 / 0.22 / 0.80`）：6 m/s 落地弹簧峰约 4 cm、`landPose` 峰约 0.5（原 2.1 cm / 0.25）。
+  - **第三人称相机竖直阻尼**：`src/Editor/EditorState.h` 新增 `runtimeCameraFeetY / runtimeCameraFeetYInit`（注释「相机竖直方向跟的是平滑后的脚底高度，起跳 / 落地时人物在画面里真的升起再落下」）；`src/Editor/EditorLayerRuntime.cpp` `state.runtimeCameraFeetY += (feetY - state.runtimeCameraFeetY) * (1.0f - std::exp(-20.0f * std::min(dt, 0.1f)))`（τ ≈ 1/20 s）。
+  - **回归 CVar**：`r.combat.demoJump`（bool，默认 false）：固定 1/60 s 步进（`--screenshot-frame N` 即第 N 个 tick），每 36 tick 在 tick 12 自动起跳并打印 `[Combat] demoJump | tick=N`。
+- **验证**：构建通过；`TinyEngine.exe --selftest 30` exit 0、`--trace-test` PASS（cases=5）、`--replay-test` PASS（`characterSimulation … frame-rates=60/144 combined=0x7a58ed6c25d022ae`、`replaySelfTest … match=ok`）、`--tick-test` PASS（`jump-latch=ok`）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0，均 `[Validation] errors=0 warnings=0`；实测轨迹（临时 `[Combat] jumpDiag` 日志，已删）：起跳 tick 12 `feetY 1.47994 → 2.11327`（+0.633 m，顶点 tick 26），着地 tick 39，滞空 27 tick = 0.45 s，着地前 `vy ≈ -6.0`，`landPose` 峰值 0.455 @ tick 45（`camDipMetres` 峰 −0.009）；第三人称 `-Sets "r.combat.demoJump=1;r.combat.firstPerson=0"` 截图 `.tmp/j2_26.png`（tick 18 上升抬膝）、`.tmp/j2_29.png`（tick 21）、`.tmp/j2_36.png`（tick 28 顶点）、`.tmp/j2_44.png`（tick 36 下落伸腿绷脚）、`.tmp/j2_47.png`（tick 39 着地）、`.tmp/j2_53.png`（tick 45 落地压膝峰值；拼图 `.tmp/jump_sheet2.png`、`.tmp/jump_sheet3.png`）；最终无诊断构建 `.tmp/jf_45.png / jf_45_z.png`（frame 53 → tick 45 下蹲姿态正确）。
+- **代价**：落地后原地静止时着地那一 tick 会因水平位移抖动闪 1 tick 的 `Walk` 再回 `Idle`（接受）；跳跃无输入缓冲（空中按 Space 不排队）；腾空 / 落地是骨旋转叠加，不是手工 K 的动作 clip。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -198,6 +220,7 @@ updated: 2026-12-24
 | `r.combat.debugPose` | false | 每 30 帧打印 `[CombatPose]`（肩 / 腕世界坐标、臂长、IK 误差、FOV） |
 | `r.combat.sensitivity` | 0.06 | 鼠标视角灵敏度（度 / 鼠标计数；raw 输入下 1 计数 = 鼠标移动 1/DPI 英寸，默认 ≈ 800 DPI 下 19 cm 转 360°）。瞄准时再乘 `aimSensitivityScale × 视野缩放` |
 | `r.combat.rawMouse` | true | 运行模式鼠标视角用 GLFW 原始鼠标输入（WM_INPUT 相对计数，绕过 Windows 指针加速 / 指针速度、不被屏幕边缘截断）；`0` 回退 WM_MOUSEMOVE 像素位移 |
+| `r.combat.demoJump` | false | 仅截图 / 回归用：固定 1/60 s 步进，每 36 tick 在 tick 12 自动起跳一次（日志 `[Combat] demoJump | tick=N`），用来拍第三人称腾空 / 落地相位 |
 
 ## 7. 验证
 
@@ -222,12 +245,14 @@ updated: 2026-12-24
 
 - 修正十一（铁瞄近裁 + 标定表，2026-12-23）：明亮 `main.scene.json` 六枪稳态 ADS `.tmp/s_w0..5.png`；日志 `[Combat] ironsights | 0..5 … table rear=(…) front=(…) pitchDeg=… adsLocal=(…)`；双自检 exit 0（`[Validation] errors=0 warnings=0`）。
 - 修正十三（鼠标操控枪械手感，2026-12-24）：`.tmp/m13_a.png`（demo 开火，`r.combat.sensitivity=0.08`）、`.tmp/m13_b.png`（demoAim 稳态瞄准，`r.combat.rawMouse=0`）；日志 `[Runtime] combat=1 model=1 mouseCaptured=1`、stderr 0 字节；`--selftest 30`（引擎 + 编辑器）与 `--trace-test` 全 PASS。
+- 修正十四（第三人称跳跃姿态与物理手感，2026-12-24）：`.tmp/j2_26/29/36/44/47/53.png`（`r.combat.demoJump=1;r.combat.firstPerson=0` 上升抬膝 / 顶点 / 下落绷脚 / 落地压膝，拼图 `.tmp/jump_sheet2.png / jump_sheet3.png`）、最终无诊断构建 `.tmp/jf_45.png → jf_45_z.png`；`--selftest 30`、`--trace-test`、`--replay-test`、`--tick-test` 与 `TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` 全部 exit 0、`[Validation] errors=0 warnings=0`。
 - 修正十二（铁瞄对齐收尾，2026-12-23）：`.tmp/u_w0..5.png → u_sheet.png / u_z1.png (MP40) / u_z4.png (Mosin) / u_z5.png (Tokarev)`、`.tmp/v_w1.png → v_z1.png`（MP40 改表后）、拉栓中 `.tmp/w_a4.png / w_a2.png → w_z2.png`、腰射回归 `.tmp/w_d4.png`；`[Combat] ironsights | 1 mp40 … rear=(-0.0028,0.099,0.0089) front=(-0.0028,0.0995,0.2947)`、`| 4 mosin … rear=(0.0188,0.0778,-0.041) front=(0.019,0.0751,0.5826) pitchDeg=-0.248072 adsLocal=(-0.0188,-0.0776218,0.191336)`；双自检 exit 0（`TinyEngine.exe --selftest 30 --hidden` executed=20、`TinyEditor.exe --scene Resources/Scenes/test.scene.json --selftest 30 --hidden` executed=34，`[Validation] errors=0 warnings=0`）；`tools/RepoGuards.ps1` PASS（files=6、sourceFiles=437、sourceLines=131183、decisions=111）、`tools/DocCheck.ps1` PASS（documents=315）。
 
 ## 8. 限制
 
 - 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
 - 视角切换（`V`）与第一 / 第三人称之间的相机、持枪锚点切换都是瞬时的，没有过渡动画；角色模型（`Soldier.glb` 的 2 个材质）已关闭镜面反射（哑光），只走漫反射。
+- 玩家模型 `Soldier.glb` 没有 `Jump / Jump_Idle / Jump_Land` clip：腾空与落地的腿骨 / 脊柱造型由 `Combat::applyPlayerAirPose` 程序化叠加，没有完整摆臂与重心转移；跳跃无输入缓冲（空中按 Space 不排队）。
 - 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Soldier.glb` 不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
 - 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。

@@ -75,13 +75,13 @@ updated: 2026-12-24
 
 `Scene::updateCharacterController(entity, worldMoveDirection, jump, dt, out, speedMultiplier)` 每帧：
 
-- 重力与跳跃在本函数里算（`verticalVelocity -= gravity * dt`），水平移动与竖直位移合成一个总位移；
+- 重力与跳跃在本函数里算（`src/Scene/CharacterSimulation.cpp:52-54`：`gravityScale = verticalVelocity < 0 ? max(fallGravityScale, 0.1) : 1`，`verticalVelocity -= gravity * gravityScale * dt`——下落段重力 ×`fallGravityScale`（默认 1.6），上升慢、下落快），水平移动与竖直位移合成一个总位移；
 - 交给 `scene::moveCharacter()`（见 4.1）做扫掠、滑动、上台阶与贴地 —— D1b 起不再自己写台阶/坡度判断；
 - 落地后再查一次地面，只为了记录 `groundEntity`（地形 chunk 或体素 chunk）；
 - 角色只绕 Y 轴转向：`setEuler(0, atan2(move.x, move.z), 0)`，前向为 +Z，与 glTF 模型默认朝向一致；
 - 把水平速度与 `justLanded` 交给 `updateCharacterAnimation()`。
 
-控制器参数默认值在 `CharacterControllerComponent`：半径 0.35、身高 1.8、移速 6、跳跃初速 6、重力 18、最大坡度 50°、step 0.5、snap 0.4。运行模式把 `speedMultiplier` 在 0.55（走）和 1.35（Shift 跑）之间切。
+控制器参数默认值在 `CharacterControllerComponent`：半径 0.35、身高 1.8、移速 6、跳跃初速 5.2、重力 20、最大坡度 50°、step 0.5、snap 0.4；`CharacterSettings` 另有 `fallGravityScale = 1.6`（下落段重力倍率，决策 260 修正十四）→ 跳高约 0.68 m、上升 0.26 s、下落 0.21 s、滞空约 0.47 s。运行模式把 `speedMultiplier` 在 0.55（走）和 1.35（Shift 跑）之间切。
 
 ### 4.1 扫掠盒求解器（D1a，已落地但尚未接管 Scene）
 
@@ -141,7 +141,7 @@ VoxelWorldComponent / TerrainStreamingComponent` 的实体。
 | 其他 | Idle | 是 |
 
 - 落地沿 `justLanded`（上一帧未着地、这一帧着地、下落速度 < -1）触发，`landTimer = 0.45s`；
-- clip 名找不到时保持当前 clip，不会崩；
+- clip 名找不到时不再直接返回（决策 260 修正十四）：离地按水平速度回退 Run / Walk / Idle、着地回退 Walk / Idle 并循环（`clipLoops = true`）；`Soldier.glb` 没有 Jump / Jump_Idle / Jump_Land clip，腾空 / 落地造型由枪战模组的 `Combat::applyPlayerAirPose` 程序化叠加（见 [combat](combat.md) §4.14）；
 - `time` 按 `playbackSpeed` 前进；循环 clip 取模，一次性 clip 夹到 duration；
 - 模型每帧 apply 一次，CPU 顶点在下一帧绘制前已就绪。
 

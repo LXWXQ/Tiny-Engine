@@ -243,6 +243,10 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
     landDip = 0.0f;
     landDipVel = 0.0f;
     camDipMetres = 0.0f;
+    airBlend = 0.0f;
+    airRise = 0.0f;
+    airFall = 0.0f;
+    landPose = 0.0f;
     lagYaw = 0.0f;
     lagPitch = 0.0f;
     hasPrevAim = false;
@@ -671,6 +675,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     // 固定 60 Hz tick 里 updateCharacterAnimation 只按 1/60 s 推进姿态，而角色位移在世界矩阵里是按 alpha 插值的；
     // 两者不同步时（冲刺尤其明显）四肢会以「每秒 60 次」的台阶跳动。这里维护一条按真实时间推进的渲染时钟，
     // 每帧用它与 tick 时钟的插值重新 applyAnimation，再用小幅增益向 tick 时钟对齐（不产生长期漂移）。
+    Model* playerPosedModel = nullptr;
     if (auto* renderAnim = registry.try_get<CharacterAnimationComponent>(player);
         renderAnim != nullptr && renderAnim->model != nullptr && renderAnim->model->isSkinned() &&
         renderAnim->currentClip >= 0)
@@ -712,8 +717,12 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
             }
         }
         pm.applyAnimation(renderAnim->currentClip, renderAnimTime);
+        playerPosedModel = &pm;
     }
     const TransformComponent* playerTransform = registry.try_get<TransformComponent>(player);
+    // 决策 260（修正十四）：第三人称腾空 / 落地姿态层——必须在 applyAnimation 之后、手臂 IK 之前写入
+    // （IK 会用改写后的脊柱世界旋转去解肩关节位置），IK 之后若没重建蒙皮再补一次。
+    const auto* playerController = registry.try_get<CharacterControllerComponent>(player);
     const glm::vec3 playerFeet = playerTransform ? playerTransform->getTranslation() : cameraPos;
     // 角色补光：第三人称放在玩家右后上方；第一人称（决策 260 修正）放在相机左前上方，
     // 照亮枪身与手套的可见面（枪正对相机的那一面原本背对太阳，会黑成剪影）。
@@ -770,8 +779,11 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const float rawSpeed = hasLastFeet && sdt > 1e-4f
         ? glm::length(glm::vec2(feetDelta.x, feetDelta.z)) / sdt : 0.0f;
     // 落地下沉：上一帧还在下落，这一帧竖直速度被地面截住 → 给弹簧一个向下冲量（枪与相机一起沉一下）。
+    // 决策 260（修正十四）：冲量系数 0.085 → 0.16（下限 0.22 → 0.30、上限 0.80 → 1.15）。跳跃改成 0.63 m / 滞空 0.45 s
+    // 后落地冲击约 6 m/s：旧系数弹簧只压 2.1 cm，第三人称的落地压膝权重 landPose 峰值只有 0.25（≈ 膝盖弯 15°），
+    // 看不出「落地缓冲」；新系数弹簧压约 4 cm，landPose 峰值约 0.5（髋屈 ~17°、膝屈 ~35°、骨盆下沉 ~4 cm）。
     if (hasLastFeet && prevFeetVy < -2.2f && rawVy > prevFeetVy * 0.45f + 0.4f)
-        landDipVel -= glm::clamp(-prevFeetVy * 0.085f, 0.22f, 0.80f);
+        landDipVel -= glm::clamp(-prevFeetVy * 0.16f, 0.30f, 1.15f);
     prevFeetVy = rawVy;
     lastFeetPos = renderedFeet;
     lastTickFeetPos = playerFeet;
@@ -782,7 +794,20 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
 
     planarSpeed += (rawSpeed - planarSpeed) * std::min(1.0f, 9.0f * sdt);
     const float speed01 = glm::clamp(planarSpeed / 3.2f, 0.0f, 1.5f); // 步行 3.3 m/s → 1.0；冲刺 → 1.5
-    const float grounded = std::abs(rawVy) < 1.6f ? 1.0f : 0.0f;
+    // 决策 260（修正十四）：着地判定改用控制器的真实 grounded。原来按脚底竖直速度阈值猜（|rawVy| < 1.6）：
+    // 腾空到顶点附近 |vy| < 1.6 会被误判成着地，步伐 bob 在抛物线上又抖一下。
+    const float grounded = playerController != nullptr
+        ? (playerController->grounded ? 1.0f : 0.0f)
+        : (std::abs(rawVy) < 1.6f ? 1.0f : 0.0f);
+
+    // 决策 260（修正十四）：第三人称腾空 / 落地姿态层——放在 landDip 弹簧与 grounded 之后（它要用两者），
+    // 手臂 IK 之前（IK 会用改写后的脊柱世界旋转去解肩关节位置）；IK 之后若没重建蒙皮会再补一次。
+    bool airPoseApplied = false;
+    if (!firstPersonFlag && playerPosedModel != nullptr)
+        airPoseApplied = applyPlayerAirPose(*playerPosedModel,
+            playerController != nullptr ? playerController->grounded : (grounded > 0.5f),
+            playerController != nullptr ? playerController->verticalVelocity : rawVy,
+            sdt);
     const float bobAmp = speed01 * grounded * (firstPersonFlag ? 1.0f : 0.50f) * (1.0f - 0.94f * aimBlend);
     bobPhase += sdt * (6.0f + 3.4f * glm::min(speed01, 1.4f));
     const float bobV = std::sin(bobPhase * 2.0f) * 0.0080f * bobAmp;  // 竖直：两倍步频（左右脚各沉一次）
@@ -1108,6 +1133,9 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     {
         solvePlayerArms(scene, player, poseQuat, wristR, wristL, true, gunFwdWorld, gunUpWorld);
     }
+    // 决策 260（修正十四）：姿态层改过腿骨 / 脊柱，而上面没走手臂 IK（没重建蒙皮）时自己重建一次。
+    if (airPoseApplied && !viewArmsFP && playerPosedModel != nullptr)
+        playerPosedModel->rebuildSkinnedPose();
 
     // 调试输出（r.combat.debugPose=1，每 30 帧一次）。
     if (debugPoseFlag && (debugPoseCounter++ % 30) == 0)
@@ -1539,6 +1567,89 @@ bool Combat::playerArmRoots(Scene& scene, entt::entity player, glm::vec3& should
     const glm::mat4 entityWorld = playerRenderWorldMatrix(scene, player);
     shoulderR = posedWorldPos(model, entityWorld, static_cast<uint32_t>(upR));
     shoulderL = posedWorldPos(model, entityWorld, static_cast<uint32_t>(upL));
+    return true;
+}
+
+bool Combat::applyPlayerAirPose(Model& model, bool grounded, float verticalVelocity, float sdt)
+{
+    // 决策 260（修正十四）：Soldier.glb 只有 Idle / Run / TPose / Walk，没有跳跃 clip（Character.glb 才有
+    // Jump / Jump_Idle / Jump_Land），第三人称里腾空时角色就是「直着身子、上一帧跑姿定在空中上下飘」。
+    // 这里按控制器真实的竖直速度叠一层程序化姿态：
+    //   * 上升（airRise）：收腿——髋屈曲（大腿向前抬）、膝屈曲（小腿后收）、脚背微勾；
+    //   * 下落（airFall）：伸腿准备落地——左右腿略前后分开、脚尖绷直（plantar flexion）；
+    //   * 落地（landPose，跟随 landDip 弹簧）：压膝下蹲 + 躯干前倾，并按腿长缩短量压低 Hips 让脚仍踩在地面。
+    // 骨骼局部轴（Soldier.glb 静止姿态，docs/30-systems/combat.md §4.14）：腿骨局部 +X 指向角色左侧、+Y 沿骨向下、
+    // +Z 指向角色背后——绕局部 +X 正角把大腿 / 小腿由向下转向后方，所以髋屈曲取负角、膝屈曲取正角；
+    // 脊柱骨 +Y 向上，正角 = 前倾；脚骨正角 = 绷脚尖。
+    if (!model.isSkinned())
+        return false;
+
+    const float airTarget = grounded ? 0.0f : 1.0f;
+    airBlend += (airTarget - airBlend) * std::min(1.0f, (grounded ? 16.0f : 24.0f) * sdt);
+    const float riseTarget = grounded ? 0.0f : glm::clamp(verticalVelocity / 5.2f, 0.0f, 1.0f);
+    const float fallTarget = grounded ? 0.0f : glm::clamp(-verticalVelocity / 4.6f, 0.0f, 1.0f);
+    airRise += (riseTarget - airRise) * std::min(1.0f, 16.0f * sdt);
+    airFall += (fallTarget - airFall) * std::min(1.0f, 16.0f * sdt);
+    const float landTarget = glm::clamp(-landDip / 0.085f, 0.0f, 1.0f);
+    landPose += (landTarget - landPose) * std::min(1.0f, 34.0f * sdt);
+    if (airBlend < 0.003f && landPose < 0.003f)
+        return false;
+
+    const float rise = airRise * airBlend;
+    const float fall = airFall * airBlend;
+    const float land = landPose;
+    if (rise + fall + land < 0.003f)
+        return false;
+
+    std::vector<SkeletonNode>& nodes = model.mutablePosedSkeletonNodes();
+    const glm::vec3 boneX(1.0f, 0.0f, 0.0f);
+    auto addBone = [&](const char* boneName, float degrees)
+    {
+        if (std::abs(degrees) < 0.02f)
+            return;
+        const int idx = model.findNodeByName(boneName);
+        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size())
+            return;
+        nodes[idx].rotation = glm::normalize(nodes[idx].rotation *
+                                              glm::angleAxis(glm::radians(degrees), boneX));
+    };
+
+    // 腿：上升像跃起——左腿（前导腿）高抬膝收紧，右腿在后略蹬伸；下落前后分腿、双腿伸开准备着地；落地压膝。
+    // 决策 260（修正十四）：幅度比首版（髋 -22° / 膝 33°）加大到前导腿髋 ~-54°、膝 ~+72°，反面读起来才有「收腿」。
+    const float hipDeg = -(48.0f * rise + 8.0f * fall + 34.0f * land);
+    const float kneeDeg = 68.0f * rise + 14.0f * fall + 70.0f * land;
+    addBone("mixamorig:LeftUpLeg", hipDeg * 1.12f - 6.0f * fall);
+    addBone("mixamorig:RightUpLeg", hipDeg * 0.55f + 16.0f * rise + 6.0f * fall);
+    addBone("mixamorig:LeftLeg", kneeDeg * 1.05f);
+    addBone("mixamorig:RightLeg", kneeDeg * 0.70f + 8.0f * rise + 2.0f * fall);
+    // 脚：上升勾脚背（前导脚微勾、后蹬脚绷直），下落绷脚尖准备触地。
+    addBone("mixamorig:LeftFoot", -10.0f * rise + 18.0f * fall + 4.0f * land);
+    addBone("mixamorig:RightFoot", -4.0f * rise + 22.0f * fall + 4.0f * land);
+
+    // 躯干：腾空略前倾，落地前倾更多；头略抬保持平视。
+    const float spineDeg = 4.0f * rise + 3.0f * fall + 8.0f * land;
+    addBone("mixamorig:Spine", spineDeg);
+    addBone("mixamorig:Spine1", spineDeg * 0.8f);
+    addBone("mixamorig:Spine2", spineDeg * 0.6f);
+    addBone("mixamorig:Head", -(spineDeg * 0.9f));
+
+    // 落地压膝时压低骨盆：按叠加上去的髋 / 膝屈曲量算大腿 + 小腿的竖直缩短量（Soldier.glb 单位 cm），
+    // 脚底仍停在地面而不是随屈膝一起离地。Hips 的父节点 "Character" 局部 +Z 才是世界向上（根节点带
+    // −90° X 旋转与 0.01 缩放），所以改 Hips.translation.z。
+    if (land > 0.01f)
+    {
+        const int hipsIdx = model.findNodeByName("mixamorig:Hips");
+        if (hipsIdx >= 0 && static_cast<std::size_t>(hipsIdx) < nodes.size())
+        {
+            const float kThighCm = 43.35f;   // LeftUpLeg → LeftLeg
+            const float kShinCm = 44.29f;    // LeftLeg → LeftFoot
+            const float hRad = glm::radians(-hipDeg);
+            const float kRad = glm::radians(kneeDeg);
+            const float vertical = kThighCm * std::cos(hRad) + kShinCm * std::cos(hRad - kRad);
+            const float shortenCm = (kThighCm + kShinCm) - vertical;
+            nodes[hipsIdx].translation.z -= std::max(0.0f, shortenCm);
+        }
+    }
     return true;
 }
 

@@ -44,9 +44,15 @@ CharacterSimStep stepCharacter(const CollisionWorld& world,
         grounded = false;
     }
     if (grounded)
+    {
         verticalVelocity = 0.0f;
+    }
     else
-        verticalVelocity -= settings.gravity * dt;
+    {
+        // 决策 260（修正十四）：不对称重力——上升段用 gravity，下落段（vy < 0）再乘 fallGravityScale。
+        const float gravityScale = verticalVelocity < 0.0f ? std::max(settings.fallGravityScale, 0.1f) : 1.0f;
+        verticalVelocity -= settings.gravity * gravityScale * dt;
+    }
 
     const glm::vec3 delta(move.x * settings.moveSpeed * speedMultiplier * dt,
                           verticalVelocity * dt,

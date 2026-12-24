@@ -252,6 +252,9 @@ private:
                             const glm::vec3& gunFwd, const glm::vec3& gunUp);
     // 决策 260（修正四）：IK 之前取两只上臂根（肩关节）的世界位置，用来做「够不着就把枪往回收」的可达性修正。
     bool playerArmRoots(Scene& scene, entt::entity player, glm::vec3& shoulderR, glm::vec3& shoulderL) const;
+    // 决策 260（修正十四）：第三人称跳跃程序化姿态层——Soldier.glb 没有跳跃 clip，腾空 / 落地时在 applyAnimation
+    // 之后往腿骨 / 脊柱的局部旋转上叠一层姿态（上升收腿、下落伸腿绷脚、落地压膝前倾并压低骨盆）。
+    bool applyPlayerAirPose(Model& model, bool grounded, float verticalVelocity, float sdt);
     // 决策 260（修正九）：角色实体「这一帧实际被画出来」的世界矩阵（与渲染器同一套插值：上一 tick ↔ 当前局部变换）。
     glm::mat4 playerRenderWorldMatrix(Scene& scene, entt::entity player) const;
     // 敌兵枪械逐帧跟随手骨，并把枪口位置记到 e.muzzleWorld 供射击使用。
@@ -332,6 +335,11 @@ private:
     float cameraBob = 0.0f;                // 当前帧步伐竖直 bob（米，枪与相机共用）
     float landDip = 0.0f;                  // 落地下沉弹簧位移（米，负 = 向下）
     float landDipVel = 0.0f;
+    // 决策 260（修正十四）：第三人称腾空 / 落地姿态层的平滑权重。
+    float airBlend = 0.0f;                 // 0 = 着地，1 = 腾空
+    float airRise = 0.0f;                  // 上升分量（按 vy / jumpSpeed）
+    float airFall = 0.0f;                  // 下落分量（按 -vy）
+    float landPose = 0.0f;                 // 落地压膝权重（跟随 landDip 弹簧）
     float camDipMetres = 0.0f;             // 提交给相机的下沉 / bob 量
     float lagYaw = 0.0f;                   // 枪身相对准星的转动滞后角（弧度）
     float lagPitch = 0.0f;

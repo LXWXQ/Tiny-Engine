@@ -363,8 +363,11 @@ struct CharacterControllerComponent
     float radius = 0.35f;
     float height = 1.8f;
     float moveSpeed = 6.0f;
-    float jumpSpeed = 6.0f;
-    float gravity = 18.0f;
+    // 决策 260（修正十四）：默认跳跃改「脆」——起跳 5.2 m/s、重力 20 m/s²，下落段再乘 1.6（见 stepCharacter）：
+    // 最高约 0.68 m、上升 0.26 s、下落 0.21 s、滞空约 0.47 s。原 6.0 / 18 会跳到 1.0 m、滞空 0.67 s 且匀速上下，
+    // 第三人称里显得轻飘飘不落地。
+    float jumpSpeed = 5.2f;
+    float gravity = 20.0f;
     float maxSlopeAngle = 50.0f;
     float stepHeight = 0.5f;
     float groundSnapDistance = 0.4f;

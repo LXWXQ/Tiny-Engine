@@ -278,6 +278,10 @@ struct EditorState
     // 决策 260（修正十三）：鼠标视角是否已建立基线——捕获 / 窗口焦点刚恢复的第一帧位移不可信
     // （光标归位、ImGui 后端补发旧坐标），只建立基线不转视角；失焦、释放、演示模式时清回 false。
     bool runtimeMouseLookLatched = false;
+    // 决策 260（修正十四）：第三人称相机竖直跟随的阻尼状态——相机竖直方向跟的是「平滑后的脚底高度」，
+    // 起跳 / 落地时人物在画面里真的升起再落下，而不是整幅画面随脚底瞬间上下弹。
+    float runtimeCameraFeetY = 0.0f;
+    bool runtimeCameraFeetYInit = false;
 
     // 本帧对应的 frame-in-flight 槽位。视口纹理按槽位各一张，
     // ViewportPanel 需要用它挑出正确的那张。

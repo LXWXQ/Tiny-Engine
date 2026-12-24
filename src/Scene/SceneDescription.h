@@ -89,8 +89,8 @@ struct EntityDescription
     float characterRadius = 0.35f;
     float characterHeight = 1.8f;
     float characterMoveSpeed = 6.0f;
-    float characterJumpSpeed = 6.0f;
-    float characterGravity = 18.0f;
+    float characterJumpSpeed = 5.2f;   // 决策 260（修正十四）：与 CharacterControllerComponent 默认值一致
+    float characterGravity = 20.0f;
     float characterMaxSlopeAngle = 50.0f;
     float characterStepHeight = 0.5f;
     float characterGroundSnapDistance = 0.4f;

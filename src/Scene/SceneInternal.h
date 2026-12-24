@@ -552,7 +552,20 @@ void updateCharacterAnimation(entt::registry& registry, entt::entity entity,
         clipName = animation->idleClip;
     }
 
-    const int clip = model.findAnimation(clipName);
+    int clip = model.findAnimation(clipName);
+    if (clip < 0 && clipName != animation->idleClip)
+    {
+        // 决策 260（修正十四）：模型缺少跳跃 / 落地 clip（Soldier.glb 只有 Idle / Run / TPose / Walk）时
+        // 回退到移动 / 待机 clip 继续播放——原来直接 return，角色腾空那一瞬间姿态就「定格」在起跳前的跑姿上，
+        // 落地后才接着动。腾空 / 落地的腿骨造型由 Combat::applyPlayerAirPose 程序化补。
+        if (!controller.grounded)
+            clipName = horizontalSpeed > 5.0f ? animation->runClip
+                     : (horizontalSpeed > 0.2f ? animation->walkClip : animation->idleClip);
+        else
+            clipName = horizontalSpeed > 0.2f ? animation->walkClip : animation->idleClip;
+        clipLoops = true;
+        clip = model.findAnimation(clipName);
+    }
     if (clip < 0)
         return;
 

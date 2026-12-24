@@ -33,8 +33,10 @@ struct CharacterSimSettings
     CharacterShape shape;
     CharacterMoveSettings move;
     float moveSpeed = 6.0f;
-    float jumpSpeed = 6.0f;
-    float gravity = 18.0f;
+    float jumpSpeed = 5.2f;
+    float gravity = 20.0f;
+    // 决策 260（修正十四）：下落段重力倍率（不对称重力：上升慢、下落快——跳跃自然、没有「漂浮」感）。
+    float fallGravityScale = 1.6f;
     float maxStepDt = 0.1f;       // 与 Scene 侧一致：单 tick 不允许超过 0.1s
 };
 
