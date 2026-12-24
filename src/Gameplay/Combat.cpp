@@ -352,12 +352,14 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
             PlayerRig rig;
             rig.hero = true;
             rig.yawOffsetDeg = 0.0f;   // Hero.glb 正面朝 +Z，与 aimYaw 前向一致
-            rig.gunArm = "upperarm_r";
-            rig.gunForeArm = "lowerarm_r";
-            rig.gunHand = "hand_r";
-            rig.supportArm = "upperarm_l";
-            rig.supportForeArm = "lowerarm_l";
-            rig.supportHand = "hand_l";
+            // 决策 260（修正十六）：glTF 原样导入左手系引擎是镜像的——模型 +X 的 `_l` 肢体出现在画面右侧
+            // （+poseRight 侧），所以画面右侧那只手（`_l` 链）才是第三人称里持枪的扳机手。
+            rig.gunArm = "upperarm_l";
+            rig.gunForeArm = "lowerarm_l";
+            rig.gunHand = "hand_l";
+            rig.supportArm = "upperarm_r";
+            rig.supportForeArm = "lowerarm_r";
+            rig.supportHand = "hand_r";
             rig.hips = "pelvis";
             rig.thighLead = "thigh_l";
             rig.thighRear = "thigh_r";
@@ -1074,15 +1076,22 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         // 决策 260（修正六）：旧版「就绪」位把枪体中心放在肩骨上方（+2 cm + 手位抬升），枪贴在肩/耳高度，
         // 视觉上就是「扛在肩上」；现按 CS 一类枪战游戏改成：枪托抵在右肩前下方，枪体横在胸前偏右，
         // 右肘自然下垂；瞄准时才抬到贴腮高度并收向中线；不瞄不开火时放在腰侧低姿。
-        const float holdR = 0.020f + hRight * 0.5f;   // 就绪：贴右胸中线（横向偏移几乎归零）
-        const float holdU = -0.105f + hUp * 0.5f;     // 肩骨下方约 10 cm（胸口中部）
+        // 决策 260（修正十六）：旧版把「双手可达性」和枪体位置一起往身体方向拉，Hero（1.81 m、臂展 0.495、
+        // Thompson 长 0.81 m）在低姿与就绪时整把枪被拖进胸口、两只手埋进躯干。现在锚点 = 扳机侧肩关节，
+        // 横向一律向身体中线收（负号 = 朝 -poseRight，即远离扳机肩那侧），前向按枪长给出，可达性只约束支撑手。
+        const float holdR = -0.070f + hRight * 0.5f;  // 就绪：枪体横在胸前偏中线
+        const float holdU = -0.085f + hUp * 0.5f;     // 肩骨下方约 8.5 cm（胸口中部）
         const float holdF = halfLen - 0.02f + hFwd * 0.5f; // 枪托后端压在肩窝里 2 cm
-        const float aimR = 0.030f + hRight * 0.5f;    // 瞄准：略向中收，贴腮
+        const float aimR = -0.040f + hRight * 0.5f;   // 瞄准：略向中收，贴腮
         const float aimU = 0.015f + hUp * 0.5f;
-        const float aimF = halfLen - 0.06f + hFwd * 0.5f;
-        const float lowR = 0.030f;                    // 低姿：枪口下垂、枪体放低到腰侧
-        const float lowU = -0.195f + hUp * 0.5f;
-        const float lowF = halfLen * 0.60f;
+        const float aimF = halfLen + hFwd * 0.5f;     // 枪托压到肩关节正前（肩窝前缘）
+        // 决策 260（修正十六）：低姿（待机默认站姿）改成「右肩前斜持」——枪体靠在扳机侧肩线、枪口只下压 18°。
+        // 旧参数（低姿 40°/−22° + 腰侧锚点 lowU -0.215）把长枪的枪托甩到右肩上方 9~15 cm 并悬在肩外：
+        // 莫辛 butt 高 1.50 m、m1 加兰德 1.49 m、Thompson 1.39 m，看着像扛枪。新锚点下莫辛 1.39 m、m1 1.41 m、
+        // Thompson 1.35 m（肩关节 1.404 m 附近，枪托贴在右肩窝），支撑手自然伸直落在枪身上，不再把枪拖进胸口。
+        const float lowR = -0.020f + hRight * 0.5f;
+        const float lowU = -0.115f + hUp * 0.5f;
+        const float lowF = halfLen - 0.05f + hFwd * 0.5f;
         const float holdBlendR = glm::mix(lowR, holdR, readyBlend);
         const float holdBlendU = glm::mix(lowU, holdU, readyBlend);
         const float holdBlendF = glm::mix(lowF, holdF, readyBlend);
@@ -1103,10 +1112,10 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         aimRot = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), gunDef.adsCorr, aimBlend) * aimRot;
     if (!firstPersonFlag)
     {
-        // 低姿收枪：枪口下垂 40°、向身体内侧（左）转 22°、略向右滚。
-        aimRot = glm::angleAxis(glm::radians(40.0f * (1.0f - readyBlend)), kRight) *
-                 glm::angleAxis(glm::radians(-22.0f * (1.0f - readyBlend)), kUp) *
-                 glm::angleAxis(glm::radians(12.0f * (1.0f - readyBlend)), kForward) * aimRot;
+        // 低姿收枪（修正十六：原 40°/−22°/12° 是腰侧低姿，长枪枪托会被甩到肩上方）：枪口下垂 18°、向身体内侧（左）转 10°、略向右滚 6°。
+        aimRot = glm::angleAxis(glm::radians(18.0f * (1.0f - readyBlend)), kRight) *
+                 glm::angleAxis(glm::radians(-10.0f * (1.0f - readyBlend)), kUp) *
+                 glm::angleAxis(glm::radians(6.0f * (1.0f - readyBlend)), kForward) * aimRot;
     }
     // 换弹：枪口上抬 20°、向左滚 26°（弹匣井朝上偏左），略内收；切枪：枪口下垂 30°、向右滚 10°。
     // 决策 260（修正十二）：换弹 / 切枪 / 拉栓 / 冲刺的旋转整体乘 actAtten，瞄准时只留 10%。
@@ -1135,25 +1144,37 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const glm::mat3 swayM = glm::mat3_cast(swayDelta);
     // 决策 260（修正九）：枪身实际朝向——枪管在模型空间里的方向（centerLocal → muzzleLocal）与枪身上方经 gunRot 旋到世界。
     // （gunRot * kForward 不是枪管方向：模型对齐 align 把枪管转到了 pose 空间的前方，kForward 只是模型的 Z 轴。）
-    const glm::vec3 barrelModelDir = glm::normalize(gunDef.muzzleLocal - gunDef.centerLocal);
+    // 决策 260（修正十六）：muzzleLocal 本身就是「相对包围盒中心的枪口偏移」（loadWeapons: (muzzleModel - centerModel) * scale），
+    // 旧写法又减了一次 centerLocal（模型原点的偏移），枪管方向被算歪 8°~20°（kar98k 19.7°、tokarev 17.8°），
+    // 第三人称手腕按这个方向偏移时手就贴不到握把 / 护木上。
+    const glm::vec3 barrelModelDir = glm::normalize(gunDef.muzzleLocal);
     const glm::vec3 gunFwdWorld = glm::normalize(glm::mat3_cast(gunRot) * barrelModelDir);
     const glm::vec3 gunUpWorld = glm::normalize(glm::mat3_cast(gunRot) * kUp);
     const float handDropR = firstPersonFlag ? 0.095f : 0.040f;
     const float handDropL = firstPersonFlag ? 0.015f : 0.055f;
-    glm::vec3 wristR = gunCenterWorld + swayM * (-poseFwd * triggerBack - poseUp * handDropR);
-    glm::vec3 wristL = gunCenterWorld + swayM * (poseFwd * (foreFwd - 0.02f) - poseUp * handDropL);
+    // 决策 260（修正十六）：第三人称的手腕目标直接按枪身「实际朝向」（gunFwdWorld / gunUpWorld / gunRightWorld）
+    // 从枪体中心偏移：低姿枪口下压 18°、换弹、拉栓、后坐时手仍贴在握把 / 护木上（旧写法用瞄准系坐标轴，
+    // 低姿时手与枪错开 9 cm）。第一人称保持原 swayM 写法（viewmodel 手臂已调好，不动）。
+    const glm::vec3 gunRightWorld = glm::normalize(glm::cross(gunUpWorld, gunFwdWorld));
+    glm::vec3 wristR = firstPersonFlag ? gunCenterWorld + swayM * (-poseFwd * triggerBack - poseUp * handDropR)
+                                       : gunCenterWorld - gunFwdWorld * triggerBack - gunUpWorld * handDropR;
+    glm::vec3 wristL = firstPersonFlag ? gunCenterWorld + swayM * (poseFwd * (foreFwd - 0.02f) - poseUp * handDropL)
+                                       : gunCenterWorld + gunFwdWorld * (foreFwd - 0.02f) - gunUpWorld * handDropL;
     // 换弹时前手离开护木去弹匣井（枪体下方偏后），装好再回护木；拉栓时扳机手去枪体右上方拉栓。
     if (reloadLeave > 0.0f)
     {
-        const glm::vec3 magTarget = gunCenterWorld +
-            swayM * (-poseRight * 0.045f - poseUp * 0.135f + poseFwd * (triggerBack * 0.55f));
+        const glm::vec3 magTarget = firstPersonFlag
+            ? gunCenterWorld + swayM * (-poseRight * 0.045f - poseUp * 0.135f + poseFwd * (triggerBack * 0.55f))
+            : gunCenterWorld - gunRightWorld * 0.045f - gunUpWorld * 0.135f + gunFwdWorld * (triggerBack * 0.55f);
         wristL = glm::mix(wristL, magTarget, reloadLeave);
     }
     if (boltPose > 0.0f)
     {
-        const glm::vec3 boltTarget = gunCenterWorld +
-            swayM * (poseRight * 0.055f + poseUp * 0.050f +
-                     poseFwd * (triggerBack * 0.42f - 0.030f * boltPose));
+        const glm::vec3 boltTarget = firstPersonFlag
+            ? gunCenterWorld + swayM * (poseRight * 0.055f + poseUp * 0.050f +
+                                        poseFwd * (triggerBack * 0.42f - 0.030f * boltPose))
+            : gunCenterWorld + gunRightWorld * 0.055f + gunUpWorld * 0.050f +
+                  gunFwdWorld * (triggerBack * 0.42f - 0.030f * boltPose);
         wristR = glm::mix(wristR, boltTarget, boltPose);
     }
 
@@ -1183,17 +1204,25 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const bool haveRoots = !viewArmsFP && playerArmRoots(scene, player, shoulderR, shoulderL);
     if (haveRoots)
     {
+        // 决策 260（修正十六）：扳机手够不着时把整把枪沿枪轴往身体方向收（手仍握在枪上）。
         for (int reachIt = 0; reachIt < 4; ++reachIt)
         {
             const float exR = glm::length(wristR - shoulderR) - armReachR;
-            const float exL = glm::length(wristL - shoulderL) - armReachL;
-            const float excess = std::max(exR, exL);
-            if (excess <= 1e-4f)
+            if (exR <= 1e-4f)
                 break;
-            const float pull = std::min(excess, 0.12f);
-            gunCenterWorld -= poseFwd * pull;
-            wristR -= poseFwd * pull;
-            wristL -= poseFwd * pull;
+            const float pull = std::min(exR, 0.12f);
+            const glm::vec3 pullDir = firstPersonFlag ? poseFwd : gunFwdWorld;
+            gunCenterWorld -= pullDir * pull;
+            wristR -= pullDir * pull;
+            wristL -= pullDir * pull;
+        }
+        // 托前手够不着护木时只把这只手夹到臂展球面上（手臂自然伸直、手落在枪身上），不再把枪拖进胸口。
+        if (!firstPersonFlag)
+        {
+            const glm::vec3 toL = wristL - shoulderL;
+            const float dL = glm::length(toL);
+            if (dL > armReachL)
+                wristL = shoulderL + toL * (armReachL / dL);
         }
     }
 

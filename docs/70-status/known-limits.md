@@ -5,7 +5,7 @@ type: status
 scope: 空
 read-when: 判断某个需求现在能不能做
 size: ~171 行
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # 已知边界
@@ -398,11 +398,11 @@ updated: 2026-12-23
 ## 枪战模组（决策 260）
 
 - 玩家模型是 `Resources/Models/Character/Hero.glb`（Quaternius Superhero_Male + UAL1/UAL2，CC0，67 clip，21 MB，只有一套男性体型 / 无换装），敌兵仍用 `Resources/Models/Character/Soldier.glb`（49 骨、4 clip）；敌兵手臂按玩家当帧手臂骨世界朝向重定向（同一姿势在两套骨架上等价），敌兵不会互相碰撞、也会穿过植被（只避开池塘水面与散石碰撞盒不作用于敌兵）。
-- 持枪默认第一人称 CF 式（`r.combat.firstPerson=1`，右键铁瞄、`adsFovScale` 收放视野），`V` 或 `r.combat.firstPerson=0` 切第三人称越肩。第一人称手臂是独立 viewmodel `Resources/Models/Character/arms_wrad.glb`（开源 wrad HL1 风格手臂，CC0，872 顶点、无动画，`Combat::solveViewModelArms` 以两骨解析 IK 把 `wrist.r/wrist.l` 钉到扳机 / 护木目标），与 `Soldier.glb` 不是同一套骨骼与贴图；第一人称看不到角色躯干与腿。第三人称沿用 `Soldier.glb` 双手两骨 IK（骨骼左右镜像：扳机手 = 解剖学右手 = `mixamorig:LeftArm/LeftForeArm/LeftHand`，托前手 = `mixamorig:RightArm/RightForeArm/RightHand`；`Combat::solvePlayerArms` 写回 `Model::mutablePosedSkeletonNodes()` 后 `rebuildSkinnedPose()`），枪在胸前 `low / hold / aim` 三姿态混合，不再扛肩。
+- 持枪默认第一人称 CF 式（`r.combat.firstPerson=1`，右键铁瞄、`adsFovScale` 收放视野），`V` 或 `r.combat.firstPerson=0` 切第三人称越肩。第一人称手臂是独立 viewmodel `Resources/Models/Character/arms_wrad.glb`（开源 wrad HL1 风格手臂，CC0，872 顶点、无动画，`Combat::solveViewModelArms` 以两骨解析 IK 把 `wrist.r/wrist.l` 钉到扳机 / 护木目标），与 `Soldier.glb` 不是同一套骨骼与贴图；第一人称看不到角色躯干与腿。第三人称是两骨解析 IK（`Combat::solvePlayerArms` 写回 `Model::mutablePosedSkeletonNodes()` 后 `rebuildSkinnedPose()`）：`Soldier.glb` 用 `mixamorig:LeftArm/LeftForeArm/LeftHand` 作扳机手、`Right*` 作托前手；`Hero.glb`（修正十六）因 glTF 镜像渲染，扳机手 = 画面右侧的 `upperarm_l/lowerarm_l/hand_l`、托前手 = `_r` 链。枪以扳机侧肩关节为锚点在 `low / hold / aim` 三姿态间混合，手腕目标按枪身实际朝向（`gunFwdWorld / gunUpWorld / gunRightWorld`）偏移，不再扛肩。
 - 持枪动作是**程序化动画层**（渲染帧动画重采样、步伐摆动、落地下沉、呼吸、转头滞后、后坐、栓动拉栓、换弹托手位、切枪、冲刺收枪），没有关键帧美术动画：换弹不会真抽插弹匣、拉栓 / 换弹手指不开合、无待机检视动画；viewmodel 手臂只有骨骼旋转不缩骨。
 - 弹道是即时射线（球体头 / 胸 / 腿 + `Scene::traceRay` 的 Terrain | Voxel | Model | Rock），不含植被与模型网格；无穿透、无弹丸飞行时间、无抛壳碰撞、无音效。
 - 6 把枪的伤害 / 射速 / 散布 / 后坐力 / 弹匣是按 HL2 对应武器类的相对定位手工搬来的近似值（见 `docs/30-systems/combat.md` 第 3 节），并非逐项等于 Source SDK 数值；除 `handRight/handUp/handForward/adsFovScale/boltCycle` 外没有每把枪单独的持枪姿态表。
-- 枪械模型以「包围盒中心」作为握持锚点（`WeaponRuntime::centerLocal`，模型空间未对齐；`muzzleAim = align * muzzleLocal` 为对齐后枪口偏移），这是对任意 GLB 的通用近似：非对称枪械（如无托 / 带脚架）握点不一定正好在扳机处，需要手调每把枪的 `handRight/handUp/handForward`；第三人称受 `Soldier.glb` 臂长 0.473 m 限制（横向偏移 >0.22 m 左手够不到），每次解 IK 前用肩关节蒙皮后世界位置做可达性回收（超长则把枪与手腕一起后拉 `min(excess,0.12)`）；第一人称 viewmodel 手臂按枪的扳机 / 护木目标解 IK，受其自身前臂长度约束（够不到时 IK 钳制到伸直）。
+- 枪械模型以「包围盒中心」作为握持锚点（`WeaponRuntime::centerLocal`，模型空间未对齐；`muzzleAim = align * muzzleLocal` 为对齐后枪口偏移），这是对任意 GLB 的通用近似：非对称枪械（如无托 / 带脚架）握点不一定正好在扳机处，需要手调每把枪的 `handRight/handUp/handForward`；第三人称受臂长限制（Soldier 0.473 m / Hero 0.495 m，`armReach = 0.92*(上臂+前臂)`），每次解 IK 前用肩关节蒙皮后世界位置做可达性回收：扳机手够不到时把整把枪沿 `gunFwdWorld` 往后拉（Hero 低姿 / 就绪下杆长枪不再触发），托前手够不到只把该手腕夹到臂展球面（长枪 Kar98k / M1 / Mosin 低姿时支撑手因此只能落在机匣 / 中段，距护木差 4~22 cm）；第一人称 viewmodel 手臂按枪的扳机 / 护木目标解 IK，受其自身前臂长度约束（够不到时 IK 钳制到伸直）。
 - 生命 / 击杀 / 得分 / 波次只在本次运行模式会话内有效，F8 退出再进入即重置；`r.combat.enabled=0` 时退回探索玩法（光点 / 图鉴 HUD）。
 - 铁瞄对齐靠 `kSightTable` 手工标定 6 把枪的 `rear / front`（瞄准空间坐标，从 GLB 顶点云离线量出；MP40 后照门缺口只有约 1~2 mm 宽、Mosin 照门 V 缺耳在 0.15 m 外只有约 25 px 高），换枪或换模型要重新标定，否则退回「中线前后段最高点」自动估计，瞄具多半对不准。瞄准（`aimBlend→1`）时拉栓 / 换弹 / 切枪 / 冲刺的旋转与位移被 `actAtten = 1 - 0.90*aimBlend` 压到 10%、呼吸 / 步伐平移到 `swayPosAtten = 1 - 0.94*aimBlend` 的 6%，即瞄准时这些动作只剩轻微晃动；`aimBlend` 从 0 过渡到 1 的过程中枪身从腰射位 / 越肩位平滑收到 `adsLocal`，过渡期间瞄具仍会扫过画面。
-- 修正十一（铁瞄近裁 + `kSightTable`）与修正十二（两处标定修正 + 瞄准时动作层衰减）见 `docs/30-systems/combat.md` 第 4.11 / 4.12 节。
+- 修正十一（铁瞄近裁 + `kSightTable`）与修正十二（两处标定修正 + 瞄准时动作层衰减）见 `docs/30-systems/combat.md` 第 4.11 / 4.12 节；修正十六（Hero 第三人称左右手绑反 + 锚点 / 可达性 / 枪管方向）见第 4.16 节，肘部极点是固定向量、没有手臂自碰撞，长枪低姿支撑手够不到前护木。

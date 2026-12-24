@@ -3369,6 +3369,14 @@ un_build.bat"` Release OK；
 - 验证：构建通过；`--selftest 30` exit 0、`--trace-test`、`--replay-test`、`--tick-test`、`TinyEditor --scene test.scene.json --editor --selftest 30` 全 exit 0；截图 `hero_tp.png`（待机 Idle_Loop）、`hero_tp2.png`（第三人称 ADS，IK err≈1e-6）、`hero_fp.png`（第一人称铁瞄回归）、`hero_jump_sheet.png`（真实 Jump_Loop 滞空 / Jump_Land 落地深蹲）、`hero_dusk.png`（`test.scene.json` 实机：Hero 玩家 + 远处 Soldier 敌兵）；对照实验确认 `main.scene.json` 中敌兵本体不可见是地形遮挡的既有现象（旧版 `jf_45.png` 同样只露枪），非重定向回归。
 - 代价：Hero.glb 21 MB（比 Soldier.glb 大 10 倍）；只有一套男性体型；保留 61 个未用 clip 占内存；敌我两套骨架不能互换动画（敌兵仍只有 Idle/Run/TPose/Walk）。
 
+**修正（十六，2026-12-24，用户 m41908 反馈「这个人的手有问题，太奇怪了不像人。」）**：
+- 根因一（左右手在镜像空间里绑反）：`Hero.glb` 是右手系 glTF（正面朝 +Z、`_l` 肢体在 +X、解剖学右手在 −X），原样放进引擎左手系世界后被镜像渲染——画面左侧是模型 `_r` 链、画面右侧（`+poseRight` 侧）是 `_l` 链；修正十五按骨名把 `_r` 当扳机手，等于画面左手扣扳机、支撑手横跨胸口去够枪，而肘部极点 / 枪托锚点 / 可达性全部以 `+poseRight`（画面右侧 `_l` 链的肩关节）为基准，两只手位置互相矛盾、肘部反折。
+- 根因二（锚点 + 可达性把整把枪拖进胸口，手腕目标没跟枪的朝向）：旧低姿 `lowF = halfLen*0.60`、就绪 `holdR +0.020`，Hero 臂长 l1=0.251 + l2=0.244 → `armReach = 0.92*(l1+l2) = 0.455 m`，支撑手离肩 0.61 m 超 15 cm → 旧循环「两手任一够不到就把整把枪沿 `poseFwd` 后拉 0.12 m×4」把枪拉到胸前 0.08 m，两只手埋进躯干；且 `wristR/wristL` 用瞄准系坐标轴（`poseFwd/poseUp`）算偏移，低姿枪口下压时手与枪错开约 9 cm。
+- 根因三（枪管方向算错）：`barrelModelDir = normalize(gunDef.muzzleLocal - gunDef.centerLocal)` 多减了一次 `centerLocal`——`muzzleLocal` 在 `loadWeapons` 里已是 `(muzzleModel - centerModel) * scale`（相对包围盒中心）→ 枪管方向偏 8°~20°（kar98k 19.7°、tokarev 17.8°），按它偏移的手腕目标跟着歪。
+- 修复：① `Combat::PlayerRig`（hero）扳机手改 `upperarm_l / lowerarm_l / hand_l`，支撑手改 `upperarm_r / lowerarm_r / hand_r`（`src/Gameplay/Combat.cpp:352-366`）；敌兵仍 `_r` 扳机手（`yawOffsetDeg=180` 抵消）。② `barrelModelDir = normalize(gunDef.muzzleLocal)`；新增 `gunRightWorld = normalize(cross(gunUpWorld, gunFwdWorld))`，第三人称 `wristR / wristL`、换弹弹匣井 `magTarget`、拉栓 `boltTarget` 全部改按枪身实际朝向（`gunFwdWorld / gunUpWorld / gunRightWorld`）从枪体中心偏移；第一人称保持原 `swayM` 写法不动。③ 可达性：循环只约束扳机手（够不着时整把枪沿 `gunFwdWorld` 回收），支撑手够不着只把这只手腕夹到臂展球面（手臂自然伸直、手落在枪身上，不再拖枪）。④ 第三人称锚点改以扳机侧肩关节为基准（负 = 朝身体中线）：`lowR -0.020 / lowU -0.115 / lowF halfLen-0.05`、`holdR -0.070 / holdU -0.085 / holdF halfLen-0.02`、`aimR -0.040 / aimU 0.015 / aimF halfLen`；低姿收枪旋转 40°/−22°/12° → 18°/−10°/6°（枪托高度 Thompson 1.35 m / M1 1.41 m / Mosin 1.39 m，贴右肩窝而不甩到肩上）。
+- 验证：构建通过；`TinyEngine.exe --selftest 30` exit 0、`--trace-test` PASS（cases=5）、`--replay-test` PASS（`characterSimulation … combined=0x7a58ed6c25d022ae`）、`--tick-test` PASS、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0，全部 `[Validation] errors=0 warnings=0`；截图 `.tmp/hp1_hero.png`（修前：手埋进躯干）、`.tmp/hp2_aim0.png / hp2_aim4.png`（第三人称 ADS：Thompson / Mosin 抵肩瞄准）、`.tmp/hp2_demo.png`（开火）、`.tmp/fin_low_c.png`（最终待机低姿 Thompson）、`.tmp/hp3_w5_c.png`（Tokarev 双手胸前持枪）、`.tmp/fin_aim_c.png`（最终 ADS）、`.tmp/fin_fp_low.png`（第一人称回归）。
+- 代价：Hero 臂长 0.495 m，长枪（Kar98k / M1 / Mosin）低姿时支撑手够不到前护木，只能落在机匣 / 中段（离线估算差 4~22 cm）；肘部极点是固定向量，不是带碰撞的真 3D 手臂骨链。
+
 ## 决策 261：散石（岩石）接入碰撞与射线——渲染上看得见的石头都有碰撞（2026-12-24）
 
 ### 背景
