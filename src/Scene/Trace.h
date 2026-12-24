@@ -37,7 +37,9 @@ enum class TraceSurface : uint32_t
     Terrain = 1u << 0,
     Voxel = 1u << 1,
     Model = 1u << 2,
-    All = Terrain | Voxel | Model,
+    // 散石（Scene::rocks）：与 RockPass 同一套确定性散布，盒表见 Scene/RockCollision.h。
+    Rock = 1u << 3,
+    All = Terrain | Voxel | Model | Rock,
 };
 
 constexpr TraceSurface operator|(TraceSurface a, TraceSurface b) noexcept

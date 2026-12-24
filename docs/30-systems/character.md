@@ -2,10 +2,10 @@
 id: systems/character
 title: 运行时角色与骨骼动画
 type: system
-scope: src/Scene/Model.*, src/Scene/GLTFLoader.cpp, src/Scene/Scene.cpp, src/Editor/EditorLayer.cpp, Resources/Models/Character
+scope: src/Scene/Model.*, src/Scene/GLTFLoader.cpp, src/Scene/Scene.cpp, src/Scene/SceneCharacter.cpp, src/Scene/SceneRocks.cpp, src/Editor/EditorLayer.cpp, Resources/Models/Character
 read-when: 改角色移动/出生点/动画状态机/蒙皮，或排查角色全黑、不动、悬空、动画不切换
-size: ~215 行
-updated: 2026-11-16
+size: ~220 行
+updated: 2026-12-24
 ---
 
 # 运行时角色与骨骼动画
@@ -92,7 +92,7 @@ updated: 2026-11-16
 
 | 查询 | 用途 | Scene 侧将来的实现 |
 |---|---|---|
-| `collectBoxes(center, halfExtents, out, capacity)` | 取与包围盒相交的 AABB | 体素 chunk 的实心块 + 模型包围盒 + 地形 chunk 的 AABB |
+| `collectBoxes(center, halfExtents, out, capacity)` | 取与包围盒相交的 AABB | 体素 chunk 的实心块 + 模型包围盒 + 地形 chunk 的 AABB + 散石 AABB（决策 261）|
 | `sampleGround(x, z, height, normal)` | 取该 XZ 的地面高度与法线 | 地形高度场 + 体素表面（即现在 `sampleTerrainGroundHeightWorld` 的产物） |
 
 `moveCharacter(world, shape, settings, start, delta, wasGrounded)` 的流程：
@@ -116,7 +116,7 @@ PASS 行：`[Collision] characterSelfTest PASS | cases=8 slide=ok step=ok slope=
 
 | 查询 | Scene 侧实现 | 取舍 |
 |---|---|---|
-| `collectCollisionBoxes` | 体素按列合并"连续实心段"成一个 AABB；普通模型的**世界 AABB** | 体素逐方块会让候选盒爆掉，整 chunk 一个盒又会造出看不见的墙，所以按列合并；模型用世界 AABB 近似，旋转模型会挡得比看起来早一点 |
+| `collectCollisionBoxes` | 体素按列合并"连续实心段"成一个 AABB；普通模型的**世界 AABB**；散石（`scene.rocks`）每块一个世界 AABB（`Scene::collectRockBoxes`，见 [rocks-ponds](rocks-ponds.md) §4.5、决策 261） | 体素逐方块会让候选盒爆掉，整 chunk 一个盒又会造出看不见的墙，所以按列合并；模型用世界 AABB 近似，旋转模型会挡得比看起来早一点 |
 | `sampleGroundForCharacter` | `queryGroundAtWorld` + 中心差分求法线（±0.25m） | 地形是高度场、没有体积，所以只出现在地面查询里 |
 
 **踩过的坑（已修）**：模型循环一开始把体素/地形 chunk 自己的合并网格也算成了碰撞盒，
@@ -125,7 +125,7 @@ PASS 行：`[Collision] characterSelfTest PASS | cases=8 slide=ok step=ok slope=
 VoxelWorldComponent / TerrainStreamingComponent` 的实体。
 
 **已知取舍**：模型碰撞只有世界 AABB，没有逐子网格 OBB；体素只有实心方块，玻璃不算障碍；
-没有斜坡碰撞体（坡靠 `sampleGround` 的法线）；角色与角色之间不互相阻挡。
+没有斜坡碰撞体（坡靠 `sampleGround` 的法线）；角色与角色之间不互相阻挡。散石（岩石）同样只有世界 AABB（LOD0 包围盒按实例缩放 / 拉伸 / 偏航后取轴对齐盒，不随 LOD 变化），明细见 [rocks-ponds](rocks-ponds.md) §4.5；敌兵不受散石阻挡。
 
 ## 5. 动画状态机
 

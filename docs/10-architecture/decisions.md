@@ -4,8 +4,8 @@ title: 关键设计决策（当前、151 之后）
 type: architecture
 scope: 空（跨代码库的设计理由）
 read-when: 想改变某个既有设计之前；或评审"这个方案为什么不用更好的做法"
-size: ~2760 行
-updated: 2026-12-23
+size: ~3360 行
+updated: 2026-12-24
 ---
 
 # 关键设计决策
@@ -3341,3 +3341,25 @@ un_build.bat"` Release OK；
 - 根因：`Combat::update` 的 `rawSpeed` 用 tick 位置的逐渲染帧差分；冲刺 8.1 m/s 每 tick 跳 0.135 m、无 tick 的渲染帧位移为 0 → `rawSpeed` 在 0 / 8.1 之间交替，9 Hz 平滑后 `planarSpeed` 在 3.72~4.38 m/s 摆动，`speed01` 在 1.16~1.37 之间跨过冲刺阈值 1.18 → `wantSprint` / `sprintBlend` 逐帧 0/1 跳，枪身（下 0.07 m、前 0.03 m、下垂 22°、内收 18°）与 `bobAmp` 跟着抖。
 - 修复：水平速度改用插值后脚底位置 `playerRenderWorldMatrix(scene, player)[3]` 逐帧差分（每帧位移恒为 `v·dt`）；落地下沉的 `rawVy` 仍用 tick 位置（新增 `lastTickFeetPos`）；冲刺阈值加迟滞（`sprintWanted`：`speed01 > 1.18` 置位、`< 1.10` 复位）。
 - 验证：`TINY_DEMO_SPRINT` 临时钩子逐帧日志 `raw=8.10 / s01=1.5 / want=1 恒定 / sprintBlend 0.90→1.0`；`.tmp/sprint1_fp.png / p10_fp.png / p10_tp.png`；双自检 exit 0（executed=31 / 34）。
+
+## 决策 261：散石（岩石）接入碰撞与射线——渲染上看得见的石头都有碰撞（2026-12-24）
+
+### 背景
+用户（m40477）反馈「这些石头没有碰撞，这是世界场景的所有拥有实体的物体都应该有碰撞的。」散石是 `RockPass` 的程序化实例（`scene.rocks`），不是实体、也没有任何碰撞体：角色可以穿过石头；枪战命中判定（`Scene::traceRay`）只查地形 / 体素 / 模型，子弹也会穿石而过。
+
+### 方案
+- `src/Render/RockGenerator.h/.cpp`：`Meshes` 记录每个变体 LOD0 在底部压平（`shift = minY + 0.42`）后的 `Bounds`，导出 `rock::variantBounds(variant)`。
+- 新增 `src/Scene/RockCollision.h`（`scene::RockCollisionField`）/ `src/Scene/SceneRocks.cpp`：与 `RockPass` 同一套 `rock::Params` + `rock::generateCell` 确定性分布，按 64 m 格生成并缓存（LRU 上限 `kMaxCachedCells = 192` 格）；每块石头一个世界 AABB（局部包围盒 × scale × 拉伸，绕 Y 旋转后取 AABB 半长 `|h.x*cos| + |h.z*sin|` 等），顶面低于 `kMinExposedHeight = 0.10 m` 的跳过（避免碎石卡脚）；地形签名 / 参数签名（含 `scene.rocks` 与池塘参数）变化才重建，地面回调与 `RockPass` 相同（高度场 + 避水）。
+- `Scene::collectRockBoxes(center, halfExtents, out, capacity)` / `Scene::raycastRocks(...)`：收集 / XZ 平面 2D DDA 逐格做 slab 求交（最多 64 格；起点在盒内时法线取 `-dir`）。
+- `Scene::collectCollisionBoxes` 末尾追加散石盒 → 角色胶囊（`updateCharacterController`）被石头挡住、能站在石头顶；`Scene::traceRay` 在模型分支前加散石分支，`TraceSurface::Rock = 1u << 3`（`All` 含 Rock），`Combat::fireRay` 表面掩码加 `Rock`；`--trace-test` 增 3 条断言。
+
+### 放弃 / 代价
+- 不做逐三角形网格碰撞：每块石头只有一个 AABB（斜看时挡得比外形略早、可站立的顶面是平的），与模型 / 体素同一取舍；不引入物理引擎。
+- 不做 LOD 相关的碰撞切换：永远用 LOD0 包围盒（就是可见外形）。
+- 不做石头与角色 / 敌兵的双向推动：角色只是被静态盒挡住，敌兵（`Combat`）不受影响。
+- 格子缓存按查询点流送、LRU 淘汰：角色在石头附近稳定命中缓存；远距离批量查询会滑窗重建。
+
+### 验证（2026-12-24）
+- 临时探针（`TINY_ROCKPROBE`，验证后已移除）在 `test.scene.json` 运行模式实测：`[RockProbe] rock center=-11.0001,276.702,-22.2594 half=3.52925,0.900191,3.668 top=277.602`；水平射线 `hit=1 surface=8`（Rock）`fraction=0.6`（6 m 内 3.6 m 处命中）；角色朝石头走 6 s `walk end=-7.12089,276.839,-22.1953 minBoxGapXZ=0.35 crossed=0`（停在胶囊半径 0.35 m 处，未穿过）；从石顶上方 1 m 落下 `drop endY=277.602 rockTop=277.602`（地形 276.751），稳定站在石顶。
+- `TinyEngine.exe --trace-test` PASS（cases=5）；双自检 exit 0；RepoGuards PASS、DocCheck PASS。
+- 运行日志 `[Rocks] placed | instances=169 cells=143 batches=16`。

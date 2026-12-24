@@ -1,4 +1,5 @@
 #include "Scene/Scene.h"
+#include "Scene/RockCollision.h"
 #include "AssetPaths.h"
 #include "RHI/Texture.h"
 #include "RHI/CommandUtils.h"

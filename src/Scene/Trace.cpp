@@ -89,6 +89,11 @@ bool traceContractSelfTest()
         ok = expect(hasSurface(TraceSurface::All, TraceSurface::Terrain), "All misses terrain") && ok;
         ok = expect(hasSurface(TraceSurface::All, TraceSurface::Voxel), "All misses voxel") && ok;
         ok = expect(hasSurface(TraceSurface::All, TraceSurface::Model), "All misses model") && ok;
+        ok = expect(hasSurface(TraceSurface::All, TraceSurface::Rock), "All misses rock") && ok;
+        ok = expect((TraceSurface::Rock & TraceSurface::Model) == TraceSurface::None,
+                    "rock and model masks overlap") && ok;
+        ok = expect(!hasSurface(TraceSurface::Terrain | TraceSurface::Voxel, TraceSurface::Rock),
+                    "a rock-free mask claimed rock") && ok;
         ok = expect((TraceSurface::Terrain & TraceSurface::Voxel) == TraceSurface::None,
                     "terrain and voxel masks overlap") && ok;
         ok = expect(hasSurface(TraceSurface::Terrain | TraceSurface::Voxel, TraceSurface::Voxel),

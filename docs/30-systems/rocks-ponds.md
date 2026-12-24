@@ -2,10 +2,10 @@
 id: systems/rocks-ponds
 title: 地形岩石与池塘
 type: system
-scope: src/Render/RockGenerator.{h,cpp}, src/Render/RockPass.{h,cpp}, src/Render/PondGenerator.{h,cpp}, src/Render/PondPass.{h,cpp}, shaders/rock.{vert,frag}, shaders/pond.{vert,frag}
+scope: src/Render/RockGenerator.{h,cpp}, src/Render/RockPass.{h,cpp}, src/Render/PondGenerator.{h,cpp}, src/Render/PondPass.{h,cpp}, src/Scene/RockCollision.h, src/Scene/SceneRocks.cpp, shaders/rock.{vert,frag}, shaders/pond.{vert,frag}
 read-when: 改岩石/池塘的分布、外观、LOD、流送与调参，或排查石头不出现/靠近后消失、石头种类单调、池塘太少/太单调、池塘长在海上、树石长在水里
-size: ~125 行
-updated: 2026-12-23
+size: ~140 行
+updated: 2026-12-24
 ---
 
 # 地形岩石与池塘
@@ -181,6 +181,23 @@ lambda 同样排除池塘内的点。
 以上为 `FrameInfo.h` 默认值，`Resources/Scenes/test.scene.json` 的 `scene.rocks` / `scene.ponds` 与之相同。
 `count` 只是上限：实际数量受地形洼地质量与间距约束（`test.scene.json` 当前 128 个全部落位，半径
 4~46 m，深度 0.4~6 m）。`findBasins` 在 128 个池塘时启动多耗约 1.5 s。
+
+## 4.5 碰撞与射线（决策 261）
+
+散石不是实体，但玩家看得见的每块石头都有碰撞与命中判定（2026-12-24，决策 261）：
+
+- **同一个散布**：`src/Scene/SceneRocks.cpp` 的 `RockCollisionField` 调 `rock::generateCell(cx, cz, rock::Params, ground, instances)`，
+  参数（密度 / 尺度 / 种子）与 `RockPass` 逐字相同，地面回调同样用高度场 + 避水，所以碰撞石与渲染石一一对应（`test.scene.json` 实测 169 块）。
+- **每块一个世界 AABB**：`RockGenerator` 给每个变体记 LOD0 压平后的 `Bounds`（`rock::variantBounds(variant)`），
+  乘实例 `scale` 与拉伸 `(rotationTint.y, z, w)`、绕 Y 旋转 `rotationTint.x` 后取轴对齐盒；顶面高出地面不足
+  `0.10 m` 的石头（`kMinExposedHeight`）不产生碰撞盒，避免碎石卡脚。
+- **格缓存**：按 64 m 格惰性生成，LRU 上限 `192` 格（`kMaxCachedCells`）；地形签名或
+  `scene.rocks` / `scene.ponds` 参数签名变化时整体重建（含池塘盆地，用于避水）。
+- **查询**：`Scene::collectRockBoxes` 供角色 `collectCollisionBoxes` 收集（胶囊被石头挡住、可站到石顶）；
+  `Scene::raycastRocks` 用 XZ 平面 2D DDA 逐格做 slab（最多 64 格），由 `Scene::traceRay` 在模型分支前调用，
+  表面位 `TraceSurface::Rock = 1u << 3`（`Combat::fireRay` 已包含）。
+- **限制**：每块石头只有一个 AABB，没有逐三角形 / OBB 碰撞，斜看时会比外形略早挡住，可站立的顶面是平的；
+  LOD 切换不影响碰撞（永远用 LOD0 包围盒）；敌兵不受石头阻挡（只挡玩家与子弹射线）。
 
 ## 5. 已知限制
 

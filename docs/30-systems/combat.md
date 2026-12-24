@@ -5,7 +5,7 @@ type: system
 scope: src/Gameplay/Combat.h, src/Gameplay/Combat.cpp, src/Gameplay/Gameplay.h, src/Gameplay/Gameplay.cpp, src/Editor/EditorLayerRuntime.cpp, src/Editor/EditorLayer.cpp, src/Editor/EditorLayer.h, src/Editor/EditorState.h, src/Editor/panels/ViewportPanel.cpp, src/Core/ApplicationRender.cpp, src/Core/ApplicationCVars.cpp, src/Scene/SceneCharacter.cpp, src/Scene/Components.h, src/Scene/SceneInternal.h, src/Scene/SceneSelfTest.cpp, src/Scene/Model.cpp, src/Render/PondGenerator.h, src/Render/PondGenerator.cpp, src/Render/PondPass.cpp
 read-when: 修改枪械参数 / 持枪姿态 / 敌兵波次 / 战斗 HUD，排查枪模型握持位置、枪口方向、出生点落在水里、运行模式输入（鼠标捕获 / 切枪 / 换弹）
 size: ~171 行
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # 枪战模组（Combat）
@@ -213,6 +213,6 @@ updated: 2026-12-23
 - 第一人称的手臂是独立的 viewmodel 模型（`Resources/Models/Character/arms_wrad.glb`，开源 wrad HL1 风格手臂，872 顶点、无动画，手掌按 `socket - wrist` 轴对齐）；它与玩家 `Soldier.glb` 不是同一套骨骼 / 贴图，第一人称时看不到角色自己的躯干 / 腿，两臂通过两骨解析 IK 对齐到枪的扳机位与护木位，换弹 / 拉栓时手腕跟随目标但不做手指开合。
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
 - 敌我共用同一份 `Soldier.glb`（只有缩放 / 朝向 / 补光差异）；敌兵复用玩家缓存的手臂局部旋转（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（0.473 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
-- 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素射线，不含植被与模型网格。
+- 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素 / 散石（岩石世界 AABB，`TraceSurface::Rock`，决策 261）射线，不含植被与模型网格。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。

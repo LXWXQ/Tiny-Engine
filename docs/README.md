@@ -5,7 +5,7 @@ type: meta
 scope: docs/
 read-when: 第一次接触本项目、或要新增/移动/删除文档
 size: ~284 行
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 # 文档系统总纲
 
@@ -14,7 +14,7 @@ updated: 2026-12-23
 
 ## 0. 为什么要有这一层
 
-本项目由 LLM 驱动开发：每次新对话的上下文是**有限预算**，而代码规模（437 个源文件、约 13.10 万行、
+本项目由 LLM 驱动开发：每次新对话的上下文是**有限预算**，而代码规模（439 个源文件、约 13.18 万行、
 1917 行的 `RenderGraph.cpp`、74 个 shader）远超一次能全读的量。
 
 所以文档系统的首要目标不是"写得多"，而是：
@@ -74,7 +74,7 @@ README.md                              根：是什么 / 怎么跑 / 特性 / �
     │   ├── descriptors.md             Set0 全局 + Set1 bindless
     │   ├── gpu-driven-submission.md   实例缓冲 / compute 剔除 / 间接绘制
     │   ├── world-origin.md            浮动原点 / 大世界坐标 / 地形噪声锚点
-    │   ├── decisions.md               111 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
+    │   ├── decisions.md               112 条关键设计决策与取舍（更早的 150 条在 `decisions-archive-1.md`）
     │   └── weak-points.md             架构薄弱点（按影响排序）
     ├── 20-pipeline/
     │   ├── README.md

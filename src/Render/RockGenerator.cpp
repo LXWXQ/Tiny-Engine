@@ -212,6 +212,20 @@ void appendVariant(Meshes& out, uint32_t variant, uint32_t lod)
     for (glm::vec3& p : positions)
         p.y -= shift;
 
+    // LOD0 的包围盒：碰撞（SceneRocks.cpp）与拾取直接用网格真实边界，避免与形状漂移。
+    if (lod == 0)
+    {
+        Bounds bounds;
+        bounds.min = positions[0];
+        bounds.max = positions[0];
+        for (const glm::vec3& p : positions)
+        {
+            bounds.min = glm::min(bounds.min, p);
+            bounds.max = glm::max(bounds.max, p);
+        }
+        out.bounds[variant] = bounds;
+    }
+
     // 面积加权平滑法线。
     std::vector<glm::vec3> normals(positions.size(), glm::vec3(0.0f));
     for (size_t i = 0; i + 2 < faces.size(); i += 3)
@@ -270,6 +284,18 @@ bool buildMeshes(Meshes& out, std::string* error)
         return false;
     }
     return true;
+}
+
+const Bounds& variantBounds(uint32_t variant)
+{
+    static const Meshes meshes = []
+    {
+        Meshes result;
+        std::string error;
+        buildMeshes(result, &error);
+        return result;
+    }();
+    return meshes.bounds[variant % kRockVariantCount];
 }
 
 void generateCell(int32_t cx, int32_t cz, const Params& params,

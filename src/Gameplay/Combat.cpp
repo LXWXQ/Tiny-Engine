@@ -1347,7 +1347,9 @@ void Combat::fireRay(Scene& scene, const glm::vec3& origin, const glm::vec3& dir
     req.start = origin;
     req.delta = dir * range;
     req.extents = glm::vec3(0.0f);
-    req.surfaces = scene::TraceSurface::Terrain | scene::TraceSurface::Voxel;
+    // 决策 260（岩石碰撞）：子弹同样被散石挡住（spawnSparks 走石头表面）。
+    req.surfaces = scene::TraceSurface::Terrain | scene::TraceSurface::Voxel |
+                   scene::TraceSurface::Rock;
     const scene::TraceResult worldHit = scene.traceRay(req);
     const float worldT = worldHit.hit() ? worldHit.distance(req) : range;
     const bool enemyHit = hitEnemy != nullptr && bestT <= worldT;

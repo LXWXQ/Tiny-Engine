@@ -54,15 +54,27 @@ struct LodRange
     uint32_t indexCount = 0;
 };
 
+// 变体单位网格（未缩放 / 未旋转，底部烘焙在 y = -0.42）的轴对齐包围盒。
+struct Bounds
+{
+    glm::vec3 min{ 0.0f };
+    glm::vec3 max{ 0.0f };
+};
+
 struct Meshes
 {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     LodRange lods[kRockVariantCount][kRockLodCount];
+    Bounds bounds[kRockVariantCount];  // LOD0 的包围盒（碰撞 / 拾取用）
 };
 
 // 生成 4 变体 × 2 LOD 的网格，全部拼进同一份顶点/索引数组（顶点索引为全局下标）。
 bool buildMeshes(Meshes& out, std::string* error = nullptr);
+
+// 取某变体 LOD0 单位网格的包围盒（首次调用时生成一次网格并缓存）。
+// 实例的世界 AABB = 位置 + 旋转(Y) · (包围盒 × scale × stretch)，见 SceneRocks.cpp。
+const Bounds& variantBounds(uint32_t variant);
 
 // 每个实例 48 字节，与 shaders/rock.vert 的三组 vec4 属性一一对应。
 struct Instance

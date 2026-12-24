@@ -325,6 +325,11 @@ std::size_t Scene::collectCollisionBoxes(const glm::vec3& center, const glm::vec
             return count;
     }
 
+    // 决策 260（岩石碰撞）：散石（scene.rocks）。与 RockPass 同一套确定性散布，
+    // 按需生成查询附近的 64 m 格并把每个实例的世界 AABB 写进 out（Scene/RockCollision.h）。
+    if (count < capacity)
+        count += collectRockBoxes(center, halfExtents, out + count, capacity - count);
+
     return count;
 }
 
@@ -495,6 +500,31 @@ scene::TraceResult Scene::traceRay(const scene::TraceRequest& request) const
                 result.normalValid = true;
                 result.planeDist = glm::dot(result.normal, result.endPos);
                 result.surface = scene::TraceSurface::Voxel;
+                result.entity = scene::EntityHandle{};
+            }
+        }
+    }
+
+    // 散石（决策 260）：AABB 求交，法线是进入面的轴法线。盒表与 collectCollisionBoxes 共用。
+    if (scene::hasSurface(request.surfaces, scene::TraceSurface::Rock))
+    {
+        glm::vec3 hitPoint(0.0f);
+        glm::vec3 hitNormal(0.0f, 1.0f, 0.0f);
+        float distance = 0.0f;
+        if (raycastRocks(request.start, direction, bestFraction * length, hitPoint, hitNormal,
+                         distance) &&
+            distance >= 0.0f && distance <= length)
+        {
+            const float fraction = glm::clamp(distance / length, 0.0f, 1.0f);
+            if (fraction < bestFraction)
+            {
+                bestFraction = fraction;
+                result.fraction = fraction;
+                result.endPos = hitPoint;
+                result.normal = hitNormal;
+                result.normalValid = true;
+                result.planeDist = glm::dot(hitNormal, hitPoint);
+                result.surface = scene::TraceSurface::Rock;
                 result.entity = scene::EntityHandle{};
             }
         }

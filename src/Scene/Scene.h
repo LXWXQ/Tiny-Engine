@@ -35,6 +35,8 @@
 class TerrainMaterial;
 class JobSystem;
 
+namespace scene { class RockCollisionField; }
+
 class Scene
 {
 public:
@@ -339,9 +341,16 @@ CubeFieldTemplate loadCubeFieldTemplate();
                                    float speedMultiplier = 1.0f);
 
     // D1b：给 scene::CollisionWorld 用的两个查询。地形只出现在 sampleGround 里
-    // （高度场没有体积），体素方块与模型包围盒走 collectCollisionBoxes。
+    // （高度场没有体积），体素方块、模型包围盒与散石（决策 260）走 collectCollisionBoxes。
     std::size_t collectCollisionBoxes(const glm::vec3& center, const glm::vec3& halfExtents,
                                       scene::CollisionBox* out, std::size_t capacity) const;
+
+    // 决策 260（岩石碰撞）：散石（scene.rocks，与 RockPass 同一套确定性散布）的
+    // 世界 AABB 收集与射线求交。实现见 src/Scene/SceneRocks.cpp。
+    std::size_t collectRockBoxes(const glm::vec3& center, const glm::vec3& halfExtents,
+                                 scene::CollisionBox* out, std::size_t capacity) const;
+    bool raycastRocks(const glm::vec3& origin, const glm::vec3& direction, float maxDistance,
+                      glm::vec3& outHitPoint, glm::vec3& outNormal, float& outDistance) const;
     bool sampleGroundForCharacter(float worldX, float worldZ, float& outHeight,
                                   glm::vec3& outNormal) const;
 
@@ -479,7 +488,7 @@ CubeFieldTemplate loadCubeFieldTemplate();
                              entt::entity& outEntity,
                              float& outDistance) const;
 
-    // M1-A3：统一射线入口。地形、体素、模型三条后端都收在这里，
+    // M1-A3：统一射线入口。地形、体素、模型、散石四条后端都收在这里，
     // 外部只认这一个入口（既有 raycast* 仍是内部实现）。
     scene::TraceResult traceRay(const scene::TraceRequest& request) const;
 
@@ -655,6 +664,8 @@ private:
 
     // F2-f：地形 chunk 的顶点/索引统一放这里，Model 只保留元数据。
     std::unique_ptr<TerrainMeshArena> terrainMeshArena;
+    // 决策 260（岩石碰撞）：散石盒表（按 64 m 格缓存，LRU 淘汰）。定义见 Scene/RockCollision.h。
+    mutable std::unique_ptr<scene::RockCollisionField> rockCollision;
     // F2-c：浮动原点状态。delta 一律吸到整块 chunk，实体与流送 key 才能整体平移。
     glm::dvec3 worldOrigin{ 0.0, 0.0, 0.0 };
     uint64_t originRebaseCount = 0;

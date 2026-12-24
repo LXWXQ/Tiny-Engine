@@ -4,8 +4,8 @@ title: 代码与文档反查表
 type: meta
 scope: src/, shaders/, tools/, CMakeLists.txt, main.cpp
 read-when: 改动任何源文件 / shader / 脚本之前
-size: ~254 行
-updated: 2026-12-23
+size: ~255 行
+updated: 2026-12-24
 ---
 
 # 代码 <-> 文档反查表
@@ -124,7 +124,8 @@ updated: 2026-12-23
 | `Model.h/.cpp` | 顶点/索引上传、子网格、OBJ | [scene-ecs](../30-systems/scene-ecs.md) | scene-ecs |
 | `Camera*` / `CameraController.*` | 相机与输入 | [scene-ecs](../30-systems/scene-ecs.md) | scene-ecs |
 | `EntityHandle.h/.cpp` | 实体句柄（index + version 薄包装，非第二套存储）+ `--handle-test` | [scene-ecs](../30-systems/scene-ecs.md) | scene-ecs |
-| `Trace.h/.cpp` / `Scene::traceRay` | 统一拾取入口：请求 → 结果（地形 / 体素 / 网格后端） | [scene-ecs](../30-systems/scene-ecs.md)、[gizmo](../90-editor/gizmo.md) | scene-ecs |
+| `Trace.h/.cpp` / `Scene::traceRay` | 统一拾取入口：请求 → 结果（地形 / 体素 / 模型 / 散石后端） | [scene-ecs](../30-systems/scene-ecs.md)、[gizmo](../90-editor/gizmo.md) | scene-ecs |
+| `RockCollision.h` / `SceneRocks.cpp` | 散石（`scene.rocks`）世界 AABB 收集与射线求交（决策 261） | [rocks-ponds](../30-systems/rocks-ponds.md)、[character](../30-systems/character.md) | rocks-ponds |
 | `NativeComponents.*` / `SystemScheduler.*` | 原生组件表与系统调度顺序（决定每帧谁先跑） | [scene-ecs](../30-systems/scene-ecs.md)、[simulation-tick](../30-systems/simulation-tick.md) | scene-ecs、simulation-tick |
 | `SimulationClock.*` / `SimulationReplay.*` / `RenderInterpolation.*` | 固定步长时钟、输入回放、渲染帧插值 | [simulation-tick](../30-systems/simulation-tick.md)、[replay](../30-systems/replay.md) | simulation-tick、replay |
 | `CharacterCollision.*` / `CharacterSimulation.*` | 角色胶囊碰撞与运动求解 | [character](../30-systems/character.md) | character |
