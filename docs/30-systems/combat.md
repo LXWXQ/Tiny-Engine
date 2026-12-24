@@ -242,6 +242,19 @@ updated: 2026-12-24
 - **视角切换**：从第一人称开启自由视角会暂切第三人称并记 `runtimeFreeRestoreFirstPerson`，关闭时恢复；进入 / 退出运行模式复位自由视角字段；`enterRuntimeMode` 提示加「C 自由视角」；`r.combat.freeCamera=1` 强制开启时同样自动切第三人称。
 - **验证**：见 §7 修正十八。
 
+### 4.19 修正十九（第三人称持枪不穿模 + 手部握持 + 头部视线跟随，2026-12-24，用户 m42852 反馈「枪械和人体存在穿模的现象，人物头部没有事先的问题。这两个问题，枪械穿模可以解决，而人的视线可以通过在人头可以合理旋转的范围内偏转头部的脸的朝向来模拟视线。这样在感受上要好的多。」）
+
+- **根因**：枪体锚点 = 包围盒中心摆在肩关节前方「半枪长 + 侧移」，枪托跟着瞄准轴而不是躯干走，低姿 / 侧身时枪托插进右肩胸背；第三人称手腕落点是「枪中心 + 一个固定偏移」，手掌朝向沿用「前臂 → handDir」，手根本没有包住握把 / 护木，看起来像手漂在枪旁边或被机匣 / 弹匣穿过；`applyPlayerUpperAimPose`（4.17）里俯仰只按固定比例（待机 68%、脊柱低头上限 36° / 抬头 −22°），偏航用 `−bodyBladeDeg` 固定值回正，头脸朝向与准星差 10°~20°。
+- **枪体握持几何**（`src/Gameplay/Combat.cpp:159+` 匿名命名空间 `struct GunHoldPoint { butt, grip, fore, hasStock }` + `GunHoldPoint gunHoldPoint(int weaponIndex)`）：6 把枪在「瞄准空间」（枪口 +Z、+Y 上、+X 枪右侧，原点 = 包围盒中心）下的实测点——托底点 `butt` / 握把右面点 `grip` / 前托底点 `fore`（`.tmp/gun_geo.py` 对 GLB 顶点切片；数值见决策 260 修正十九）。Tokarev `hasStock=false`。
+- **锚点**：有托枪 `gunCenterWorld = pocket − gunAimRot × butt`（枪托底板贴肩窝口袋点）；无托手枪 `gunCenterWorld = palmP − gunAimRot × grip`。口袋点在躯干系（`bodyRight / kUp / bodyFwd`，含侧身角）里按低姿 / 就绪 / 瞄准三档混合：有托 `pocketLow = shoulderR + bodyRight×−0.100 + kUp×−0.020 + bodyFwd×0.080`、`pocketHold = pocketAim = shoulderR + bodyRight×−0.080 + kUp×+0.010 + bodyFwd×0.080`；无托 `palmLow = (−0.140, −0.040, 0.100)`、`palmHold = (−0.100, 0.040, 0.060)`、`palmAim = (−0.100, 0.020, 0.060)`。口袋点 / 低姿旋转由 `.tmp/iksim2.py` 网格搜索确定（6 武器 × 就绪 / 瞄准：最坏手腕到肩 0.432 m < 臂长上限 0.455 m，枪托底板不进入躯干表面）。
+- **侧身角**：`bodyBladeDeg = firstPersonFlag ? (40 + 22×fpReachK) : (44 + 18×max(aimBlend, readyBlend))`（低姿 44° → 就绪 / 瞄准 62°，修正十七是 38° / 46°）。
+- **低姿枪身旋转**：`lowRotK = 1 − max(readyBlend, aimBlend)`，`aimRot = R(32°·lowRotK, kRight) × R(−26°·lowRotK, kUp) × R(6°·lowRotK, kForward) × aimRot`（枪在腰前斜垂、枪口内收；进入就绪 / 瞄准后衰减为 0）。
+- **手部目标**（`src/Gameplay/Combat.h` `struct HandTarget { wrist, rot, curl, trigger, oriented }`，`solvePlayerArms` 改收两个 `HandTarget`）：第三人称 `oriented=true`，手骨朝向按枪身实际朝向构造——扳机手（Hero `hand_l`，局部 +X 掌心法线 / +Y 指尖 / +Z 拇指侧）掌心朝 `−gunRightWorld`、指根顺枪管抬 12°，`handRotR = quat(mat3(pT, fT, pT×fT))`；支撑手（`hand_r`，−X 镜像）掌心朝 `+gunUpWorld` 从下方托护木、指根顺枪管偏右 8°，`handRotL = quat(mat3(−pS, fS, −pS×fS))`；`wrist = gunCenterWorld + gunM × contact − handRot × palmLocal`（`palmR = (0.0304, 0.055, −0.005)`、`palmL = (−0.0304, 0.055, −0.005)`，`contact = grip / fore`）。`solveArm` 在 `target.oriented` 时直接写手骨世界朝向，否则沿用旧「前臂 → handDir」求解；第一人称仍走 viewmodel 手臂。
+- **支撑手滑动**：手腕超出 `armReachL × 0.97` 时沿枪轴 `slideDir = gunM × kForward` 往枪托方向滑（解二次方程取近根），下限 `min((grip.z + 0.05) − fore.z, 0)`。
+- **换弹 / 拉栓 / 切枪**：换弹时支撑手去弹匣井 `grip + (−0.008, −0.075, +0.055)` 并 `curl × (1 − 0.55×reloadLeave)` 松开；拉栓时扳机手去 `grip + (+0.004, +0.080, +0.090)` 并 `curl × (1 − 0.65×boltPose)`；切枪沿用既有位移层。
+- **手指握持**（`solvePlayerArms` 尾部，仅 Hero 骨架）：`index / middle / ring / pinky / thumb` 的 `_01 / _02 / _03` + `_l`（扳机手）/ `_r`（支撑手）后缀，局部 +X 屈曲，三节基础角 `{52,68,36} / {56,74,40} / {58,76,40} / {60,76,38} / {14,15,11}`；扳机手食指 `dose=0.42`、拇指 `0.55`，支撑手四指全握、拇指 `0.55`；`curl` 按 `boltPose / reloadLeave` 衰减，`curl=0` 回到 rest。
+- **头部视线**（`applyPlayerUpperAimPose`）：`trackK = mix(0.72, 1.0, aimBlend)`；脊柱总量 `clamp(pitchDeg × 0.45, −18°, +30°) × trackK`（`spine_01 22% / spine_02 36% / spine_03 42%`）；`remaining = pitchDeg × trackK − spineTotal` 给颈（`×0.45`，夹 ±35°）与头（`×0.55`，抬头 ≤25° / 低头 ≤30°）；偏航目标 = 当前头部朝向与「模型正前方沿瞄准水平方向」的差值 `yawComp`（`atan2` 归一化后夹 ±55°），颈 45% / 头 55%，绕模型竖直轴 `localYaw = inverse(parentRot) × R_y × parentRot` 叠加。三段合计低头 95° / 抬头 78°，覆盖 ±85° 俯仰钳制。
+- **调试**：`[CombatPose]` 行新增 `rl= bl= sw=` 字段（`r.combat.debugPose=1`，每 30 帧，永久保留）。
 
 ## 5. 弹道、命中与伤害
 
@@ -300,6 +313,8 @@ updated: 2026-12-24
 
 - 自由视角 / 修正十八（角色观察相机，2026-12-24）：`.tmp/fc_y0.png`（背后 yaw=0 距离 3.0）、`.tmp/fc_y180.png`（正面 yaw=180 距离 2.4）、`.tmp/fc_y90.png`（侧面 yaw=90 距离 2.6），拼图 `.tmp/fc_sheet1.png`；`.tmp/fc_adm_front.png`（`demoAim=1` 正面 3/4 瞄准）、`.tmp/fc_fire.png`（`demo=1` 开火）、`.tmp/fc_jump.png`（`demoJump=1` 侧视腾空），拼图 `.tmp/fc_sheet2.png`；`.tmp/fc_hud_crop.png` 确认自由视角提示与准星隐藏；回归 `.tmp/fc_reg_tp.png`（普通第三人称越肩）、`.tmp/fc_reg_fp.png`（第一人称）拼图 `.tmp/fc_reg_sheet.png`。`C` 键交互路径在无头环境无法用按键注入验证（WScript SendKeys / `keybd_event` 均未让 ImGui 收到），只验证了 `r.combat.freeCamera=1` 强制路径与代码同构性。
 
+- 修正十九（第三人称持枪不穿模 + 手部握持 + 头部视线跟随，2026-12-24）：自由视角实拍 `.tmp/fc19_th_low_f.png`（Thompson 低姿正面，双手包住握把 / 前握把、枪托贴右肩）、`.tmp/fc19_th_low_f_hand.png`（手部特写）、`.tmp/fc19_th_low_side.png`、`.tmp/fc19_mos_low_s.png`、`.tmp/fc19_m1_low_s.png`、`.tmp/fc19_mp40_low_s.png`（低姿侧面）、`.tmp/fc19_th_aim_f.png` / `.tmp/fc19_k98_aim_f.png` / `.tmp/fc19_tok_aim_f.png`（瞄准）、`.tmp/fc19_tok_low_f.png`（手枪低姿）、`.tmp/fc19_mos_aim_s.png` / `.tmp/fc19_m1_aim_s.png` / `.tmp/fc19_mp40_aim_s.png`（长枪抵肩）；回归 `.tmp/fc19_th_low_tp.png`（第一人称）、`.tmp/fc19_fp_ads.png`（第一人称铁瞄）、`.tmp/fc19_jump.png`（腾空）、`.tmp/fc19_tp_th_low.png` / `.tmp/fc19_tp_th_aim.png` / `.tmp/fc19_tp_mp40_aim.png` / `.tmp/fc19_tp_mos_aim.png`（越肩）。日志（`r.combat.debugPose=1`，`test.scene.json`，帧 140）：低姿 `ready=0 aim=0 reachR=0.427/0.455 reachL=0.346~0.352/0.455 errR≈1e-5 errL≈1e-5`、瞄准 `aim=1 ready=1 reachR=0.416 reachL=0.364`、跳跃 `reachR=0.434 reachL=0.377`。
+
 ## 8. 限制
 
 - 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
@@ -309,8 +324,10 @@ updated: 2026-12-24
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
 - 玩家用 `Hero.glb`（65 关节 UAL 骨架，67 个 clip，米单位），敌兵共用 `Soldier.glb`（49 骨骼 mixamorig，厘米单位 ×0.01）；敌方手臂按玩家当帧解出的 6 根手臂骨世界朝向（`aimArmPose`）重定向（`R_y(180°)` 抵消朝向差），每帧在 `updateEnemies` 里写回骨骼并重建蒙皮（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（hero 上臂 0.28 m + 前臂 0.25 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素 / 散石（岩石世界 AABB，`TraceSurface::Rock`，决策 261）射线，不含植被与模型网格。
-- 第三人称上半身随视线（4.17）只做脊柱三段 + 颈 + 头的俯仰与偏航回正（脊柱低头 ≤36°、抬头 ≤−22°，颈 / 头分别夹紧），没有侧倾 / 横移倾身，也没有手 K 的 aim offset；极端俯仰（±85°）时头略落后于相机 2~5°；第一人称（`r.combat.firstPerson=1`）只显示 viewmodel 手臂，不跑这一层。
+- 第三人称上半身随视线（4.17）只做脊柱三段 + 颈 + 头的俯仰与偏航回正（脊柱低头 ≤30°、抬头 ≤−18°，颈夹 ±35°、头抬头 ≤25° / 低头 ≤30°），没有侧倾 / 横移倾身，也没有手 K 的 aim offset；极端俯仰（±85°）时头略落后于相机 2~5°；第一人称（`r.combat.firstPerson=1`）只显示 viewmodel 手臂，不跑这一层。
 - 自由视角（4.18）是定距轨道环绕，没有碰撞检测（相机可穿进地形 / 模型内部，只做了 Y 下限 `feetPosition.y+0.15`），焦点固定在胸口 1.05 m；自由视角下强制第三人称，第一人称 viewmodel 与铁瞄不显示；`C` 键开关在测试环境中未能做自动化按键验证。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。
 - Hero 臂长 0.495 m，长枪（Kar98k / M1 / Mosin）低姿时支撑手够不到前护木，只能落在机匣 / 中段（离线估算差 4~22 cm）；肘部极点是固定向量，没有手臂自碰撞。
+
+- 修正十九（4.19）的第三人称手部 IK 与手指握持仍是程序化层：手指只有一个整体握紧参数 `curl`（扳机手食指搭扳机 42%、拇指 55%、支撑手全握），不能逐指造型；`GunHoldPoint` 与口袋点 / 低姿旋转是离线网格搜索后写死的 6 枪数值，新增武器必须补表；手枪握持时支撑手从下方托住握把前缘；头部视线靠转颈 / 头（无眼球骨），偏航补偿上限 ±55°，极端低头 + 侧身时脸仍可能落后准星几度。

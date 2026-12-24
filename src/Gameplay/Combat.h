@@ -241,10 +241,20 @@ private:
                  const glm::vec3& muzzleWorld, const glm::vec3& tracerColor, bool fromEnemy);
     void nextWave(Scene& scene, const glm::vec3& playerFeet);
     void updateEnemies(Scene& scene, entt::entity player, const glm::vec3& playerFeet, float dt);
-    // 决策 260（持枪 IK）：把玩家双臂两骨 IK 到给定的两个手腕世界落点（poseQuat 定义右 / 上 / 前基准），
+    // 决策 260（修正十九）：第三人称持枪手部目标——手腕世界落点 + 手骨世界朝向（oriented=true 时直接指定握持姿态，
+    // 否则沿用「前臂方向 → handDir」求解）+ 握持手指弯曲度（0 = 伸直，1 = 握紧；trigger=true 时食指搭在扳机上只弯一部分）。
+    struct HandTarget
+    {
+        glm::vec3 wrist{ 0.0f };
+        glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        float curl = 0.0f;
+        bool trigger = false;
+        bool oriented = false;
+    };
+    // 决策 260（持枪 IK）：把玩家双臂两骨 IK 到两只手的目标（poseQuat 定义右 / 上 / 前基准），
     // 解完写回手臂骨骼局部旋转并重建蒙皮姿态；useLeftHand=false 时左臂保持动画姿态。
     bool solvePlayerArms(Scene& scene, entt::entity player, const glm::quat& poseQuat,
-                         const glm::vec3& wristRWorld, const glm::vec3& wristLWorld, bool useLeftHand,
+                         const HandTarget& targetRight, const HandTarget& targetLeft, bool useLeftHand,
                          const glm::vec3& gunFwdWorld, const glm::vec3& gunUpWorld);
     // 决策 260（修正六）：第一人称 viewmodel 手臂——实体摆到相机系，再两骨 IK 到两只手腕落点。
     bool solveViewModelArms(Scene& scene, const glm::quat& poseQuat, const glm::vec3& cameraPos,
