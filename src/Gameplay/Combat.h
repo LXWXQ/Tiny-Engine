@@ -277,6 +277,7 @@ private:
         const char* spine1 = "mixamorig:Spine1";
         const char* spine2 = "mixamorig:Spine2";
         const char* head = "mixamorig:Head";
+        const char* neck = "mixamorig:Neck";
         float thighLen = 43.35f;   // 模型单位：Soldier.glb 厘米，Hero.glb 米
         float shinLen = 44.29f;
         // 主角模型自带 Jump_Start / Jump_Loop / Jump_Land 三段真实跳跃 clip 时为 true，不再叠程序化腾空姿态层。
@@ -289,6 +290,9 @@ private:
     // 决策 260（修正十四）：第三人称跳跃程序化姿态层——Soldier.glb 没有跳跃 clip，腾空 / 落地时在 applyAnimation
     // 之后往腿骨 / 脊柱的局部旋转上叠一层姿态（上升收腿、下落伸腿绷脚、落地压膝前倾并压低骨盆）。
     bool applyPlayerAirPose(Model& model, bool grounded, float verticalVelocity, float sdt);
+    // 决策 260（修正十七）：第三人称「上半身随视线」姿态层——按瞄准俯仰把胸腔 / 颈 / 头的局部旋转叠加到动画姿态上，
+    // 并把颈 / 头的偏航回正到准星方向（抵消 bodyBlade 的侧身站姿）。在 applyAnimation 与手臂 IK 之间调用。
+    bool applyPlayerUpperAimPose(Model& model, float aimPitchRad, float aimBlend, float bodyBladeDeg);
     // 决策 260（修正九）：角色实体「这一帧实际被画出来」的世界矩阵（与渲染器同一套插值：上一 tick ↔ 当前局部变换）。
     glm::mat4 playerRenderWorldMatrix(Scene& scene, entt::entity player) const;
     // 敌兵枪械逐帧跟随手骨，并把枪口位置记到 e.muzzleWorld 供射击使用。

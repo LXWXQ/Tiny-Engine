@@ -371,6 +371,7 @@ bool Combat::begin(Scene& scene, entt::entity player, const glm::vec3& feet, flo
             rig.spine1 = "spine_02";
             rig.spine2 = "spine_03";
             rig.head = "Head";
+            rig.neck = "neck_01";
             rig.thighLen = 0.4288f;    // Hero.glb 单位米：thigh_* → calf_*
             rig.shinLen = 0.4588f;     // calf_* → foot_*
             rig.hasJumpClips = pm.findAnimation("Jump_Start") >= 0 && pm.findAnimation("Jump_Loop") >= 0;
@@ -981,6 +982,12 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
     const glm::vec3 poseUp = poseQuat * kUp;
     const glm::vec3 poseFwd = poseQuat * kForward;
 
+    // 决策 260（修正十七）：第三人称上半身随视线——放在姿态基准算完之后（要用 bodyBladeDeg）、
+    // 手臂锚点与 IK 之前（playerArmRoots 读的是改写后的脊柱世界旋转，肩会跟着胸一起动）。
+    bool upperAimPoseApplied = false;
+    if (!firstPersonFlag && playerPosedModel != nullptr)
+        upperAimPoseApplied = applyPlayerUpperAimPose(*playerPosedModel, aimPitch, aimBlend, bodyBladeDeg);
+
     {
         const float fovTarget = firstPersonFlag ? glm::mix(1.0f, poseSpec.adsFovScale, aimBlend)
                                                 : glm::mix(1.0f, 0.90f, aimBlend);
@@ -1239,7 +1246,7 @@ void Combat::update(Scene& scene, entt::entity player, const glm::vec3& cameraPo
         solvePlayerArms(scene, player, poseQuat, wristR, wristL, true, gunFwdWorld, gunUpWorld);
     }
     // 决策 260（修正十四）：姿态层改过腿骨 / 脊柱，而上面没走手臂 IK（没重建蒙皮）时自己重建一次。
-    if (airPoseApplied && !viewArmsFP && playerPosedModel != nullptr)
+    if ((airPoseApplied || upperAimPoseApplied) && !viewArmsFP && playerPosedModel != nullptr)
         playerPosedModel->rebuildSkinnedPose();
 
     // 调试输出（r.combat.debugPose=1，每 30 帧一次）。
@@ -1755,6 +1762,70 @@ bool Combat::applyPlayerAirPose(Model& model, bool grounded, float verticalVeloc
             nodes[hipsIdx].translation.z -= std::max(0.0f, shortenCm);
         }
     }
+    return true;
+}
+
+bool Combat::applyPlayerUpperAimPose(Model& model, float aimPitchRad, float aimBlend, float bodyBladeDeg)
+{
+    // 决策 260（修正十七）：第三人称里镜头抬头 / 低头时，如果只让手臂把枪举向天空、躯干与头仍保持直立，
+    // 看上去就是「只有右手向上移动」，不是真人动作。这里按人体关节活动范围把视线俯仰分给
+    // 胸椎（spine0/1/2）→ 颈 → 头，并让颈 / 头绕模型竖直轴回正 bodyBlade（侧身站姿胸口朝右前 38°，脸仍沿准星看）。
+    // 骨骼局部轴（Soldier.glb 与 Hero.glb 实测一致）：+X = 角色左侧、+Y 沿骨向上、+Z 朝前；
+    // 右乘 angleAxis(+θ, 局部 X) = 前倾 / 点头（低头为正、抬头为负）。
+    // 俯仰：低头时脊柱承担 0.50（上限 36°），抬头时脊柱后仰只取 0.38（上限 −22°，腰椎后伸本来就小），余量给颈 / 头；
+    // 待机 / 低姿跟随镜头的 68%，瞄准（aimBlend→1）跟随 95%～100%。
+    if (!model.isSkinned())
+        return false;
+
+    const float pitchDeg = glm::degrees(aimPitchRad); // >0 低头、<0 抬头
+    const float trackK = glm::mix(0.68f, 1.0f, aimBlend);
+    const float spineTotal = pitchDeg >= 0.0f ? glm::min(pitchDeg * 0.50f, 36.0f) * trackK
+                                              : glm::max(pitchDeg * 0.38f, -22.0f) * trackK;
+    const float remaining = pitchDeg * 0.95f * trackK - spineTotal;
+    const float neckPitch = glm::clamp(remaining * 0.45f, -34.0f, 42.0f);
+    const float headPitch = glm::clamp(remaining * 0.55f, -42.0f, 50.0f);
+    const float yawComp = -bodyBladeDeg * glm::mix(0.80f, 1.0f, aimBlend);
+    if (std::abs(spineTotal) < 0.02f && std::abs(yawComp) < 0.02f)
+        return false;
+
+    std::vector<SkeletonNode>& nodes = model.mutablePosedSkeletonNodes();
+    const glm::vec3 boneX(1.0f, 0.0f, 0.0f);
+    const glm::vec3 boneY(0.0f, 1.0f, 0.0f);
+    auto addPitch = [&](const char* boneName, float degrees)
+    {
+        if (std::abs(degrees) < 0.02f)
+            return;
+        const int idx = model.findNodeByName(boneName);
+        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size())
+            return;
+        nodes[idx].rotation = glm::normalize(nodes[idx].rotation * glm::angleAxis(glm::radians(degrees), boneX));
+    };
+    // 偏航绕「模型竖直轴」而不是骨骼局部 Y：点头时头骨的局部 Y 会前倾十几度，沿它转会把转头带出侧倾。
+    auto addYawVertical = [&](const char* boneName, float degrees)
+    {
+        if (std::abs(degrees) < 0.02f)
+            return;
+        const int idx = model.findNodeByName(boneName);
+        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size())
+            return;
+        const int32_t parent = nodes[idx].parent;
+        glm::quat parentRot(1.0f, 0.0f, 0.0f, 0.0f);
+        if (parent >= 0)
+            parentRot = posedWorldRot(model, glm::mat4(1.0f), static_cast<uint32_t>(parent));
+        const glm::quat yawWorld = glm::angleAxis(glm::radians(degrees), boneY);
+        const glm::quat localYaw = glm::inverse(parentRot) * yawWorld * parentRot;
+        nodes[idx].rotation = glm::normalize(localYaw * nodes[idx].rotation);
+    };
+
+    // 脊柱三段按 22 / 36 / 42 % 分配：下段（腰）动得少，中上段（胸椎）动得多。
+    addPitch(playerRig.spine0, spineTotal * 0.22f);
+    addPitch(playerRig.spine1, spineTotal * 0.36f);
+    addPitch(playerRig.spine2, spineTotal * 0.42f);
+    addPitch(playerRig.neck, neckPitch);
+    addPitch(playerRig.head, headPitch);
+    // 侧身站姿回正：颈 45 %、头 55 %，合计抵消 bodyBlade。
+    addYawVertical(playerRig.neck, yawComp * 0.45f);
+    addYawVertical(playerRig.head, yawComp * 0.55f);
     return true;
 }
 

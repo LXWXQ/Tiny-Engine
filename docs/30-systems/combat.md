@@ -223,6 +223,16 @@ updated: 2026-12-24
 - **修复**（`src/Gameplay/Combat.cpp`）：① `PlayerRig`：hero 扳机手 = `upperarm_l / lowerarm_l / hand_l`，托前手 = `upperarm_r / lowerarm_r / hand_r`（敌兵仍 `_r` 扳机手）。② `barrelModelDir = normalize(gunDef.muzzleLocal)`；新增 `gunRightWorld = normalize(cross(gunUpWorld, gunFwdWorld))`，第三人称 `wristR / wristL`、`magTarget`（换弹）、`boltTarget`（拉栓）改按枪身实际朝向偏移，第一人称保持 `swayM` 写法。③ 可达性循环只约束扳机手（沿 `gunFwdWorld` 回收整把枪）；支撑手够不到时只把该手腕夹到臂展球面。④ 锚点以扳机侧肩关节为基准（负 = 朝身体中线）：`lowR -0.020 / lowU -0.115 / lowF halfLen-0.05`、`holdR -0.070 / holdU -0.085 / holdF halfLen-0.02`、`aimR -0.040 / aimU 0.015 / aimF halfLen`；低姿收枪角 40°/−22°/12° → 18°/−10°/6°。
 - **验证**：见 §7「修正十六」一行；截图 `.tmp/hp1_hero.png`（修前）、`.tmp/hp2_aim0.png` / `.tmp/hp2_aim4.png`（ADS）、`.tmp/fin_low_c.png`（待机低姿）、`.tmp/hp3_w5_c.png`（手枪双手持）、`.tmp/fin_fp_low.png`（第一人称回归）。
 
+### 4.17 修正十七（第三人称上半身随视线，2026-12-24，用户 m42455 反馈「第三人称人的实现和头部及手握枪的姿势应该向人一样倾向视线正前方，这样才符合人体运动的自然动作，而不是现在这样只有右手向上移动」）
+
+- **根因**：第三人称实体朝向只带偏航（`aimYaw + yawOffsetDeg + bodyBladeDeg`），`aimPitch` 只作用在枪的 `poseQuat` 上——抬头 / 低头时躯干、颈、头不动，只有手臂抬枪；且侧身站姿胸口朝右前 38°（瞄准 46°），头跟着胸口看，视线偏离准星。
+- **修复**（`src/Gameplay/Combat.cpp` `applyPlayerUpperAimPose` + `update()` 在 `poseFwd` 之后、`playerArmRoots` 之前调用，`src/Gameplay/Combat.h` 新增 `PlayerRig::neck` 与函数声明）：在动画采样（与 Soldier 专用 `applyPlayerAirPose`）之后，对已摆好的姿态按局部旋转右乘叠加一层「上半身随视线」：
+  - 俯仰：`trackK = mix(0.68, 1.0, aimBlend)`；脊柱总量低头 `min(p*0.50, 36°)`、抬头 `max(p*0.38, -22°)`（`p = degrees(aimPitch)`，低头为正），分配 `spine_01 22% / spine_02 36% / spine_03 42%`；`remaining = p*0.95*trackK - spineTotal` 给颈（45%，夹 −34°~42°）与头（55%，夹 −42°~50°）。
+  - 偏航回正：`yawComp = -bodyBladeDeg * mix(0.80, 1.0, aimBlend)`（待机抵消 80%、瞄准 100% 的侧身角），颈 45% / 头 55%；绕模型竖直轴：`localYaw = inverse(parentRot) * R_y(θ) * parentRot`，`parentRot` 由 `posedWorldRot(model, I, parent)` 取。
+  - 符号约定（Soldier / Hero 一致，见 §4.14 与 `.tmp/hero_spine_ax.py` 实测）：脊柱 / 颈 / 头局部 +X = 角色左侧、+Y 沿骨向上、+Z 朝前；右乘 `angleAxis(+θ, 局部 X)` = 前倾 / 点头。
+  - 肩部自动跟随：`playerArmRoots` 读的是改写后的骨架世界位置，胸椎一倾，枪的肩部锚点与肘部极点一起动，IK 仍然把枪口对准准星；重建蒙皮条件改为 `(airPoseApplied || upperAimPoseApplied) && !viewArmsFP`。
+- **效果**：`aimBlend=0`（待机 / 低姿）跟随镜头俯仰 68%、`aimBlend=1`（ADS）跟随 95%；`aimPitch = -54°` 待机时脊柱后仰约 −11°、颈 −11°、头 −12°；`+66°` 时脊柱前倾 22°，头随之下俯，后脑勺 / 头顶朝上可见。
+
 ## 5. 弹道、命中与伤害
 
 - 开火方向 = 相机朝向（准星）；`shoot()` 按 `currentSpreadDeg()`（基础散布 + 连射 bloom，瞄准时 × `aimSpreadScale`）在锥内随机偏转，每颗弹丸调 `fireRay(scene, cameraPos, dir, ws.damage, muzzleWorld, tracerColor, fromEnemy)`。
@@ -272,6 +282,8 @@ updated: 2026-12-24
 - 修正十五（主角换成 Hero.glb，2026-12-24）：`.tmp/hero_tp.png`（待机 `clip=Idle_Loop`）、`.tmp/hero_tp2.png`（第三人称 ADS，errR/errL≈1e-6）、`.tmp/hero_fp.png`（第一人称铁瞄回归）、`.tmp/hero_jump_sheet.png`（`r.combat.demoJump=1`：`Jump_Loop` 收腿滞空 / `Jump_Land` 落地深蹲）、`.tmp/hero_dusk.png`（`test.scene.json` 黄昏实机）；`--selftest 30`、`--trace-test`、`--replay-test`、`--tick-test`、`TinyEditor --scene test.scene.json --editor --selftest 30` 全 exit 0。
 - 修正十六（Hero 第三人称持枪，2026-12-24）：`.tmp/fin_low_c.png`（待机低姿 Thompson 贴右肩）、`.tmp/hp3_w5_c.png`（Tokarev 双手胸前持枪）、`.tmp/fin_aim_c.png` / `.tmp/hp2_aim4.png`（ADS Thompson / Mosin 抵肩）、`.tmp/fin_demo.png`（自动开火）、`.tmp/fin_fp_low.png`（第一人称回归）；`--selftest 30`、`--trace-test`、`--replay-test`、`--tick-test`、`TinyEditor --scene test.scene.json --editor --selftest 30` 全 exit 0。
 
+- 修正十七（第三人称上半身随视线，2026-12-24）：A/B 截图 `.tmp/u3_base_before.png`（修前头朝右前）vs `.tmp/u4_base.png`（修后后脑勺朝镜头、脸朝准星），拼图 `.tmp/sbs4_head.png`；抬头 54° 临时场景 `.tmp/test_up.scene.json`：`.tmp/pitch_up.png`（修前）vs `.tmp/u3_up.png`（修后），拼图 `.tmp/sbs3_up.png`；低头 66° `.tmp/test_dn.scene.json`：`.tmp/sbs3_dn.png`；ADS `.tmp/u4_aim.png`、自动开火 `.tmp/u4_fire.png`、跳跃 `.tmp/u4_jump.png`、第一人称回归 `.tmp/u4_fp.png`。`TinyEngine.exe --selftest 30` exit 0（errors=0 warnings=0）、`--trace-test` PASS（cases=5）、`--replay-test` PASS（combined=0x7a58ed6c25d022ae / hash=0xf3977db79b8518cb）、`--tick-test` PASS（jump-latch=ok）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0（executed=34、errors=0 warnings=0）。
+
 ## 8. 限制
 
 - 枪战运行模式下玩家朝向恒为瞄准方向 + 轻微侧身（`faceMovementDirection=false`），横移 / 后退时没有侧步或倒退动画；角色移动动画只按水平速度在 Idle / Walk / Run 间切换。
@@ -281,6 +293,7 @@ updated: 2026-12-24
 - 持枪动作全部是程序化动画层（步伐 / 呼吸 / 转头滞后 / 后坐 / 拉栓 / 换弹 / 切枪 / 冲刺收枪，见 4.4），没有关键帧美术动画：换弹时托前手只做「离开护木 → 回护木」的位移，不会真正抽插弹匣；拉栓时扳机手只是移到枪体右上方做提拉姿态，手指不开合。
 - 玩家用 `Hero.glb`（65 关节 UAL 骨架，67 个 clip，米单位），敌兵共用 `Soldier.glb`（49 骨骼 mixamorig，厘米单位 ×0.01）；敌方手臂按玩家当帧解出的 6 根手臂骨世界朝向（`aimArmPose`）重定向（`R_y(180°)` 抵消朝向差），每帧在 `updateEnemies` 里写回骨骼并重建蒙皮（不单独瞄准 / 换弹）；第三人称的手臂只按骨骼旋转不缩骨，枪体位置受臂长（hero 上臂 0.28 m + 前臂 0.25 m）约束由可达性回收自动回拉；第三人称越肩在正后方视角枪仍被透视缩短（正常）。
 - 没有物理弹丸、穿透、后坐力抛壳碰撞；命中判定是球体 + 地形 / 体素 / 散石（岩石世界 AABB，`TraceSurface::Rock`，决策 261）射线，不含植被与模型网格。
+- 第三人称上半身随视线（4.17）只做脊柱三段 + 颈 + 头的俯仰与偏航回正（脊柱低头 ≤36°、抬头 ≤−22°，颈 / 头分别夹紧），没有侧倾 / 横移倾身，也没有手 K 的 aim offset；极端俯仰（±85°）时头略落后于相机 2~5°；第一人称（`r.combat.firstPerson=1`）只显示 viewmodel 手臂，不跑这一层。
 - 没有音效 / 音乐；击杀计分与波次只在本次运行模式会话内有效，不落盘。
 - 枪械 GLB 自带的 bolt / trigger 节点动画未播放（只播放整体位移 / 旋转姿态）。
 - Hero 臂长 0.495 m，长枪（Kar98k / M1 / Mosin）低姿时支撑手够不到前护木，只能落在机匣 / 中段（离线估算差 4~22 cm）；肘部极点是固定向量，没有手臂自碰撞。

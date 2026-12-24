@@ -3377,6 +3377,15 @@ un_build.bat"` Release OK；
 - 验证：构建通过；`TinyEngine.exe --selftest 30` exit 0、`--trace-test` PASS（cases=5）、`--replay-test` PASS（`characterSimulation … combined=0x7a58ed6c25d022ae`）、`--tick-test` PASS、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0，全部 `[Validation] errors=0 warnings=0`；截图 `.tmp/hp1_hero.png`（修前：手埋进躯干）、`.tmp/hp2_aim0.png / hp2_aim4.png`（第三人称 ADS：Thompson / Mosin 抵肩瞄准）、`.tmp/hp2_demo.png`（开火）、`.tmp/fin_low_c.png`（最终待机低姿 Thompson）、`.tmp/hp3_w5_c.png`（Tokarev 双手胸前持枪）、`.tmp/fin_aim_c.png`（最终 ADS）、`.tmp/fin_fp_low.png`（第一人称回归）。
 - 代价：Hero 臂长 0.495 m，长枪（Kar98k / M1 / Mosin）低姿时支撑手够不到前护木，只能落在机匣 / 中段（离线估算差 4~22 cm）；肘部极点是固定向量，不是带碰撞的真 3D 手臂骨链。
 
+**修正（十七，2026-12-24，用户 m42455 反馈「第三人称人的实现和头部及手握枪的姿势应该向人一样倾向视线正前方，这样才符合人体运动的自然动作，而不是现在这样只有右手向上移动，注意一定要符合人体运动的规律，别整出一个非人的怪物。」）**：
+- 背景 / 根因：第三人称实体的朝向只有偏航（`pt->setEuler(0, aimYaw + yawOffsetDeg + bodyBladeDeg, 0)`，`src/Gameplay/Combat.cpp:964`），`aimPitch` 只进了枪的 `poseQuat`——镜头抬头看天时角色躯干与头仍保持直立，只有手臂把枪举向天空；侧身 38° 站姿下头也跟着胸口朝右前 38°，视线偏离准星。
+- 修复：新增 `Combat::applyPlayerUpperAimPose(Model&, float aimPitchRad, float aimBlend, float bodyBladeDeg)`（`src/Gameplay/Combat.cpp:1768+`，声明见 `src/Gameplay/Combat.h`），在 `update()` 里 `poseFwd` 算完之后、`playerArmRoots` 取肩之前调用（`Combat.cpp:987-989`），对已采样的姿态按局部旋转右乘叠加：
+  - 俯仰：`trackK = mix(0.68, 1.0, aimBlend)`；脊柱总量 `spineTotal = p>=0 ? min(p*0.50, 36°) : max(p*0.38, -22°)`（×trackK，`p = degrees(aimPitch)`，低头为正、抬头为负），按 22 % / 36 % / 42 % 分给 `spine_01 / spine_02 / spine_03`；余量 `remaining = p*0.95*trackK - spineTotal` 分给颈（0.45，夹在 −34°~42°）与头（0.55，夹在 −42°~50°）。骨骼局部轴经实测（`.tmp/hero_spine_ax.py`）：脊柱 / 颈 / 头的 +X = 角色左侧、+Y 沿骨向上、+Z 朝前，右乘 `angleAxis(+θ, X)` = 前倾 / 低头，Soldier 与 Hero 符号一致。
+  - 偏航回正：`yawComp = -bodyBladeDeg * mix(0.80, 1.0, aimBlend)`，颈 45 %、头 55 %；绕「模型竖直轴」而非骨骼局部 Y（点头时头骨局部 Y 会前倾十几度，沿它转会带出侧倾），用父骨模型空间旋转换算：`localYaw = inverse(parentRot) * R_y(θ) * parentRot`。
+  - `PlayerRig` 新增 `neck`（Hero `neck_01`、Soldier `mixamorig:Neck`）；重建蒙皮条件改为 `(airPoseApplied || upperAimPoseApplied) && !viewArmsFP`（`Combat.cpp:1242`，正常走 `solvePlayerArms` 时由 IK 尾部统一重建）。
+- 验证：构建通过；`TinyEngine.exe --selftest 30` exit 0（errors=0 warnings=0）、`--trace-test` PASS（cases=5）、`--replay-test` PASS（combined=0x7a58ed6c25d022ae / hash=0xf3977db79b8518cb）、`--tick-test` PASS（jump-latch=ok）、`TinyEditor.exe --scene Resources\Scenes\test.scene.json --editor --selftest 30` exit 0（executed=34、errors=0 warnings=0）。截图 A/B（同一帧 140、同参数）：`.tmp/u3_base_before.png`（修前：头随胸口朝右前 38°）vs `.tmp/u4_base.png`（修后：后脑勺几乎正对镜头，脸朝准星），拼图 `.tmp/sbs4_head.png`；抬头 54° 临时场景 `.tmp/pitch_up.png`（修前只有手臂上举）vs `.tmp/u3_up.png`（修后颈背上仰、头后仰朝视线），拼图 `.tmp/sbs3_up.png`；低头 66° 拼图 `.tmp/sbs3_dn.png`（修后躯干前倾、头顶朝下）；ADS `.tmp/u4_aim.png`、自动开火 `.tmp/u4_fire.png`、跳跃 `.tmp/u4_jump.png`（Hero `Jump_Loop` clip + 本姿态层叠加）、第一人称回归 `.tmp/u4_fp.png` 均正常。
+- 代价：脊柱平均后仰上限 −22°、前倾上限 36°，颈 / 头有各自夹紧（合计约 −80°~+83°），极端俯仰（±85°）时头略落后于相机 2~5°；只有俯仰与偏航回正，没有侧倾 / 横移倾身；姿态是局部旋转叠加，不是手 K 的 aim offset 动画。
+
 ## 决策 261：散石（岩石）接入碰撞与射线——渲染上看得见的石头都有碰撞（2026-12-24）
 
 ### 背景
